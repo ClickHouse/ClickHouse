@@ -22,7 +22,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int THERE_IS_NO_COLUMN;
 }
 
@@ -292,12 +291,7 @@ Columns MCAPBlockBuilder::decode(std::span<const MCAPMessage> messages, Decoders
         {
             auto & decoder = decoders[message.channel];
             if (!decoder)
-                decoder = createMCAPMessageDecoder(channel, schema, message_columns, format_settings);
-            if (!decoder)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Messages in the encoding '{}' with a schema in the encoding '{}' cannot be read into columns, only as the type JSON. "
-                    "The setting `input_format_mcap_topic` or a condition on `topic` selects other messages",
-                    channel.message_encoding, schema.encoding);
+                decoder = std::make_unique<MCAPMessageDecoder>(channel, schema, message_columns, format_settings);
             decoder->add(message.data);
         });
 

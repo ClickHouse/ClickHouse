@@ -533,31 +533,30 @@ private:
 };
 
 /// Appends messages to columns.
-class MCAPROS2MessageDecoder final : public MCAPSchemaMessageDecoder
+class MCAPROS2MessageReader final : public IMCAPMessageReader
 {
 public:
-    MCAPROS2MessageDecoder(ROS2Messages messages_, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
-        : MCAPSchemaMessageDecoder(columns, format_settings)
-        , messages(std::move(messages_))
+    MCAPROS2MessageReader(ROS2Messages messages_, const MCAPFieldPaths & paths)
+        : messages(std::move(messages_))
     {
-        setType(ROS2TypeBuilder(messages).build(messages.front(), MCAPFieldPaths(columns), fields), /*binary_fields=*/ {});
+        type = ROS2TypeBuilder(messages).build(messages.front(), paths, fields);
         /// The end of a message after its last needed field is not read.
         while (!fields.empty() && !fields.back().is_needed)
             fields.pop_back();
     }
 
-private:
-    const ROS2Messages messages;
-    ROS2TypedFields fields;
-
-    bool readMessage(std::string_view data, IColumn & to) override
+    bool read(std::string_view message, IColumn & to) override
     {
-        auto reader = tryReadEncapsulation(data);
+        auto reader = tryReadEncapsulation(message);
         if (!reader)
             return false;
         readFields(fields, *reader, assert_cast<ColumnTuple &>(to));
         return true;
     }
+
+private:
+    const ROS2Messages messages;
+    ROS2TypedFields fields;
 
     void readFields(const ROS2TypedFields & message_fields, CDRReader & reader, ColumnTuple & to) const
     {
@@ -634,24 +633,12 @@ private:
 
 }
 
-MCAPMessageDecoderPtr
-createMCAPROS2MessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
+MCAPMessageReaderPtr createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
     ROS2Schema ros2_schema(schema);
     if (ros2_schema.hasWideStrings())
         return nullptr;
-    return std::make_unique<MCAPROS2MessageDecoder>(ros2_schema.takeMessages(), columns, format_settings);
-}
-
-DataTypePtr getMCAPROS2MessageType(const MCAPSchema & schema)
-{
-    ROS2Schema ros2_schema(schema);
-    if (ros2_schema.hasWideStrings())
-        return nullptr;
-
-    const ROS2Messages messages = ros2_schema.takeMessages();
-    ROS2TypedFields fields;
-    return ROS2TypeBuilder(messages).build(messages.front(), MCAPFieldPaths::all(), fields);
+    return std::make_unique<MCAPROS2MessageReader>(ros2_schema.takeMessages(), paths);
 }
 
 }

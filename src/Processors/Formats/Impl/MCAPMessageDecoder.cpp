@@ -26,6 +26,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
 }
 
@@ -71,9 +72,12 @@ MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
     return MCAPFieldPaths(std::move(res));
 }
 
-MCAPSchemaMessageDecoder::MCAPSchemaMessageDecoder(MCAPMessageColumns columns_, const FormatSettings & format_settings)
+MCAPMessageDecoder::MCAPMessageDecoder(
+    const MCAPChannel & channel, const MCAPSchema & schema, MCAPMessageColumns columns_, const FormatSettings & format_settings)
     : columns(std::move(columns_))
     , cast_settings(getMCAPCastSettings(format_settings))
+    , reader(createMCAPMessageReader(channel, schema, MCAPFieldPaths(columns)))
+    , is_json_text(channel.message_encoding == "json")
     , json(ColumnString::create())
     , omitted_paths(ColumnArray::create(ColumnString::create()))
 {
@@ -81,34 +85,31 @@ MCAPSchemaMessageDecoder::MCAPSchemaMessageDecoder(MCAPMessageColumns columns_, 
         (column.kind == MCAPMessageColumn::Kind::Field ? has_fields : has_json) = true;
     /// The NULLs are only the fields that a message does not have, and they are the default values of other types.
     cast_settings.null_as_default = true;
+
+    if (!reader && has_fields)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Messages in the encoding '{}' with a schema in the encoding '{}' cannot be read into columns, only as the type JSON. "
+            "The setting `input_format_mcap_topic` or a condition on `topic` selects other messages",
+            channel.message_encoding, schema.encoding);
+    if (reader && reader->getType() && has_json)
+        json_writer.emplace(reader->getType(), reader->getBinaryFields());
 }
 
-void MCAPSchemaMessageDecoder::setType(DataTypePtr type_, const NameSet & binary_fields)
-{
-    type = std::move(type_);
-    if (has_json && type)
-        json_writer.emplace(type, binary_fields);
-}
-
-MutableColumnPtr MCAPSchemaMessageDecoder::createMessages()
-{
-    return type->createColumn();
-}
-
-ColumnPtr MCAPSchemaMessageDecoder::finishMessages(MutableColumnPtr read_messages) const
-{
-    return read_messages;
-}
-
-void MCAPSchemaMessageDecoder::add(std::string_view data)
+void MCAPMessageDecoder::add(std::string_view message)
 {
     ++num_messages;
+    if (!reader)
+    {
+        addText(message);
+        return;
+    }
+
     bool is_read = true;
-    if (type)
+    if (reader->getType())
     {
         if (!messages)
-            messages = createMessages();
-        is_read = readMessage(data, *messages);
+            messages = reader->createColumn();
+        is_read = reader->read(message, *messages);
         if (!is_read)
         {
             if (has_fields)
@@ -124,10 +125,21 @@ void MCAPSchemaMessageDecoder::add(std::string_view data)
     /// The columns of all the fields of a type can take much more memory than the messages, so they have only a few of them.
     static constexpr size_t max_messages_before_json = 64;
     if (messages && !has_fields && messages->size() == max_messages_before_json)
-        writeJSON(finishMessages(std::exchange(messages, nullptr)));
+        writeJSON(reader->finish(std::exchange(messages, nullptr)));
 }
 
-void MCAPSchemaMessageDecoder::writeJSON(const ColumnPtr & finished)
+/// Takes a JSON message as it is. A message that is not an object or is not supported is NULL.
+void MCAPMessageDecoder::addText(std::string_view message)
+{
+    const size_t first = message.find_first_not_of(" \t\n\r");
+    const bool is_object = is_json_text && first != std::string_view::npos && message[first] == '{';
+    const std::string_view text = is_object ? message : "{}";
+    json->insertData(text.data(), text.size());
+    null_map.push_back(static_cast<UInt8>(!is_object));
+    omitted_paths->insertDefault();
+}
+
+void MCAPMessageDecoder::writeJSON(const ColumnPtr & finished)
 {
     auto & text = assert_cast<ColumnString &>(*json);
     auto & paths = assert_cast<ColumnArray &>(*omitted_paths);
@@ -152,9 +164,9 @@ void MCAPSchemaMessageDecoder::writeJSON(const ColumnPtr & finished)
     out.finalize();
 }
 
-Columns MCAPSchemaMessageDecoder::takeColumns()
+Columns MCAPMessageDecoder::takeColumns()
 {
-    const ColumnPtr finished = messages ? finishMessages(std::exchange(messages, nullptr)) : nullptr;
+    const ColumnPtr finished = messages ? reader->finish(std::exchange(messages, nullptr)) : nullptr;
     if (has_json)
         writeJSON(finished);
 
@@ -203,8 +215,9 @@ static void checkFieldIsMissing(const IDataType & type, const String & path)
     }
 }
 
-ColumnPtr MCAPSchemaMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & finished) const
+ColumnPtr MCAPMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & finished) const
 {
+    const DataTypePtr & type = reader->getType();
     const DataTypePtr field_type = !type || column.path.empty() ? type : type->tryGetSubcolumnType(column.path);
     if (finished && field_type)
     {
@@ -220,25 +233,6 @@ ColumnPtr MCAPSchemaMessageDecoder::makeFieldColumn(const MCAPMessageColumn & co
 
 namespace
 {
-
-enum class Encoding : UInt8
-{
-    JSON,
-    ROS2,
-    Protobuf,
-    Unsupported,
-};
-
-Encoding getEncoding(const MCAPChannel & channel, const MCAPSchema & schema)
-{
-    if (channel.message_encoding == "json")
-        return Encoding::JSON;
-    if (channel.message_encoding == "cdr" && schema.encoding == "ros2msg")
-        return Encoding::ROS2;
-    if (channel.message_encoding == "protobuf" && schema.encoding == "protobuf")
-        return Encoding::Protobuf;
-    return Encoding::Unsupported;
-}
 
 /// Applies `schema_inference_make_columns_nullable`. A tuple that can be left out gets Nullable fields and is not Nullable itself,
 /// because ClickHouse reads a field of a Nullable tuple only together with the other fields.
@@ -267,81 +261,23 @@ DataTypePtr getInferredType(DataTypePtr type, bool can_be_missing, UInt64 make_c
     return type;
 }
 
-/// Takes the JSON messages as they are. The messages in the encodings that are not supported are NULL.
-class MCAPTextMessageDecoder final : public IMCAPMessageDecoder
-{
-public:
-    MCAPTextMessageDecoder(const MCAPMessageColumns & columns_, bool is_json_)
-        : columns(columns_)
-        , is_json(is_json_)
-    {
-    }
-
-    void add(std::string_view data) override
-    {
-        const size_t first = data.find_first_not_of(" \t\n\r");
-        const bool is_object = is_json && first != std::string_view::npos && data[first] == '{';
-        const std::string_view text = is_object ? data : "{}";
-        json->insertData(text.data(), text.size());
-        null_map->insertValue(static_cast<UInt8>(!is_object));
-    }
-
-    Columns takeColumns() override
-    {
-        const size_t num_messages = json->size();
-        Columns res;
-        for (const auto & column : columns)
-        {
-            if (column.kind == MCAPMessageColumn::Kind::JSON)
-                res.push_back(ColumnNullable::create(std::exchange(json, ColumnString::create()), std::exchange(null_map, ColumnUInt8::create())));
-            else
-                res.push_back(ColumnArray::create(ColumnString::create(), ColumnArray::ColumnOffsets::create(num_messages, 0)));
-        }
-        json = ColumnString::create();
-        null_map = ColumnUInt8::create();
-        return res;
-    }
-
-private:
-    const MCAPMessageColumns columns;
-    const bool is_json;
-    ColumnString::MutablePtr json = ColumnString::create();
-    ColumnUInt8::MutablePtr null_map = ColumnUInt8::create();
-};
-
 }
 
-MCAPMessageDecoderPtr createMCAPMessageDecoder(
-    const MCAPChannel & channel, const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
+MCAPMessageReaderPtr createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
-    const Encoding encoding = getEncoding(channel, schema);
-    MCAPMessageDecoderPtr decoder;
-    if (encoding == Encoding::ROS2)
-        decoder = createMCAPROS2MessageDecoder(schema, columns, format_settings);
-    else if (encoding == Encoding::Protobuf)
-        decoder = createMCAPProtobufMessageDecoder(schema, columns, format_settings);
-
-    if (!decoder && !std::ranges::contains(columns, MCAPMessageColumn::Kind::Field, &MCAPMessageColumn::kind))
-        decoder = std::make_unique<MCAPTextMessageDecoder>(columns, encoding == Encoding::JSON);
-    return decoder;
+    if (channel.message_encoding == "cdr" && schema.encoding == "ros2msg")
+        return createMCAPROS2MessageReader(schema, paths);
+    if (channel.message_encoding == "protobuf" && schema.encoding == "protobuf")
+        return createMCAPProtobufMessageReader(schema, paths);
+    return nullptr;
 }
 
 DataTypePtr getMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings)
 {
-    DataTypePtr type;
-    switch (getEncoding(channel, schema))
-    {
-        case Encoding::ROS2:
-            type = getMCAPROS2MessageType(schema);
-            break;
-        case Encoding::Protobuf:
-            type = getMCAPProtobufMessageType(schema);
-            break;
-        case Encoding::JSON:
-        case Encoding::Unsupported:
-            break;
-    }
-    return type ? getInferredType(type, false, format_settings.schema_inference_make_columns_nullable) : nullptr;
+    const auto reader = createMCAPMessageReader(channel, schema, MCAPFieldPaths::all());
+    if (!reader || !reader->getType())
+        return nullptr;
+    return getInferredType(reader->getType(), false, format_settings.schema_inference_make_columns_nullable);
 }
 
 }

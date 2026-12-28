@@ -340,19 +340,52 @@ private:
 };
 
 /// Appends messages to columns with `ProtobufSerializer`, and then converts the types that it does not have.
-class MCAPProtobufMessageDecoder final : public MCAPSchemaMessageDecoder
+class MCAPProtobufMessageReader final : public IMCAPMessageReader
 {
 public:
-    MCAPProtobufMessageDecoder(const MCAPSchema & schema_, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
-        : MCAPSchemaMessageDecoder(columns, format_settings)
-        , schema(schema_)
+    MCAPProtobufMessageReader(const MCAPSchema & schema_, const MCAPFieldPaths & paths)
+        : schema(schema_)
     {
         ProtobufTypeBuilder builder;
-        root = builder.buildMessage(schema.getMessageType(), MCAPFieldPaths(columns));
-        setType(root.type, builder.getBinaryFields());
-        if (!root.type)
-            return;
+        root = builder.buildMessage(schema.getMessageType(), paths);
+        type = root.type;
+        binary_fields = builder.getBinaryFields();
+    }
 
+    MutableColumnPtr createColumn() override
+    {
+        if (!serializer)
+            createSerializer();
+        MutableColumnPtr res = root.read_type->createColumn();
+        const auto & tuple = assert_cast<const ColumnTuple &>(*res);
+        Columns elements;
+        for (size_t i = 0; i < tuple.tupleSize(); ++i)
+            elements.push_back(tuple.getColumnPtr(i));
+        serializer->setColumns(elements.data(), elements.size());
+        return res;
+    }
+
+    bool read(std::string_view message, IColumn & to) override
+    {
+        ReadBufferFromMemory in(message.data(), message.size());
+        reader.setReadBuffer(in);
+        serializer->readRow(to.size());
+        reader.setReadBuffer(no_message);
+        return true;
+    }
+
+    ColumnPtr finish(MutableColumnPtr column) const override { return convert(root, std::move(column)); }
+
+private:
+    const ProtobufSchema schema;
+    ProtobufTypedField root;
+    ReadBufferFromMemory no_message{std::string_view()};
+    ProtobufReader reader{no_message};
+    std::unique_ptr<ProtobufSerializer> serializer;
+
+    /// The inference of the type does not need it.
+    void createSerializer()
+    {
         const auto & tuple = assert_cast<const DataTypeTuple &>(*root.read_type);
         VectorWithMemoryTracking<size_t> missing_columns;
         serializer = ProtobufSerializer::create(
@@ -365,38 +398,6 @@ public:
             /*flatten_google_wrappers=*/ false,
             /*oneof_presence=*/ false,
             reader);
-    }
-
-private:
-    const ProtobufSchema schema;
-    ProtobufTypedField root;
-    ReadBufferFromMemory no_message{std::string_view()};
-    ProtobufReader reader{no_message};
-    std::unique_ptr<ProtobufSerializer> serializer;
-
-    MutableColumnPtr createMessages() override
-    {
-        MutableColumnPtr res = root.read_type->createColumn();
-        const auto & tuple = assert_cast<const ColumnTuple &>(*res);
-        Columns elements;
-        for (size_t i = 0; i < tuple.tupleSize(); ++i)
-            elements.push_back(tuple.getColumnPtr(i));
-        serializer->setColumns(elements.data(), elements.size());
-        return res;
-    }
-
-    bool readMessage(std::string_view data, IColumn & to) override
-    {
-        ReadBufferFromMemory in(data.data(), data.size());
-        reader.setReadBuffer(in);
-        serializer->readRow(to.size());
-        reader.setReadBuffer(no_message);
-        return true;
-    }
-
-    ColumnPtr finishMessages(MutableColumnPtr read_messages) const override
-    {
-        return convert(root, std::move(read_messages));
     }
 
     static ColumnPtr convert(const ProtobufTypedField & field, const ColumnPtr & column)
@@ -488,16 +489,9 @@ private:
 
 }
 
-MCAPMessageDecoderPtr
-createMCAPProtobufMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
+MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
-    return std::make_unique<MCAPProtobufMessageDecoder>(schema, columns, format_settings);
-}
-
-DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema)
-{
-    const ProtobufSchema protobuf_schema(schema);
-    return ProtobufTypeBuilder().buildMessage(protobuf_schema.getMessageType(), MCAPFieldPaths::all()).type;
+    return std::make_unique<MCAPProtobufMessageReader>(schema, paths);
 }
 
 }
@@ -507,12 +501,7 @@ DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema)
 namespace DB
 {
 
-MCAPMessageDecoderPtr createMCAPProtobufMessageDecoder(const MCAPSchema &, const MCAPMessageColumns &, const FormatSettings &)
-{
-    return nullptr;
-}
-
-DataTypePtr getMCAPProtobufMessageType(const MCAPSchema &)
+MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema &, const MCAPFieldPaths &)
 {
     return nullptr;
 }

@@ -27,7 +27,7 @@ class MCAPBlockBuilder
 {
 public:
     /// What one thread keeps between the calls of `build`: a decoder for each channel, null before the first message of the channel.
-    using Decoders = VectorWithMemoryTracking<MCAPMessageDecoderPtr>;
+    using Decoders = VectorWithMemoryTracking<std::unique_ptr<MCAPMessageDecoder>>;
 
     /// The channels can change only between the calls of `build`.
     MCAPBlockBuilder(const Block & header_, const MCAPChannels & channels_, const FormatSettings & format_settings_);
