@@ -252,7 +252,14 @@ void MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool s
     for (auto & element : needles)
     {
         if (should_process(element))
-            element.safeGet<String>() = output->getDataAt(row++);
+        {
+            /// An empty token cannot match for Any/All and is skipped by phrase search.
+            if (output->isNullAt(row))
+                element.safeGet<String>().clear();
+            else
+                element.safeGet<String>() = output->getDataAt(row);
+            ++row;
+        }
     }
 }
 
