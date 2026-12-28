@@ -17,6 +17,7 @@ for source in "$s3" "url('$path', 'Parquet')"; do
     # Reading the footer from a cache must not change which file or positions are sampled.
     ${CLICKHOUSE_LOCAL} --query "
         SELECT count() FROM $source;
+        SELECT max(n) FROM $source SAMPLE 0 SETTINGS optimize_min_max_from_files = 1;
         SELECT count() > 0 AND count() < 65536,
                count() = (SELECT count() FROM $source SAMPLE 1/2),
                sum(n) = (SELECT sum(n) FROM $source SAMPLE 1/2 SETTINGS use_parquet_metadata_cache = 0)

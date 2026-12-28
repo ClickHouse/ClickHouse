@@ -524,6 +524,13 @@ SubstraitExpressionConverter::bindInputs(const ActionsDAG::NodeRawConstPtrs & in
     return unread;
 }
 
+void SubstraitExpressionConverter::bindInputsByPosition(const ActionsDAG::NodeRawConstPtrs & inputs, size_t first_position)
+{
+    for (size_t position = 0; position < inputs.size(); ++position)
+        if (inputs[position])
+            input_positions.emplace(inputs[position], first_position + position);
+}
+
 SubstraitResult<ConvertedRelation> SubstraitExpressionConverter::convertProjection(
     const ActionsDAG::NodeRawConstPtrs & outputs, const VectorWithMemoryTracking<size_t> & passing_by, substrait::Rel child)
 {
