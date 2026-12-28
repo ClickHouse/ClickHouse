@@ -39,10 +39,11 @@ ICUBreakIterator & ICUBreakIterator::get(UBreakIteratorType type, const String &
             cache.clear();
 
         UErrorCode status = U_ZERO_ERROR;
-        UBreakIterator * iterator = ubrk_open(type, locale.c_str(), nullptr, 0, &status);
+        std::unique_ptr<ICUBreakIterator> break_iterator(new ICUBreakIterator);
+        break_iterator->iterator = ubrk_open(type, locale.c_str(), nullptr, 0, &status);
         if (U_FAILURE(status))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create ICU break iterator for locale '{}': {}", locale, u_errorName(status));
-        it = cache.emplace(locale, std::unique_ptr<ICUBreakIterator>(new ICUBreakIterator(iterator))).first;
+        it = cache.emplace(locale, std::move(break_iterator)).first;
     }
     return *it->second;
 }

@@ -31,9 +31,9 @@ public:
     [[nodiscard]] Int32 ruleStatus() const;
 
 private:
-    explicit ICUBreakIterator(UBreakIterator * iterator_) : iterator(iterator_) {}
+    ICUBreakIterator() = default;
 
-    UBreakIterator * iterator;
+    UBreakIterator * iterator = nullptr;
     UText * text = nullptr;
     const char * text_data = nullptr;
 };
