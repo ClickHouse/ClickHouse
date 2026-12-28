@@ -1,9 +1,6 @@
 #pragma once
 
-#include <atomic>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/BufferWithOwnMemory.h>
-#include <IO/ReadSettings.h>
+#include <Disks/IO/ReadBufferFromHTTPFileBase.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/IReadBufferMetadataProvider.h>
 #include <Core/Field.h>
@@ -18,13 +15,13 @@ namespace DB
 /* Read buffer, which reads via http, but is used as ReadBufferFromFileBase.
  * Used to read files, hosted on a web server with static files.
  */
-class ReadBufferFromWebServer : public ReadBufferFromFileBase, public IReadBufferMetadataProvider
+class ReadBufferFromWebServer : public ReadBufferFromHTTPFileBase, public IReadBufferMetadataProvider
 {
 public:
     explicit ReadBufferFromWebServer(
         const String & url_,
         ContextPtr context_,
-        size_t file_size_,
+        std::optional<size_t> file_size_ = std::nullopt,
         const ReadSettings & settings_ = {},
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
@@ -35,7 +32,7 @@ public:
     explicit ReadBufferFromWebServer(
         std::vector<String> urls_,
         ContextPtr context_,
-        size_t file_size_,
+        std::optional<size_t> file_size_ = std::nullopt,
         const ReadSettings & settings_ = {},
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
@@ -43,60 +40,26 @@ public:
         String expected_etag_ = {},
         bool follow_redirects_ = true);
 
-    bool nextImpl() override;
+    ~ReadBufferFromWebServer() override;
 
-    off_t seek(off_t off, int whence) override;
+    [[nodiscard]] String getFileName() const override { return current_url; }
 
-    off_t getPosition() override;
-
-    String getFileName() const override { return current_url.empty() ? urls.front() : current_url; }
-
-    void setReadUntilPosition(size_t position) override;
-
-    size_t getFileOffsetOfBufferEnd() const override { return offset.load(std::memory_order_relaxed); }
-
-    bool supportsRightBoundedReads() const override { return true; }
-
-    /// Report the capability from the same flag that drives the `nextImpl` external branch,
-    /// as `ReadBufferFromS3` does, so it can't diverge from the buffer's actual behaviour.
-    bool supportsExternalBufferMode() const override { return use_external_buffer; }
-
-    Map getResponseHeaders() const;
-    std::optional<Field> getMetadata(const String & name) const override;
+    [[nodiscard]] Map getResponseHeaders() const;
+    [[nodiscard]] std::optional<Field> getMetadata(const String & name) const override;
 
 private:
-    std::unique_ptr<SeekableReadBuffer> initialize();
+    [[nodiscard]] bool openAndReadFirstBlock() override;
 
-    LoggerPtr log;
     ContextPtr context;
 
     const std::vector<String> urls;
     String current_url;
-    size_t buf_size;
-
-    /// Must outlive `impl`: the buffer created in `initialize` stores a reference to these credentials,
-    /// and with delayed initialization the HTTP request (which reads them) fires in `nextImpl`, long
-    /// after `initialize` returns.
-    Poco::Net::HTTPBasicCredentials credentials;
-
-    std::unique_ptr<SeekableReadBuffer> impl;
-
-    ReadSettings read_settings;
+    Poco::Net::HTTPBasicCredentials credentials{};
     HTTPHeaderEntries headers;
     /// If not empty, every response must carry this `ETag` (see `BuilderRWBufferFromHTTP::withExpectedETag`).
     String expected_etag;
     /// Otherwise a redirect fails the read, whatever `max_http_get_redirects` is.
     bool follow_redirects;
-
-    bool use_external_buffer;
-    bool has_pending_first_read_result = false;
-    bool pending_first_read_result = false;
-
-    /// atomic is required for CachedOnDiskReadBufferFromFile, which can access
-    /// to this variable via getFileOffsetOfBufferEnd()/seek() from multiple
-    /// threads.
-    std::atomic<off_t> offset = 0;
-    off_t read_until_position = 0;
 };
 
 }
