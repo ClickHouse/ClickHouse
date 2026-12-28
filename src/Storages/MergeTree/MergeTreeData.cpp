@@ -3112,21 +3112,12 @@ public:
             if (!allow_tuple_element_aggregation)
                 return;
 
-            /// A subcolumn of an aggregated element, such as `x.a.size0`, reads the element.
-            const String subcolumn_name = column.getSubcolumnName();
-            for (size_t pos = subcolumn_name.find('.'); pos != String::npos; pos = subcolumn_name.find('.', pos + 1))
-            {
-                const auto element_name = subcolumn_name.substr(0, pos);
-                if (auto type = type_in_storage->tryGetSubcolumnType(element_name); type && isAggregatedType(type, false))
-                {
-                    follow(input, Value{Nested::concatenateName(column.getNameInStorage(), element_name), type, true});
-                    return;
-                }
-            }
+            forEachValueReadBySubcolumn(
+                type_in_storage, column.getNameInStorage(), column.getSubcolumnName(), [&](const Value & value) { follow(input, value); });
+            return;
         }
 
-        /// An aggregated column, or with `allow_tuple_element_aggregation` an aggregated element read as a subcolumn, such as `x.a`,
-        /// or a tuple with aggregated elements.
+        /// An aggregated column, or with `allow_tuple_element_aggregation` a tuple with aggregated elements.
         if (isAggregatedType(column.type, false) || allow_tuple_element_aggregation)
             if (auto value = makeValue(column.name, column.type))
                 follow(input, *value);
@@ -3151,6 +3142,50 @@ private:
         if (Nested::tryGetFlattenableTuple(type) && isAggregatedType(type, true))
             return Value{path, type, false};
         return std::nullopt;
+    }
+
+    /// Calls `callback` for the values that merges aggregate and that the subcolumn `subcolumn` of the part `path` of type `type`
+    /// reads: an element of a tuple, such as `b` of `x`, or an aggregated element for its subcolumn, such as `a` for `a.size0`.
+    /// Follows the elements of the tuples, because a name can have dots: `a.b` can be an element next to the element `a`. If the
+    /// name can be read in several ways, all of them count.
+    template <typename Callback>
+    static void forEachValueReadBySubcolumn(const DataTypePtr & type, const String & path, const String & subcolumn, Callback && callback)
+    {
+        if (isAggregatedType(type, false))
+        {
+            callback(Value{path, type, true});
+            return;
+        }
+        /// Merges do not aggregate anything in a value of another type.
+        const auto * tuple = Nested::tryGetFlattenableTuple(type);
+        if (!tuple)
+            return;
+
+        bool found = false;
+        for (size_t i = 0; i < tuple->getElements().size(); ++i)
+        {
+            const auto & element_type = tuple->getElement(i);
+            const auto & element_name = tuple->getNameByPosition(i + 1);
+            const auto element_path = Nested::concatenateName(path, element_name);
+            if (subcolumn == element_name)
+            {
+                found = true;
+                if (auto value = makeValue(element_path, element_type))
+                    callback(*value);
+            }
+            else if (subcolumn.starts_with(element_name + '.'))
+            {
+                const auto rest = subcolumn.substr(element_name.size() + 1);
+                if (!element_type->tryGetSubcolumnType(rest))
+                    continue;
+                found = true;
+                forEachValueReadBySubcolumn(element_type, element_path, rest, callback);
+            }
+        }
+
+        /// Not an element: taken to be computed from the whole tuple.
+        if (!found && isAggregatedType(type, true))
+            callback(Value{path, type, true});
     }
 
     void follow(const ActionsDAG::Node & input, const Value & value)
@@ -3312,27 +3347,7 @@ private:
             return;
         }
 
-        /// A subcolumn of the value: an element, such as `x.b`, or a subcolumn of an element, such as `x.a.size0`, which reads the
-        /// first aggregated element on its path.
-        for (size_t pos = rest.find('.');; pos = rest.find('.', pos + 1))
-        {
-            const String prefix = rest.substr(0, pos);
-            if (auto prefix_type = value.type->tryGetSubcolumnType(prefix); prefix_type && isAggregatedType(prefix_type, false))
-            {
-                visit(parent, {}, Value{Nested::concatenateName(value.path, prefix), prefix_type, true});
-                return;
-            }
-            if (pos == String::npos)
-                break;
-        }
-        auto subcolumn_type = value.type->tryGetSubcolumnType(rest);
-        if (!subcolumn_type)
-        {
-            visitComputed(parent, value);
-            return;
-        }
-        if (auto element = makeValue(Nested::concatenateName(value.path, rest), subcolumn_type))
-            visit(parent, {}, *element);
+        forEachValueReadBySubcolumn(value.type, value.path, rest, [&](const Value & element) { visit(parent, {}, element); });
     }
 
     const KeyDescription & key;
