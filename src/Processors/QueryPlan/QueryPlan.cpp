@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <memory>
 #include <ranges>
 #include <stack>
@@ -29,6 +31,7 @@
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -267,15 +270,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         convertToDistributed(effective_settings);
 
     /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
-    /// into the `ExpressionActions`, and the names are derived from them. Only over the child plans
-    /// the steps already hold, unlike `explainPlan`: asking a step to build one would make
-    /// capturing the plan change the work the query does.
+    /// into the `ExpressionActions`, and the names and the shape hash are derived from them. Only
+    /// over the child plans the steps already hold, unlike `explainPlan`: asking a step to build one
+    /// would make capturing the plan change the work the query does. If this throws, the plan is not
+    /// captured, and the query runs on.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
     {
         try
         {
             pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+            log_capture->captureShapeHash(*this);
         }
         catch (...)
         {
@@ -552,6 +557,14 @@ static void explainStep(
         description = pretty_description;
     }
 
+    String masked_description;
+    if (options.mask_secrets && max_description_length && description.size() > max_description_length)
+    {
+        /// Masked before it is cut: the masking of the whole output does not find a cut secret.
+        masked_description = description;
+        maskExplainText(masked_description);
+        description = masked_description;
+    }
     if (max_description_length)
         description = description.substr(0, max_description_length);
     if (options.description && !description.empty())
@@ -956,6 +969,7 @@ namespace QueryPlanOptimizations
 
 std::optional<PreformattedMessage> getReasonPlanUnsupportedForRemoteExecution(const QueryPlan::Node & root);
 bool planContainsLogicalExchange(const QueryPlan::Node & root);
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
 DistributedQueryPlan
 makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings);
 std::optional<PreformattedMessage>
@@ -1029,6 +1043,10 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
     /// read-bucket vectors from the raw values.
     QueryPlanOptimizations::validateDistributedPlanBucketCounts(settings);
 
+    /// Only a task of a distributed plan has these steps. A plan from a client can hold them, and they cannot be distributed again.
+    if (QueryPlanOptimizations::planContainsDistributedPlanTaskStep(*root))
+        throwMissingDistributedPlanTaskLookup();
+
     const auto reason = QueryPlanOptimizations::getReasonPlanCannotBeDistributed(*root, settings);
     if (!reason.has_value())
     {
@@ -1038,7 +1056,8 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         return false;
     }
 
-    if (!settings.distributed_plan_fallback_to_local_execution)
+    /// A plan built outside of a query (e.g. a TTL subquery at table load) is not the user's query, so it always runs locally.
+    if (!settings.distributed_plan_fallback_to_local_execution && CurrentThread::tryGetQueryContext())
         throw Exception(*reason, ErrorCodes::SUPPORT_IS_DISABLED);
 
     LOG_INFO(
@@ -1104,6 +1123,18 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
         QueryPlanOptimizations::resolveMaterializingCTEs(effective_settings, *this, *root, nodes);
 }
 
+
+/// Local tasks all run in this process at once, so the tasks of a stage share the plan's thread limit.
+/// A synchronous remote read raises that limit to `max_distributed_connections` for threads that wait
+/// on sockets; the tasks do not, so they never get more than the setting.
+/// TODO: stages that run at the same time each get the whole limit. Throttling task starts across them must not
+/// hold back a consumer whose streaming producers already run and wait for it to connect.
+static void shareMaxThreadsAmongLocalTasks(DistributedQueryPlan & distributed_plan, size_t plan_max_threads, size_t setting_max_threads)
+{
+    const size_t limit = plan_max_threads ? std::min(plan_max_threads, setting_max_threads) : setting_max_threads;
+    for (auto & [_, stage] : distributed_plan.stages)
+        stage.query_plan_fragment.setMaxThreads(std::max<size_t>(1, limit / std::max<size_t>(1, stage.tasks.size())));
+}
 
 DistributedPlanCut QueryPlan::cutIntoDistributedPlan(const QueryPlanOptimizationSettings & optimization_settings)
 {
@@ -1207,12 +1238,16 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             }
         }
 
-        auto context = CurrentThread::tryGetQueryContext();
+        ContextPtr context = optimization_settings.distributed_plan_query_context.lock();
+        if (!context)
+            context = CurrentThread::tryGetQueryContext();
         chassert(context);
         /// The query's single decision on where the plan runs. Every consumer below derives from it,
         /// directly or from `task_to_host_map` being null, so none of them re-reads the setting from
         /// the ambient context, which a subquery-scoped SETTINGS clause can leave disagreeing.
         const bool execute_locally = optimization_settings.distributed_plan_execute_locally;
+        if (execute_locally)
+            shareMaxThreadsAmongLocalTasks(distributed_plan, getMaxThreads(), optimization_settings.max_threads);
         /// Local execution runs every task in-process and needs no worker hosts; constructing
         /// TaskToHostMap would require a configured worker cluster and fail on a plain single server.
         TaskToHostMapPtr task_to_host_map = execute_locally
@@ -1228,8 +1263,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         auto cancellation = std::make_shared<DistributedQueryCancellation>();
 
         /// Make plan stub that reads from the executor that executes the distributed plan
+        /// Read before the plan moves into its source.
+        const DistributedExecutionFormatsVersion result_formats = getDistributedExecutionFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
-            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation));
+            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, context, cancellation,
+            context->getProcessListElement()));
         Pipes pipes;
         pipes.emplace_back(std::move(run_distributed_plan));
 
@@ -1246,6 +1284,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             exchange_descriptions,
             task_to_host_map ? ExchangeStreamSources{task_to_host_map->getExchangeStreamSourceHosts()} : ExchangeStreamSources{},
             temporary_files,
+            result_formats,
             context,
             execute_locally,
             cancellation);
@@ -1275,6 +1314,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
+        else
+        {
+            /// The driving source outputs no rows, so a single output keeps the order of the result.
+            inputs.resize(1);
+        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;
@@ -1373,11 +1417,16 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
         size_t index = 0;
         const auto & database_name = counter.second->database_name;
         const auto & table_name = counter.second->table_name;
-        columns[index++]->insertData(database_name.c_str(), database_name.size());
-        columns[index++]->insertData(table_name.c_str(), table_name.size());
-        columns[index++]->insert(counter.second->parts);
-        columns[index++]->insert(counter.second->rows);
-        columns[index++]->insert(counter.second->marks);
+        columns[index]->insertData(database_name.c_str(), database_name.size());
+        ++index;
+        columns[index]->insertData(table_name.c_str(), table_name.size());
+        ++index;
+        columns[index]->insert(counter.second->parts);
+        ++index;
+        columns[index]->insert(counter.second->rows);
+        ++index;
+        columns[index]->insert(counter.second->marks);
+        ++index;
     }
 }
 
@@ -1528,10 +1577,40 @@ QueryPlan QueryPlan::cloneSubtree(Node * subplan_root, const QueryPlan & source_
     return result;
 }
 
-void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes)
+QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan)
+{
+    QueryPlan result;
+    result.nodes.emplace_back(Node{ .step = {}, .children = {} });
+    auto * subplan_copy_root = &result.nodes.back();
+
+    /// Serialization skips these steps, see `QueryPlan::serialize`.
+    const auto skip_delayed_steps = [](const Node & node)
+    {
+        return typeid_cast<const DelayedCreatingSetsStep *>(node.step.get())
+            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get());
+    };
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_delayed_steps);
+    result.root = subplan_copy_root;
+    result.max_threads = source_plan.max_threads;
+    result.concurrency_control = source_plan.concurrency_control;
+    result.resources.append(source_plan.resources);
+    return result;
+}
+
+void QueryPlan::cloneSubplanAndReplace(
+    Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate)
 {
     if (!subplan_root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot clone subplan in place because subplan root is null");
+
+    const auto skip_nodes = [&](Node * node)
+    {
+        while (skip_node_predicate && node->children.size() == 1 && skip_node_predicate(*node))
+            node = node->children.front();
+        return node;
+    };
+
+    subplan_root = skip_nodes(subplan_root);
 
     struct Frame
     {
@@ -1571,7 +1650,7 @@ void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_ro
         else
         {
             size_t next_child = frame.children.size();
-            auto * child = frame.node->children[next_child];
+            auto * child = skip_nodes(frame.node->children[next_child]);
 
             nodes.emplace_back(Node{ .step = {} });
             nodes.back().children.reserve(child->children.size());

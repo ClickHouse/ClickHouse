@@ -6,7 +6,7 @@
 #include <Storages/TableLockHolder.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IASTHash.h>
 
 #include <Analyzer/IQueryTreeNode.h>
@@ -110,6 +110,19 @@ public:
         temporary_table_name = std::move(temporary_table_name_value);
     }
 
+    /// Returns true if the node reads the working table of a recursive CTE, whose contents
+    /// change on every step of the recursion
+    [[nodiscard]] bool isRecursiveCTETable() const
+    {
+        return is_recursive_cte_table;
+    }
+
+    /// Mark the node as reading the working table of a recursive CTE
+    void setIsRecursiveCTETable(bool value)
+    {
+        is_recursive_cte_table = value;
+    }
+
     [[nodiscard]] const std::optional<String> & getRowPolicyDatabase() const { return row_policy_database; }
     void setRowPolicyDatabase(String database) { row_policy_database = std::move(database); }
 
@@ -154,11 +167,6 @@ public:
         return children[materialized_cte_subquery_index];
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::TABLE;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     [[nodiscard]] boost::intrusive_ptr<ASTTableIdentifier> toASTIdentifier() const;
@@ -195,6 +203,7 @@ private:
     StorageSnapshotPtr storage_snapshot;
     std::optional<TableExpressionModifiers> table_expression_modifiers;
     std::string temporary_table_name;
+    bool is_recursive_cte_table = false;
     MaterializedCTEPtr materialized_cte;
     /// Hash of the substituted inner query if `storage` is a parameterized view, see `isEqualImpl`.
     std::optional<IASTHash> parameterized_view_query_hash;

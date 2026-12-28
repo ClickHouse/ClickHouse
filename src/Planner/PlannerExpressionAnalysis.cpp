@@ -1,7 +1,4 @@
-#include <memory>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <optional>
-#include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>
 
 #include <Columns/ColumnNullable.h>
@@ -33,15 +30,23 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerAggregation.h>
 #include <Planner/PlannerWindowFunctions.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Utils.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <stack>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
 }
 
 namespace ErrorCodes
@@ -73,7 +78,7 @@ std::optional<FilterAnalysisResult> analyzeFilter(
     const QueryTreeNodePtr & filter_expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     FilterAnalysisResult result;
@@ -107,10 +112,16 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
 
     std::stack<const IQueryTreeNode *> nodes;
     nodes.push(source_expression.get());
+
+    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
     while (!nodes.empty())
     {
         const auto * node = nodes.top();
         nodes.pop();
+
+        if (!visited_nodes.insert(node).second)
+            continue;
 
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
             /// Allow removing constants from scalar subqueries. We send them to all the shards.
@@ -154,7 +165,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto & query_node = query_tree->as<QueryNode &>();
@@ -183,8 +194,12 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
 
     /// Add expressions from GROUP BY
+    /// WITH TOTALS produces an extra summary row in which all GROUP BY keys are meaningless and
+    /// must be reported as NULL when group_by_use_nulls is enabled, so the keys become Nullable too.
     bool group_by_use_nulls = planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls]
-        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube());
+        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube()
+            || (query_node.isGroupByWithTotals()
+                && planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
 
     bool is_secondary_query = planner_context->getQueryContext()->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     bool is_distributed_query = planner_context->getQueryContext()->isDistributed();
@@ -311,6 +326,15 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     if (aggregation_keys.empty() && aggregates_descriptions.empty() && grouping_sets_parameters_list.empty())
         return {};
 
+    /// Stream columns of the result rows are available after the aggregation; a key with such a name already is.
+    if (const auto stream_columns_after_aggregation = getStreamColumnsAfterAggregation(query_node); !stream_columns_after_aggregation.empty())
+    {
+        before_aggregation_actions->dag.tryRestoreColumn(getStreamColumnName(StreamColumn::TimeAttribute));
+        for (const auto & stream_column : stream_columns_after_aggregation)
+            if (!std::ranges::contains(aggregation_keys, stream_column.name))
+                available_columns_after_aggregation.push_back(stream_column);
+    }
+
     /** For non ordinary GROUP BY we add virtual __grouping_set column
       * With set number, which is used as an additional key at the stage of merging aggregating data.
       */
@@ -340,7 +364,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto window_function_nodes = collectWindowFunctionNodes(query_tree);
@@ -484,7 +508,7 @@ ProjectionAnalysisResult analyzeProjection(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [projection_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
@@ -545,7 +569,7 @@ SortAnalysisResult analyzeSort(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto before_sort_actions = std::make_shared<ActionsAndProjectInputsFlag>();
@@ -666,7 +690,7 @@ LimitByAnalysisResult analyzeLimitBy(const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
     const NameSet & required_output_nodes_names,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [before_limit_by_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
@@ -745,7 +769,7 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
 {
     auto & query_node = query_tree->as<QueryNode &>();
 
-    ActionsChain actions_chain;
+    ActionsChain actions_chain(ExpressionActionsSettings(planner_context->getQueryContext()));
 
     ColumnsWithTypeAndName current_output_columns = join_tree_input_columns;
 

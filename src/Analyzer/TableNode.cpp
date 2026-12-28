@@ -62,7 +62,7 @@ std::optional<IASTHash> getParameterizedViewQueryHash(const StoragePtr & storage
 }
 
 TableNode::TableNode(StoragePtr storage_, StorageID storage_id_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -79,7 +79,7 @@ TableNode::TableNode(
     TableLockHolder storage_lock_,
     StorageSnapshotPtr storage_snapshot_,
     std::optional<IASTHash> parameterized_view_query_hash_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -89,7 +89,7 @@ TableNode::TableNode(
 {}
 
 TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(std::move(storage_lock_))
@@ -101,7 +101,7 @@ TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, Storage
 }
 
 TableNode::TableNode(StoragePtr storage_, const ContextPtr & context)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]))
@@ -258,6 +258,7 @@ QueryTreeNodePtr TableNode::cloneImpl() const
     result_table_node->table_expression_modifiers = table_expression_modifiers;
     result_table_node->temporary_table_name = temporary_table_name;
     result_table_node->row_policy_database = row_policy_database;
+    result_table_node->is_recursive_cte_table = is_recursive_cte_table;
 
     result_table_node->materialized_cte = materialized_cte;
 

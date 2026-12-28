@@ -1,0 +1,25 @@
+-- M1: an Alias table and its target, directly and through Merge (t1)
+M1 in: t1
+M1 in, through merge(): t1
+M1 jg: t1
+M1 jg, through merge(): t1
+M1 sc: t1
+M1 sc, through merge(): t1
+M1 mrg: t1
+M1 mrg, through merge(): t1
+M1 view: t1
+M1 view, through merge(): t1
+M1 views: t1
+M1 views, through merge(): t1
+M1 vb: t1
+M1 vb, through merge(): t1
+M1 valias: t1
+M1 valias, through merge() (NOT_IMPLEMENTED): Code: 48 NOT_IMPLEMENTED
+M1 valiasq: t1
+M1 valiasq, through merge(): t1
+M1 IN on the target, NOT IN on the alias (t3): t3
+M1 IN on the target, NOT IN on the alias, through merge() (t3): t3
+M2 a Merge table over the Alias table: t1
+M3 a view as a set, IN of the reader over the same view: t1
+-- M4: a Merge over two tables of two databases (A: t1 t2, D: t1 t3)
+M4 A: t1 t2 M4 D: t1 t3
