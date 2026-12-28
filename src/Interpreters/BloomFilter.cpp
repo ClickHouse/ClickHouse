@@ -246,19 +246,19 @@ bool BloomFilter::findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed
 
 bool BloomFilter::findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, std::span<const UInt64> hash_seeds) const
 {
-    /// Whether a bit is set is unpredictable, so the loop for many hashes has no branch on it: it checks one seed for all hashes
-    /// of a block, then the next seed for the remaining ones. For a few hashes it is cheaper to stop at the first bit not set.
     static constexpr size_t block_size = 64;
     static constexpr size_t min_hashes_for_blocks = 32;
 
-    if (hashes_to_find.size() < min_hashes_for_blocks)
-        return std::ranges::any_of(hashes_to_find, [&](UInt64 hash)
-        {
-            return std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); });
-        });
+    /// Stops at the first bit that is not set. The first hashes are always checked like this, because often one of them is found.
+    const size_t num_checked_one_by_one = hashes_to_find.size() < min_hashes_for_blocks ? hashes_to_find.size() : 4;
+    for (const UInt64 hash : hashes_to_find.first(num_checked_one_by_one))
+        if (std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); }))
+            return true;
 
+    /// Whether a bit is set is unpredictable, so there is no branch on it for many hashes: one seed is checked for all hashes of
+    /// a block, then the next seed for the remaining ones.
     std::array<UInt64, block_size> remaining; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    for (size_t offset = 0; offset < hashes_to_find.size(); offset += block_size)
+    for (size_t offset = num_checked_one_by_one; offset < hashes_to_find.size(); offset += block_size)
     {
         size_t num_remaining = std::min(block_size, hashes_to_find.size() - offset);
         const UInt64 * candidates = hashes_to_find.data() + offset;
