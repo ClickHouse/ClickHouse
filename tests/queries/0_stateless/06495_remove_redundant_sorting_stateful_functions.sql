@@ -66,5 +66,17 @@ WHERE rn < 3
 ORDER BY x
 SETTINGS query_plan_remove_redundant_sorting = 0;
 
+SELECT '-- JOIN ON';
+
+SELECT x
+FROM (SELECT a.x AS x FROM (SELECT number AS x FROM numbers(5) ORDER BY x DESC) AS a INNER JOIN (SELECT number AS x FROM numbers(5)) AS b ON a.x = b.x AND rowNumberInAllBlocks() < 2)
+ORDER BY x
+SETTINGS query_plan_remove_redundant_sorting = 1;
+
+SELECT x
+FROM (SELECT a.x AS x FROM (SELECT number AS x FROM numbers(5) ORDER BY x DESC) AS a INNER JOIN (SELECT number AS x FROM numbers(5)) AS b ON a.x = b.x AND rowNumberInAllBlocks() < 2)
+ORDER BY x
+SETTINGS query_plan_remove_redundant_sorting = 0;
+
 DROP TABLE t1;
 DROP TABLE t2;

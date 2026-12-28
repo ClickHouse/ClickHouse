@@ -229,6 +229,11 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
+            else if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step); logical_join)
+            {
+                if (logical_join->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
         }
 
         /// check steps on stack if there are some which can prevent from removing SortingStep
