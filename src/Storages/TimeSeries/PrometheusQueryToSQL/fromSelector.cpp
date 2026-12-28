@@ -53,6 +53,8 @@ namespace
         selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(shard_selector.max_time, context.result_timestamp_type)));
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
         selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"})));
+        /// The select list reads the tags of each series with `timeSeriesIdToTags` / `timeSeriesIdToGroup`, as on the local path.
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
         shard_builder.from_table_function = std::move(selector_function);
 
         /// Filtered on each shard, as on the local path, see fromRangeSelector().
