@@ -25,6 +25,11 @@ ACCESS_DENIED: SELECT * FROM %T SETTINGS enable_table_namespaces = 1
 ACCESS_DENIED: SELECT 1 IN (%T)
 ACCESS_DENIED: INSERT INTO %T VALUES (1)
 ACCESS_DENIED: DROP TABLE IF EXISTS %T
+0: SELECT count() FROM remote('127.0.0.{1,2}', default, sink, x IN (1, 2))
+0: SELECT count() FROM cluster('test_cluster_two_shards', default.sink, x IN (1, 2))
+UNKNOWN_IDENTIFIER: SELECT %T IN (1, 2) FROM default.sink
+UNKNOWN_IDENTIFIER: SELECT %D.%T IN (1, 2) FROM default.sink
+UNKNOWN_IDENTIFIER: SELECT %D.%T IN (1, 2) FROM default.sink SETTINGS enable_table_namespaces = 1
 -- Write
 ACCESS_DENIED: INSERT INTO %D.%T VALUES (1)
 ACCESS_DENIED: INSERT INTO %D.%T SELECT 1
@@ -96,6 +101,9 @@ ok: a table that the user can see
 Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1
 -- A database on a server that does not answer
 ACCESS_DENIED: SELECT * FROM %D.%T
+ACCESS_DENIED: SELECT x FROM default.dist_%D ORDER BY x
+ACCESS_DENIED: SELECT x FROM default.dist_%D GROUP BY x
+ACCESS_DENIED: SELECT DISTINCT x FROM default.dist_%D
 UNKNOWN_FUNCTION: DESCRIBE %D.%T(p = 1)
 SELECT *\nFROM {database}.{table}(equals(p, 1)): EXPLAIN SYNTAX SELECT * FROM %D.%T(p = 1)
 ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 1

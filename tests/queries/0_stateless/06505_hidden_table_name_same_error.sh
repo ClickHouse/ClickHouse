@@ -66,6 +66,9 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
 
     CREATE TABLE $own.sink (x UInt8) ENGINE = Memory;
     CREATE TABLE $own.own_join (x UInt8, v UInt8) ENGINE = Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1;
+    CREATE TABLE $own.dist_$remote_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$remote_db', 'some_table');
+    CREATE TABLE $own.dist_$lake_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$lake_db', 'some_table');
+    CREATE TABLE $own.dist_$absent_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$absent_db', 'some_table');
 
     CREATE USER $all_users IDENTIFIED WITH no_password;
     GRANT ALL ON $own.* TO $all_users;
@@ -213,7 +216,15 @@ do
     distinct=$(answers "$u_none" "$template" "$hid hid_mt" "$hid hid_view" "$hid absent_table" | sort -u)
     [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
 done
+# The columns are not known yet when the sharding key is analyzed.
+for template in "SELECT count() FROM remote('127.0.0.{1,2}', $own, sink, x IN (1, 2))" "SELECT count() FROM cluster('test_cluster_two_shards', $own.sink, x IN (1, 2))"
+do
+    echo "$(code "$(answers "$u_none" "$template" "$hid hid_mt")"): $template"
+done
+same "$u_none" "SELECT %T IN (1, 2) FROM $own.sink"
 current_database="$own"
+same "$u_none" "SELECT %D.%T IN (1, 2) FROM $own.sink"
+same "$u_none" "SELECT %D.%T IN (1, 2) FROM $own.sink SETTINGS enable_table_namespaces = 1"
 
 echo "-- Write"
 # shellcheck disable=SC2086
@@ -293,8 +304,12 @@ echo "$(code "$(answers "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS join_us
 ${CLICKHOUSE_CLIENT} -q "SELECT engine_full FROM system.tables WHERE database = '$own' AND name = 'c'"
 
 echo "-- A database on a server that does not answer"
+settings="&prefer_localhost_replica=1"
 for template in \
     "SELECT * FROM %D.%T" \
+    "SELECT x FROM $own.dist_%D ORDER BY x" \
+    "SELECT x FROM $own.dist_%D GROUP BY x" \
+    "SELECT DISTINCT x FROM $own.dist_%D" \
     "DESCRIBE %D.%T(p = 1)" \
     "EXPLAIN SYNTAX SELECT * FROM %D.%T(p = 1)" \
     "ALTER TABLE %D.%T DELETE WHERE 1" \
@@ -305,6 +320,7 @@ do
     distinct=$(answers "$u_none" "$template" "$remote_db some_table" "$lake_db some_table" "$absent_db some_table" | sort -u)
     [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
 done
+settings=""
 
 for settings in "" "&ignore_on_cluster_for_replicated_database=1"
 do

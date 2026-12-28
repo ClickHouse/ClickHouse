@@ -2153,7 +2153,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     if (!resolve_result.resolved_identifier && identifier_resolve_context.allow_to_check_database_catalog && identifier_lookup.isTableExpressionLookup())
     {
         resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage);
+            identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage,
+            identifier_resolve_context.hidden_table_as_absent);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -4598,7 +4599,11 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
             if (!resolved_identifier_node && allow_table_expression)
             {
-                resolved_identifier_node = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
+                resolved_identifier_node = tryResolveIdentifier(
+                    {unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION},
+                    scope,
+                    {.allow_to_resolve_niladic_functions = allow_niladic_functions,
+                     .hidden_table_as_absent = node == in_left_operand_in_resolve_process}).resolved_identifier;
 
                 if (resolved_identifier_node)
                 {

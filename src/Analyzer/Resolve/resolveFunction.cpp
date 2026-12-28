@@ -27,6 +27,7 @@
 
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
+#include <base/scope_guard.h>
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
@@ -2545,6 +2546,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     /// Resolve function arguments
     bool allow_table_expressions = is_special_function_in || is_special_function_exists;
+
+    auto previous_in_left_operand = in_left_operand_in_resolve_process;
+    SCOPE_EXIT({ in_left_operand_in_resolve_process = previous_in_left_operand; });
+    if (is_special_function_in && !function_node_ptr->getArguments().getNodes().empty())
+        in_left_operand_in_resolve_process = function_node_ptr->getArguments().getNodes().front();
+
     auto arguments_projection_names = resolveExpressionNodeList(
         function_node_ptr->getArgumentsNode(),
         scope,

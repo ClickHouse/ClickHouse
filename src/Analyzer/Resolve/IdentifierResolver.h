@@ -139,11 +139,13 @@ public:
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
+    /// A name on which the user has no right is denied, or with `hidden_as_absent` treated as a missing table.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
-        const StoragePtr & replaced_storage = nullptr);
+        const StoragePtr & replaced_storage = nullptr,
+        bool hidden_as_absent = false);
 
     /// Build a `nested(...)` FunctionNode for the given identifier prefix by combining
     /// per-field Array columns of the table expression (e.g. `loc.x`, `loc.y`).
@@ -157,7 +159,8 @@ public:
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
-        const StoragePtr & replaced_storage = nullptr);
+        const StoragePtr & replaced_storage = nullptr,
+        bool hidden_as_absent = false);
 
     /// True if the user may see at least one column of the table.
     static bool hasAccessToTableMetadata(
@@ -228,13 +231,12 @@ public:
 private:
     QueryTreeNodePtr tryResolveIdentifierFromTableColumns(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope);
 
-    /// A name on which the user has no right is denied, or with `hidden_as_absent` treated as a missing table.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const std::string & database_name,
         const std::string & table_name,
         const ContextPtr & context,
         const StoragePtr & replaced_storage,
-        bool hidden_as_absent = false);
+        bool hidden_as_absent);
 
     /// Returns an empty result when the table expression has no such column, subcolumn or Nested prefix.
     IdentifierResolveResult tryResolveIdentifierFromStorage(

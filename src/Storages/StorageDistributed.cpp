@@ -892,6 +892,23 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
+    /// A shard that this server reads with the rights of the user refuses a name that the user has no right on
+    /// (`SelectStreamFactory::createForShard`). Refuse it before the lookup below, which can fail or reach an external catalog.
+    if (local_context->getSettingsRef()[Setting::prefer_localhost_replica])
+    {
+        const bool can_use_parallel_replicas = local_context->canUseTaskBasedParallelReplicas();
+        for (size_t i = 0; i < cluster->getShardCount(); ++i)
+        {
+            const bool read_with_parallel_replicas = can_use_parallel_replicas && cluster->getShardsAddresses()[i].size() > 1;
+            if (cluster->getShardsInfo()[i].isLocal() && !read_with_parallel_replicas)
+            {
+                const auto name = local_context->resolveStorageName(remote_storage);
+                local_context->getAccess()->checkAnyAccessToTable(name.database_name, name.table_name);
+                break;
+            }
+        }
+    }
+
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).

@@ -87,6 +87,8 @@ ${CLICKHOUSE_CLIENT} --allow_database_iceberg 1 -mq "
     CREATE TABLE $hid.hid_set (x UInt8) ENGINE = Set;
     CREATE USER $u_none, $u_show IDENTIFIED WITH no_password;
     GRANT SHOW TABLES ON $lake.* TO $u_show;
+    CREATE TABLE dist (x UInt8) ENGINE = Distributed('test_shard_localhost', '$lake', 'ns.some_table');
+    GRANT SELECT ON dist TO $u_none;
 "
 
 function select_from()
@@ -102,5 +104,8 @@ function select_from()
 
 echo "-- No right on either reading"
 select_from "$u_none"
+echo "-- An ordered read of a Distributed table over the data lake database"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$u_none&prefer_localhost_replica=1" -d "SELECT x FROM dist ORDER BY x" | grep -o 'grant SELECT ON .*(ACCESS_DENIED)'
+echo "requests to the catalog: $(sort -u "$requests_file" | wc -l)"
 echo "-- A right to see the tables of the data lake database: the catalog is asked, the other reading stays hidden"
 select_from "$u_show"

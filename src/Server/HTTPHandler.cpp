@@ -1184,9 +1184,8 @@ void HTTPHandler::processQuery(
         /// table to exist would reject valid requests like `/foo.CSV?query=SELECT+1+FROM+other`
         /// or `POST /db/path_table` with body `SELECT ... FROM other_table`.
         ///
-        /// Skip it for path uploads as well: this check runs before access control, so an upload - a write - to a
-        /// missing table would reveal its non-existence (and the names of similar tables) to a caller without the
-        /// `INSERT` privilege. The generated `INSERT` reports a missing table through the normal checks instead.
+        /// Skip it for path uploads as well: the generated `INSERT` checks the `INSERT` right and reports
+        /// a missing table itself.
         const String table_db = path_info.database.empty() ? context->getCurrentDatabase() : path_info.database;
         const bool table_name_is_simple = !path_info.table.contains('.');
         if (table_name_is_simple && !table_db.empty() && raw_query.empty()

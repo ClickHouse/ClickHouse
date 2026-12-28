@@ -369,7 +369,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     const bool allow_table_namespaces = context->getSettingsRef()[Setting::enable_table_namespaces];
     size_t parts_size = table_identifier.getPartsSize();
@@ -382,11 +383,11 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     std::shared_ptr<TableNode> result;
     if (!table_identifier.isCompound())
     {
-        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
+        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage, hidden_as_absent);
     }
     else if (!allow_table_namespaces)
     {
-        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
+        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage, hidden_as_absent);
     }
     else
     {
@@ -418,7 +419,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
 
         /// A name that the user cannot see is denied the same way whichever of its readings exist.
-        if (!result && !isTableNameVisible(specified_name, context))
+        if (!result && !hidden_as_absent && !isTableNameVisible(specified_name, context))
             context->checkAccess(AccessType::SELECT, specified_name);
     }
 
@@ -653,9 +654,11 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
-    if (auto result = tryResolveTableIdentifier(table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage))
+    if (auto result = tryResolveTableIdentifier(
+            table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage, hidden_as_absent))
     {
         checkStreamLikeTableNotReadInBackground(*result, context);
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
