@@ -96,11 +96,9 @@ void ReadManager::init(
     FormatParserSharedResourcesPtr parser_shared_resources_,
     RowGroupSelection row_groups_to_read_,
     bool other_row_groups_are_read_by_other_readers,
-    bool defer_decoding,
-    InputFormatStreamMemoryPtr stream_memory_)
+    bool defer_decoding)
 {
     parser_shared_resources = parser_shared_resources_;
-    stream_memory = std::move(stream_memory_);
 
     if (!reader.file_footer)
         reader.setFileFooter(Reader::readFileFooter(reader.prefetcher, reader.options.format.parquet.footer_read_size));
@@ -280,8 +278,9 @@ ReadManager::~ReadManager()
 {
     shutdownTasks();
 
-    if (stream_memory)
-        stream_memory->bytes.fetch_sub(stages[size_t(ReadStage::ColumnData)].memory_usage.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    releaseReadAheadMemory();
+    if (size_t bytes = stages[size_t(ReadStage::ColumnData)].memory_usage.load(std::memory_order_relaxed))
+        SharedResourcesExt::get(*parser_shared_resources).column_data_memory.fetch_sub(bytes, std::memory_order_relaxed);
 
     /// No task runs any more, so the row groups can be touched. A row group not read to the end has written
     /// only some chunks of its columns to the columns cache, which are of no use without the rest.
@@ -1269,15 +1268,21 @@ bool ReadManager::deferTasks(ReadStage stage_idx)
 void ReadManager::addMemoryUsage(size_t stage_idx, ssize_t bytes)
 {
     stages[stage_idx].memory_usage.fetch_add(bytes, std::memory_order_relaxed);
-    if (stream_memory && stage_idx == size_t(ReadStage::ColumnData))
-        stream_memory->bytes.fetch_add(bytes, std::memory_order_relaxed);
+    if (stage_idx == size_t(ReadStage::ColumnData))
+        SharedResourcesExt::get(*parser_shared_resources).column_data_memory.fetch_add(bytes, std::memory_order_relaxed);
 }
 
 size_t ReadManager::getColumnDataMemoryUsage() const
 {
-    if (stream_memory)
-        return stream_memory->bytes.load(std::memory_order_relaxed);
-    return stages[size_t(ReadStage::ColumnData)].memory_usage.load(std::memory_order_relaxed);
+    size_t read_ahead = SharedResourcesExt::get(*parser_shared_resources).column_data_memory_read_ahead.load(std::memory_order_relaxed);
+    return stages[size_t(ReadStage::ColumnData)].memory_usage.load(std::memory_order_relaxed)
+        + size_t(static_cast<double>(read_ahead) * SharedResourcesExt::getMemoryFractionPerReader(*parser_shared_resources, 1.));
+}
+
+void ReadManager::releaseReadAheadMemory()
+{
+    if (size_t bytes = std::exchange(first_row_group_read_ahead_memory, 0))
+        SharedResourcesExt::get(*parser_shared_resources).column_data_memory_read_ahead.fetch_sub(bytes, std::memory_order_relaxed);
 }
 
 void ReadManager::readAheadFirstRowGroup()
@@ -1296,7 +1301,10 @@ void ReadManager::readAheadFirstRowGroup()
     size_t budget = limits.memory_high_watermark;
     if (auto available = getCurrentQueryAvailableMemory())
         budget = std::min(budget, size_t(static_cast<double>(*available) * SharedResourcesExt::getMemoryFractionPerReader(*parser_shared_resources, stage.memory_target_fraction)));
-    size_t memory_usage = getColumnDataMemoryUsage();
+    /// What the streams use on average: it is not known which of them will read this file.
+    auto & shared_resources = SharedResourcesExt::get(*parser_shared_resources);
+    size_t memory_usage = size_t(static_cast<double>(shared_resources.column_data_memory.load(std::memory_order_relaxed))
+        * SharedResourcesExt::getMemoryFractionPerReader(*parser_shared_resources, 1.));
     if (memory_usage >= budget)
         return;
 
@@ -1370,6 +1378,8 @@ void ReadManager::readAheadFirstRowGroup()
         column_data_read_ahead_row_groups.set(row_group_idx, std::memory_order_relaxed);
         column_data_read_ahead_run_slots[row_group_idx] = 1;
         column_data_read_ahead_count.fetch_add(1, std::memory_order_relaxed);
+        first_row_group_read_ahead_memory = *charged;
+        shared_resources.column_data_memory_read_ahead.fetch_add(*charged, std::memory_order_relaxed);
         ProfileEvents::increment(ProfileEvents::ParquetColumnDataReadAheadOfNextFile);
     }
     else
@@ -1865,7 +1875,10 @@ ReadManager::ReadResult ReadManager::read()
             }
             /// After a failure the stages stay deferred, and the loop below rethrows the exception.
             if (!failed)
+            {
+                releaseReadAheadMemory();
                 decoding_deferred.store(false, std::memory_order_relaxed);
+            }
         }
         if (!failed)
         {

@@ -189,9 +189,8 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
         format_filter_info = std::make_shared<FormatFilterInfo>();
 }
 
-void ParquetV3BlockInputFormat::prefetch(const InputFormatStreamMemoryPtr & stream_memory_, bool start_reading_data)
+void ParquetV3BlockInputFormat::prefetch(bool start_reading_data)
 {
-    stream_memory = stream_memory_;
     /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
     if (!Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
@@ -362,8 +361,7 @@ void ParquetV3BlockInputFormat::initializeIfNeeded(bool defer_decoding)
                 parser_shared_resources,
                 rowGroupSelection(),
                 /*other_row_groups_are_read_by_other_readers=*/ buckets_to_read && buckets_to_read->is_split_for_parallel_reading,
-                defer_decoding,
-                stream_memory);
+                defer_decoding);
             /// Not after the miss that inserted the cell: replacing it would move it to SLRU's protected queue.
             if (footer_cache_hit)
                 metadata_cache->addColumnChunks(*footer_cache_key, footer_cache_cell, reader->reader.getColumnChunks());

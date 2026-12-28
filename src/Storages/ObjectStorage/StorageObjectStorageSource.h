@@ -347,7 +347,6 @@ protected:
     std::atomic<bool> is_creating_reader_ahead{false};
     /// A reader may be created ahead by a task of the source while the source creates another one itself.
     std::mutex create_reader_mutex;
-    InputFormatStreamMemoryPtr stream_memory = std::make_shared<InputFormatStreamMemory>();
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
     /// (the header must contain it), and every file is registered in the registry so that the
@@ -376,8 +375,7 @@ protected:
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false,
-        bool prefetch_input_data = false,
-        InputFormatStreamMemoryPtr stream_memory = nullptr);
+        bool prefetch_input_data = false);
 
     ReaderHolder createReader(bool prefetch_input_format = false, bool prefetch_input_data = false);
 

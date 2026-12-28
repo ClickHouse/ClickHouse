@@ -135,7 +135,7 @@ public:
 private:
     Chunk read() override;
 
-    void prefetch(const InputFormatStreamMemoryPtr & stream_memory_, bool start_reading_data) override;
+    void prefetch(bool start_reading_data) override;
 
     void onCancel() noexcept override;
 
@@ -177,7 +177,6 @@ private:
     void initializeIfNeeded(bool defer_decoding = false);
     std::shared_ptr<ParquetFileBucketInfo> buckets_to_read;
     Parquet::RowGroupSelection rowGroupSelection() const;
-    InputFormatStreamMemoryPtr stream_memory;
 
     /// nullopt if the metadata cache is not used.
     std::optional<ParquetMetadataCacheKey> getMetadataCacheKey() const;

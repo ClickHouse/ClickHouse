@@ -2364,8 +2364,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format,
-        prefetch_input_data,
-        stream_memory);
+        prefetch_input_data);
 
     if (!result)
     {
@@ -2395,8 +2394,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
     bool prefetch_input_format,
-    bool prefetch_input_data,
-    InputFormatStreamMemoryPtr stream_memory)
+    bool prefetch_input_data)
 {
     ObjectInfoPtr object_info;
     /// Replaced by `format_filter_info_tracking_best_values` of the TopK key for a file that uses the key.
@@ -3431,7 +3429,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             input_format->setBytesPerRowAddedAfterReading(bytesPerRowOfMaterializedConstants(*schema_transform));
 
         if (prefetch_input_format)
-            input_format->prefetch(stream_memory, prefetch_input_data);
+            input_format->prefetch(prefetch_input_data);
 
         if (schema_transform.has_value())
         {

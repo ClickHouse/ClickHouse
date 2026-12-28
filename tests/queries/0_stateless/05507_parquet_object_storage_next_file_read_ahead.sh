@@ -131,6 +131,8 @@ add "SELECT count(), sum(y), sum(sleepEachRow(0.00004)) FROM s3(s3_conn, filenam
 read_files w_columns_cache "s3(s3_conn, filename = '${DIR}/good/*.parquet')" "use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1,"
 # In far/, the unread column pad keeps the 40 KB chunks of the later row groups far from that of the first, which is read ahead.
 read_files x_far_row_groups "s3(s3_conn, filename = '${DIR}/far/*.parquet', structure = 'x UInt64')" "use_parquet_metadata_cache = 0,"
+# The sources of a read share the readers created ahead, so a source may read a file that another one read ahead.
+read_files y_two_streams "s3(s3_conn, filename = '${DIR}/{good,plain}/*.parquet', structure = 'x UInt64')" "max_threads = 2,"
 run
 
 # The error of the fourth file is reported with its name, as when it is not read ahead.

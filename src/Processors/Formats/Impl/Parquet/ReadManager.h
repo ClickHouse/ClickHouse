@@ -6,12 +6,6 @@
 
 #include <queue>
 
-namespace DB
-{
-struct InputFormatStreamMemory;
-using InputFormatStreamMemoryPtr = std::shared_ptr<InputFormatStreamMemory>;
-}
-
 namespace DB::Parquet
 {
 
@@ -66,8 +60,7 @@ public:
         FormatParserSharedResourcesPtr parser_shared_resources_,
         RowGroupSelection row_groups_to_read_,
         bool other_row_groups_are_read_by_other_readers = false,
-        bool defer_decoding = false,
-        InputFormatStreamMemoryPtr stream_memory_ = nullptr);
+        bool defer_decoding = false);
 
     ~ReadManager();
 
@@ -188,14 +181,13 @@ private:
     /// Slots held by all row groups.
     std::atomic<size_t> column_data_read_ahead_count {0};
 
-    /// Shared with the reader of the other file of the same source. Null if the reader is not created by such a source.
-    InputFormatStreamMemoryPtr stream_memory;
-
     /// Cleared by the first `read` with `column_data_prefetch_mutex` locked, unless an exception is stored.
     std::atomic<bool> decoding_deferred {false};
     bool first_row_group_read_ahead = false;
     /// Modified with `column_data_prefetch_mutex` locked.
     bool first_row_group_read_ahead_done = false;
+    /// What this reader added to `SharedResourcesExt::column_data_memory_read_ahead`, until its first `read`.
+    size_t first_row_group_read_ahead_memory = 0;
 
     /// The rows and the estimated bytes of the row subgroups that were read but deliver no chunk, see
     /// `countReadWithoutChunk`. `read` adds them to the next chunk, or returns them at the end.
@@ -231,8 +223,9 @@ private:
     /// Called with `column_data_prefetch_mutex` locked.
     void readAheadFirstRowGroup();
     void addMemoryUsage(size_t stage_idx, ssize_t bytes);
-    /// With `stream_memory`, that of both readers of the source, which share one stream's budget.
+    /// With this reader's part of the memory of the readers created ahead.
     [[nodiscard]] size_t getColumnDataMemoryUsage() const;
+    void releaseReadAheadMemory();
     void addColumnDataPrefetches(const Task & task, VectorWithMemoryTracking<PrefetchHandle *> & out);
     void finishRowGroupStage(size_t row_group_idx, ReadStage stage, MemoryUsageDiff & diff);
     void finishRowSubgroupStage(size_t row_group_idx, size_t row_subgroup_idx, ReadStage stage, size_t step_idx, MemoryUsageDiff & diff);
