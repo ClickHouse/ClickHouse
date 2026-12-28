@@ -659,12 +659,27 @@ std::optional<std::pair<char, String>> ParserCompoundIdentifier::splitSpecialDel
 }
 
 
+struct FailedDataTypeReadings
+{
+    UnorderedSetWithMemoryTracking<const char *> positions;
+};
+
 std::optional<String> parseDataTypeAsText(IParser::Pos & pos, Expected & expected)
 {
+    /// A reading of a type depends only on where it starts, and the `::` operator repeats the failed one of
+    /// `ParserCastOperator`. Types hold casts in the parameters of aggregate functions, so a repeated failure would nest.
+    if (expected.failed_data_type_readings && expected.failed_data_type_readings->positions.contains(pos->begin))
+        return {};
+
     ASTPtr type_ast;
     IParser::Pos type_begin = pos;
     if (!ParserDataType().parse(pos, type_ast, expected))
+    {
+        if (!expected.failed_data_type_readings)
+            expected.failed_data_type_readings = std::make_shared<FailedDataTypeReadings>();
+        expected.failed_data_type_readings->positions.insert(type_begin->begin);
         return {};
+    }
 
     String text = astText(*type_ast, textBetween(type_begin, pos));
 
@@ -1299,6 +1314,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
             stack.push_back({pos->type, pos->begin});
+            literal.has_round_bracket |= pos->type == OpeningRoundBracket;
             if constexpr (build_text)
                 literal.text += tokenText(pos);
         }
@@ -1934,7 +1950,7 @@ bool ParserUnsignedInteger::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-inline static bool makeStringLiteral(IParser::Pos & pos, ASTPtr & node, String str, Expected & expected)
+inline static bool makeStringLiteral(IParser::Pos & pos, ASTPtr & node, const String & str, Expected & expected)
 {
     auto literal_begin = pos;
     auto literal = make_intrusive<ASTLiteral>(str);
@@ -2588,8 +2604,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::EXCEPT) && except.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs identifiers;
         ASTPtr regexp_node;
@@ -2633,8 +2648,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::REPLACE) && replace.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs replacements;
         ParserExpression element_p;

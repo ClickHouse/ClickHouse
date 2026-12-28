@@ -57,7 +57,7 @@ namespace ErrorCodes
 }
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & settings)
-    : MsgPackRowInputFormat(header_, std::make_unique<PeekableReadBuffer>(in_), params_, settings) {}
+    : MsgPackRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), std::move(params_), settings) {}
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, std::unique_ptr<PeekableReadBuffer> buf_, Params params_, const FormatSettings & settings)
     : IRowInputFormat(header_, *buf_, std::move(params_)), buf(std::move(buf_)), visitor(settings.null_as_default, settings.check_conversion_from_numbers_to_enum), parser(visitor), data_types(header_->getDataTypes())  {}
@@ -340,7 +340,7 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
     if (checkAndInsertLowCardinality(column, type, insert_func))
         return;
 
-    if (!type->isNullable())
+    if (!canContainNull(*type))
     {
         if (!null_as_default)
             throw Exception(
@@ -355,7 +355,7 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
         return;
     }
 
-    assert_cast<ColumnNullable &>(column).insertDefault();
+    column.insertDefault();
 }
 
 static void insertUUID(IColumn & column, DataTypePtr type, const char * value, size_t size)

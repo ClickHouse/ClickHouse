@@ -13,6 +13,9 @@ foreach (target clickhouse_fuzzer mergetree_part_fuzzer)
 
     target_link_libraries(${target} PRIVATE common dbms)
 
+    # `clickhouse_fuzzer.cpp` shuts the server down before `exit` destroys the static objects.
+    target_link_options(${target} PRIVATE -Wl,--wrap=exit -Wl,--wrap=main)
+
     if (TARGET ch_contrib::jemalloc)
         target_link_libraries(${target} PRIVATE ch_contrib::jemalloc)
     endif()
