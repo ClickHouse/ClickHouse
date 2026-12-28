@@ -73,5 +73,7 @@ $CLICKHOUSE_CLIENT --query "SELECT id, v FROM $DB.t WHERE id IN (1, 2, 3, 4, 5, 
 
 $CLICKHOUSE_CLIENT --query "
 DROP USER $user_del, $user_upd, $user_none;
+DROP TABLE alias_alias_t;
+DROP TABLE alias_t;
 DROP DATABASE $DB SYNC;
 "
