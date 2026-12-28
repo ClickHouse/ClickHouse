@@ -70,3 +70,7 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryF
     AND current_database = currentDatabase() AND log_comment LIKE 'qcc\_pb\_%'
 ORDER BY log_comment
 SETTINGS enable_parallel_replicas = 0;
+
+DROP TABLE probe;
+DROP TABLE build;
+DROP TABLE top_build;
