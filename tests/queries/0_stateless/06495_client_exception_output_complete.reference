@@ -1,0 +1,7 @@
+TSV, pipe: row_0 row_1 row_2
+TSV, file: row_0 row_1 row_2
+JSONCompactEachRow, pipe: row_0 row_1 row_2
+JSONCompactEachRow, file: row_0 row_1 row_2
+PrettyCompact, pipe: row_0 row_1 row_2
+PrettyCompact, file: row_0 row_1 row_2
+time after the query: 1
