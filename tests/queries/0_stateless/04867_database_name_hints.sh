@@ -61,6 +61,8 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${visible_db}.depth (id UInt32, value Stri
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${hidden_db}.depth (id UInt32, secret_data String) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE USER OR REPLACE ${user}"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${visible_db}.* TO ${user}"
+# Without a right on the mistyped name the answer is `ACCESS_DENIED`, which has no hint.
+${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON ${hidden_db_typo}.* TO ${user}"
 # ${hidden_db_typo} is one edit from ${hidden_db} and six from ${visible_db}, so the restricted
 # user must fall back to the visible database rather than name the nearer hidden one.
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT * FROM ${hidden_db_typo}.depth" 2>&1 | hint 'Database'

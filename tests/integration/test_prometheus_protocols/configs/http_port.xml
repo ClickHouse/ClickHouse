@@ -7,6 +7,13 @@
                 <table>default.prometheus_http</table>
             </handler>
         </rule>
+        <!-- No table is set, so the 'database' and 'table' query parameters name it. -->
+        <rule>
+            <url_prefix>/any_table/api/v1</url_prefix>
+            <handler>
+                <type>prometheus_api_v1</type>
+            </handler>
+        </rule>
         <rule>
             <url>/api/v1/write</url>
             <handler>

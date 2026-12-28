@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Common/checkStackSize.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
@@ -111,6 +112,16 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
         return access->isGranted(access_type, target_database, target_table);
 
     return access->isGranted(access_type, target_database, target_table, column_name);
+}
+
+void StorageAlias::checkAccessToReadSources(const ContextPtr & query_context) const
+{
+    checkStackSize();
+    /// The sources of a target that the user cannot see are not told: the read is denied on the target itself.
+    if (!query_context->getAccess()->isTableVisible(target_database, target_table))
+        return;
+    if (auto target = tryGetTargetTable())
+        target->checkAccessToReadSources(query_context);
 }
 
 void StorageAlias::checkTargetGrantedIfAlias(

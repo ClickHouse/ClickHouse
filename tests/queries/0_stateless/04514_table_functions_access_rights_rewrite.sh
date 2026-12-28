@@ -45,6 +45,8 @@ $CLICKHOUSE_CLIENT --query "
 echo "merge"
 [ "$($CLICKHOUSE_CLIENT --query "SELECT * FROM ${merge_spec} ORDER BY x")" = $'1\n2' ]
 $CLICKHOUSE_CLIENT --query "CREATE USER ${user_name}"
+grep -q "it's necessary to have the grant SHOW DATABASES ON ${CLICKHOUSE_DATABASE}.\*" <<<"$(error_as_user "SELECT * FROM ${merge_spec} ORDER BY x")"
+$CLICKHOUSE_CLIENT --query "GRANT SHOW DATABASES ON ${CLICKHOUSE_DATABASE}.* TO ${user_name}"
 grep -q "no tables satisfied provided regexp" <<<"$(error_as_user "SELECT * FROM ${merge_spec} ORDER BY x")"
 $CLICKHOUSE_CLIENT --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.${table1} TO ${user_name}"
 [ "$(query_as_user "SELECT * FROM ${merge_spec} ORDER BY x")" = "1" ]
@@ -57,6 +59,8 @@ $CLICKHOUSE_CLIENT --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.${table1} TO 
 $CLICKHOUSE_CLIENT --query "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.${table2} TO ${user_name}"
 grep -q "it's necessary to have the grant SELECT(x) ON ${CLICKHOUSE_DATABASE}.${table2}" <<<"$(error_as_user "SELECT * FROM ${merge_spec} ORDER BY x")"
 $CLICKHOUSE_CLIENT --query "REVOKE ALL ON ${CLICKHOUSE_DATABASE}.* FROM ${user_name}"
+grep -q "it's necessary to have the grant SHOW DATABASES ON ${CLICKHOUSE_DATABASE}.\*" <<<"$(error_as_user "DESCRIBE TABLE ${merge_spec}")"
+$CLICKHOUSE_CLIENT --query "GRANT SHOW DATABASES ON ${CLICKHOUSE_DATABASE}.* TO ${user_name}"
 grep -q "Either there is no database" <<<"$(error_as_user "DESCRIBE TABLE ${merge_spec}")"
 $CLICKHOUSE_CLIENT --query "GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.${table1} TO ${user_name}"
 grep -q "it's necessary to have the grant SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.${table1}" <<<"$(error_as_user "DESCRIBE TABLE ${merge_spec}")"

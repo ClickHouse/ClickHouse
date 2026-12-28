@@ -22,6 +22,7 @@ cleanup
 
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U1}, ${U2}"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON system.* TO ${U1}, ${U2}"
+${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON no_such_table_05354 TO ${U2}"
 
 echo "-- a failure during execution charges the time it took"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q1} FOR INTERVAL 100 year MAX QueryTimeMicroseconds = 1, SelectQueryTimeMicroseconds = 1 TO ${U1}"

@@ -1439,6 +1439,16 @@ StoragePtr StorageMaterializedView::tryGetTargetTable() const
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
 
+void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
+{
+    auto target = tryGetTargetTable();
+    /// Most targets have no sources, then the context of the view's definer is not needed.
+    if (!target || (!target->readsFromOtherTables() && !target->as<StorageMaterializedView>()))
+        return;
+    const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    target->checkAccessToReadSources(metadata->getSQLSecurityOverriddenContext(local_context));
+}
+
 Strings StorageMaterializedView::getDataPaths() const
 {
     if (auto table = tryGetTargetTable())

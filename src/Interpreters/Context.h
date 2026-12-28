@@ -1279,6 +1279,12 @@ public:
 
     String resolveDatabase(const String & database_name) const;
     StorageID resolveStorageID(StorageID storage_id, StorageNamespace where = StorageNamespace::ResolveAll) const;
+    /// The same for a name written in a query: a name on which the user has no right is refused with the denial of `access_if_hidden`
+    /// before the database is looked up, so the answer does not depend on whether the object exists.
+    /// A temporary table and an id that already has a UUID are not checked.
+    StorageID resolveStorageIDCheckingAccess(StorageID storage_id, StorageNamespace where, const AccessFlags & access_if_hidden) const;
+    /// Resolves only the name (temporary table, current database) and does not look up the database.
+    StorageID resolveStorageName(StorageID storage_id, StorageNamespace where = StorageNamespace::ResolveAll) const;
     StorageID tryResolveStorageID(StorageID storage_id, StorageNamespace where = StorageNamespace::ResolveAll) const;
     StorageID resolveStorageIDImpl(StorageID storage_id, StorageNamespace where, std::optional<Exception> * exception) const;
 

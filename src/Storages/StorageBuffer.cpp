@@ -4,6 +4,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
+#include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
@@ -269,6 +270,16 @@ StoragePtr StorageBuffer::getDestinationTable() const
     return destination;
 }
 
+void StorageBuffer::checkAccessToReadSources(const ContextPtr & query_context) const
+{
+    checkStackSize();
+    if (!destination_id)
+        return;
+    query_context->getAccess()->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
+    if (auto destination = getDestinationTable())
+        destination->checkAccessToReadSources(query_context);
+}
+
 
 std::string StorageBuffer::Thresholds::toString() const
 {
@@ -462,13 +473,15 @@ void StorageBuffer::read(
 
     const auto & metadata_snapshot = storage_snapshot->metadata;
 
+    /// Any grant on the destination implies `SHOW_TABLES` on it, so this denies a user with no access to the
+    /// destination before the lookup, which would otherwise tell them whether it exists, and before the refresh below,
+    /// which could cost them remote I/O or show them its errors.
+    /// The column-level check needs the destination's metadata, so it is done once the snapshot is taken.
+    if (destination_id)
+        local_context->checkAccess(AccessType::SHOW_TABLES, destination_id);
+
     if (auto destination = getDestinationTable())
     {
-        /// Any grant on the destination implies `SHOW_TABLES` on it, so this denies a user with no access to the
-        /// destination before the refresh below, which could otherwise cost them remote I/O or show them its errors.
-        /// The column-level check needs the destination's metadata, so it is done once the snapshot is taken.
-        local_context->checkAccess(AccessType::SHOW_TABLES, destination->getStorageID());
-
         /// The analyzer refreshes only the `Buffer`, so a data lake destination would keep the snapshot of its last direct query.
         resolveStorageProxy(destination)->updateExternalDynamicMetadataIfExists(local_context);
 
@@ -1028,6 +1041,11 @@ public:
             return;
 
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
+
+        /// Before the lookup, so that a user with no access to the destination is not told whether it exists.
+        if (storage.destination_id)
+            getContext()->getAccess()->checkAnyAccessToTable(
+                storage.destination_id.database_name, storage.destination_id.table_name, AccessType::INSERT);
 
         StoragePtr destination = storage.getDestinationTable();
         if (destination)

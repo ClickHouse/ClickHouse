@@ -1099,6 +1099,10 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
         return base_metadata;
 
     auto virtuals = createVirtuals();
+    /// There is no table to take the virtual columns from. The walk could load the tables of the database and show their errors.
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals)));
+
     try
     {
         const auto & access = query_context->getAccess();
@@ -3196,6 +3200,17 @@ DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterato
     return database->getTablesIterator(local_context, table_name_match);
 }
 
+void StorageMerge::DatabaseNameOrRegexp::checkAccessToDatabase(const ContextPtr & context) const
+{
+    if (!database_is_regexp)
+        context->getAccess()->checkAnyAccessToDatabase(source_database_name_or_regexp);
+}
+
+bool StorageMerge::DatabaseNameOrRegexp::isDatabaseHidden(const ContextPtr & context) const
+{
+    return !database_is_regexp && !context->getAccess()->isDatabaseVisible(source_database_name_or_regexp);
+}
+
 StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context) const
 {
     try
@@ -3213,6 +3228,7 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
     if (!database_is_regexp)
     {
         /// database_name argument is not a regexp
+        checkAccessToDatabase(local_context);
         database_table_iterators.emplace_back(getDatabaseIterator(source_database_name_or_regexp, local_context));
     }
     else
@@ -3963,6 +3979,9 @@ NameSet StorageMerge::getUnreadableColumns(const ContextPtr & query_context) con
 
 std::optional<IStorage::ColumnSizeByName> StorageMerge::tryGetColumnSizes(const ContextPtr & query_context) const
 {
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        return ColumnSizeByName{};
+
     try
     {
         auto access = query_context->getAccess();
@@ -4050,6 +4069,10 @@ std::optional<UInt64> StorageMerge::totalBytes(ContextPtr query_context) const
 template <typename F>
 std::optional<UInt64> StorageMerge::totalRowsOrBytes(const ContextPtr & query_context, F && func) const
 {
+    /// The user sees no table of such a database, so the answer is the same when it does not exist.
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        return 0;
+
     UInt64 total_rows_or_bytes = 0;
     auto first_table = traverseVisibleTablesUntil(query_context, [&](const auto & table)
     {
@@ -4164,6 +4187,8 @@ The typical way to use the `Merge` engine is for working with a large number of 
 Reading from a `Merge` table requires the [`SELECT`](/reference/statements/grant#select) privilege on the `Merge` table and, on each underlying table that is read, on the columns that the query reads.
 
 Data is read only from the matched tables that the current user can see, that is, has the [`SHOW TABLES`](/reference/statements/grant#show) privilege on. Any privilege on a table implies `SHOW TABLES` on it. A matched table that the user cannot see is skipped without an error or a warning. A matched table that the user can see but has no `SELECT` privilege on makes the query fail with `ACCESS_DENIED`.
+
+Since version 27.1, reading also fails with `ACCESS_DENIED` when the database is given by its name (not by `REGEXP`) and the user cannot see it. The error is the same whether or not the database exists.
 
 When a `Merge` table is created without a column list, its structure is derived only from the matched tables that the user who creates it can see, and the user needs the [`SHOW COLUMNS`](/reference/statements/grant#show) privilege on the tables it is derived from.
 

@@ -93,6 +93,7 @@ public:
     bool readRequiresAnalyzedQuery() const override;
     bool readsFromOtherTables() const override { return static_cast<bool>(destination_id); }
     StoragePtr getDestinationTable() const;
+    void checkAccessToReadSources(const ContextPtr & query_context) const override;
 
     bool supportsParallelInsert() const override { return true; }
 

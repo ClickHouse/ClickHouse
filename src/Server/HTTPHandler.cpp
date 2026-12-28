@@ -3,6 +3,7 @@
 #include <Server/HTTPQueryConstructor.h>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -782,6 +783,11 @@ void HTTPHandler::processQuery(
             {
                 if (!path_info.database.empty())
                 {
+                    /// The same answer as for a table that the user cannot see in an existing database, see the check of the table below.
+                    if (!path_info.table.empty())
+                        context->getAccess()->checkAnyAccessToTable(
+                            path_info.database, path_info.table, is_path_table_upload ? AccessType::INSERT : AccessType::SELECT);
+
                     auto hint = handler_hint("/" + path_info.database);
                     if (!hint.empty())
                         e.addMessage("Or maybe HTTP handler {}?", hint);
@@ -1187,6 +1193,8 @@ void HTTPHandler::processQuery(
             && !is_path_table_upload && !request_body_is_framed)
         {
             StorageID table_id(table_db, path_info.table);
+            /// A name that the user cannot see is refused before the lookup, as the generated `SELECT` would be.
+            context->getAccess()->checkAnyAccessToTable(table_id.database_name, table_id.table_name);
             if (!DatabaseCatalog::instance().isTableExist(table_id, context))
             {
                 auto db_ptr = DatabaseCatalog::instance().tryGetDatabase(table_db);
@@ -1241,7 +1249,10 @@ void HTTPHandler::processQuery(
                 /// The same resolution as for the table of the generated `INSERT`: a temporary table of the session,
                 /// or a table in the database from the path or in the current database.
                 path_upload_table_to_create.emplace(
-                    context->resolveStorageID(StorageID{path_info.database, path_info.table}), upload_format, peekable_body.get());
+                    context->resolveStorageIDCheckingAccess(
+                        StorageID{path_info.database, path_info.table}, Context::ResolveAll, AccessType::INSERT),
+                    upload_format,
+                    peekable_body.get());
 
                 in_post_maybe_compressed = std::move(peekable_body);
             }

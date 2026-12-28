@@ -60,6 +60,9 @@ public:
     bool readsFromOtherTables() const override { return true; }
     bool supportsTruncate() const override { return false; }
 
+    void checkAccessToReadSources(const ContextPtr & query_context) const override { database_name_or_regexp.checkAccessToDatabase(query_context); }
+    void checkInsertIsAllowed(ContextPtr query_context) const override { database_name_or_regexp.checkAccessToDatabase(query_context); }
+
     /// The check is delayed to the read method. It checks the support of the tables used.
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
@@ -150,6 +153,11 @@ private:
         [[nodiscard]] DatabaseTablesIteratorPtr getDatabaseIterator(const String & database_name, ContextPtr context) const;
 
         [[nodiscard]] DatabaseTablesIterators getDatabaseIterators(ContextPtr context) const;
+
+        /// A database given by its name (not `REGEXP`) that the user cannot see is refused before it is looked up,
+        /// so the user is not told whether it exists. The databases that a regexp matches are checked table by table.
+        void checkAccessToDatabase(const ContextPtr & context) const;
+        [[nodiscard]] bool isDatabaseHidden(const ContextPtr & context) const;
     };
 
     DatabaseNameOrRegexp database_name_or_regexp;

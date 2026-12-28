@@ -228,11 +228,13 @@ public:
 private:
     QueryTreeNodePtr tryResolveIdentifierFromTableColumns(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope);
 
+    /// A name on which the user has no right is denied, or with `hidden_as_absent` treated as a missing table.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const std::string & database_name,
         const std::string & table_name,
         const ContextPtr & context,
-        const StoragePtr & replaced_storage);
+        const StoragePtr & replaced_storage,
+        bool hidden_as_absent = false);
 
     /// Returns an empty result when the table expression has no such column, subcolumn or Nested prefix.
     IdentifierResolveResult tryResolveIdentifierFromStorage(

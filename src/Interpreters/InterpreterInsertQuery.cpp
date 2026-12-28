@@ -239,16 +239,18 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
         return storage;
     }
 
+    /// The caller of an internal `INSERT` with `skip_target_insert_access_check` has authorized it.
+    const AccessFlags access_if_hidden = skip_target_insert_access_check ? AccessType::NONE : AccessType::INSERT;
     if (query.table_id)
     {
-        query.table_id = current_context->resolveStorageID(query.table_id);
+        query.table_id = current_context->resolveStorageIDCheckingAccess(query.table_id, Context::ResolveAll, access_if_hidden);
     }
     else
     {
         /// Insert query parser does not fill table_id because table and
         /// database can be parameters and be filled after parsing.
         StorageID local_table_id(query.getDatabase(), query.getTable());
-        query.table_id = current_context->resolveStorageID(local_table_id);
+        query.table_id = current_context->resolveStorageIDCheckingAccess(local_table_id, Context::ResolveAll, access_if_hidden);
     }
 
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.

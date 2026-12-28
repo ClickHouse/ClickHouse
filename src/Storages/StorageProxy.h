@@ -126,6 +126,7 @@ public:
     }
 
     void checkInsertIsAllowed(ContextPtr context) const override { getNested()->checkInsertIsAllowed(context); }
+    void checkAccessToReadSources(const ContextPtr & context) const override { getNested()->checkAccessToReadSources(context); }
 
     void drop() override { getNested()->drop(); }
 

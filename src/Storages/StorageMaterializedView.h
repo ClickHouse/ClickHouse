@@ -116,6 +116,8 @@ public:
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
 
+    void checkAccessToReadSources(const ContextPtr & local_context) const override;
+
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
     /// a table that is not loaded (with `Skip`) or cannot be loaded yet, or a `Distributed` table whose

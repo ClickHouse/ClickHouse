@@ -1,9 +1,9 @@
 --- 1. a parameterized view
-(UNKNOWN_FUNCTION) The query is checked without a current database
+(ACCESS_DENIED) The query is checked without a current database
 OK
 public
 --- 2. ALTER is checked the same way, and a refused ALTER leaves the handler as it was
-(UNKNOWN_FUNCTION) The query is checked without a current database
+(ACCESS_DENIED) The query is checked without a current database
 public
 OK
 public!

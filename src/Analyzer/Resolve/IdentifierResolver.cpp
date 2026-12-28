@@ -306,6 +306,56 @@ static bool canBeTablePathInCurrentDatabase(const Identifier & table_identifier,
     return database && database->isDatalakeCatalog();
 }
 
+namespace
+{
+
+/// The rights and the names that access to a table is checked against.
+struct TableAccessTarget
+{
+    std::shared_ptr<const AccessRights> rights;
+    String database_name;
+    String table_name;
+};
+
+/// Returns the raw rights, so that probing does not pollute `used_privileges` of the query log.
+TableAccessTarget getTableAccessTarget(const StorageID & storage_id, const ContextPtr & context)
+{
+    TableAccessTarget target{
+        .rights = context->getAccess()->getAccessRightsWithImplicit(),
+        .database_name = storage_id.database_name,
+        .table_name = storage_id.table_name,
+    };
+#if CLICKHOUSE_CLOUD
+    /// With the log pipeline the tables backing a system log are visible as the log table itself.
+    if (context->getAccessControl().isSystemLogPipelineEnabled())
+    {
+        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
+        {
+            target.database_name = String(access_table->first);
+            target.table_name = String(access_table->second);
+            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
+            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
+            if (target.table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
+                target.rights = context->getAccess()->getAccessRights();
+        }
+    }
+#endif
+    return target;
+}
+
+/// Whether the user has any right on the name (see `ContextAccessWrapper::isTableVisible`). Does not tell whether the table exists.
+bool isTableNameVisible(const StorageID & storage_name, const ContextPtr & context)
+{
+    if (storage_name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
+
+    const auto target = getTableAccessTarget(storage_name, context);
+    return target.rights->isGranted(AccessType::SHOW_TABLES, target.database_name, target.table_name)
+        || target.rights->isGranted(AccessType::SELECT, target.database_name, target.table_name);
+}
+
+}
+
 /// Temporary tables of the current session are always accessible.
 static bool isTableMetadataVisible(const TableNode & table_node, const ContextPtr & context)
 {
@@ -342,12 +392,14 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     {
         std::shared_ptr<TableNode> current_database_result;
         if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
-            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+            current_database_result = tryResolveTableIdentifier(
+                "", table_identifier.getFullName(), context, replaced_storage, /*hidden_as_absent=*/ true);
 
         IdentifierView table_identifier_view = table_identifier;
         table_identifier_view.popFirst();
+        const StorageID specified_name(table_identifier[0], std::string(table_identifier_view.getFullName()));
         auto specified_database_result = tryResolveTableIdentifier(
-            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
+            specified_name.database_name, specified_name.table_name, context, replaced_storage, /*hidden_as_absent=*/ true);
 
         if (current_database_result && specified_database_result)
         {
@@ -358,22 +410,26 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             if (current_visible && specified_visible)
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                     "Ambiguous table identifier '{}'", table_identifier.getFullName());
-            if (current_visible)
-                return current_database_result;
-            if (specified_visible)
-                return specified_database_result;
 
-            /// Neither is visible: deny the table the identifier means without table namespaces.
-            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
-            return specified_database_result;
+            /// Neither is visible: the check below denies the table the identifier means without table namespaces.
+            result = current_visible ? std::move(current_database_result) : std::move(specified_database_result);
         }
+        else
+            result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
 
-        result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
+        /// A name that the user cannot see is denied the same way whichever of its readings exist.
+        if (!result && !isTableNameVisible(specified_name, context))
+            context->checkAccess(AccessType::SELECT, specified_name);
     }
 
+    if (!result)
+        return {};
+
     /// The standard check reports the table-level requirement without naming any column.
-    if (result && !isTableMetadataVisible(*result, context))
+    if (!isTableMetadataVisible(*result, context))
         context->checkAccess(AccessType::SELECT, result->getStorageID());
+
+    result->getStorage()->checkAccessToReadSources(context);
     return result;
 }
 
@@ -381,7 +437,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const std::string & database_name,
     const std::string & table_name,
     const ContextPtr & context,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     StorageID storage_id(database_name, table_name);
 
@@ -393,6 +450,15 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         && view_source->getStorageID().table_name == table_name
         && !DatabaseCatalog::instance().isDatabaseExist(database_name))
         return std::make_shared<TableNode>(view_source, context);
+
+    /// Before the database is looked up, so that the answer for a name the user has no right on does not depend on whether it exists.
+    storage_id = context->resolveStorageName(storage_id);
+    if (!isTableNameVisible(storage_id, context))
+    {
+        if (hidden_as_absent)
+            return {};
+        context->checkAccess(AccessType::SELECT, storage_id);
+    }
 
     storage_id = context->resolveStorageID(storage_id);
     bool is_temporary_table = storage_id.getDatabaseName() == DatabaseCatalog::TEMPORARY_DATABASE;
@@ -514,28 +580,9 @@ bool IdentifierResolver::hasAccessToTableMetadata(
     if (isInsertedDataOfTableFunction(storage, storage_id, context))
         return true;
 
-    /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
     /// `SELECT` is checked in addition to `SHOW_COLUMNS` because the implicit `SELECT` on the
     /// `system` and `information_schema` databases is granted after implications are derived.
-    auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
-    /// The names the rights are checked against.
-    String access_database = storage_id.database_name;
-    String access_table_name = storage_id.table_name;
-#if CLICKHOUSE_CLOUD
-    /// With the log pipeline the tables backing a system log are visible as the log table itself.
-    if (context->getAccessControl().isSystemLogPipelineEnabled())
-    {
-        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
-        {
-            access_database = String(access_table->first);
-            access_table_name = String(access_table->second);
-            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
-            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
-            if (access_table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
-                access_rights = context->getAccess()->getAccessRights();
-        }
-    }
-#endif
+    const auto [access_rights, access_database, access_table_name] = getTableAccessTarget(storage_id, context);
     auto is_visible = [&](const String & column_name)
     {
         return access_rights->isGranted(AccessType::SELECT, access_database, access_table_name, column_name)

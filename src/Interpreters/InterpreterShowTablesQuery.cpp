@@ -1,4 +1,5 @@
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/Operators.h>
@@ -170,6 +171,8 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         throw Exception(ErrorCodes::SYNTAX_ERROR, "The `FROM` and `TEMPORARY` cannot be used together in `SHOW TABLES`");
 
     String database = getContext()->resolveDatabase(query.getFrom());
+    if (!query.temporary)
+        getContext()->getAccess()->checkAnyAccessToDatabase(database);
     DatabaseCatalog::instance().assertDatabaseExists(database);
 
     WriteBufferFromOwnString rewritten_query;

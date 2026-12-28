@@ -1,5 +1,6 @@
 #include <Interpreters/InterpreterSystemQuery.h>
 
+#include <Access/ContextAccess.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -52,7 +53,18 @@ BlockIO InterpreterSystemQuery::execute()
         if (query.if_exists)
             table_id = getContext()->tryResolveStorageID(id_in_query, Context::ResolveOrdinary);
         else
-            table_id = getContext()->resolveStorageID(id_in_query, Context::ResolveOrdinary);
+        {
+            /// Every command checks its right before it looks up the table. `resolveStorageID` already looks up the database,
+            /// so a name that the user cannot see is refused here.
+            const auto name = getContext()->resolveStorageName(id_in_query, Context::ResolveOrdinary);
+            if (!getContext()->getAccess()->isTableVisible(name.database_name, name.table_name))
+            {
+                auto required_access = command.getRequiredAccessOnCluster(query);
+                required_access.replaceEmptyDatabase(name.database_name);
+                getContext()->checkAccess(required_access);
+            }
+            table_id = getContext()->resolveStorageID(name, Context::ResolveOrdinary);
+        }
     }
 
     VolumePtr volume_ptr;

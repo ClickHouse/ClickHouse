@@ -1,5 +1,6 @@
 #include <Interpreters/JoinedTables.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Core/Settings.h>
@@ -170,7 +171,8 @@ StoragePtr JoinedTables::getLeftTableStorage()
     StorageID table_id = StorageID::createEmpty();
     if (left_db_and_table)
     {
-        table_id = context->resolveStorageID(StorageID(left_db_and_table->database, left_db_and_table->table, left_db_and_table->uuid));
+        table_id = context->resolveStorageIDCheckingAccess(
+            StorageID(left_db_and_table->database, left_db_and_table->table, left_db_and_table->uuid), Context::ResolveAll, AccessType::SELECT);
     }
     else /// If the table is not specified - use the table `system.one`.
     {
@@ -276,7 +278,8 @@ std::shared_ptr<TableJoin> JoinedTables::makeTableJoin(const ASTSelectQuery & se
     /// TODO This syntax does not support specifying a database name.
     if (table_to_join.database_and_table_name)
     {
-        auto joined_table_id = context->resolveStorageID(table_to_join.database_and_table_name);
+        auto joined_table_id = context->resolveStorageIDCheckingAccess(
+            table_to_join.database_and_table_name, Context::ResolveAll, AccessType::SELECT);
         StoragePtr storage = DatabaseCatalog::instance().tryGetTable(joined_table_id, context);
 
         /// A special storage replaces the right-side plan, and with it the `FilterStep` carrying the

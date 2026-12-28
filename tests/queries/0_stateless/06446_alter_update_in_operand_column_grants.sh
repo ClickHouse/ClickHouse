@@ -33,6 +33,9 @@ q()
 q "DROP USER IF EXISTS $u_none, $u_first, $u_full, $u_part, $u_other"
 q "CREATE USER $u_none, $u_first, $u_full, $u_part, $u_other IDENTIFIED WITH no_password"
 q "GRANT ALTER UPDATE, SELECT ON $db.t TO $u_none, $u_first, $u_full, $u_part, $u_other"
+# The operand read as a table must be visible, otherwise it is denied as a table and the columns do not matter.
+q "GRANT SHOW TABLES ON t.x TO $u_none, $u_first, $u_full, $u_part, $u_other"
+q "GRANT SHOW TABLES ON ${db}_absent.x TO $u_part"
 q "REVOKE SELECT(t) ON $db.t FROM $u_first"
 q "REVOKE SELECT(\`t.x\`) ON $db.t FROM $u_full"
 q "REVOKE SELECT(x) ON $db.t FROM $u_part"

@@ -61,6 +61,7 @@ void TableFunctionNode::resolve(TableFunctionPtr table_function_value, StoragePt
     parallel_replicas_read_id = table_function ? table_function->getParallelReplicasReadID() : std::nullopt;
     unresolved_arguments_indexes = std::move(unresolved_arguments_indexes_);
 
+    storage->checkAccessToReadSources(context);
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
 }

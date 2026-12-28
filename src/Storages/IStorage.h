@@ -631,6 +631,14 @@ public:
       */
     virtual void checkInsertIsAllowed(ContextPtr /*context*/) const {}
 
+    /** Checks that the user has any right on the names in this table's definition that a read resolves (the database of `Merge`,
+      * the destination of `Buffer`), in addition to the check of the table itself.
+      *
+      * Called when a query binds the table: methods without a context, such as `supportsPrewhere` or `isRemote`, answer from
+      * the objects behind those names, so without it they would tell whether an object that the user cannot see exists.
+      */
+    virtual void checkAccessToReadSources(const ContextPtr & /*context*/) const {}
+
     /** Writes the data to a table in distributed manner.
       * It is supposed that implementation looks into SELECT part of the query and executes distributed
       * INSERT SELECT if it is possible with current storage as a receiver and query SELECT part as a producer.

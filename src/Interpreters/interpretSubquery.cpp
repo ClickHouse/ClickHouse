@@ -12,6 +12,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/stripQuerySettings.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -114,7 +115,7 @@ PreparedSubquery prepareSubquery(
         }
         else
         {
-            auto table_id = context->resolveStorageID(table_expression);
+            auto table_id = context->resolveStorageIDCheckingAccess(table_expression, Context::ResolveAll, AccessType::SELECT);
             const auto & storage = DatabaseCatalog::instance().getTable(table_id, context);
             auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
             columns = metadata_snapshot->getColumns().getOrdinary();
