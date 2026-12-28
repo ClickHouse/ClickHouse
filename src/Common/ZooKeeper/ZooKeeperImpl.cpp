@@ -1701,24 +1701,32 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
         if (!error_receive)
             receive_thread.join();
 
-        /// a watch gets registered on the response, so nobody else fires it for an unsent request
-        auto expire_watch_of_unsent_request = [this](const RequestInfo & request_info)
+        /// a watch gets registered on the response, so nobody else fires it for an unanswered request
+        auto expire_watches_of_request = [this](const RequestInfo & request_info)
         {
-            if (!request_info.watch)
-                return;
+            auto expire_watch = [this](const WatchCallbackPtrOrEventPtr & watch)
+            {
+                if (!watch)
+                    return;
 
-            WatchResponse response;
-            response.type = SESSION;
-            response.state = EXPIRED_SESSION;
-            response.error = Error::ZSESSIONEXPIRED;
-            try
-            {
-                triggerWatchCallback(request_info.watch, response);
-            }
-            catch (...)
-            {
-                deferException(std::current_exception(), "Exception in queued ZooKeeper watch callback during session finalization");
-            }
+                WatchResponse response;
+                response.type = SESSION;
+                response.state = EXPIRED_SESSION;
+                response.error = Error::ZSESSIONEXPIRED;
+                try
+                {
+                    triggerWatchCallback(watch, response);
+                }
+                catch (...)
+                {
+                    deferException(std::current_exception(), "Exception in unanswered ZooKeeper watch callback during session finalization");
+                }
+            };
+
+            expire_watch(request_info.watch);
+            if (const auto * multi_request = dynamic_cast<const ZooKeeperMultiRequest *>(request_info.request.get()))
+                for (const auto & subrequest : multi_request->requests)
+                    expire_watch(subrequest->watch_callback);
         };
 
         {
@@ -1765,8 +1773,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     deferException(std::current_exception(), "Exception while preparing ZooKeeper operation callback during session finalization");
                 }
 
-                if (!request_info.request->probably_sent)
-                    expire_watch_of_unsent_request(request_info);
+                expire_watches_of_request(request_info);
             }
 
             CurrentMetrics::sub(CurrentMetrics::ZooKeeperRequest, operations.size());
@@ -1841,7 +1848,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     }
                 }
             }
-            expire_watch_of_unsent_request(info);
+            expire_watches_of_request(info);
         }
     }
     catch (...)
