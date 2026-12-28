@@ -419,11 +419,19 @@ static bool isComputedNode(const ActionsDAG::Node * node)
     return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
 }
 
+/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
+struct AndChainSplitMode
+{
+    /// Whether the atoms are reordered like the arguments of `and`.
+    bool reorder = false;
+    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
+};
+
 /// Try to split the left most AND atom to a separate DAG.
-/// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
+/// With `mode.reorder`, the left most atom that can be moved to the front of the chain is preferred.
 /// A column of the chain that is not split yet (not in `split_names`) is split in its place, like an atom.
 static std::optional<ActionsAndName> trySplitSingleAndFilter(
-    ActionsDAG & dag, const std::string & filter_name, bool reorder, const UnorderedSetWithMemoryTracking<String> & split_names)
+    ActionsDAG & dag, const std::string & filter_name, AndChainSplitMode mode, const UnorderedSetWithMemoryTracking<String> & split_names)
 {
     const auto & output = dag.findInOutputs(filter_name);
     const auto * filter = &output;
@@ -452,17 +460,22 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
             break;
     }
 
-    const auto unsplit_column = std::ranges::find_if(atoms, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
-    const auto * any_column = unsplit_column == atoms.end() ? nullptr : *unsplit_column;
+    /// The left most column that is not split yet and that `and` evaluates before the first non-trivial atom. A column after the atom
+    /// is evaluated before it too if the atom is lazy, which the first argument is not, unless the arguments can be reordered.
+    const bool is_atom_lazy = mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE || mode.reorder
+        || (mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE && isTrivialSubtree(atoms.front()));
+    const auto columns_end = is_atom_lazy ? atoms.end() : std::ranges::find_if_not(atoms, isTrivialSubtree);
+    const auto unsplit_column = std::find_if(atoms.begin(), columns_end, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
+    const auto * leading_column = unsplit_column == columns_end ? nullptr : *unsplit_column;
 
     std::erase_if(atoms, isTrivialSubtree);
 
     /// Do not split subtree if it's the last non-trivial one.
     /// A nullable column before it is split: `and` evaluates the atom where the column is NULL, which the filter rejects.
-    /// Any column is split if another output needs a part of the atom: the final filter computes that part for every row it receives.
+    /// Any other column is split if another output needs a part of the atom: the final filter computes that part for every row it receives.
     if (atoms.size() < 2)
     {
-        if (atoms.size() == 1 && any_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
+        if (atoms.size() == 1 && leading_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
         {
             if (nullable_column)
                 return splitSingleAndFilter(dag, nullable_column);
@@ -470,7 +483,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
             const auto used_by_other_outputs = findNodesUsedByOtherOutputs(dag, output);
             if (!hasOrderSensitiveFunctions(atoms.front())
                 && anyReachableNode(atoms, [&](const auto * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); }))
-                return splitSingleAndFilter(dag, any_column);
+                return splitSingleAndFilter(dag, leading_column);
         }
         return {};
     }
@@ -480,7 +493,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
     /// A cheap atom is never moved in front of another cheap atom: it does not save anything, while the written order
     /// may put the more selective condition first, as in `notEmpty(s) AND s < 'x'`.
     /// This is decided once per pipeline, not per block, so the profile event `ShortCircuitArgumentsReordered` is not incremented here.
-    if (reorder)
+    if (mode.reorder)
     {
         for (const auto * atom : atoms)
         {
@@ -675,14 +688,6 @@ static size_t countAtomsSplitInWrittenOrder(const ActionsDAG::NodeRawConstPtrs &
     return std::min(i, limit);
 }
 
-/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
-struct AndChainSplitMode
-{
-    /// Whether the atoms are reordered like the arguments of `and`.
-    bool reorder = false;
-    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
-};
-
 static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
 {
     const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
@@ -749,7 +754,7 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
             }
         }
 
-        auto condition = trySplitSingleAndFilter(dag, filter_name, reorder, split_names);
+        auto condition = trySplitSingleAndFilter(dag, filter_name, mode, split_names);
         if (!condition)
             break;
         split_names.insert(condition->name);

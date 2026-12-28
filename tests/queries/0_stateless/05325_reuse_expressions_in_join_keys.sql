@@ -481,6 +481,43 @@ SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON 
     SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
     query_plan_merge_expressions = 0, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
 
+SELECT '36. a condition written after the expression does not filter the rows before it if `and` keeps the written order';
+SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.ok
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0; -- { serverError CANNOT_PARSE_TEXT }
+SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.s != 'abc'
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0; -- { serverError CANNOT_PARSE_TEXT }
+
+SELECT '37. reused: `and` evaluates a column before the expression that is not its first argument, also in the written order';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.id < 10 AND toUInt64(lg.s) > 0 AND lg.ok ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
+    query_plan_merge_filters = 1, query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable',
+    short_circuit_function_evaluation_reorder_arguments = 0);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.id < 10 AND toUInt64(lg.s) > 0 AND lg.ok ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
+    query_plan_merge_filters = 1, query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable',
+    short_circuit_function_evaluation_reorder_arguments = 0;
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.id < 10 AND toUInt64(lg.s) > 0 AND lg.ok ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
+    query_plan_merge_filters = 1, query_plan_merge_expressions = 0, short_circuit_function_evaluation = 'enable',
+    short_circuit_function_evaluation_reorder_arguments = 0;
+
+SELECT '38. reused: in PREWHERE, a condition that is never evaluated lazily filters the rows before the expression';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND length(lg.s) < 3 ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0,
+    query_plan_merge_filters = 1, query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable',
+    short_circuit_function_evaluation_reorder_arguments = 1);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND length(lg.s) < 3 ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0,
+    query_plan_merge_filters = 1, query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable',
+    short_circuit_function_evaluation_reorder_arguments = 1;
+
 DROP TABLE l;
 DROP TABLE r;
 DROP TABLE lg;

@@ -106,6 +106,9 @@ public:
             ActionsDAG * dag = expression ? &expression->getExpression() : (filter ? &filter->getExpression() : nullptr);
             if (!dag || dag->hasArrayJoin() || dag->hasStatefulFunctions())
                 break;
+            /// The columns that the DAG does not read go after its outputs, so a new output would not be the last column.
+            if (dag->getInputs().size() != node->step->getInputHeaders().front()->columns())
+                break;
 
             ChainStep step{node, dag, filter, {}};
             for (const auto & column : *node->step->getOutputHeader())

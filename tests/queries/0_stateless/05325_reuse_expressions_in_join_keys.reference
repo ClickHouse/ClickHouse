@@ -161,3 +161,11 @@
 2
 2	10463181535871660128
 2	10463181535871660128
+36. a condition written after the expression does not filter the rows before it if `and` keeps the written order
+37. reused: `and` evaluates a column before the expression that is not its first argument, also in the written order
+1
+2	10463181535871660128
+2	10463181535871660128
+38. reused: in PREWHERE, a condition that is never evaluated lazily filters the rows before the expression
+1
+2	10463181535871660128
