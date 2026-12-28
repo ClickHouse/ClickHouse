@@ -1314,6 +1314,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
             stack.push_back({pos->type, pos->begin});
+            literal.has_round_bracket |= pos->type == OpeningRoundBracket;
             if constexpr (build_text)
                 literal.text += tokenText(pos);
         }
