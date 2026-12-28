@@ -22,6 +22,8 @@ SET distributed_plan_force_shuffle_aggregation = 0;
 SET distributed_aggregation_memory_efficient = 1;
 SET cascades_aggregation_pushdown = 0;
 SET optimize_aggregation_in_order = 0;
+-- the fusion of `sum`, `count` and `avg` changes the set of aggregates and so the plan chosen by the costs
+SET optimize_syntax_fuse_functions = 1;
 SET param__internal_cascades_cluster_node_count = 8;
 SET param__internal_cascades_cost_config = '{"row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 SET param__internal_join_table_stat_hints = '{"t_skip_nan_split": {"cardinality": 1000000000, "avg_row_bytes": 20, "distinct_keys": {"x": 100000000, "k": 100000000, "f": 100000000}}}';
