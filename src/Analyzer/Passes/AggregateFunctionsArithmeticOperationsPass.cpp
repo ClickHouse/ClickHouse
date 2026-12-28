@@ -14,6 +14,7 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/NaNUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
 
@@ -432,9 +433,9 @@ public:
 
 private:
     /// For the queries that enclose the current node.
-    std::vector<EmptyStates> empty_states_of_queries;
+    VectorWithMemoryTracking<EmptyStates> empty_states_of_queries;
     /// The guards that enclose the current node, each with its subquery depth.
-    std::vector<std::pair<const QueryTreeNodePtr *, size_t>> guards;
+    VectorWithMemoryTracking<std::pair<const QueryTreeNodePtr *, size_t>> guards;
 
     /// if(count() = 0, <zero or NULL>, node)
     QueryTreeNodePtr guardAgainstNoRows(QueryTreeNodePtr node)
