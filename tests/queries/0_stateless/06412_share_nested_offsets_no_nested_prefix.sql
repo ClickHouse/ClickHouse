@@ -36,6 +36,44 @@ CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String), c String DEFAULT
 EXISTS TABLE t0_create;
 CREATE TEMPORARY TABLE t0_tmp (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 ADD COLUMN m Nested(a UInt64, b String), ADD COLUMN d String DEFAULT toString(m); -- { serverError UNKNOWN_IDENTIFIER }
+
+-- Neither do the keys, skip indexes, projections, TTL and constraints of the table.
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
+    ENGINE = MergeTree ORDER BY (k, n) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
+    ENGINE = MergeTree ORDER BY k PARTITION BY length(n) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String), INDEX i length(n) TYPE minmax)
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String), PROJECTION p (SELECT k, n ORDER BY k))
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
+    ENGINE = MergeTree ORDER BY k TTL toDateTime(length(n)) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
+    ENGINE = MergeTree ORDER BY k TTL toDateTime(k) DELETE WHERE length(n) > 1 SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String), CONSTRAINT c CHECK length(n) < 5)
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 ADD INDEX i length(n) TYPE minmax; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 ADD PROJECTION p (SELECT k, n ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 ADD COLUMN z UInt64, MODIFY ORDER BY (k, length(n)); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 MODIFY TTL toDateTime(length(n)); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 ADD CONSTRAINT c CHECK length(n) < 5; -- { serverError UNKNOWN_IDENTIFIER }
+
+-- A row policy of the table, read directly and through `merge`.
+CREATE ROW POLICY t0_policy ON t0 USING length(n) = 1 TO ALL;
+SELECT k FROM t0; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM merge(currentDatabase(), '^t0$'); -- { serverError UNKNOWN_IDENTIFIER }
+DROP ROW POLICY t0_policy ON t0;
+
+-- Without flattening `n` is a stored column, so a default can read it.
+DROP TABLE IF EXISTS t0_not_flattened;
+SET flatten_nested = 0;
+CREATE TABLE t0_not_flattened (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0;
+SET flatten_nested = 1;
+INSERT INTO t0_not_flattened (k, n) VALUES (1, [(3, 'x')]);
+SELECT c FROM t0_not_flattened;
+DROP TABLE t0_not_flattened;
 
 -- A table function is not executed by CREATE or ALTER, also behind another table.
 DROP TABLE IF EXISTS t0_lazy;
@@ -62,6 +100,18 @@ SELECT k FROM t1 ARRAY JOIN n ORDER BY k;
 SELECT toString(n) FROM t1;
 SELECT count() FROM (SELECT n FROM loop(currentDatabase(), t1) LIMIT 3);
 ALTER TABLE t1 ADD COLUMN c String DEFAULT toString(n);
+DROP TABLE IF EXISTS t1_def;
+CREATE TABLE t1_def (k UInt64, n Nested(a UInt64, b String), PROJECTION p (SELECT k, n ORDER BY k))
+    ENGINE = MergeTree ORDER BY (k, n) SETTINGS share_nested_offsets = 1;
+INSERT INTO t1_def VALUES (1, [3, 4], ['x', 'y']);
+SELECT n FROM t1_def;
+DROP TABLE t1_def;
+
+-- `CREATE TABLE ... AS` takes the setting of the new table, not of the source.
+DROP TABLE IF EXISTS t1_as;
+CREATE TABLE t0_create AS t1 ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t1_as AS t0 ENGINE = MergeTree ORDER BY (k, n);
+DROP TABLE t1_as;
 
 -- A storage that reads exactly one such table takes its setting.
 DROP TABLE IF EXISTS t0_alias;
@@ -103,10 +153,13 @@ CREATE TABLE t1_alias_buffer AS t1 ENGINE = Buffer(currentDatabase(), t1_alias, 
 SELECT n FROM t1_alias_buffer;
 CREATE MATERIALIZED VIEW t0_alias_mv TO t0_alias AS SELECT k, `n.a`, `n.b` FROM t0_src;
 SELECT n FROM t0_alias_mv; -- { serverError UNKNOWN_IDENTIFIER }
+-- These have no setting of their own: the definition is accepted, reading the column fails.
 CREATE TABLE t0_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
-    ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000); -- { serverError UNKNOWN_IDENTIFIER }
+    ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT x FROM t0_buffer_def; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE MATERIALIZED VIEW t0_mv_def TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
-    AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
+    AS SELECT k, `n.a`, `n.b` FROM t0_src;
+SELECT x FROM t0_mv_def; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE MATERIALIZED VIEW t0_mv_virt TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), v String DEFAULT toString(_table))
     AS SELECT k, `n.a`, `n.b` FROM t0_src;
 CREATE MATERIALIZED VIEW t0_mv_inner (k UInt64, n Nested(a UInt64, b String), x String DEFAULT toString(n))
@@ -127,11 +180,13 @@ DROP TABLE t0_rmv;
 DROP TABLE t0_mv;
 DROP TABLE t0_alias_mv;
 DROP TABLE t0_mv_virt;
+DROP TABLE t0_mv_def;
 DROP TABLE t0_src;
 DROP TABLE t0_buffer;
 DROP TABLE t0_alias_buffer;
 DROP TABLE t1_alias_buffer;
 DROP TABLE t0_alias;
+DROP TABLE t0_buffer_def;
 DROP TABLE t1_buffer_def;
 DROP TABLE t1_alias;
 DROP TABLE t0;
