@@ -139,9 +139,8 @@ public:
     static constexpr auto AllTransformers
         = ColumnTransformers{ColumnTransformer::APPLY, ColumnTransformer::EXCEPT, ColumnTransformer::REPLACE};
 
-    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers, bool is_strict_ = false)
+    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers)
         : allowed_transformers(allowed_transformers_)
-        , is_strict(is_strict_)
     {
     }
 
@@ -151,7 +150,6 @@ protected:
     [[nodiscard]] const char * getName() const override { return "COLUMNS transformers"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     ColumnTransformers allowed_transformers;
-    bool is_strict;
 };
 
 
