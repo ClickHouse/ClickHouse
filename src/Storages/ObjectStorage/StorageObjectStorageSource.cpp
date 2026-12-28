@@ -846,10 +846,7 @@ static bool readsIdentityPartitionColumn(
     return !collectIdentitySubstitutions(identity_partition_columns, /*lake_types=*/ {}, find_required).empty();
 }
 
-/// True when `header` types a column the row-level or PREWHERE filter reads differently from the type
-/// that filter was planned on, so evaluating it against `header` would compare values of a type its
-/// plan does not state. A required input `header` does not name is left to whatever resolves it
-/// downstream.
+/// True when `header` gives a column of the row-level or PREWHERE filter another type than the filter was planned on.
 static bool filtersReadRetypedColumns(
     const Block & header,
     const FilterDAGInfoPtr & row_level_filter,
@@ -882,12 +879,9 @@ static DataTypePtr tryGetColumnOrSubcolumnType(const Block & header, const Strin
     return nullptr;
 }
 
-/// True when `dag` cannot be turned into pruning against this file's statistics. A bound is compared against the type
-/// the lake gives the column now (`current_types`), so one planned on a type that orders values differently can discard
-/// data holding matching rows; low-cardinality and added nullability do not reorder values, and only evaluation
-/// (`filtersReadRetypedColumns`) needs the exact planned type. A NULL read as the default of a non-nullable type is not
-/// covered by the bounds, which leave NULLs out. A column the lake no longer types is unsafe only while
-/// the reader can still bind it, which is what `file_types` records; a name in neither has statistics to prune with.
+/// True when pruning by `dag` can discard matching rows: a bound is compared at the type the lake gives the column now,
+/// which can order values differently, and the bounds leave out the NULLs that a non-nullable type reads as its default.
+/// A column that the lake no longer has is unsafe while the reader can still bind it, which `file_types` tells.
 static bool filterCannotPruneAgainst(const Block & current_types, const Block & file_types, const ActionsDAG & dag)
 {
     auto comparable_type = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
@@ -3010,11 +3004,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 initial_header.insert({rowLineageColumnType()->createColumn(), rowLineageColumnType(), column_name});
         }
         std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns;
-        /// The types of these values, one for each: a value is read from the manifest at the type of its field in the
-        /// schema of this file, and a declared `structure` can give the column another type.
+        /// The type of each of these values in the schema of this file.
         DataTypes identity_partition_lake_types;
-        /// The current types of the lake. The output of a schema transform does not tell them: it leaves a column
-        /// nullable if the file has it optional, even when the current schema requires it.
+        /// The output of a schema transform does not tell the current types of the lake: a column that the file has
+        /// optional stays nullable there even when the current schema requires it.
         Block current_lake_header;
         if (schema_changed)
             current_lake_header = reads_file_under_own_names
@@ -3102,15 +3095,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     stripped_prewhere_info = format_filter_info->prewhere_info;
             }
 
-            /// Non-null only for a schema-id mismatch, so a file that merely carries equality deletes
-            /// has none even though `schema_changed` holds for it.
+            /// Null for a file that merely carries equality deletes, although `schema_changed` holds for it.
             const auto schema_transformer = schema_changed ? configuration->getSchemaTransformer(context_, object_info) : nullptr;
             const bool has_schema_transform = schema_transformer != nullptr;
 
-            /// Pruning built from this DAG runs before anything downstream can correct types, so it is
-            /// measured against the type the lake gives a column now, never the one this file stored.
-            /// The native ORC reader builds such pruning without supporting PREWHERE, so this does not
-            /// test `format_supports_prewhere`.
+            /// The native ORC reader prunes without supporting PREWHERE, so this does not test `format_supports_prewhere`.
             const bool pruning_dag_retyped = schema_changed && format_filter_info->filter_actions_dag
                 && filterCannotPruneAgainst(current_lake_header, initial_header, *format_filter_info->filter_actions_dag);
 
@@ -3159,14 +3148,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     /// `schema_changed` is true for real schema evolution (a schema-id
                     /// mismatch: renamed / type-changed columns) AND for current-schema
                     /// files that merely carry equality deletes. Strip the reader-side
-                    /// filters for the former: the old-schema mapper resolves field-ids to
-                    /// the file's OLD names while PREWHERE / row-level filter reference the
-                    /// CURRENT names, so in-reader evaluation matches nothing (re-applied as
-                    /// fallback FilterTransforms after the schema transform renames the
-                    /// columns below). For equality-delete-only files (no rename) the mapper
-                    /// already yields the current names, so the filters stay in the reader
-                    /// to preserve Parquet row-group / page pruning unless it emits a type
-                    /// they were not planned on.
+                    /// filters ONLY for the former: there the old-schema mapper resolves
+                    /// field-ids to the file's OLD names while PREWHERE / row-level filter
+                    /// reference the CURRENT names, so in-reader evaluation matches nothing
+                    /// (re-applied as fallback FilterTransforms after the schema transform
+                    /// renames the columns below). For equality-delete-only files
+                    /// (getSchemaTransformer() == null, no rename) the mapper already yields
+                    /// the current names, so keep the filters in the reader to preserve
+                    /// Parquet row-group / page pruning, unless it reads a filtered column
+                    /// as a type the filter was not planned on.
                     if (format_supports_prewhere && has_schema_transform)
                     {
                         if (format_filter_info->row_level_filter)
@@ -3763,9 +3753,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
         }
 
-        /// A data lake schema transform emits exactly the lake's own schema, so a requested column
-        /// that no schema declares is absent from the block and reads as a default. It has to exist
-        /// before the fallback filters below, which may reference it.
+        /// The schema transform emits the columns of the lake only. A requested column that no schema has reads as a
+        /// default, and the fallback filters below may need it.
         if (schema_changed)
         {
             const auto file_format = object_info->getFileFormat().value_or(configuration->format);
@@ -3775,8 +3764,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             NamesAndTypesList columns_with_synthesized;
             NameSet seen_names;
             bool has_synthesized_columns = false;
-            /// The inputs of a stripped filter are not in `requested_columns`, which is
-            /// post-`PREWHERE`, yet the fallback filters below evaluate against them.
+            /// `requested_columns` is post-`PREWHERE`, so it lacks the inputs of the stripped filters.
             NamesAndTypesList wanted_columns = read_from_format_info.requested_columns;
             auto add_filter_inputs = [&](const ActionsDAG & dag)
             {
@@ -3817,10 +3805,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 auto name_in_storage = wanted_column.getNameInStorage();
                 if (!seen_names.emplace(name_in_storage).second)
                     continue;
-                /// A name the file's own schema carries is left alone even when the transform does
-                /// not emit it: the reader resolves it by field id, so it denotes that physical
-                /// column rather than a missing one, and filters on it are evaluated there. It is
-                /// kept out of the list below too, which is what any column in it is created from.
+                /// A name that only the schema of the file has denotes a column of the file, not a missing one.
                 const bool emitted = requested_header.has(name_in_storage);
                 if (!emitted
                     && (tryGetColumnOrSubcolumnType(requested_header, name_in_storage)
@@ -3834,9 +3819,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     has_synthesized_columns = true;
             }
 
-            /// The transform emits the lake's own types, so a column declared with another type is converted as the
-            /// reader of a current file converts it. A type taken from the lake is left alone: an older file may hold
-            /// the column as optional although the current schema requires it.
+            /// A type taken from the lake is left alone: an older file may hold the column as optional although the
+            /// current schema requires it.
             for (const auto & wanted_column : wanted_columns)
             {
                 const auto name_in_storage = wanted_column.getNameInStorage();

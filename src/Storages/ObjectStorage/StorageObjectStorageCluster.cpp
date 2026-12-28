@@ -628,9 +628,7 @@ void StorageObjectStorageCluster::updateExternalDynamicMetadataIfExists(ContextP
 void StorageObjectStorageCluster::applyDataLakeSnapshotToMetadata(
     StorageInMemoryMetadata & metadata, const DataLakeTableStateSnapshot & state, const ContextPtr & context) const
 {
-    /// Always pin the snapshot version so that query analysis and query execution observe the
-    /// same one (logical-race fix). Reloading the columns is additionally gated on the per-format
-    /// setting; see StorageObjectStorage::applyDataLakeSnapshotToMetadata.
+    /// See StorageObjectStorage::applyDataLakeSnapshotToMetadata.
     metadata.setDataLakeTableState(state);
 
     if (!configuration->shouldReloadSchemaForConsistency(context))
