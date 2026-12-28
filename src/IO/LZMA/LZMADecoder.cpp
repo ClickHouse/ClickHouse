@@ -1,6 +1,7 @@
 #include <IO/LZMA/LZMADecoder.h>
 
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 
 #include <algorithm>
 #include <cstring>
@@ -9,7 +10,7 @@
 #if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
 #    define LZMA_PATTERN_SHUFFLE_X86 1
 #    include <tmmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(MEMORY_SANITIZER)
+#elif CH_SIMD_ARM && !defined(MEMORY_SANITIZER)
 #    define LZMA_PATTERN_SHUFFLE_ARM 1
 #    include <arm_neon.h>
 #endif
@@ -69,7 +70,11 @@ struct UndoLog /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-in
     Entry entries[32];
     UInt32 size = 0;
 
-    ALWAYS_INLINE void save(Probability & prob) { entries[size++] = {&prob, prob}; }
+    ALWAYS_INLINE void save(Probability & prob)
+    {
+        entries[size] = {&prob, prob};
+        ++size;
+    }
 
     void rollback()
     {
@@ -241,7 +246,8 @@ struct RangeDecoder
             p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
             value += __builtin_unpredictable(bit) ? bit_value : 0;
             bit_value <<= 1;
-        } while (--bits);
+            --bits;
+        } while (bits);
         return value;
     }
 
@@ -304,7 +310,8 @@ struct RangeDecoder
             const bool bit = !__builtin_sub_overflow(code, range, &new_code);
             code = __builtin_unpredictable(bit) ? new_code : code;
             value = (value << 1) + bit;
-        } while (--count);
+            --count;
+        } while (count);
         return value;
     }
 
@@ -532,7 +539,7 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
                     dst += 16;
                     src += 16;
                     copy16(dst, src);
-                } while (dst + 16 < end);
+                } while (end - dst > 16);
             }
             return;
         }
@@ -567,7 +574,8 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
         ++index;
         if (index == size)
             index = 0;
-    } while (--len);
+        --len;
+    } while (len);
 }
 
 /// The variables that change with every symbol.
