@@ -39,11 +39,29 @@ WHERE startsWith(view_name, currentDatabase() || '.') AND event_date >= yesterda
 GROUP BY ALL
 ORDER BY ALL;
 
+-- A view whose sink cannot be created does not keep another view from writing into the same single-writer table.
+-- A `DEFINER` view drops `engine_file_truncate_on_insert` of the INSERT, and `JSON` files cannot be appended to.
+CREATE TABLE target_shared AS file(currentDatabase() || '_shared.json', 'JSON', 'k UInt64');
+INSERT INTO target_shared SETTINGS engine_file_truncate_on_insert = 1 VALUES (0);
+CREATE TABLE src_shared (k UInt64) ENGINE = MergeTree ORDER BY k;
+-- The order in which the views are built is not defined, usually the newest one is the first. So the view that can write is the oldest one.
+CREATE MATERIALIZED VIEW mv_shared TO target_shared AS SELECT k FROM src_shared;
+{% for i in range(3) -%}
+CREATE MATERIALIZED VIEW mv_shared_definer_{{ i }} TO target_shared DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT k FROM src_shared;
+{% endfor -%}
+INSERT INTO src_shared SETTINGS materialized_views_ignore_errors = 1, engine_file_truncate_on_insert = 1 VALUES (7);
+SELECT 'shared', (SELECT groupArray(k) FROM src_shared), (SELECT groupArray(k) FROM target_shared);
+
 -- A refresh that appends into the source of the views.
 CREATE MATERIALIZED VIEW refresh_mysql REFRESH EVERY 1 YEAR APPEND TO src_mysql AS SELECT 5::UInt64 AS k SETTINGS materialized_views_ignore_errors = 1;
 SYSTEM WAIT VIEW refresh_mysql;
 SELECT 'refresh', (SELECT arraySort(groupArray(k)) FROM src_mysql), (SELECT arraySort(groupArray(k)) FROM healthy_mysql);
-DROP TABLE refresh_mysql;
+
+-- A refresh that reads the target of a healthy view.
+CREATE MATERIALIZED VIEW refresh_read REFRESH EVERY 1 YEAR ENGINE = Memory AS SELECT count() AS c FROM healthy_mysql;
+SYSTEM WAIT VIEW refresh_read;
+SELECT 'refresh_read', c FROM refresh_read;
+DROP TABLE refresh_mysql, refresh_read;
 
 -- The `system.*_log` tables are always written with this setting.
 CREATE TABLE async_target (k UInt64) ENGINE = MergeTree ORDER BY k;
@@ -57,6 +75,7 @@ FROM system.asynchronous_insert_log
 WHERE database = currentDatabase() AND table = 'async_target' AND event_date >= yesterday() AND event_time >= now() - 600;
 
 DROP TABLE async_target;
+DROP TABLE mv_shared{% for i in range(3) %}, mv_shared_definer_{{ i }}{% endfor %}, src_shared, target_shared;
 {% for target in ['mysql', 'postgresql', 'file'] -%}
 DROP TABLE mv_{{ target }}, mv_healthy_{{ target }}, src_{{ target }}, healthy_{{ target }}, target_{{ target }};
 {% endfor -%}

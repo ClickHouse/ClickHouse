@@ -2231,7 +2231,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     }
     else
     {
-        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+        const bool locks_table = inner_storage->locksTableUntilSinkFinishes();
+        if (locks_table && tables_with_locking_sink.contains(inner_table_id))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
@@ -2240,6 +2241,11 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
                 inner_storage->getName());
 
         auto sink = getWriteSession(view_id)->createSink();
+
+        /// Only now: a view that failed to get a sink must not keep another view from writing into the table.
+        if (locks_table)
+            tables_with_locking_sink.insert(inner_table_id);
+
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
         sink->setCheckPreconditionsOnStart(view_id != root_view);
