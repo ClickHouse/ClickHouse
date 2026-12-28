@@ -96,7 +96,8 @@ ObjectStoragePtr ObjectStorageFactory::create(
     const ContextPtr & context,
     bool run_access_check,
     bool run_local_paths_check,
-    RemoteHostFilterCheck remote_host_filter_check) const
+    RemoteHostFilterCheck remote_host_filter_check,
+    bool reject_url_user_info) const
 {
     std::string type;
     if (config.has(config_prefix + ".object_storage_type"))
@@ -121,7 +122,8 @@ ObjectStoragePtr ObjectStorageFactory::create(
         DiskFromAST::checkObjectStorageSourceAccess(it->second.storage_type, context);
 
     auto object_storage
-        = it->second.creator(name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check);
+        = it->second.creator(
+            name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check, reject_url_user_info);
     chassert(object_storage->getType() == it->second.storage_type);
     return object_storage;
 }
@@ -202,18 +204,15 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         const ContextPtr & context,
         bool /* run_access_check */,
         bool /* run_local_paths_check */,
-        RemoteHostFilterCheck remote_host_filter_check) -> ObjectStoragePtr
+        RemoteHostFilterCheck remote_host_filter_check,
+        bool reject_url_user_info) -> ObjectStoragePtr
     {
         auto s3_capabilities = getCapabilitiesFromConfig(config, config_prefix);
         auto endpoint = getEndpoint(config, config_prefix, context);
         auto settings = std::make_unique<S3Settings>();
         settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), parseURI(endpoint).getScheme(), true);
-        /// Only a disk defined by a query rejects user information in the endpoint. Other disks (server config, existing
-        /// metadata, a stored definition on a short `ATTACH`) may have it from an older version: it is ignored, so they load.
-        const bool reject_user_info
-            = remote_host_filter_check == RemoteHostFilterCheck::Enforce && !context->isRecoveryFromStoredMetadata();
         const auto uri_style = settings->auth_settings[S3AuthSetting::uri_style].value;
-        auto uri = getS3URI(config, config_prefix, context, uri_style, reject_user_info);
+        auto uri = getS3URI(config, config_prefix, context, uri_style, reject_url_user_info);
         if (uri.user_info_ignored)
             LOG_WARNING(
                 getLogger("ObjectStorageFactory"),
@@ -233,11 +232,7 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
             warnAboutDiskNotAllowedByRemoteHostFilter(
                 name, s3_bucket_entry, fmt::format("<s3_bucket>{}</s3_bucket>", s3_bucket_entry), context->getGlobalContext());
         }
-        /// The same URI as `getClient(endpoint, ...)` makes, with the same rule for user information.
-        S3::URI client_uri(endpoint, false, true, uri_style, true, reject_user_info);
-        if (!client_uri.key.ends_with('/'))
-            client_uri.key.push_back('/');
-        auto client = getClient(client_uri, *settings, context, /* for_disk_s3 */ true, name);
+        auto client = getClient(getClientURI(endpoint, uri_style, reject_url_user_info), *settings, context, /* for_disk_s3 */ true, name);
         auto key_generator = getKeyGenerator(uri, config, config_prefix);
 
         return std::make_shared<S3ObjectStorage>(std::move(client), std::move(settings), uri, s3_capabilities, key_generator, name);
@@ -263,7 +258,8 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
            const ContextPtr & context,
            bool /* run_access_check */,
            bool /* run_local_paths_check */,
-           RemoteHostFilterCheck remote_host_filter_check) -> ObjectStoragePtr
+           RemoteHostFilterCheck remote_host_filter_check,
+           bool /* reject_url_user_info */) -> ObjectStoragePtr
         {
             auto uri = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
             checkHDFSURL(uri);
@@ -302,7 +298,8 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
         const ContextPtr & context,
         bool /* run_access_check */,
         bool /* run_local_paths_check */,
-        RemoteHostFilterCheck remote_host_filter_check) -> ObjectStoragePtr
+        RemoteHostFilterCheck remote_host_filter_check,
+        bool /* reject_url_user_info */) -> ObjectStoragePtr
     {
         auto azure_settings = AzureBlobStorage::getRequestSettings(config, config_prefix, context->getSettingsRef());
 
@@ -378,7 +375,8 @@ static void registerWebObjectStorage(ObjectStorageFactory & factory)
         const ContextPtr & context,
         bool /* run_access_check */,
         bool /* run_local_paths_check */,
-        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+        RemoteHostFilterCheck /* remote_host_filter_check */,
+        bool /* reject_url_user_info */) -> ObjectStoragePtr
     {
         auto uri = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
         if (!uri.ends_with('/'))
@@ -408,7 +406,8 @@ static void registerGCSObjectStorage(ObjectStorageFactory & factory)
         const ContextPtr & context,
         bool /* run_access_check */,
         bool /* run_local_paths_check */,
-        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+        RemoteHostFilterCheck /* remote_host_filter_check */,
+        bool /* reject_url_user_info */) -> ObjectStoragePtr
     {
         /// `getGCSClient` checks the endpoint against `remote_url_allow_hosts` for every disk.
         auto settings = GCSObjectStorageSettings::loadFromConfig(config, config_prefix, context);
@@ -432,7 +431,8 @@ static void registerLocalObjectStorage(ObjectStorageFactory & factory)
         const ContextPtr & context,
         bool /* run_access_check */,
         bool run_local_paths_check,
-        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+        RemoteHostFilterCheck /* remote_host_filter_check */,
+        bool /* reject_url_user_info */) -> ObjectStoragePtr
     {
         String object_key_prefix;
         UInt64 keep_free_space_bytes = 0;

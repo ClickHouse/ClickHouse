@@ -77,7 +77,8 @@ DiskPtr DiskFactory::create(
     const DisksMap & map,
     bool attach,
     bool custom_disk,
-    const std::unordered_set<String> & skip_types) const
+    const std::unordered_set<String> & skip_types,
+    bool ignore_url_user_info) const
 {
     /// The disk is created from the configuration through a proxy remembering which keys are read.
     /// Everything that is left unread in its section is not an option of this disk type: it does
@@ -112,7 +113,7 @@ DiskPtr DiskFactory::create(
     }
 
     const auto & disk_creator = found->second;
-    DiskPtr disk = disk_creator(name, *tracked_config, config_prefix, context, map, attach, custom_disk);
+    DiskPtr disk = disk_creator(name, *tracked_config, config_prefix, context, map, attach, custom_disk, ignore_url_user_info);
     if (!disk)
         return disk;
 

@@ -848,7 +848,8 @@ void registerDiskLocal(DiskFactory & factory, bool global_skip_access_check)
         ContextPtr context,
         const DisksMap & /*map*/,
         bool attach,
-        bool custom_disk) -> DiskPtr
+        bool custom_disk,
+        bool /* ignore_url_user_info */) -> DiskPtr
     {
         String path;
         UInt64 keep_free_space_bytes = 0;

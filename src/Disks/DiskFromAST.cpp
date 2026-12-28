@@ -269,16 +269,6 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
 
-    /// A stored definition may have user information in an S3 endpoint from an older version. The S3 object storage
-    /// ignores it for a context marked as recovery from stored metadata (see `registerS3ObjectStorage`).
-    ContextPtr factory_context = context;
-    if (stored_definition && !attach && !context->isRecoveryFromStoredMetadata())
-    {
-        auto stored_definition_context = Context::createCopy(context);
-        stored_definition_context->setRecoveryFromStoredMetadata(true);
-        factory_context = stored_definition_context;
-    }
-
     /// The collection of this definition, checked before the disk is created. The collections of a disk that is reused
     /// or wrapped are checked below: their creator, which looks them up, does not run again.
     const auto cache_name = getCacheNameOfDisk(*config, "");
@@ -317,8 +307,17 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
             checkCustomDiskRemoteHosts(wrapped->second, context);
             checkBackendsSourceAccess(wrapped->second, context);
         }
+        /// A stored definition may have user information in an S3 endpoint from an older version: it is ignored.
         auto result = DiskFactory::instance().create(
-            disk_name, *config, /* config_path */"", factory_context, disks_map, /* attach */attach, /* custom_disk */true);
+            disk_name,
+            *config,
+            /* config_path */ "",
+            context,
+            disks_map,
+            /* attach */ attach,
+            /* custom_disk */ true,
+            /* skip_types */ {},
+            /* ignore_url_user_info */ stored_definition);
         /// Mark that disk can be used without storage policy.
         result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials, std::move(named_collections));
         return result;

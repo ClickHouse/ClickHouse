@@ -421,6 +421,13 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         is_attach,
         isLoadingFromExistingMetadata(mode),
         configuration->ignore_url_user_info);
+    if (type == ObjectStorageType::S3
+        && objectStorageQueueS3MoveDestinationHasUserInfo((*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri].value))
+        LOG_WARNING(
+            log,
+            "The S3 move destination of table {} has user information. User information is not supported in an S3 URL, so it is "
+            "ignored. Remove it from `after_processing_move_uri`.",
+            table_id_.getNameForLogs());
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
     /// per-session credential restriction must be captured now from the CREATE query (its

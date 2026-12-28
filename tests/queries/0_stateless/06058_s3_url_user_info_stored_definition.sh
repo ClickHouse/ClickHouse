@@ -61,14 +61,21 @@ $CLICKHOUSE_LOCAL --path="$data" -q "
 $CLICKHOUSE_LOCAL --path="$data" -q "
     CREATE TABLE d.t_disk2 (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk//http:\/\/localhost/http://usr:pw@localhost}" 2>&1 \
     | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk'
+# A full ATTACH is new SQL too. Its disk is not loaded yet, so the disk factory makes it and rejects the endpoint.
+disk_full="disk(name = 'disk_06058_full', type = s3, endpoint = 'http://usr:pw@localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_full/',
+    access_key_id = 'clickhouse', secret_access_key = 'clickhouse')"
+$CLICKHOUSE_LOCAL --path="$data" -q "
+    ATTACH TABLE d.t_full UUID '00000000-0000-0000-0000-000000006059' (x UInt8) ENGINE = MergeTree ORDER BY x
+        SETTINGS disk = ${disk_full}" 2>&1 \
+    | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk in a full ATTACH'
 
 $CLICKHOUSE_LOCAL --path="$data" -q "DROP TABLE d.t_disk SYNC; DROP TABLE d.t_parked SYNC"
 rm -rf "$data" "$data.sql" "$data.log"
 
-# The same for the move destination of an S3Queue table: a short ATTACH ignores the user information in it, and new SQL
-# with it is rejected. The queue needs Keeper, so all of it runs in one process with an in-process Keeper.
+# The same for the move destination of an S3Queue table: a short ATTACH ignores the user information in it, with a warning,
+# and the move works. New SQL with it is rejected. The queue needs Keeper, so it runs in one process with an in-process Keeper.
 queue_data="${CLICKHOUSE_TMP:?}/06058_queue"
-rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml"
+rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml" "$queue_data.log"
 cat > "$queue_data.xml" <<EOF
 <clickhouse>
     <zookeeper>
@@ -76,23 +83,35 @@ cat > "$queue_data.xml" <<EOF
     </zookeeper>
 </clickhouse>
 EOF
-queue="S3Queue('http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_queue/', NOSIGN, 'CSV')"
-move_uri="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_moved/"
-move_uri_with_user_info="${move_uri/http:\/\//http://usr:pw@}"
-$CLICKHOUSE_LOCAL --config-file="$queue_data.xml" --path="$queue_data" \
+queue_path="test/${CLICKHOUSE_TEST_UNIQUE_NAME}_queue"
+queue="S3Queue('http://localhost:11111/${queue_path}/*', 'clickhouse', 'clickhouse', 'CSV')"
+move_uri="http://localhost:11111/test/"
+move_uri_with_user_info="http://usr:pw@localhost:11111/test/"
+move="after_processing = 'move', after_processing_move_prefix = '${CLICKHOUSE_TEST_UNIQUE_NAME}_moved',
+    after_processing_move_access_key_id = 'clickhouse', after_processing_move_secret_access_key = 'clickhouse'"
+# The direct SELECT with `commit_on_select` processes the file, and then moves it.
+$CLICKHOUSE_LOCAL --config-file="$queue_data.xml" --path="$queue_data" --logger.console=1 --logger.level=warning \
     --param_metadata="$queue_data/metadata/d/q.sql" --param_copy="$queue_data.sql" -q "
+    INSERT INTO FUNCTION s3('http://localhost:11111/${queue_path}/a.csv', 'clickhouse', 'clickhouse', 'CSV', 'x String')
+        SETTINGS s3_truncate_on_insert = 1 VALUES ('a');
     CREATE DATABASE d;
-    CREATE TABLE d.q (x String) ENGINE = ${queue} SETTINGS mode = 'unordered', after_processing_move_uri = '${move_uri}';
+    CREATE TABLE d.q (x String) ENGINE = ${queue}
+        SETTINGS mode = 'unordered', commit_on_select = 1, ${move}, after_processing_move_uri = '${move_uri}';
     DETACH TABLE d.q;
     SET engine_file_truncate_on_insert = 1;
     INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
-        SELECT replaceAll(raw_blob, '${move_uri}', '${move_uri_with_user_info}') FROM file({metadata:String}, 'RawBLOB');
+        SELECT replaceAll(raw_blob, '\'${move_uri}\'', '\'${move_uri_with_user_info}\'') FROM file({metadata:String}, 'RawBLOB');
     INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB');
     ATTACH TABLE d.q;
-    SELECT name FROM system.tables WHERE database = 'd';
+    SELECT x FROM d.q SETTINGS stream_like_engine_allow_direct_select = 1;
+    SELECT count() FROM s3('http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_moved/*', 'clickhouse', 'clickhouse', 'One');
+    SELECT count() FROM s3('http://localhost:11111/${queue_path}/*', 'clickhouse', 'clickhouse', 'One');
     ALTER TABLE d.q MODIFY SETTING after_processing_move_uri = '${move_uri_with_user_info}new/'; -- { serverError BAD_ARGUMENTS }
     CREATE TABLE d.q2 (x String) ENGINE = ${queue}
         SETTINGS mode = 'unordered', after_processing_move_uri = '${move_uri_with_user_info}'; -- { serverError BAD_ARGUMENTS }
+    ATTACH TABLE d.q3 UUID '00000000-0000-0000-0000-000000006058' (x String) ENGINE = ${queue}
+        SETTINGS mode = 'unordered', after_processing_move_uri = '${move_uri_with_user_info}'; -- { serverError BAD_ARGUMENTS }
     SELECT 'rejected move destination';
-    DROP TABLE d.q SYNC"
-rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml"
+    DROP TABLE d.q SYNC" 2>"$queue_data.log"
+grep -cE 'The S3 move destination of table d\.q( \([0-9a-f-]+\))? has user information' "$queue_data.log"
+rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml" "$queue_data.log"

@@ -10,5 +10,9 @@ t_parked
 1
 rejected table
 rejected disk
-q
+rejected disk in a full ATTACH
+a
+1
+0
 rejected move destination
+1

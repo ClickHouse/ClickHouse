@@ -27,13 +27,15 @@ public:
         const ContextPtr & context,
         bool run_access_check,
         bool run_local_paths_check,
-        RemoteHostFilterCheck remote_host_filter_check)>;
+        RemoteHostFilterCheck remote_host_filter_check,
+        bool reject_url_user_info)>;
 
     static ObjectStorageFactory & instance();
 
     /// `storage_type` is what `creator` builds, known before it runs.
     void registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator);
 
+    /// With `reject_url_user_info`, an S3 endpoint with user information throws. Without it, the user information is ignored.
     [[nodiscard]] ObjectStoragePtr create(
         const std::string & name,
         const Poco::Util::AbstractConfiguration & config,
@@ -41,7 +43,8 @@ public:
         const ContextPtr & context,
         bool run_access_check,
         bool run_local_paths_check,
-        RemoteHostFilterCheck remote_host_filter_check) const;
+        RemoteHostFilterCheck remote_host_filter_check,
+        bool reject_url_user_info) const;
 
     void clearRegistry();
 

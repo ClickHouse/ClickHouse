@@ -507,12 +507,8 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
                 S3UriStyle::AUTO,
                 /* validate_bucket_name */ true,
                 /* reject_user_info */ false);
-            /// The same URI as `getClient(move_uri, ...)` makes.
-            S3::URI client_uri = dst_uri;
-            if (!client_uri.key.ends_with('/'))
-                client_uri.key.push_back('/');
             std::shared_ptr<S3::Client> dst_client = getClient(
-                client_uri,
+                getClientURI(move_uri, S3UriStyle::AUTO, /* reject_user_info */ false),
                 *s3_settings,
                 contextPtr,
                 /* for_disk_s3 */ false
