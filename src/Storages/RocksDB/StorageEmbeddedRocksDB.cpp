@@ -185,11 +185,11 @@ public:
         if (block.empty())
             return {};
 
-        fillVirtualColumns(block);
+        fillVirtualColumns();
         return Chunk(block.getColumns(), block.rows());
     }
 
-    void fillVirtualColumns([[maybe_unused]] Block & block) const
+    void fillVirtualColumns() const
     {
         auto virtual_columns = storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
         if (!virtual_columns.empty())

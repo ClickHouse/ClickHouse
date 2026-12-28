@@ -51,7 +51,7 @@ struct QueryDeviceMemoryUsage
 /// group is of no query. It is only counted, no limit of a query applies to it.
 ///
 /// Its peak is also the profile event `GPUQueryMemoryPeakBytes` of the query, which grows by as much as the peak does.
-class QueryDeviceMemory : private boost::noncopyable
+class QueryDeviceMemory : private noncopyable
 {
 public:
     static QueryDeviceMemory & instance();
