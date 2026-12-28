@@ -1,0 +1,11 @@
+-- the clause of the query
+{"version": 1, "result": "join_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sales", "columns": ["day", "amount"]},
+  {"id": "read_2", "op": "read", "table": "default.t_days", "columns": ["d"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "on": "day = d", "columns": ["day", "amount"]}]}
+-- the clause of a subquery
+{"version": 1, "result": "join_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sales", "columns": ["day", "amount"]},
+  {"id": "read_2", "op": "read", "table": "default.t_days", "columns": ["d"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "on": "day = d", "columns": ["day", "amount"]}]}
+-- another setting of a subquery

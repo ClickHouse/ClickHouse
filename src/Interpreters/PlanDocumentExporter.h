@@ -34,4 +34,8 @@ PlanDocument exportPlanDocument(
 /// condition.
 void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context);
 
+/// The query without the settings that `disablePlanningWithoutPlanDocumentForm` changes. Otherwise the `SETTINGS` clause of
+/// the query would turn these optimizations on again.
+ASTPtr withoutSettingsWithoutPlanDocumentForm(const ASTPtr & query);
+
 }

@@ -41,6 +41,7 @@
 #include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/stripQuerySettings.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -2602,20 +2603,38 @@ PlanDocument exportPlanDocument(
     return PlanDocumentExporter(plans_of_sets, context, can_show_secrets).run(plan);
 }
 
-void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
+namespace
+{
+
+constexpr auto settings_without_plan_document_form = std::to_array<std::string_view>(
 {
     /// The server adds the runtime filters again when it gets the document. They do not change the costs of a plan.
-    context->setSetting("enable_join_runtime_filters", false);
-    context->setSetting("optimize_trivial_count_query", false);
-    context->setSetting("optimize_use_projections", false);
-    context->setSetting("query_plan_optimize_lazy_materialization", false);
-    context->setSetting("query_plan_optimize_lazy_final", false);
-    context->setSetting("cascades_aggregation_pushdown", false);
-    context->setSetting("query_plan_fuse_filter_into_array_join", false);
+    "enable_join_runtime_filters",
+    "optimize_trivial_count_query",
+    "optimize_use_projections",
+    "query_plan_optimize_lazy_materialization",
+    "query_plan_optimize_lazy_final",
+    "cascades_aggregation_pushdown",
+    "query_plan_fuse_filter_into_array_join",
     /// The read would return the distances from the index in a column that a read without the index does not fill.
-    context->setSetting("query_plan_try_use_vector_search", false);
+    "query_plan_try_use_vector_search",
     /// The server reads from the text index again when it runs the document.
-    context->setSetting("query_plan_direct_read_from_text_index", false);
+    "query_plan_direct_read_from_text_index",
+});
+
+}
+
+void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
+{
+    for (const auto setting : settings_without_plan_document_form)
+        context->setSetting(setting, false);
+}
+
+ASTPtr withoutSettingsWithoutPlanDocumentForm(const ASTPtr & query)
+{
+    auto result = query->clone();
+    removeSettingsFromQuery(result, settings_without_plan_document_form);
+    return result;
 }
 
 }

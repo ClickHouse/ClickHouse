@@ -1388,13 +1388,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             else
             {
                 ContextPtr planning_context = query_context;
+                ASTPtr query_to_plan = ast.getExplainedQuery();
                 if (settings.plan_document)
                 {
+                    query_to_plan = withoutSettingsWithoutPlanDocumentForm(query_to_plan);
                     auto document_context = Context::createCopy(query_context);
                     disablePlanningWithoutPlanDocumentForm(document_context);
                     planning_context = document_context;
                 }
-                InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), planning_context, options);
+                InterpreterSelectQueryAnalyzer interpreter(query_to_plan, planning_context, options);
                 /// Decide the distributed-to-local fallback the same way execution does, so the
                 /// explained plan and the interpreter context match a real run. Skipped without
                 /// `optimize`: the raw plan is shown and no distributed decision is ever made.
