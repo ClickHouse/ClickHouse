@@ -3360,9 +3360,13 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         return result;
     };
 
-    bool key_condition_exact_range = !key_condition_useful || key_condition.matchesExactContinuousRange();
-    bool part_offset_condition_exact_range = !part_offset_condition_useful || part_offset_condition->matchesExactContinuousRange();
-    bool total_offset_condition_exact_range = !total_offset_condition_useful || total_offset_condition->matchesExactContinuousRange();
+    /// Without exact ranges, the binary search only needs a continuous range, not one every row of which matches.
+    const bool for_exact_ranges = exact_ranges != nullptr;
+    bool key_condition_exact_range = !key_condition_useful || key_condition.matchesExactContinuousRange(for_exact_ranges);
+    bool part_offset_condition_exact_range
+        = !part_offset_condition_useful || part_offset_condition->matchesExactContinuousRange(for_exact_ranges);
+    bool total_offset_condition_exact_range
+        = !total_offset_condition_useful || total_offset_condition->matchesExactContinuousRange(for_exact_ranges);
     const String & part_name = part.isProjectionPart() ? fmt::format("{}.{}", part.getPartName(), part.getParentPartName()) : part.getPartName();
 
     if (!key_condition_exact_range || !part_offset_condition_exact_range || !total_offset_condition_exact_range)

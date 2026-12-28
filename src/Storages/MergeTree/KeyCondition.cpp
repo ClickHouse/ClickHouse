@@ -8507,7 +8507,7 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 // Returns whether the condition is one continuous range of the primary key,
 // where every field is matched by range or a single element set.
 // This allows to use a more efficient lookup with no extra reads.
-bool KeyCondition::matchesExactContinuousRange() const
+bool KeyCondition::matchesExactContinuousRange(bool for_exact_ranges) const
 {
     const Field field{};
     auto check_monotonicity_of_chain = [&field](const std::vector<FunctionBasePtr> & chain) -> std::pair<bool, bool>
@@ -8547,9 +8547,10 @@ bool KeyCondition::matchesExactContinuousRange() const
     for (const auto & element : expandAtomGroups(rpn))
     {
         /// A comparison folded to `ALWAYS_TRUE` from the key type keeps its key column, see `atomIsNullForNullArgument`:
-        /// it is still NULL for a NULL value of a `Nullable` key, so it does not match the whole key range.
+        /// it is still NULL for a NULL value of a `Nullable` key, so it does not match the whole key range exactly.
+        /// It constrains no non-NULL value, so it keeps the continuity that pruning by binary search relies on.
         if (element.function == RPNElement::Function::FUNCTION_AND || element.function == RPNElement::Function::FUNCTION_UNKNOWN
-            || (element.function == RPNElement::Function::ALWAYS_TRUE && element.key_columns.empty()))
+            || (element.function == RPNElement::Function::ALWAYS_TRUE && (!for_exact_ranges || element.key_columns.empty())))
         {
             continue;
         }

@@ -292,7 +292,12 @@ public:
     /// including `MergeTreeSetIndex`.
     static size_t getNumUnevaluableChainApplications();
 
-    [[nodiscard]] bool matchesExactContinuousRange() const;
+    /// Whether the condition is one continuous range of the primary key, see the definition.
+    /// With `for_exact_ranges` false, the answer only supports pruning by binary search (the `can_be_true`
+    /// answers), not the claim that every row inside the found range matches: a comparison folded to
+    /// `ALWAYS_TRUE` from the type of a `Nullable` key, such as `b != 2.5` for a `Nullable(UInt8)` key `b`,
+    /// does not break the continuity, but it is still NULL for a NULL key value, so it breaks the exactness.
+    [[nodiscard]] bool matchesExactContinuousRange(bool for_exact_ranges = true) const;
 
     /// Extract plain ranges of the condition.
     /// Note that only support one column key condition.
