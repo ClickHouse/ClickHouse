@@ -23,6 +23,7 @@
 
 #include <Core/Defines.h>
 #include <Common/Exception.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 
 namespace DB
 {
@@ -137,8 +138,7 @@ bool hasTextIndexPreOrPostProcessor(const IndexDescription & index)
         "A text index preprocessor or postprocessor is authorized on the host the query is submitted to, and the "
         "other hosts resolve it against their own schema without that user. Let every host run the query as the "
         "initiating user instead: enable the server setting distributed_ddl_use_initial_user_and_roles on every "
-        "host, and set distributed_ddl_entry_format_version to at least {}",
-        DDLLogEntry::INITIATOR_USER_VERSION);
+        "host");
 }
 
 void rejectTextIndexTransformWithoutInitiatorUser(const ASTIndexDeclaration & declaration)
@@ -375,6 +375,8 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
     /// the index serializers are produced under the storage (global) context, so analyze under its baseline.
     auto index_context = createKeyExpressionContext(context);
 
+    /// The index is computed in the time zone of background merges, so its `DateTime` types have this time zone, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     expression = analyzeExpressionToActions(
         expr_list,
         columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
