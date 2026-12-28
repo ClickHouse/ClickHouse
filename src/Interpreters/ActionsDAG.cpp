@@ -29,6 +29,7 @@
 #include <Functions/FunctionsLogical.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -525,10 +526,11 @@ void ActionsDAG::Node::updateOwnHash(
     /// tree at hand to tell a genuine qualifier from user text that looks like one, and none is needed:
     /// the type and (for a constant) the value are hashed too, so two nodes whose names normalize
     /// together stay apart on everything else.
-    /// An INPUT's name is normalized only when the header it reads from is known - which is exactly when
-    /// the name can be a planner-composed one. Two inputs whose names then normalize together
-    /// (`__table1.id` and `__table2.id`, one column from each side of a join) are told apart by where
-    /// each sits in that header.
+    /// When the header it reads from is known, an INPUT found in it is identified by where it sits there and
+    /// not by its name, as in `writeCacheKeyColumnName`: a position tells apart two inputs whose names
+    /// normalize together (`__table1.id` and `__table2.id`, one column from each side of a join), and the
+    /// name can spell a folded constant: a condition moved to PREWHERE reaches the step above the read as
+    /// `greater(__table1.ts, 1798384111_DateTime)`. A name the header lacks is normalized.
     ///
     /// With no header the DAG sits at a read, where an INPUT is a physical column and its name is
     /// already the same in every build. Normalizing there would be all cost and no benefit: a column
@@ -536,14 +538,15 @@ void ActionsDAG::Node::updateOwnHash(
     /// PREWHERE predicates would share a statistics entry.
     /// A lambda names a captured constant after its value: hashing that name would make the hash differ between executions.
     const bool name_spells_constant = folded_constants && type == ActionType::INPUT && column;
-    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant)
+    const bool position_identifies = build_independent && type == ActionType::INPUT && input_header && input_header->has(result_name);
+    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant && !position_identifies)
     {
         const bool normalize = build_independent && !(type == ActionType::INPUT && !input_header);
         updateHashWithString(hash_state, normalize ? normalizeGeneratedTableQualifiers(result_name) : result_name);
     }
 
     if (build_independent && type == ActionType::INPUT && input_header)
-        hash_state.update(input_header->has(result_name) ? input_header->getPositionByName(result_name) : input_header->columns());
+        hash_state.update(position_identifies ? input_header->getPositionByName(result_name) : input_header->columns());
 
     if (result_type)
         updateHashWithString(hash_state, result_type->getName());
@@ -1664,7 +1667,7 @@ struct ConstantKeyHash
     size_t operator()(const ConstantKey & k) const
     {
         SipHash h;
-        k.sample->result_type->updateHash(h);
+        updateHashWithString(h, k.sample->result_type->getName());
         k.sample->column->updateHashWithValue(0, h);
         h.update(k.sample->is_masked_secret);
         return h.get64();
@@ -1678,7 +1681,7 @@ struct ConstantKeyEqual
         /// a masked secret must not be collapsed onto an equal plain constant: the class
         /// representative would render the value instead of `[HIDDEN]` in plan dumps
         return a.sample->is_masked_secret == b.sample->is_masked_secret
-            && a.sample->result_type->equals(*b.sample->result_type)
+            && isSameType(*a.sample->result_type, *b.sample->result_type)
             && constColumnsEqual(a.sample->column, b.sample->column);
     }
 };
@@ -1687,6 +1690,7 @@ struct FunctionCandidate
 {
     const ActionsDAG::Node * representative;
     std::vector<const ActionsDAG::Node *> arg_classes;
+    UInt128 captured_hash;
 };
 
 EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
@@ -1736,6 +1740,11 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         if (!factory_handle)
             continue;
 
+        /// Calls built under different values of a setting they capture compute different values, see `IFunctionBase::updateHash`
+        SipHash captured;
+        node.function_base->updateHash(captured);
+        const UInt128 captured_hash = captured.get128();
+
         /// for name-sensitive functions keep raw children so siblings already merged by ec
         /// do not drag the parent into the same class
         const bool look_through_aliases = node.function_base->isNameInsensitive();
@@ -1776,6 +1785,8 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         {
             if (!cand.representative->result_type->equals(*node.result_type))
                 continue;
+            if (cand.captured_hash != captured_hash)
+                continue;
             if (!same_arg_classes(cand.arg_classes))
                 continue;
             ec.unite(cand.representative, &node);
@@ -1783,7 +1794,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
             break;
         }
         if (!merged)
-            candidates.push_back({&node, std::move(arg_classes)});
+            candidates.push_back({&node, std::move(arg_classes), captured_hash});
     }
 
     return ec;
@@ -2324,7 +2335,10 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     return result_columns;
 }
 
-ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs, const NodeRawConstPtrs & required_outputs)
+ActionsDAG ActionsDAG::foldActionsByProjection(
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
+    const NodeRawConstPtrs & required_outputs,
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions)
 {
     ActionsDAG dag;
     UnorderedMapWithMemoryTracking<const Node *, const Node *> inputs_mapping;
@@ -2380,6 +2394,23 @@ ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTrack
                         node = mapped_input;
                     }
 
+                    stack.pop_back();
+                    continue;
+                }
+
+                if (auto substitution = substitutions.find(frame.node); substitution != substitutions.end())
+                {
+                    /// The node is computed as its substitute: fold the substitute first, then take its result.
+                    const auto * substitute = substitution->second;
+                    auto [folded_substitute, is_new] = mapping.emplace(substitute, nullptr);
+                    if (is_new)
+                    {
+                        stack.push_back({.node = substitute});
+                        continue;
+                    }
+
+                    const auto * folded = folded_substitute->second;
+                    mapping[frame.node] = folded;
                     stack.pop_back();
                     continue;
                 }
@@ -6129,7 +6160,7 @@ ActionsDAG ActionsDAG::deserializeNodes(
             }
             else
             {
-                auto function = FunctionFactory::instance().get(function_name, context);
+                auto function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
                 node.function = node.function_base->prepare(arguments);
