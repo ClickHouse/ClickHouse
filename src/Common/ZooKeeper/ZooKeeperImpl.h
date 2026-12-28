@@ -132,7 +132,7 @@ public:
     ~ZooKeeper() override;
 
     /// If expired, you can only destroy the object. All other methods will throw exception.
-    bool isExpired() const override { return requests_queue.isFinished(); }
+    bool isExpired() const override { return finalization_started.test(); }
     silk::FiberEvent & getExpiredEvent() override;
 
     std::optional<int8_t> getConnectedNodeIdx() const override;
@@ -322,6 +322,7 @@ private:
     std::atomic<XID> next_xid {1};
     /// Mark session finalization start. Used to avoid simultaneous
     /// finalization from different threads. One-shot flag.
+    /// The session is expired from this moment.
     std::atomic_flag finalization_started;
 
     using clock = std::chrono::steady_clock;

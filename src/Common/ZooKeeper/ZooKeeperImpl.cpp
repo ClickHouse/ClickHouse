@@ -1666,10 +1666,9 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
             }
         }
 
-        /// Mark session expired before joining send thread.
-        /// This is critical: isExpired() (which checks requests_queue.isFinished()) must return true
-        /// as soon as possible so that other threads calling getZooKeeper() can establish a new session
-        /// immediately, rather than waiting for the send thread to exit. The send thread may be blocked
+        /// Finish the queue and notify the subscribers before joining send thread.
+        /// This is critical: they must establish a new session immediately,
+        /// rather than wait for the send thread to exit. The send thread may be blocked
         /// in a socket write for minutes (e.g. if the Keeper server closed the connection but
         /// SO_SNDTIMEO is ineffective due to signal interruptions resetting the timer — see #96601).
         /// Without this, all Keeper-dependent operations hang until the send thread happens to unblock.
@@ -1853,6 +1852,10 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
 void ZooKeeper::pushRequest(RequestInfo && info)
 {
+    /// A request queued before Close is still sent, and Keeper can apply it after a new session has started.
+    if (finalization_started.test())
+        throw Exception::fromMessage(Error::ZSESSIONEXPIRED, "Session expired");
+
     /// Lower-bound pre-check (chroot/tracing added later, exact check in `sendThread`); outside the try below so an oversize fails alone, not the session.
     if (const size_t request_size = info.request->requestSize(use_xid_64); !checkRequestSize(request_size))
     {
