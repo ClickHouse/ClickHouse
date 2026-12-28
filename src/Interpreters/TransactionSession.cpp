@@ -248,13 +248,16 @@ void TransactionSession::createActiveNode(const zkutil::ZooKeeperPtr & zookeeper
     /// `ZNODEEXISTS`. The replica UUID is ours, so we are the rightful owner.
     if (zookeeper->tryRemove(replicaActivePath()) == Coordination::Error::ZOK)
         LOG_DEBUG(log, "Removed a stale _active node at {}", replicaActivePath());
-    active_node_holder = zkutil::EphemeralNodeHolder::create(replicaActivePath(), *zookeeper, "");
+    releaseActiveNode();
+    active_node_zookeeper = zookeeper;
+    active_node_holder = zkutil::EphemeralNodeHolder::create(replicaActivePath(), *active_node_zookeeper, "");
 }
 
 void TransactionSession::releaseActiveNode()
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionSession::releaseActiveNode");
     active_node_holder.reset();
+    active_node_zookeeper.reset();
 }
 
 std::optional<ZooKeeperNodeVersion> TransactionSession::renewSession(const zkutil::ZooKeeperPtr & zookeeper)

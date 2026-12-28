@@ -136,7 +136,9 @@ private:
 
     AtomicZooKeeperNodeVersion session_node_version;
 
-    /// No lock: only the updating thread touches it, and `shutdown` releases it after joining.
+    /// No lock: only the updating thread touches them, and `shutdown` releases them after joining.
+    /// Keeps alive the handle that `active_node_holder` references. Reset after the holder.
+    zkutil::ZooKeeperPtr active_node_zookeeper;
     zkutil::EphemeralNodeHolderPtr active_node_holder;
 
     /// Own mutex so `invalidateTID`, called from noexcept paths, never waits on the locks the

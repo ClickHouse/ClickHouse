@@ -339,11 +339,11 @@ private:
     /// Restore our `_tail_ptr` and claim our session.
     void initOwnReplicaState() TSA_REQUIRES(mutex);
     void initReplicaNodes() TSA_REQUIRES(mutex);
-    /// Re-establish replica presence after a Keeper session loss. Returns the new
-    /// `session_node_version` if a peer declared us dead; caller passes it to
+    /// If `getZooKeeper` swapped the handle, re-establish replica presence on `current_zookeeper`.
+    /// Returns the new `session_node_version` if a peer declared us dead; caller passes it to
     /// `advanceSessionVersionAndRollbackStaleTxns`. `nullopt` otherwise.
-    std::optional<ZooKeeperNodeVersion> handleReconnection();
-    void updateOwnTailPtr();
+    std::optional<ZooKeeperNodeVersion> handleReconnection(const ZooKeeperPtr & current_zookeeper);
+    void updateOwnTailPtr(const ZooKeeperPtr & current_zookeeper);
     /// Store new `_session` version and roll back txns stamped with a smaller
     /// `session_node_version`. Store and `running_list` snapshot happen under one
     /// `running_list_mutex` so post-bump txns can't slip into the rollback set
@@ -383,7 +383,9 @@ public:
         txn_log.updateTableProcessedCSN(cross_replica_id, processed_csn);
     }
 
-    /// The default Keeper. Tx-enabled SMT tables are constrained to use it.
+    /// The default Keeper, which tx-enabled SMT tables must use. Swaps in a new session once the
+    /// handle expires; `handleReconnection` then renews our replica session. A query stops waiting
+    /// for the new session at its Keeper timeout or on `KILL QUERY`.
     ZooKeeperPtr getZooKeeper() const;
 
 private:
@@ -410,7 +412,7 @@ private:
     const ContextPtr global_context;
     LoggerPtr const log;
 
-    /// Guards `zookeeper` and the two ephemeral-node holders.
+    /// Guards `zookeeper`, `session_renewal_pending` and the cleanup-lease holder.
     mutable std::mutex mutex;
 
     mutable std::mutex running_list_mutex;
@@ -456,7 +458,9 @@ private:
     /// Ordered list of snapshots that are currently used by some transactions. Needed for background cleanup.
     std::list<CSN> snapshots_in_use TSA_GUARDED_BY(running_list_mutex);
 
-    ZooKeeperPtr zookeeper TSA_GUARDED_BY(mutex);
+    mutable ZooKeeperPtr zookeeper TSA_GUARDED_BY(mutex);
+    /// Set by the swap in `getZooKeeper`, cleared by `handleReconnection`.
+    mutable bool session_renewal_pending TSA_GUARDED_BY(mutex) = false;
     const String zookeeper_path;
 
     const String zookeeper_path_replicas;          /// `/clickhouse/txn/replicas/`
@@ -481,6 +485,8 @@ private:
     /// Combined with `(host_id, session_node_version)` it is unique across replicas and restarts.
     mutable std::atomic<LocalTID> non_transactional_local_tid_counter{Tx::MaxReservedLocalTID + 1};
     /// RAII holder for the cluster-wide cleanup lease. Non-null only on the cleaner replica.
+    /// Keeps alive the handle that `cleanup_lock_holder` references. Reset after the holder.
+    ZooKeeperPtr cleanup_lock_zookeeper TSA_GUARDED_BY(mutex);
     zkutil::EphemeralNodeHolderPtr cleanup_lock_holder TSA_GUARDED_BY(mutex);
     /// czxid of the cleanup-lease ephemeral, captured at acquire from the Multi
     /// response's transaction zxid. Used to detect peer re-creation.

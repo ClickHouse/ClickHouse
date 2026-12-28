@@ -23,6 +23,7 @@
 #include <base/sort.h>
 #include <fmt/ranges.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -185,16 +186,10 @@ void TransactionManager::shutdown()
         updating_thread->join();
 
     std::lock_guard lock{mutex};
-    /// Destroy ephemeral node holders before resetting zookeeper. Two invariants must hold:
-    ///  1. The holders must be reset before zookeeper.reset() — they hold a ZooKeeper& reference
-    ///     and their destructors call ZooKeeper::expired(), which would be a use-after-free if
-    ///     zookeeper were freed first. Member destruction order in ~TransactionManager() cannot save
-    ///     us because shutdown() calls zookeeper.reset() explicitly here.
-    ///  2. A Coordination component must be set on this thread before tryRemove is called inside
-    ///     ~EphemeralNodeHolder, because ZooKeeper::pushRequest asserts it is non-empty.
     {
         auto component_guard = Coordination::setCurrentComponent("TransactionManager::shutdown");
         cleanup_lock_holder.reset();
+        cleanup_lock_zookeeper.reset();
         session.releaseActiveNode();
     }
     /// Reset zookeeper last to avoid a race inside Poco::Logger (Coordination::ZooKeeper::log).
@@ -203,7 +198,21 @@ void TransactionManager::shutdown()
 
 ZooKeeperPtr TransactionManager::getZooKeeper() const
 {
+    {
+        std::lock_guard lock{mutex};
+        /// Null after `shutdown`.
+        if (!zookeeper || !zookeeper->expired())
+            return zookeeper;
+    }
+    /// Connect outside the lock, so other callers don't wait on it.
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    auto new_zookeeper = query_context ? query_context->getZooKeeper() : global_context->getZooKeeper();
     std::lock_guard lock{mutex};
+    if (zookeeper && zookeeper->expired())
+    {
+        zookeeper = new_zookeeper;
+        session_renewal_pending = true;
+    }
     return zookeeper;
 }
 
@@ -253,7 +262,8 @@ bool TransactionManager::tryAcquireCleanupLock(const ZooKeeperPtr & current_zook
     }
 
     cleanup_lock_czxid = responses[0]->zxid;
-    cleanup_lock_holder = zkutil::EphemeralNodeHolder::existing(cleanupLockPath(), *TSA_READ_ONE_THREAD(zookeeper));
+    cleanup_lock_zookeeper = current_zookeeper;
+    cleanup_lock_holder = zkutil::EphemeralNodeHolder::existing(cleanupLockPath(), *cleanup_lock_zookeeper);
     LOG_INFO(log, "Acquired cleanup lease — this replica will run dead-replica detection and log cleanup");
     return true;
 }
@@ -306,20 +316,20 @@ void TransactionManager::loadLogFromZooKeeper()
     txn_log.pruneInMemoryStampOrphans(zookeeper);
 }
 
-std::optional<ZooKeeperNodeVersion> TransactionManager::handleReconnection()
+std::optional<ZooKeeperNodeVersion> TransactionManager::handleReconnection(const ZooKeeperPtr & current_zookeeper)
 {
-    auto new_zookeeper = global_context->getZooKeeper();
     std::lock_guard lock{mutex};
+    if (!session_renewal_pending)
+        return std::nullopt;
 
-    /// Both holders reference the handle, so release them before replacing it.
     session.releaseActiveNode();
     cleanup_lock_holder.reset();
-
-    zookeeper = new_zookeeper;
+    cleanup_lock_zookeeper.reset();
 
     /// No `/log` fence: `reloadCSNLogs` is the only reader that can move the snapshot backwards,
     /// and it fences itself.
-    auto new_session_version = session.renewSession(zookeeper);
+    auto new_session_version = session.renewSession(current_zookeeper);
+    session_renewal_pending = false;
     if (new_session_version)
         csn_log_reload_pending = true;
     return new_session_version;
@@ -337,7 +347,7 @@ void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
     local_tid_counter = Tx::MaxReservedLocalTID;
 }
 
-void TransactionManager::updateOwnTailPtr()
+void TransactionManager::updateOwnTailPtr(const ZooKeeperPtr & current_zookeeper)
 {
     if (!global_context->isServerCompletelyStarted())
         return;
@@ -362,7 +372,7 @@ void TransactionManager::updateOwnTailPtr()
             oldest_unfinalized_start_csn = std::min(oldest_unfinalized_start_csn, txn->tid.start_csn);
     }
 
-    txn_log.advanceOwnTailPtr(TSA_READ_ONE_THREAD(zookeeper), getOldestSnapshot(), oldest_unfinalized_start_csn, unfinalized_count);
+    txn_log.advanceOwnTailPtr(current_zookeeper, getOldestSnapshot(), oldest_unfinalized_start_csn, unfinalized_count);
 }
 
 void TransactionManager::advanceSessionVersionAndRollbackStaleTxns(ZooKeeperNodeVersion new_session_v)
@@ -404,29 +414,26 @@ void TransactionManager::runUpdatingThread()
             if (stop_flag.load())
                 return;
 
-            bool connection_loss = getZooKeeper()->expired();
-            if (connection_loss)
-            {
-                auto new_session_ver = handleReconnection();
-                if (new_session_ver.has_value())
-                    advanceSessionVersionAndRollbackStaleTxns(*new_session_ver);
-            }
+            /// One handle per iteration: `getZooKeeper` may swap it from any thread.
+            const auto zk = getZooKeeper();
+            if (auto new_session_ver = handleReconnection(zk))
+                advanceSessionVersionAndRollbackStaleTxns(*new_session_ver);
             /// Log cleanup may have advanced past our `_tail_ptr` while dead.
             if (csn_log_reload_pending)
             {
-                publishLoadedSnapshot(txn_log.reloadCSNLogs(TSA_READ_ONE_THREAD(zookeeper)));
+                publishLoadedSnapshot(txn_log.reloadCSNLogs(zk));
                 csn_log_reload_pending = false;
                 last_housekeeping_time = {};
             }
 
-            publishLoadedSnapshot(txn_log.loadNewEntries(TSA_READ_ONE_THREAD(zookeeper)));
-            publishLoadedSnapshot(txn_log.checkLogGap(TSA_READ_ONE_THREAD(zookeeper)));
+            publishLoadedSnapshot(txn_log.loadNewEntries(zk));
+            publishLoadedSnapshot(txn_log.checkLogGap(zk));
             tryFinalizeUnknownStateTransactions();
 
             /// Runs on every replica — durably persist locally-queued TID invalidations.
-            session.storePendingInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
+            session.storePendingInvalidTids(zk);
             settlePendingJobs();
-            session.removeForgottenSucceededJobs(TSA_READ_ONE_THREAD(zookeeper));
+            session.removeForgottenSucceededJobs(zk);
             removeEndedTransactionsJobs();
 
             /// The rest runs at most once per `update_interval_ms`.
@@ -435,9 +442,9 @@ void TransactionManager::runUpdatingThread()
                 continue;
             last_housekeeping_time = now;
 
-            session.loadReplicaMap(TSA_READ_ONE_THREAD(zookeeper));
-            session.loadInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
-            updateOwnTailPtr();
+            session.loadReplicaMap(zk);
+            session.loadInvalidTids(zk);
+            updateOwnTailPtr(zk);
 
             /// Only the replica holding the cleanup_lock ephemeral runs dead-replica detection
             /// and log cleanup. If the lease holder dies its session expires, the ephemeral
@@ -445,30 +452,30 @@ void TransactionManager::runUpdatingThread()
             bool is_cleanup_owner{false};
             {
                 std::lock_guard lock{mutex};
-                is_cleanup_owner = cleanup_lock_holder != nullptr || tryAcquireCleanupLock(zookeeper);
+                is_cleanup_owner = cleanup_lock_holder != nullptr || tryAcquireCleanupLock(zk);
             }
 
             if (is_cleanup_owner)
             {
-                session.markDeadReplicas(TSA_READ_ONE_THREAD(zookeeper));
+                session.markDeadReplicas(zk);
                 int64_t lease_czxid = 0;
                 {
                     std::lock_guard lock{mutex};
                     lease_czxid = cleanup_lock_czxid;
                 }
-                txn_log.removeOldEntries(TSA_READ_ONE_THREAD(zookeeper), cleanupLockPath(), lease_czxid);
-                session.evictInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
+                txn_log.removeOldEntries(zk, cleanupLockPath(), lease_czxid);
+                session.evictInvalidTids(zk);
 
                 if (txn_log.stampCleanupDue())
-                    txn_log.cleanupOrphanStampZnodes(TSA_READ_ONE_THREAD(zookeeper));
+                    txn_log.cleanupOrphanStampZnodes(zk);
             }
 
             /// On every replica: each one has its own in-memory maps.
             if (txn_log.stampOrphanPruneDue())
-                txn_log.pruneInMemoryStampOrphans(TSA_READ_ONE_THREAD(zookeeper));
+                txn_log.pruneInMemoryStampOrphans(zk);
 
             /// Same, for `tid_to_csn`.
-            txn_log.pruneInMemoryEntriesRemovedFromLog(TSA_READ_ONE_THREAD(zookeeper));
+            txn_log.pruneInMemoryEntriesRemovedFromLog(zk);
         }
         catch (const Coordination::Exception &)
         {
