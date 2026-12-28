@@ -56,4 +56,12 @@ SYSTEM FLUSH LOGS query_log;
 SELECT read_rows < 60 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '06412_top_k_prewhere' AND type = 'QueryFinish' AND event_date >= yesterday()
 SETTINGS max_block_size = 65536;
+
+-- An expression that stays below the sort because of `rowNumberInAllBlocks` can read a column after the `LIMIT` (lazy materialization).
+-- `intDiv` is still calculated only for the rows where the condition of `if` is true.
+SET query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+SELECT x, rowNumberInAllBlocks() AS r, if(x != 3, intDiv(100, x - 3), i) AS v FROM t_row_dependent_top_k_filter ORDER BY x LIMIT 3;
+SELECT x, rowNumberInAllBlocks() AS r, if(x != 3, intDiv(100, x - 3), i) AS v FROM t_row_dependent_top_k_filter ORDER BY x LIMIT 3 SETTINGS short_circuit_function_evaluation = 'force_enable';
+-- Another column is still read after the `LIMIT`.
+SELECT count() > 0 FROM (EXPLAIN SELECT x, rowNumberInAllBlocks() AS r, if(x != 3, intDiv(100, x - 3), 0) AS v, i FROM t_row_dependent_top_k_filter ORDER BY x LIMIT 3) WHERE explain ILIKE '%LazilyRead%';
 DROP TABLE t_row_dependent_top_k_filter;
