@@ -134,7 +134,7 @@ void StatementGenerator::generateDerivedTable(
     const std::optional<RecursiveCTE> & recursive,
     Select * sel)
 {
-    /// Built on the stack so an exception escaping `generateSelect` cannot leak it; `matchQueryAliases` swaps it into `sel`.
+    /// Built on the stack so an exception escaping `generateSelect` cannot leak it; it is swapped into `sel` afterwards.
     Select osel;
     const auto generate = [&]()
     {
@@ -153,7 +153,16 @@ void StatementGenerator::generateDerivedTable(
         generate();
     }
 
-    matchQueryAliases(ncols, osel, sel);
+    if (recursive.has_value())
+    {
+        /// The UNION must be the direct body of a recursive CTE, its first SELECT already has the aliases
+        chassert(osel.has_set_query());
+        sel->Swap(&osel);
+    }
+    else
+    {
+        matchQueryAliases(ncols, osel, sel);
+    }
     chassert(rel.cols.empty());
     for (uint32_t i = 0; i < ncols; i++)
     {
@@ -2142,8 +2151,8 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
             ++this->levels[this->current_level].cte_counter;
             SQLRelation rel(name);
             const uint32_t ncols = std::max(std::min(remainingWidth(), rg.randomInt<uint32_t>(1, 5)), UINT32_C(1));
-            const bool recursive = fc.allow_infinite_tables && this->depth<this->fc.max_depth && this->fc.max_width> this->width + 1
-                && rg.nextSmallNumber() < 4;
+            const bool recursive = fc.allow_infinite_tables && (allowed_clauses & allow_set) && this->depth < this->fc.max_depth
+                && this->width + 1 < this->fc.max_width && rg.nextSmallNumber() < 4;
 
             /// Which row of a key is kept may depend on the read order, unless every column is a key
             const bool keyed = recursive && rg.nextBool();
@@ -2159,7 +2168,8 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
                 for (uint32_t j = 0; j < nkeys; j++)
                     nqcte->add_key_columns()->set_column("c" + std::to_string(keys[j]));
             }
-            nqcte->set_is_materialized(rg.nextSmallNumber() < 4);
+            /// Not supported for a recursive CTE
+            nqcte->set_is_materialized(!recursive && rg.nextSmallNumber() < 4);
             generateDerivedTable(
                 rg,
                 rel,
