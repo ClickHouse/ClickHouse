@@ -669,7 +669,10 @@ public:
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
     /// Compose statistics over the part set of the given partition/PK analysis result
     /// instead of all prepared parts. Passing nullptr falls back to getParts().
-    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const;
+    /// With `allow_without_column_statistics`, a read none of whose columns has statistics still gets an estimator
+    /// that knows its rows, see `MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics`.
+    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(
+        const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics = false) const;
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorForPrewhere(
         const Names & required_columns, const ActionsDAG::Node * predicate) const;
@@ -687,8 +690,8 @@ public:
         const ActionsDAG * filter_actions_dag_,
         const MergeTreeData & data,
         const RangesInDataParts & parts,
-        [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-        [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+        const std::optional<VectorSearchParameters> & vector_search_parameters,
+        const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,
         const SelectQueryInfo & query_info_,
         const StorageMetadataPtr & metadata_snapshot,
@@ -723,8 +726,8 @@ public:
         const IndexAnalysisFilter & filter,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeSettings & data_settings,
-        [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-        [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+        const std::optional<VectorSearchParameters> & vector_search_parameters,
+        const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,
         bool is_final);
 
@@ -768,7 +771,10 @@ public:
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     ReplacedColumns
-    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
+    replaceColumnsWithSubcolumns(
+        const ColumnsToSubcolumns & needed,
+        const VectorWithMemoryTracking<ReplacedColumns> & replaced,
+        const SharedHeaders & new_input_headers) override;
 
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter_info.has_value(); }
     const std::optional<TopKFilterInfo> & getTopKFilterInfo() const { return top_k_filter_info; }

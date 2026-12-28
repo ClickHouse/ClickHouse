@@ -80,6 +80,7 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Interpreters/SystemLogDefaultFlushPolicy.h>
 
@@ -1543,8 +1544,6 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     else
         ordinary_columns.setAliases(alias_columns);
 
-    new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
-
     ParserStorageWithComment storage_parser;
 
     ASTPtr storage_with_comment_ast = parseQuery(
@@ -1602,6 +1601,17 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     create->set(create->comment, storage_with_comment.comment);
 
     const auto & engine = create->storage->engine->as<ASTFunction &>();
+
+    /// The column codecs of system logs are built in, they do not come from the configuration.
+    if (StorageFactory::instance().refusesColumnCodecs(engine.name))
+        for (const auto & name : ordinary_columns.getNamesOfPhysical())
+            ordinary_columns.modify(name, [](ColumnDescription & column)
+            {
+                column.codec.reset();
+                column.subcolumn_codecs.clear();
+            });
+
+    new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
 
     /// Add secondary indexes (minmax on time columns) for MergeTree engines only,
     /// since other engines (e.g. Null) do not support skipping indices.
