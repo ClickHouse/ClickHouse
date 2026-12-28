@@ -1,0 +1,9 @@
+Map element, the tokenizer of the index
+[1]	[1]	[1]	[2]
+[1]	[1]	[1]	[2]
+Map element, the postprocessor of the index
+[1]	[1]	[2]
+[1]	[1]	[2]
+JSON path
+[1]	[2]
+[1]	[2]

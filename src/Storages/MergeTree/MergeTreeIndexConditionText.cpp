@@ -1518,22 +1518,22 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     bool has_index_column = hasIndexForColumn(index_column_name);
 
     /// The optimizer applies the preprocessor only to a haystack that is the index expression, see `isIndexExpression`.
-    /// A map element keeps the value whose tokens the preprocessor removed from the index.
-    if (has_preprocessor && preprocessor->canProduceNull() && needApplyPreprocessor(function_name) && !has_index_column)
-        return false;
+    /// A map element or a JSON path keeps the value whose tokens the preprocessor removed from the index.
+    const bool index_misses_values = has_preprocessor && preprocessor->canProduceNull() && needApplyPreprocessor(function_name) && !has_index_column;
+
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
     bool candidate_for_exact_mode = true;
     bool is_map_element_value = false;
-    /// The plan does not preprocess a map element, so a preprocessor index does not look up a default needle:
-    /// the atom only keeps the rewrite.
-    bool rewrite_only = false;
+    /// The index cannot answer the function, and the atom only keeps the rewrite, which applies the index tokenizer and
+    /// postprocessor. The plan does not preprocess a map element, so a preprocessor index does not look up a default needle.
+    bool rewrite_only = index_misses_values;
     if (traverseMapElementValueNode(condition_node ? *condition_node : function_node, index_column_node, value_field))
     {
         has_index_column = true;
         is_map_element_value = true;
-        rewrite_only = has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
+        rewrite_only |= has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
 
         /// If we use index on `mapValues(m)` for `func(m['key'], 'value')`, we can use direct read only as a hint
         /// because we have to match the specific key to the value and therefore execute a real filter.
@@ -1637,6 +1637,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             std::make_shared<TextSearchQuery>(
                 function_name, TextSearchMode::Any, candidate_for_exact_mode ? TextIndexDirectReadMode::Exact : direct_read_mode,
                 VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+        return true;
+    };
+
+    auto keep_rewrite_only = [&]
+    {
+        out.function = RPNElement::FUNCTION_UNKNOWN;
+        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
+            function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
         return true;
     };
 
@@ -1830,6 +1838,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (function_name == "hasToken" && std::ranges::any_of(value_field.safeGet<String>(), isTokenSeparator))
             return false;
 
+        if (rewrite_only)
+            return keep_rewrite_only();
+
         if (preprocessorMakesNull(value_field))
             return false;
 
@@ -1926,12 +1937,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         if (rewrite_only)
-        {
-            out.function = RPNElement::FUNCTION_UNKNOWN;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-                function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
-            return true;
-        }
+            return keep_rewrite_only();
 
         if (preprocessorMakesNull(value_field))
             return false;
