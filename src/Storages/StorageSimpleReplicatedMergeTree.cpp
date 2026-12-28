@@ -39,6 +39,7 @@
 #include <Common/Hex.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/SipHash.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -137,6 +138,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_keeper_error_on_registering_replica[];
     extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
+    extern const char simple_replicated_merge_tree_commit_status_remains_unknown[];
     extern const char simple_replicated_merge_tree_pause_before_checking_commit[];
     extern const char simple_replicated_merge_tree_pause_before_removing_old_blocks[];
     extern const char simple_replicated_merge_tree_pause_after_dropping_replica[];
@@ -1422,6 +1424,8 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
 
     if (!is_initialized)
     {
+        /// Before the parts that the replica is registered for and does not have are considered lost.
+        restoreInsertedPartsOnStart(zookeeper);
         checkPartsOnStart(zookeeper);
         is_initialized = true;
     }
@@ -1544,7 +1548,11 @@ void StorageSimpleReplicatedMergeTree::syncTask()
 
     try
     {
-        syncWithKeeper(getZooKeeper());
+        auto zookeeper = getZooKeeper();
+        syncWithKeeper(zookeeper);
+
+        /// The parts of the `INSERT` queries that have failed when the replica was registered for them. Usually there are none.
+        restoreInterruptedInsertedParts(zookeeper);
     }
     catch (...)
     {
@@ -1874,6 +1882,479 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
         processDropMarkers(zookeeper, drop_markers_to_process);
 }
 
+void StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// A replica on read-only disks does not write parts.
+    if (isStaticStorage())
+        return;
+
+    /// The temporary directories of the `INSERT` queries that were left on the disks, loaded as parts.
+    /// Usually there are none: the directories are left by the queries that were running when the server was stopped,
+    /// and by the queries that have failed when the replica was registered for their parts, see `keepInterruptedInsertedParts`.
+    /// No query writes to the table at this moment: the replica is in the readonly mode until it is initialized.
+    InterruptedInsertedPartsByPartition candidates;
+    size_t num_candidates = 0;
+
+    String prefix = "tmp_insert_";
+    if (const String postfix = getPostfixForTempPartName(); !postfix.empty())
+        prefix += postfix + "_";
+
+    for (const auto & disk : getStoragePolicy()->getDisks())
+    {
+        if (disk->isBroken() || disk->isReadOnly() || !disk->existsDirectory(relative_data_path))
+            continue;
+
+        for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+        {
+            const String directory = it->name();
+            if (!directory.starts_with(prefix))
+                continue;
+
+            /// The name of a temporary part has numbers of this server instead of the block numbers.
+            const String temporary_name = directory.substr(prefix.size());
+            const auto temporary_info = MergeTreePartInfo::tryParsePartName(temporary_name, format_version);
+            if (!temporary_info)
+                continue;
+
+            InterruptedInsertedPart candidate;
+            candidate.directory = directory;
+
+            try
+            {
+                auto volume = std::make_shared<SingleDiskVolume>("volume_" + directory, disk, 0);
+                candidate.part = getDataPartBuilder(temporary_name, volume, directory, getReadSettings(), PartDirIntent::OpenExisting)
+                    .withPartInfo(*temporary_info)
+                    .withPartFormatFromDisk()
+                    .build();
+
+                candidate.part->loadColumnsChecksumsIndexes(/*require_columns_checksums=*/ true, /*check_consistency=*/ true);
+                candidate.part->modification_time = disk->getLastModified(pathToGenericString(fs::path(relative_data_path) / directory)).epochTime();
+                candidate.part->version->loadAndUpdateMetadata();
+                candidate.header = getPartHeader(candidate.part);
+            }
+            catch (...)
+            {
+                /// If the directory cannot be looked at now (for example, there is not enough memory), nothing is decided
+                /// about the parts that the replica is registered for: the replica is not started, and it is tried again.
+                if (isRetryableException(std::current_exception()))
+                    throw;
+
+                /// The query was writing the directory when the server was stopped, so the transaction of the query was not sent.
+                /// Or the data was not written to the disk before a failure of the whole server: such a part is lost.
+                LOG_INFO(log, "The temporary directory {} on disk {} is not a complete part, it is not looked at: {}",
+                    directory, disk->getName(), getCurrentExceptionMessage(false));
+                continue;
+            }
+
+            /// The directory is held as a temporary directory that is in use, as an `INSERT` holds it, see `MergeTreeData::preparePartForCommit`.
+            candidate.directory_holder = getTemporaryPartDirectoryHolder(directory);
+
+            candidates[temporary_info->getPartitionId()].push_back(std::move(candidate));
+            ++num_candidates;
+        }
+    }
+
+    if (candidates.empty())
+        return;
+
+    LOG_INFO(log, "Found {} temporary directories of the INSERT queries that were interrupted. "
+        "Looking for the parts that this replica is registered for and that are not at their places", num_candidates);
+
+    size_t num_restored = 0;
+    restoreInsertedParts(zookeeper, candidates, num_restored);
+
+    /// The other directories are not removed here: they are removed as the old temporary directories, see `cleanupTask`.
+    LOG_INFO(log, "Moved {} parts of the interrupted INSERT queries to their places. "
+        "The replica is not registered for the parts of the other {} temporary directories", num_restored, num_candidates - num_restored);
+}
+
+void StorageSimpleReplicatedMergeTree::keepInterruptedInsertedParts(
+    std::vector<NewPart> & parts, const std::vector<String> & headers, std::optional<Int64> first_block_number)
+{
+    const bool is_result_unknown = !first_block_number;
+
+    size_t num_kept = 0;
+    {
+        std::lock_guard lock(state_mutex);
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            auto & new_part = parts[i];
+            if (!new_part.temporary_directory_lock || !new_part.part || !new_part.part->is_temp)
+                continue;
+
+            InterruptedInsertedPart kept;
+            kept.part = new_part.part;
+            kept.directory = new_part.part->getDataPartStorage().getPartDirectory();
+            kept.header = headers[i];
+            kept.is_result_unknown = is_result_unknown;
+            kept.num_parts_of_transaction = parts.size();
+            if (first_block_number)
+                kept.block_number = *first_block_number + static_cast<Int64>(i);
+            interrupted_inserted_parts.push_back(std::move(kept));
+
+            /// Nothing removes the directory from now on: not the query, and not the table when it is shut down.
+            interrupted_inserted_parts.back().directory_holder = std::move(*new_part.temporary_directory_lock);
+            new_part.part->is_temp = false;
+            ++num_kept;
+        }
+    }
+
+    if (num_kept)
+    {
+        LOG_WARNING(log, "An INSERT has failed {}. Its {} parts are kept in the temporary directories, they will be moved to their places",
+            is_result_unknown
+                ? "while the result of its transaction in Keeper is unknown"
+                : "after its transaction in Keeper, when the replica is registered for its parts",
+            num_kept);
+        sync_task->schedule();
+    }
+}
+
+void StorageSimpleReplicatedMergeTree::restoreInterruptedInsertedParts(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// The parts are taken from the list while they are looked for: whoever needs one of them waits for the result,
+    /// see `tryRestoreInterruptedInsertedPart`.
+    std::lock_guard restore_lock(interrupted_inserted_parts_restore_mutex);
+
+    InterruptedInsertedPartsByPartition candidates;
+    bool has_unknown_results = false;
+    {
+        std::lock_guard lock(state_mutex);
+        if (interrupted_inserted_parts.empty())
+            return;
+
+        for (auto & candidate : interrupted_inserted_parts)
+        {
+            has_unknown_results |= candidate.is_result_unknown;
+            candidates[candidate.part->info.getPartitionId()].push_back(std::move(candidate));
+        }
+        interrupted_inserted_parts.clear();
+    }
+
+    /// The parts that are not moved to their places are kept again, also if nothing can be found out now.
+    SCOPE_EXIT_MEMORY_SAFE({
+        bool has_parts = false;
+        {
+            std::lock_guard lock(state_mutex);
+            for (auto & [_, partition_candidates] : candidates)
+            {
+                for (auto & candidate : partition_candidates)
+                {
+                    if (candidate.part)
+                    {
+                        interrupted_inserted_parts.push_back(std::move(candidate));
+                        has_parts = true;
+                    }
+                }
+            }
+        }
+        if (has_parts)
+            sync_task->scheduleAfter(SYNC_RETRY_PERIOD_MS);
+    });
+
+    if (has_unknown_results)
+    {
+        /// A transaction with an unknown result can be committed later, if its request is still on its way. It has checked
+        /// the version of the record of the last transaction of the replica, so after the version is changed here,
+        /// every such transaction is either committed already or it will never be, see `commitWithBlockNumbers`.
+        /// If the transaction is committed in between, the version is not the same: the exception is thrown, and it is tried again.
+        const String last_commit_path = zkutil::joinZooKeeperPath(replica_path, "last_commit");
+
+        std::lock_guard lock(commit_mutex);
+        Coordination::Stat stat;
+        const String record = zookeeper->get(last_commit_path, &stat);
+        cached_last_commit_version.reset();
+        zookeeper->set(last_commit_path, record, stat.version, &stat);
+        cached_last_commit_version = stat.version;
+    }
+
+    size_t num_restored = 0;
+    const bool is_complete = restoreInsertedParts(zookeeper, candidates, num_restored);
+
+    /// The replica is not registered for the other parts: their transactions were not committed, or the parts were removed
+    /// from the common set in the meantime. They are removed, as a failed query removes its temporary parts.
+    /// If it is not known, the directories stay on the disks: they are looked at when the replica starts,
+    /// and they are removed as the old temporary directories, see `cleanupTask`.
+    size_t num_removed = 0;
+    size_t num_left = 0;
+    for (auto & [_, partition_candidates] : candidates)
+    {
+        for (auto & candidate : partition_candidates)
+        {
+            if (!candidate.part)
+                continue;
+
+            if (is_complete)
+            {
+                candidate.part->is_temp = true;
+                ++num_removed;
+            }
+            else
+            {
+                ++num_left;
+            }
+
+            candidate.part.reset();
+            candidate.directory_holder = {};
+        }
+    }
+
+    LOG_INFO(log, "Moved {} parts of the failed INSERT queries to their places. The replica is not registered for {} parts, they are removed{}",
+        num_restored, num_removed,
+        num_left ? fmt::format(". It is not known for {} parts, their temporary directories are left on the disks", num_left) : "");
+}
+
+bool StorageSimpleReplicatedMergeTree::restoreInsertedParts(
+    const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored)
+{
+    /// The block number of a part is known if its query has failed after its transaction: then only the part of the common set
+    /// with that block number is looked at. Otherwise (the result of the transaction is unknown, or the server was stopped)
+    /// the part is one of the parts of the last transactions of this replica. The record of the last transaction has
+    /// its first block number, and the block numbers of a transaction are consecutive, so the parts of the other replicas
+    /// that were inserted after it are not looked at: there can be many of them if the replica did not work for a long time.
+    size_t max_parts_of_transaction = 1000;
+    for (const auto & [_, partition_candidates] : candidates)
+    {
+        size_t num_parts_with_unknown_names = 0;
+        for (const auto & candidate : partition_candidates)
+        {
+            if (!candidate.block_number)
+            {
+                ++num_parts_with_unknown_names;
+                max_parts_of_transaction = std::max(max_parts_of_transaction, candidate.num_parts_of_transaction);
+            }
+        }
+        max_parts_of_transaction = std::max(max_parts_of_transaction, num_parts_with_unknown_names);
+    }
+
+    std::optional<Int64> last_commit;
+    {
+        const String record = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "last_commit"));
+        Int64 first_block_number = 0;
+        if (tryParse<Int64>(first_block_number, record))
+            last_commit = first_block_number;
+    }
+
+    /// The entries of that many parts of a partition are read at most, the newest first.
+    const size_t max_parts_to_check = 10 * max_parts_of_transaction;
+
+    bool is_complete = true;
+
+    for (auto & [partition_id, partition_candidates] : candidates)
+    {
+        SetWithMemoryTracking<Int64> known_block_numbers;
+        bool has_unknown_block_numbers = false;
+        for (const auto & candidate : partition_candidates)
+        {
+            if (candidate.block_number)
+                known_block_numbers.insert(*candidate.block_number);
+            else
+                has_unknown_block_numbers = true;
+        }
+
+        /// The partition is listed again: the state in memory can be behind the state in Keeper.
+        Strings names_in_partition;
+        const auto list_code = zookeeper->tryGetChildren(getPartitionPath(partition_id), names_in_partition);
+        if (list_code == Coordination::Error::ZNONODE)
+            continue;
+        if (list_code != Coordination::Error::ZOK)
+            throw Coordination::Exception::fromPath(list_code, getPartitionPath(partition_id));
+
+        /// The parts that the replica does not have and that can be the parts of the queries.
+        VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> parts_to_check;
+        VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> parts_with_unknown_names;
+        for (const auto & part_name : names_in_partition)
+        {
+            const auto info = MergeTreePartInfo::tryParsePartName(part_name, format_version);
+            if (!info || isDropMarker(*info))
+                continue;
+
+            /// The part with a known block number, or the part that has replaced it.
+            auto it = known_block_numbers.lower_bound(info->min_block);
+            const bool has_known_block_number = it != known_block_numbers.end() && *it <= info->max_block;
+
+            const bool can_have_unknown_block_number = has_unknown_block_numbers
+                && !(last_commit && info->min_block >= *last_commit + static_cast<Int64>(max_parts_of_transaction));
+
+            if (!has_known_block_number && !can_have_unknown_block_number)
+                continue;
+
+            if (getPartIfExists(*info, {DataPartState::PreActive, DataPartState::Active}))
+                continue;
+
+            if (has_known_block_number)
+                parts_to_check.emplace_back(*info, part_name);
+            else
+                parts_with_unknown_names.emplace_back(*info, part_name);
+        }
+
+        std::sort(parts_with_unknown_names.begin(), parts_with_unknown_names.end(), [](const auto & left, const auto & right)
+        {
+            return std::tie(left.first.max_block, left.second) > std::tie(right.first.max_block, right.second);
+        });
+
+        if (parts_with_unknown_names.size() > max_parts_to_check)
+        {
+            LOG_WARNING(log, "The replica does not have {} parts of the partition {}, only the newest {} of them are compared "
+                "with the parts of the interrupted INSERT queries", parts_with_unknown_names.size(), partition_id, max_parts_to_check);
+            parts_with_unknown_names.resize(max_parts_to_check);
+            is_complete = false;
+        }
+
+        parts_to_check.insert(parts_to_check.end(), parts_with_unknown_names.begin(), parts_with_unknown_names.end());
+
+        size_t num_remaining_candidates = partition_candidates.size();
+
+        /// Looks for the part with these checksums among the parts in the temporary directories.
+        auto restore = [&](const MergeTreePartInfo & info, const String & part_name, const String & digest)
+        {
+            for (auto & candidate : partition_candidates)
+            {
+                /// The data is the same if the checksums are the same, whichever query has written the directory.
+                if (!candidate.part || getPartHeaderDigest(candidate.header) != digest)
+                    continue;
+
+                if (candidate.block_number && (*candidate.block_number < info.min_block || *candidate.block_number > info.max_block))
+                    continue;
+
+                const String directory = candidate.directory;
+                if (restoreInsertedPart(candidate, info, part_name))
+                {
+                    LOG_INFO(log, "The part {} was inserted by a query that was interrupted after its transaction in Keeper. "
+                        "The part is moved to its place from the temporary directory {}", part_name, directory);
+                    ++num_restored;
+                }
+
+                --num_remaining_candidates;
+                return;
+            }
+        };
+
+        for (size_t batch_begin = 0; batch_begin < parts_to_check.size() && num_remaining_candidates; batch_begin += KEEPER_BATCH_SIZE)
+        {
+            const size_t batch_end = std::min(parts_to_check.size(), batch_begin + KEEPER_BATCH_SIZE);
+
+            Strings paths;
+            for (size_t i = batch_begin; i < batch_end; ++i)
+                paths.push_back(getPartPath(parts_to_check[i].first, parts_to_check[i].second));
+
+            auto responses = zookeeper->tryGet(paths);
+
+            for (size_t i = batch_begin; i < batch_end && num_remaining_candidates; ++i)
+            {
+                const auto & response = responses[i - batch_begin];
+                if (response.error != Coordination::Error::ZOK)
+                    continue;
+
+                const auto entry = PartEntry::parse(response.data);
+                const auto & [info, part_name] = parts_to_check[i];
+
+                /// A merge or a mutation is assigned by a replica that has the source parts, so a part that is not at its place
+                /// is not replaced in the common set.
+                if (entry.type == PartEntry::Type::Insert && entry.hasReplica(replica_name))
+                    restore(info, part_name, getPartHeaderDigest(entry.part_header));
+            }
+        }
+    }
+
+    return is_complete;
+}
+
+bool StorageSimpleReplicatedMergeTree::restoreInsertedPart(
+    InterruptedInsertedPart & candidate, const MergeTreePartInfo & info, const String & part_name)
+{
+    auto & part = candidate.part;
+    const TemporaryPartState temporary_state(part);
+
+    part->info = info;
+    part->setName(part_name);
+
+    /// The directory is temporary while the part is being moved to its place: if the part is not needed
+    /// (its range was removed in the meantime), the directory is removed with the part.
+    part->is_temp = true;
+
+    Transaction transaction(*this, NO_TRANSACTION_RAW);
+
+    /// If the part cannot be moved to its place now, it is kept as it was: its data is not removed.
+    bool is_finished = false;
+    SCOPE_EXIT_MEMORY_SAFE({
+        if (!is_finished)
+        {
+            returnPartToTemporaryState(part, transaction, temporary_state);
+            part->is_temp = false;
+        }
+    });
+
+    /// The common set of parts in memory is not checked: it can be behind the state in Keeper, where the part was found just now.
+    /// So it is as in `commitNewParts`: the part is not added only if its range of blocks is removed, or if the replica
+    /// already has the part that contains it.
+    const bool is_added = addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ false, /*replaced_parts=*/ nullptr, /*is_in_place=*/ false);
+    is_finished = true;
+
+    if (is_added)
+    {
+        std::lock_guard lock(state_mutex);
+        state_changed.notify_all();
+    }
+
+    /// The part is not looked at anymore: it is in the working set, or it is removed with its directory.
+    candidate.part.reset();
+    candidate.directory_holder = {};
+
+    if (is_added)
+        background_operations_assignee.trigger();
+
+    return is_added;
+}
+
+bool StorageSimpleReplicatedMergeTree::tryRestoreInterruptedInsertedPart(
+    const MergeTreePartInfo & info, const String & part_name, const String & header)
+{
+    /// If the parts are being looked for in the common set right now, it is waited for: the caller is going
+    /// to consider the part lost.
+    std::lock_guard restore_lock(interrupted_inserted_parts_restore_mutex);
+
+    /// The part could be moved to its place in the meantime.
+    if (getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active}))
+        return true;
+
+    InterruptedInsertedPart candidate;
+    {
+        std::lock_guard lock(state_mutex);
+        if (interrupted_inserted_parts.empty())
+            return false;
+
+        const String digest = getPartHeaderDigest(header);
+        auto it = std::ranges::find_if(interrupted_inserted_parts, [&](const InterruptedInsertedPart & elem)
+        {
+            return elem.part->info.getPartitionId() == info.getPartitionId() && getPartHeaderDigest(elem.header) == digest;
+        });
+
+        if (it == interrupted_inserted_parts.end())
+            return false;
+
+        candidate = std::move(*it);
+        interrupted_inserted_parts.erase(it);
+    }
+
+    /// If the part cannot be moved to its place now, it is kept again.
+    SCOPE_EXIT_MEMORY_SAFE({
+        if (candidate.part)
+        {
+            std::lock_guard lock(state_mutex);
+            interrupted_inserted_parts.push_back(std::move(candidate));
+        }
+    });
+
+    const String directory = candidate.directory;
+    if (!restoreInsertedPart(candidate, info, part_name))
+        return false;
+
+    LOG_INFO(log, "The part {} was inserted by a query that has failed after its transaction in Keeper. "
+        "The part is moved to its place from the temporary directory {}", part_name, directory);
+    return true;
+}
+
 void StorageSimpleReplicatedMergeTree::checkPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper)
 {
     /// The local parts that are in the common set: check that the replica is registered as having them.
@@ -2175,6 +2656,24 @@ static ReplicatedMergeTreePartHeader parsePartHeader(const String & hex)
         binary[i] = unhex2(hex.data() + i * 2);
 
     return ReplicatedMergeTreePartHeader::fromString(binary);
+}
+
+String StorageSimpleReplicatedMergeTree::getPartHeaderDigest(const String & header)
+{
+    if (header.empty())
+        return {};
+
+    const auto parsed = parsePartHeader(header);
+    const auto & checksums = parsed.getChecksums();
+
+    /// The same values as `arePartHeadersEqual` compares.
+    SipHash hash;
+    hash.update(parsed.getColumnsHash());
+    hash.update(checksums.num_compressed_files);
+    hash.update(checksums.num_uncompressed_files);
+    hash.update(checksums.hash_of_uncompressed_files);
+    hash.update(checksums.uncompressed_hash_of_compressed_files);
+    return getHexUIntLowercase(hash.get128());
 }
 
 bool StorageSimpleReplicatedMergeTree::arePartHeadersEqual(const String & left, const String & right)
@@ -2714,7 +3213,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
     size_t count,
     const std::function<void(size_t index, const String & placeholder, Coordination::Requests & requests)> & make_requests,
     Int64 & first_block_number,
-    size_t & failed_request_index)
+    size_t & failed_request_index,
+    bool * is_result_unknown)
 {
     chassert(count > 0);
 
@@ -2796,6 +3296,10 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
         Coordination::Responses responses;
         Coordination::Error code = Coordination::Error::ZOK;
 
+        /// From this moment until the result is found out, the transaction can be committed, also if the function throws.
+        if (is_result_unknown)
+            *is_result_unknown = true;
+
         try
         {
             /// The request is lost.
@@ -2832,6 +3336,12 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             /// - Otherwise the version was changed by the transaction, so it was committed, and the record has its first block number.
             /// The mutex is still locked, so nothing else writes the record from this replica.
             LOG_WARNING(log, "The connection with Keeper was lost during a transaction, will find out if it was committed: {}", e.message());
+
+            /// As if the connection with Keeper was not established again in time: the result of the transaction remains unknown.
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_commit_status_remains_unknown,
+            {
+                tries_after_connection_loss = max_tries_after_connection_loss;
+            });
 
             String last_error = e.message();
             while (true)
@@ -2881,6 +3391,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                     {
                         cached_last_commit_version = stat.version;
                         first_block_number = committed_block_number;
+                        if (is_result_unknown)
+                            *is_result_unknown = false;
                         return Coordination::Error::ZOK;
                     }
 
@@ -2905,8 +3417,13 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             }
 
             /// It was not committed, and it will not be. Try again.
+            if (is_result_unknown)
+                *is_result_unknown = false;
             continue;
         }
+
+        if (is_result_unknown)
+            *is_result_unknown = false;
 
         if (code == Coordination::Error::ZOK)
         {
@@ -3152,6 +3669,11 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             }
 
             if (getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active}))
+                continue;
+
+            /// The query that has inserted the part has failed before it has moved the part to its place,
+            /// and the part is kept in its temporary directory.
+            if (entry.type == PartEntry::Type::Insert && tryRestoreInterruptedInsertedPart(info, part_name, entry.part_header))
                 continue;
 
             if (entry.type == PartEntry::Type::Insert && entry.creator == replica_name && entry.replicas.size() == 1)

@@ -47,6 +47,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_fail_after_registering_duplicate[];
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
     extern const char simple_replicated_merge_tree_insert_pause_after_commit[];
+    extern const char simple_replicated_merge_tree_insert_stop_after_commit[];
     extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
     extern const char simple_replicated_merge_tree_insert_fail_between_parts[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
@@ -188,8 +189,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     /// The transaction that adds the parts to the common set of parts allocates their block numbers and registers the replica
     /// as having them. The names of the parts have the block numbers, so the parts are moved to their places on the disks
     /// of the replica right after the transaction, and then they are made visible for the queries. If the replica stops in between,
-    /// it is registered for the parts that it does not have, as if the data of the parts was lost with a failure of the server
-    /// (the data of an `INSERT` is not synced to the disk by default): the query has not finished, and such a part is removed
+    /// or if the query fails, the replica is registered for the parts whose data is in the temporary directories of the query:
+    /// the data is not removed, and the parts are moved to their places later, see `restoreInsertedPartsOnStart`.
+    /// Only if the data was lost with a failure of the server (the data of an `INSERT` is not synced to the disk by default),
+    /// the replica is registered for a part that it does not have: the query has not finished, and such a part is removed
     /// from the common set, see `removeLostInsertedPart`.
     /// While the parts are not visible, they must not be considered lost: the query is counted in `commits_with_unknown_part_names`
     /// from the moment before the transaction is sent until the names are known, and then the names are in `parts_being_committed`.
@@ -252,17 +255,29 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         transactions.clear();
     };
 
-    /// If the query fails, the parts are returned to their state instead of being removed by the destructors of the transactions:
-    /// a part that is being attached remains in the `detached` directory.
-    SCOPE_EXIT_MEMORY_SAFE({ return_parts_to_temporary_state(); });
-
     /// As if the server was stopped right after the parts were committed to Keeper, and the data of the parts was not on the disk yet
     /// (the data of an INSERT is not synced to the disk by default). The fail point remains enabled until it is disabled:
     /// it is checked again if the query commits its parts once more.
     bool lose_parts = false;
     fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_lose_parts_after_commit, { lose_parts = true; });
 
+    /// The replica is registered for the parts, or it can be: the transaction is committed, or its result is unknown
+    /// (the connection with Keeper was lost, and the replica could not find out whether the transaction was committed).
+    /// If the query fails after that, the parts of an `INSERT` that are still temporary parts are not removed with the query:
+    /// a replica does not remove the data of a part that it is registered for. The replica keeps them and moves them
+    /// to their places later, see `restoreInsertedPartsOnStart`. It is done after the parts are returned to the temporary state.
+    bool is_committed = false;
+    bool is_result_unknown = false;
     Int64 first_block_number = 0;
+    SCOPE_EXIT_MEMORY_SAFE({
+        if ((is_committed || is_result_unknown) && !lose_parts)
+            keepInterruptedInsertedParts(parts, headers, is_committed ? std::optional<Int64>(first_block_number) : std::nullopt);
+    });
+
+    /// If the query fails, the parts are returned to their state instead of being removed by the destructors of the transactions:
+    /// a part that is being attached remains in the `detached` directory.
+    SCOPE_EXIT_MEMORY_SAFE({ return_parts_to_temporary_state(); });
+
     size_t failed_request_index = 0;
 
     auto code = commitWithBlockNumbers(
@@ -353,7 +368,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             }
         },
         first_block_number,
-        failed_request_index);
+        failed_request_index,
+        &is_result_unknown);
+
+    is_committed = code == Coordination::Error::ZOK;
 
     if (code != Coordination::Error::ZOK)
     {
@@ -490,6 +508,17 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     /// while the parts are not in the working set of this replica yet.
     FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_insert_pause_after_commit);
 
+    /// As if the server was stopped at this moment: the query fails, and the data of its parts stays in the temporary directories,
+    /// while the replica is registered for the parts. They are moved to their places when the replica starts again,
+    /// see `restoreInsertedPartsOnStart`.
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_stop_after_commit,
+    {
+        for (auto & new_part : parts)
+            new_part.part->is_temp = false;
+        throw Exception(ErrorCodes::FAULT_INJECTED,
+            "Injected fault: the query is stopped after its transaction in Keeper, its parts are in the temporary directories");
+    });
+
     /// The parts are in the common set of parts, and the replica is registered for them. Nothing fails here because of a memory limit:
     /// a part that is not moved to its place is lost by the replica.
     {
@@ -565,7 +594,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     {
         /// All parts have to be made visible, so the query does not fail here because of a memory limit.
         /// If it fails for another reason, the parts that are already visible stay as they are, and the rest of the parts
-        /// are returned to the temporary state: the replica has lost them, as if the server was stopped after the transaction in Keeper.
+        /// are returned to the temporary state and kept: they are moved to their places later, see `keepInterruptedInsertedParts`.
         LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
         /// The mutex is locked while the parts are being made visible, so it cannot happen
@@ -745,6 +774,11 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                 {
                     /// The part can be already written by another replica to the storage of this replica.
                     if (tryUseExistingLocalPart(zookeeper, existing_info, existing_part_name))
+                        continue;
+
+                    /// The query that has inserted the part on this replica has failed before it has moved the part to its place,
+                    /// and the part is kept in its temporary directory: it is not lost.
+                    if (entry.hasReplica(replica_name) && tryRestoreInterruptedInsertedPart(existing_info, existing_part_name, entry.part_header))
                         continue;
 
                     const bool nobody_else_is_registered = std::ranges::all_of(entry.replicas, [&](const String & replica) { return replica == replica_name; });

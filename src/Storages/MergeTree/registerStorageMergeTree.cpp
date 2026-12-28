@@ -5239,6 +5239,14 @@ So the replicas that insert at the same time do not conflict with each other, an
 The transaction also records its block number in the node of the replica. If the connection with ClickHouse Keeper is lost during the transaction,
 the replica finds out from the record whether the transaction was committed, so the query is neither lost nor done twice.
 
+The names of the new parts have the block numbers, so an `INSERT` moves its parts from the temporary directories to their places
+after the transaction, while the transaction has already recorded that the replica has the parts. A replica does not remove the data of a part
+that it is recorded for. If the server is stopped in between, the replica finds the temporary directories of such parts by the checksums
+of the parts when it starts, and moves them to their places before it accepts queries. If the query fails in between while the server keeps running,
+or if the result of its transaction remains unknown, the replica keeps the parts and moves them to their places in background.
+So the replicas that an `INSERT` with a quorum has counted have the data, and an `INSERT` that is repeated is skipped as a duplicate
+only when its data is in the table.
+
 <Note>
 The engine requires ClickHouse Keeper with the `increment` feature flag enabled (`keeper_server.feature_flags.increment` in the configuration of ClickHouse Keeper).
 The feature flag is not enabled by default: enable it when all servers of the ClickHouse Keeper cluster have a version that supports the request.
