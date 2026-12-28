@@ -2395,12 +2395,13 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
     else
     {
         /// Try to parse map subcolumn reference like `map.key_<serialized_key>`.
-        auto parsed = tryParseMapSubcolumnName(required_column.name, metadata_snapshot->getColumns());
+        auto parsed = tryParseMapSubcolumnName(required_column.name);
         if (!parsed)
             return false;
 
         auto & [map_column_name, serialized_key] = *parsed;
-        if (!header.has(fmt::format("mapKeys({})", map_column_name)))
+        if (!header.has(fmt::format("mapKeys({})", map_column_name))
+            || !isMapKeySubcolumn(required_column.name, map_column_name, metadata_snapshot->getColumns()))
             return false;
 
         key_const_value = std::move(serialized_key);
@@ -2445,12 +2446,13 @@ std::optional<String> MergeTreeIndexConditionText::tryGetMapElementKeyForIndexCo
     }
 
     /// `m['key']` after the subcolumn rewrite (`optimize_functions_to_subcolumns`).
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), metadata_snapshot->getColumns());
+    const auto column_name = node.getColumnName();
+    auto parsed = tryParseMapSubcolumnName(column_name);
     if (!parsed)
         return std::nullopt;
 
     auto & [map_column_name, serialized_key] = *parsed;
-    if (!hasIndexForColumn(map_column_name))
+    if (!hasIndexForColumn(map_column_name) || !isMapKeySubcolumn(column_name, map_column_name, metadata_snapshot->getColumns()))
         return std::nullopt;
 
     /// `serializeText` is the identity for the String keys this index requires, so this is the raw key.
@@ -2638,11 +2640,13 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementValue(const RPNBuilderTre
     }
 
     /// Handle `map.key_<serialized_key>` subcolumn form.
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), metadata_snapshot->getColumns());
+    const auto column_name = node.getColumnName();
+    auto parsed = tryParseMapSubcolumnName(column_name);
     if (!parsed)
         return false;
     auto & [map_column_name, serialized_key] = *parsed;
-    return hasIndexForColumn(fmt::format("mapValues({})", map_column_name));
+    return hasIndexForColumn(fmt::format("mapValues({})", map_column_name))
+        && isMapKeySubcolumn(column_name, map_column_name, metadata_snapshot->getColumns());
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementValueNode(

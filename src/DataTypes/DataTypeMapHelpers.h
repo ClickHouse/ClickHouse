@@ -26,11 +26,16 @@ void extractKeyValueFromMap(
 
 /// Try to parse a Map subcolumn reference like `map.key_<serialized_key>`.
 /// Returns {map_column_name, serialized_key} if the column name has the expected format.
+/// The format alone does not prove that the name reads the Map, see `isMapKeySubcolumn`.
+std::optional<std::pair<String, String>> tryParseMapSubcolumnName(const String & column_name);
+
+/// Whether `column_name`, parsed by `tryParseMapSubcolumnName`, resolves to a key of the Map `map_column_name`.
 ///
 /// Dots are legal in column names, so `a.b.key_x` may name something other than key `x` of a Map `a.b`:
 /// a column `a.b.key_x`, an element of a Tuple `a`, or a path of a JSON `a`. A predicate reads that
-/// claimant, not the map, so the shape is refused unless the name resolves to a key of the Map itself.
-std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
-    const String & column_name, const ColumnsDescription & columns);
+/// claimant, not the map.
+///
+/// Walks the whole type of the column that holds the Map, so find an index of the Map before calling it.
+bool isMapKeySubcolumn(const String & column_name, const String & map_column_name, const ColumnsDescription & columns);
 
 }

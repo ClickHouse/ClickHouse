@@ -583,13 +583,19 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(
     const ActionsDAG::NodeRawConstPtrs & index_nodes,
     const ColumnsDescription & columns)
 {
-    auto parsed = tryParseMapSubcolumnName(column_name, columns);
+    auto parsed = tryParseMapSubcolumnName(column_name);
     if (!parsed)
         return std::nullopt;
 
     auto & [map_column_name, serialized_key] = *parsed;
 
     auto keys_position = findMapIndexPosition(header, index_nodes, "mapKeys", map_column_name, nullptr);
+    if (!keys_position && !findMapIndexPosition(header, index_nodes, "mapValues", map_column_name, nullptr))
+        return std::nullopt;
+
+    if (!isMapKeySubcolumn(column_name, map_column_name, columns))
+        return std::nullopt;
+
     if (!keys_position)
         return tryResolveMapIndexInfo(map_column_name, {}, nullptr, header, index_nodes, nullptr);
 
