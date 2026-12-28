@@ -1,10 +1,12 @@
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Formats/FormatSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/DistinctTransform.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/ExpressionActions.h>
@@ -92,6 +94,24 @@ void TotalsHavingStep::transformPipeline(QueryPipelineBuilder & pipeline, const 
         final);
 
     pipeline.addTotalsHavingTransform(std::move(totals_having));
+
+    if (expression_actions && !blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
+    {
+        auto columns_contain_compiled_function = getColumnsContainCompiledFunction(expression_actions->getActionsDAG());
+        auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+            pipeline.getHeader().getColumnsWithTypeAndName(),
+            output_header->getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Name,
+            nullptr, false, false, nullptr,
+            &columns_contain_compiled_function);
+        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
+
+        auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<ExpressionTransform>(header, converted_header, convert_actions);
+        });
+    }
 
     /// Pipeline is resized to single stream before TotalsHavingTransform. So, we need to resize it back to "default" number of streams after transform.
     pipeline.resize(settings.max_threads);
