@@ -168,6 +168,7 @@ public:
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
 
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
+    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) override;
 
     void sendExternalTablesData(ExternalTablesData & data) override;
 
