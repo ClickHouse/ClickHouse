@@ -57,11 +57,16 @@ class RunInfo:
         return "https://example.com/job"
 
 
+def name(index):
+    """A failure name with a comma in it, as `Hung check failed, possible deadlock found` has."""
+    return f"0300{index}_test, case {index}"
+
+
 def run_job(monkeypatch, tmp_path, verdicts, dry_run=False):
     """`run` over one failure per verdict, with the agent replaced by its outcome; the steps, the rows that were
     recorded and the calls of the step that follows."""
     database, enqueued = Database(), []
-    failures = [failure(f"0300{index}_test") for index in range(len(verdicts))]
+    failures = [failure(name(index)) for index in range(len(verdicts))]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(job, "Info", RunInfo)
     monkeypatch.setattr(job, "prepare", lambda info: True)
@@ -92,9 +97,9 @@ def test_a_run_the_agent_did_not_answer_is_red_and_loses_nothing(monkeypatch, tm
     steps = {result.name: result for result in results}
     assert not steps[STEP].is_ok()
     assert not Result.create_from(results=results).is_ok()
-    # Exactly the unanswered failures are named.
-    for index, verdict in enumerate(verdicts):
-        assert (f"0300{index}_test" in steps[STEP].info) == (verdict == "error")
+    # Exactly the unanswered failures are named, one per line.
+    unanswered = [name(index) for index, verdict in enumerate(verdicts) if verdict == "error"]
+    assert steps[STEP].info.splitlines()[1:] == unanswered
     # The rows are written, the `error` ones included, and the last step still runs.
     assert [row["verdict"] for row in rows] == verdicts
     assert steps["Record investigations"].is_ok()
