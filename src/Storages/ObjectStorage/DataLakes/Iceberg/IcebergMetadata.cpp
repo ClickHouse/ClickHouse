@@ -687,6 +687,9 @@ bool IcebergMetadata::optimizeManifestFiles(
                 "OPTIMIZE TABLE ... MANIFEST is not yet supported for Iceberg format-version 3: "
                 "row-lineage 'first_row_id' round-trip is not implemented");
 
+        if (catalog && !catalog->supportsMetadataUpdates())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support OPTIMIZE of Iceberg tables");
+
         const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
 
         // Perform manifest-only compaction using the current snapshot from the metadata file

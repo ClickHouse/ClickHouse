@@ -197,6 +197,40 @@ ${OPTIMIZE} --query "OPTIMIZE TABLE t9" 2>&1
 sort_order t9 "${T9}"
 ${CH} --query "SELECT groupArray(icebergTruncate(10, x)) FROM (SELECT x FROM t9 ORDER BY icebergTruncate(10, x)) SETTINGS ${READ_IN_ORDER}"
 
+echo '--- schema removed from the metadata'
+# Java's expiry with `clean_expired_metadata` removes the schemas no retained snapshot uses, also the one of a live manifest.
+T10="${BASE}/t10"
+${CH} --query "CREATE TABLE t10 (x Int32, s String) ENGINE = IcebergLocal('${T10}/', 'Parquet')"
+${CH} --query "INSERT INTO t10 VALUES (1, 'a'), (2, 'b'), (3, 'c')"
+${CH} --query "ALTER TABLE t10 RENAME COLUMN s TO t"
+${CH} --query "ALTER TABLE t10 DELETE WHERE x = 1"
+${CH} --allow_experimental_expire_snapshots=1 --query "ALTER TABLE t10 EXECUTE expire_snapshots(retain_last = 1, retention_period = '1ms')" > /dev/null
+python3 - "$(latest_metadata "${T10}")" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    metadata = json.load(f)
+metadata["schemas"] = [s for s in metadata["schemas"] if s["schema-id"] == metadata["current-schema-id"]]
+with open(path, "w") as f:
+    json.dump(metadata, f)
+PY
+${OPTIMIZE} --query "OPTIMIZE TABLE t10" 2>&1
+live_files t10
+${CH} --query "SELECT x, t FROM t10 ORDER BY x"
+
+echo '--- negative record count'
+# The fixture of 04615: the manifest entry of its only data file has `record_count` = -1. `INSERT` needs the absent `total-records`.
+T11="${BASE}/t11"
+cp -r "${CUR_DIR}/data_minio/iceberg_negative_record_count_test" "${T11}"
+sed -i 's/"total-data-files"/"total-records": "1", "total-data-files"/' "$(latest_metadata "${T11}")"
+${CH} --query "CREATE TABLE t11 ENGINE = IcebergLocal('${T11}/', 'Parquet')"
+${CH} --query "INSERT INTO t11 (order_number) VALUES (100), (101)"
+${CH} --query "ALTER TABLE t11 DELETE WHERE order_number = 100"
+VERSION_BEFORE=$(latest_version "${T11}")
+ERR=$(${OPTIMIZE} --query "OPTIMIZE TABLE t11" 2>&1)
+grep -oF 'has a negative record count' <<< "${ERR}" | head -n1
+echo "new versions: $(( $(latest_version "${T11}") - VERSION_BEFORE ))"
+
 echo '--- equality deletes are refused'
 # The shared read-only fixture of 04613 (position and equality deletes; ClickHouse cannot write the latter).
 # Parallel replicas cannot read deletes, so they are off for this table.
@@ -213,5 +247,5 @@ ${EQ} --query "DROP TABLE t_eq"
 
 ${CH} --query "DROP TABLE t1_by_uuid"
 ${CH} --query "DROP TABLE t3_hinted"
-for t in t1 t2 t3 t4 t5 t6 t7 t8 t9; do ${CH} --query "DROP TABLE ${t}"; done
+for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11; do ${CH} --query "DROP TABLE ${t}"; done
 rm -rf "${BASE}"

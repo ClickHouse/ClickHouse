@@ -49,6 +49,13 @@ data files: 1, delete files: 0
 1	1
 1	\N
 [-2147483650,-2147483650,0]
+--- schema removed from the metadata
+1	0
+2	b
+3	c
+--- negative record count
+has a negative record count
+new versions: 0
 --- equality deletes are refused
 NOT_IMPLEMENTED
 does not support equality deletes

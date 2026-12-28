@@ -144,16 +144,27 @@ namespace
 
 /// The raw metadata schema object for a schema-id, the verbatim Avro `schema` header of a rewritten manifest, so its data-file
 /// bounds resolve under the same schema the files were written with.
-Poco::JSON::Object::Ptr getSchemaObjectById(const Poco::JSON::Object::Ptr & metadata_object, Int32 schema_id)
+Poco::JSON::Object::Ptr getSchemaObjectById(
+    const Poco::JSON::Object::Ptr & metadata_object, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
 {
     auto schemas = metadata_object->getArray(Iceberg::f_schemas);
     for (UInt32 i = 0; i < schemas->size(); ++i)
         if (schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id) == schema_id)
             return schemas->getObject(i);
-    throw Exception(
-        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Iceberg metadata does not contain a schema entry matching schema-id {}",
-        schema_id);
+    /// Expiring snapshots can remove a schema that live manifests still carry in their header, where it was registered from.
+    return schema_processor.getIcebergTableSchemaById(schema_id);
+}
+
+/// The metrics of a manifest entry are signed, and a negative one would wrap around in the totals of the new snapshot.
+void checkFileMetrics(const ParsedManifestFileEntry & file)
+{
+    if (file.record_count < 0 || file.file_size_in_bytes < 0)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg manifest entry of file '{}' has a negative record count {} or file size {}",
+            file.file_path_key.serialize(),
+            file.record_count,
+            file.file_size_in_bytes);
 }
 
 /// Files written into one manifest: a manifest carries a single partition spec and one `schema` header.
@@ -201,6 +212,7 @@ void addExistingFile(
 ManifestListEntry writeManifestFilesGroup(
     const ManifestFilesGroup & group,
     PartitionSpecResolver & spec_resolver,
+    const IcebergSchemaProcessor & schema_processor,
     Poco::JSON::Object::Ptr metadata_object,
     Poco::JSON::Object::Ptr new_snapshot,
     FileNamesGenerator & generator,
@@ -225,7 +237,7 @@ ManifestListEntry writeManifestFilesGroup(
         write_format,
         sample_block,
         /*with_partition_summary=*/ true);
-    manifest.setSchema(getSchemaObjectById(metadata_object, group.schema_id));
+    manifest.setSchema(getSchemaObjectById(metadata_object, schema_processor, group.schema_id));
 
     for (const auto & entry : group.entries)
     {
@@ -953,6 +965,8 @@ void compactIcebergTable(
     /// Rewritten files are reused by later attempts; keyed by the source path, its applied deletes and the target schema.
     using RewriteKey = std::tuple<String, VectorWithMemoryTracking<String>, Int32>;
     MapWithMemoryTracking<RewriteKey, RewrittenDataFile> rewritten_files;
+    /// The table property with the name mapping that `rewritten_files` were read through.
+    String rewritten_files_name_mapping;
     /// The manifests and the manifest list of the current attempt.
     std::vector<IcebergPathFromMetadata> attempt_files;
     /// The statistics file of the current attempt, a storage path.
@@ -1051,6 +1065,15 @@ void compactIcebergTable(
 
             const auto partition_specs = Iceberg::tryGetPartitionSpecs(metadata_object);
             const auto name_mapping = Iceberg::getNameMapping(metadata_object);
+            const String name_mapping_property = name_mapping
+                ? metadata_object->getObject(Iceberg::f_properties)->getValue<String>(Iceberg::f_name_mapping_default)
+                : String{};
+            /// Another writer can change the mapping without adding a schema.
+            if (name_mapping_property != rewritten_files_name_mapping)
+            {
+                remove_rewritten_files({});
+                rewritten_files_name_mapping = name_mapping_property;
+            }
 
             /// Totals are recomputed from the live entries: the stored ones may be inexact.
             SnapshotSummaryTotals totals;
@@ -1085,6 +1108,7 @@ void compactIcebergTable(
                         position_delete_entries.emplace_back(manifest_file, delete_file);
                         if (!seen_position_deletes.insert(path_resolver.storageIdentity(delete_file->parsed_entry->file_path_key)).second)
                             continue;
+                        checkFileMetrics(*delete_file->parsed_entry);
                         position_deletes.push_back(delete_file);
                         totals.delete_files += 1;
                         totals.position_deletes += static_cast<UInt64>(delete_file->parsed_entry->record_count);
@@ -1096,6 +1120,7 @@ void compactIcebergTable(
                 const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
                 for (const auto & data_file : data_files)
                 {
+                    checkFileMetrics(*data_file->parsed_entry);
                     totals.data_files += 1;
                     totals.records += static_cast<UInt64>(data_file->parsed_entry->record_count);
                     totals.files_size += static_cast<UInt64>(data_file->parsed_entry->file_size_in_bytes);
@@ -1251,7 +1276,9 @@ void compactIcebergTable(
                     column_sketches.reset();
                 else
                 {
-                    auto rewritten = rewriteDataFile(
+                    /// The entry is added first: once the file is written, nothing may throw before the cleanup knows its path.
+                    auto & new_file = rewritten_files[reuse_key];
+                    new_file = rewriteDataFile(
                         source,
                         current_schema_id,
                         current_schema->getArray(Iceberg::f_fields),
@@ -1265,7 +1292,6 @@ void compactIcebergTable(
                         write_format,
                         column_sketches ? &*column_sketches : nullptr,
                         log);
-                    rewritten_files.emplace(reuse_key, std::move(rewritten));
                 }
                 const auto & rewritten = rewritten_files.at(reuse_key);
                 update.deleted_data_files += 1;
@@ -1373,6 +1399,7 @@ void compactIcebergTable(
                     snapshot.addManifest(writeManifestFilesGroup(
                         group,
                         spec_resolver,
+                        schema_processor,
                         metadata_object,
                         new_snapshot.snapshot,
                         generator,
