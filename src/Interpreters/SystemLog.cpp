@@ -1605,7 +1605,11 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     /// The column codecs of system logs are built in, they do not come from the configuration.
     if (StorageFactory::instance().refusesColumnCodecs(engine.name))
         for (const auto & name : ordinary_columns.getNamesOfPhysical())
-            ordinary_columns.modify(name, [](ColumnDescription & column) { column.codec.reset(); });
+            ordinary_columns.modify(name, [](ColumnDescription & column)
+            {
+                column.codec.reset();
+                column.subcolumn_codecs.clear();
+            });
 
     new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
 

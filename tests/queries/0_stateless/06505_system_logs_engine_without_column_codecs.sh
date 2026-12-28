@@ -39,14 +39,18 @@ CHECK_CODECS="
     GROUP BY ALL ORDER BY ALL;"
 
 # Rows arrive, and the tables are not replaced.
-CHECK_ROWS="
-    SELECT throwIf(1); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
-    SYSTEM FLUSH LOGS error_log;
-    SELECT count() > 0 FROM system.error_log WHERE error = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO';
-    SELECT count() FROM system.tables WHERE database = 'system' AND match(name, '^${LOGS_REGEXP}_[0-9]+$');"
+function check_rows()
+{
+    local label=$1
+    echo "
+        SELECT throwIf(1); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+        SYSTEM FLUSH LOGS error_log;
+        SELECT '${label}', 'error_log has the row', count() > 0 FROM system.error_log WHERE error = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO';
+        SELECT '${label}', 'renamed tables', count() FROM system.tables WHERE database = 'system' AND match(name, '^${LOGS_REGEXP}_[0-9]+$');"
+}
 
-run_with_engine StripeLog "${CHECK_CODECS} ${CHECK_ROWS}"
-run_with_engine StripeLog "${CHECK_ROWS}"
+run_with_engine StripeLog "${CHECK_CODECS} $(check_rows 'StripeLog, first start')"
+run_with_engine StripeLog "$(check_rows 'StripeLog, second start')"
 run_with_engine Log "${CHECK_CODECS}"
 
 rm -rf "${DATA_DIR}"
