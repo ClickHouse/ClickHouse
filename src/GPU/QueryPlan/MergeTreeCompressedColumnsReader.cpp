@@ -289,7 +289,8 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     {
         while (granule_bytes == 0)
         {
-            if (++granule == range_end_mark)
+            ++granule;
+            if (granule == range_end_mark)
             {
                 done = true;
                 return;
@@ -589,7 +590,8 @@ bool MergeTreeCompressedColumnsReader::startNextRange()
 {
     while (next_range < ranges.size())
     {
-        const MarkRange & range = ranges[next_range++];
+        const MarkRange & range = ranges[next_range];
+        ++next_range;
         const size_t num_rows = part.index_granularity->getRowsCountInRange(range);
         if (num_rows == 0)
             continue;
