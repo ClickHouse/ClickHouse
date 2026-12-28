@@ -1156,7 +1156,8 @@ void Set::matchTupleKeys(
                 if (!isDynamic(target))
                     return key.index(*selector, 0);
 
-                const size_t i = leaf++;
+                const size_t i = leaf;
+                ++leaf;
                 const size_t width = widths[i];
                 if (!width || !probes[i])
                     return key.index(*selector, 0);
@@ -1227,7 +1228,8 @@ void Set::matchDynamicFixedStringKeys(
                 const auto bytes = probe.getDataAt(row);
                 if (bytes.size() > width && bytes.find_first_not_of('\0', width) != std::string_view::npos)
                 {
-                    unmatched[remaining++] = row;
+                    unmatched[remaining] = row;
+                    ++remaining;
                     continue;
                 }
 
@@ -1248,7 +1250,10 @@ void Set::matchDynamicFixedStringKeys(
                 if (matches[i])
                     result[row] = !negative;
                 else
-                    unmatched[remaining++] = row;
+                {
+                    unmatched[remaining] = row;
+                    ++remaining;
+                }
             }
         }
         unmatched.resize(remaining);
