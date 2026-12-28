@@ -463,9 +463,12 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
     /// The left most column that is not split yet and that `and` evaluates before the first non-trivial atom. A column after the atom
     /// is evaluated before it too if the atom is lazy. The first argument is not lazy, unless the arguments can be reordered,
     /// which `and` does only in the `enable` mode.
-    const bool is_atom_lazy = isTrivialSubtree(atoms.front()) ? mode.short_circuit != ShortCircuitFunctionEvaluation::DISABLE
-                                                              : mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE && mode.reorder;
-    const auto columns_end = is_atom_lazy ? atoms.end() : std::ranges::find_if_not(atoms, isTrivialSubtree);
+    const auto first_atom = std::ranges::find_if_not(atoms, isTrivialSubtree);
+    const bool is_first_argument = first_atom == atoms.begin();
+    const bool is_atom_lazy = first_atom != atoms.end()
+        && (mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE ? (!is_first_argument || mode.reorder) && isHeavyAndChainAtom(*first_atom)
+                                                                         : mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE && !is_first_argument);
+    const auto columns_end = is_atom_lazy ? atoms.end() : first_atom;
     const auto unsplit_column = std::find_if(atoms.begin(), columns_end, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
     const auto * leading_column = unsplit_column == columns_end ? nullptr : *unsplit_column;
 
