@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -23,8 +24,8 @@ namespace DB
 /// R-7 (quantileExactInclusive) quantile of the values sorted by `AggregateFunctionTimeseriesSortedValues::less`, with the
 /// Prometheus edge cases of the level: NaN gives NaN, a level below 0 gives -Inf and a level above 1 gives +Inf. There is
 /// no result if there are no values. Only the positions it reads must hold their sorted values.
-template <typename ValueType>
-std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemoryTracking<ValueType> & values, Float64 phi)
+template <typename Values>
+std::optional<Float64> calculateTimeseriesQuantileOfSorted(const Values & values, Float64 phi)
 {
     if (values.empty())
         return std::nullopt;
@@ -45,21 +46,29 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
     const size_t lower = static_cast<size_t>(std::floor(rank));
     const size_t upper = static_cast<size_t>(std::ceil(rank));
 
-    /// An exact rank gives the sample itself. Prometheus has no such shortcut and computes `lower * 1 + upper * 0`,
-    /// which is NaN when either sample is infinite.
+    /// An exact rank gives the sample itself, like in Prometheus: `lower * 1 + upper * 0` would be NaN when either
+    /// sample is infinite.
     if (lower == upper)
         return static_cast<Float64>(values[lower]);
 
     /// The weighted form of Prometheus (`lower * (1 - weight) + upper * weight`) rather than `lower + weight * (upper - lower)`,
     /// so that infinite samples give the infinity instead of `Inf - Inf = NaN`.
+    const Float64 lower_value = static_cast<Float64>(values[lower]);
+    const Float64 upper_value = static_cast<Float64>(values[upper]);
+
+    /// Identical samples give the sample itself, like in Prometheus: the weighted form would round it or underflow.
+    /// The bits are compared, so that `-0` and `0` are still mixed.
+    if (std::bit_cast<UInt64>(lower_value) == std::bit_cast<UInt64>(upper_value))
+        return lower_value;
+
     const Float64 weight = rank - static_cast<Float64>(lower);
-    return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
+    return lower_value * (1.0 - weight) + upper_value * weight;
 }
 
 /// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their
 /// positions in the order of `less`, in O(n) instead of sorting.
-template <typename ValueType, typename Less>
-void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & values, Float64 phi, Less less)
+template <typename Values, typename Less>
+void selectTimeseriesQuantilePositions(Values & values, Float64 phi, Less less)
 {
     /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
     const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
@@ -71,11 +80,12 @@ void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & val
 
 /// The quantile of unsorted values: only the values `calculateTimeseriesQuantileOfSorted` reads are put in their sorted
 /// positions, in O(n) instead of sorting. Reorders the values.
-template <typename ValueType>
-std::optional<Float64> calculateTimeseriesQuantile(VectorWithMemoryTracking<ValueType> & values, Float64 phi)
+template <typename Values>
+std::optional<Float64> calculateTimeseriesQuantile(Values & values, Float64 phi)
 {
     if (!values.empty() && phi >= 0.0 && phi <= 1.0)
     {
+        using ValueType = typename Values::value_type;
         auto less = [](ValueType lhs, ValueType rhs) { return AggregateFunctionTimeseriesSortedValues<ValueType>::less(lhs, rhs); };
         selectTimeseriesQuantilePositions(values, phi, less);
     }

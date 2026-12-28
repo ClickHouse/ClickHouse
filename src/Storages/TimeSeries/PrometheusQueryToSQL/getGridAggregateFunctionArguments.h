@@ -8,7 +8,7 @@ namespace DB::PrometheusQueryToSQL
 
 struct ConverterContext;
 
-/// The arguments of a `timeSeries*ToGrid` aggregate function, built from the arguments of a PromQL range function.
+/// The arguments of a time series aggregate function, built from the arguments of a PromQL function or aggregation.
 
 /// Converts a range vector to the sample arguments, referring to the columns of the range vector's subquery:
 /// the expressions for the timestamps and the values (as single values or as arrays),

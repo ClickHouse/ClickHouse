@@ -1,0 +1,27 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+    </settings>
+
+    <!-- Benchmarks PromQL range queries of the `quantile` aggregation over a day of gauges, with small and with large groups. -->
+
+    <create_query>
+        CREATE TABLE promql_quantile_ts ENGINE = TimeSeries
+    </create_query>
+
+    <!-- 2000 gauges, one sample every 15s over [1000000, 1086385]: 11.5M samples.
+         The label `pod` puts 5 series in a group (400 groups), the label `job` puts 200 series in a group (10 groups). -->
+    <fill_query>
+        INSERT INTO promql_quantile_ts (metric_name, tags, samples)
+        SELECT
+            'latency',
+            map('pod', toString(intDiv(number, 5)), 'job', toString(number % 10), 'instance', toString(number)),
+            arrayMap(step -> (toDateTime64(1000000 + step * 15, 3), toFloat64(sipHash64(number, step) % 100000) / 1000), range(5760))
+        FROM numbers_mt(2000)
+    </fill_query>
+
+    <query>SELECT * FROM prometheusQueryRange('promql_quantile_ts', 'quantile by (pod) (0.9, latency)', 1000000, 1086385, 15) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_quantile_ts', 'quantile by (job) (0.9, latency)', 1000000, 1086385, 15) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_quantile_ts</drop_query>
+</test>

@@ -45,6 +45,9 @@ public:
     /// The value at grid point `grid_index`, or 0 if no row has been added.
     [[nodiscard]] Float64 at(size_t grid_index) const;
 
+    /// Whether two values of the argument are the same. NaN is the same as NaN.
+    [[nodiscard]] static bool sameValue(Float64 lhs, Float64 rhs);
+
 private:
     /// One value if the argument is the same at every grid point, `grid_size` values otherwise. Empty until a row is added.
     VectorWithMemoryTracking<Float64> values;
