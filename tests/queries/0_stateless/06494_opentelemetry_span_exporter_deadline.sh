@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the test starts its own server and a receiver; the fast test limits a test to 15 seconds.
 
 # An OTLP/HTTP endpoint that sends its response in a trickle does not hold the exporter past `timeout_milliseconds`,
 # nor the server at its stop: the request is given up at the deadline, and so is the one tried at the stop.

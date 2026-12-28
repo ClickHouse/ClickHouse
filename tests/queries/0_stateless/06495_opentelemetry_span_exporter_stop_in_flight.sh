@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the test starts its own server and a receiver; the fast test limits a test to 15 seconds.
 
 # When the server stops while a request is in flight, the request is completed and one request more is sent: the spans
 # queued meanwhile are not dropped.

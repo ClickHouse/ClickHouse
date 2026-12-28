@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the test starts its own server and a receiver; the fast test limits a test to 15 seconds.
 
 # All recorded spans are sent to an OTLP/HTTP endpoint, whatever is the `sampled` flag of the trace. A request answered
 # with 503 is sent again; invalid UTF-8 and quotes in a query do not make an invalid JSON; a stopped endpoint does not
