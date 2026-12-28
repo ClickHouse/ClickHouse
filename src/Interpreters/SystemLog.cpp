@@ -1602,7 +1602,7 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
 
     const auto & engine = create->storage->engine->as<ASTFunction &>();
 
-    /// Nobody asked for these codecs, so an engine that refuses column codecs gets the columns without them.
+    /// The column codecs of system logs are built in, they do not come from the configuration.
     if (StorageFactory::instance().refusesColumnCodecs(engine.name))
         for (const auto & name : ordinary_columns.getNamesOfPhysical())
             ordinary_columns.modify(name, [](ColumnDescription & column) { column.codec.reset(); });
