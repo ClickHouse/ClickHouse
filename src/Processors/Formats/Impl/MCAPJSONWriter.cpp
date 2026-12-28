@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/NestedUtils.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
@@ -96,7 +97,7 @@ MCAPJSONWriter::Node MCAPJSONWriter::makeNode(const DataTypePtr & type, String p
         for (size_t i = 0; i < tuple->getElements().size(); ++i)
         {
             const String & name = tuple->getElementNames()[i];
-            auto & child = node.children.emplace_back(makeNode(tuple->getElement(i), path.empty() ? name : path + "." + name, binary_fields));
+            auto & child = node.children.emplace_back(makeNode(tuple->getElement(i), Nested::concatenateName(path, name), binary_fields));
             WriteBufferFromOwnString key;
             writeValidString(name, key);
             writeChar(':', key);

@@ -40,7 +40,9 @@ struct MCAPReadPlan
 
 using MCAPChunkPredicate = std::function<bool(const MCAPChunkIndex &)>;
 
-/// Whether the summary section has the index of every chunk, and the channel with its schema of every message.
+/// Whether the summary section has the channel with its schema of every message.
+bool hasAllMCAPChannels(const MCAPSummary & summary);
+/// Whether it also has the index of every chunk.
 bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary);
 
 /// Splits the messages of a file into parts by its index of chunks, which has to be complete. The chunks for which `is_chunk_needed`

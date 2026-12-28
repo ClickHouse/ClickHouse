@@ -1,7 +1,6 @@
 #include <Processors/Formats/Impl/MCAPReadPlan.h>
 
 #include <Common/Exception.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <algorithm>
 
@@ -196,33 +195,40 @@ private:
 
 }
 
-bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary)
+static bool hasChannelWithSchema(const MCAPSummary & summary, UInt16 id)
+{
+    const auto it = summary.channels.find(id);
+    return it != summary.channels.end() && (it->second.schema_id == 0 || summary.schemas.contains(it->second.schema_id));
+}
+
+bool hasAllMCAPChannels(const MCAPSummary & summary)
 {
     const auto & statistics = summary.statistics;
-    if (!statistics || statistics->chunk_count != summary.chunks.size())
+    if (!statistics)
         return false;
-
-    UnorderedSetWithMemoryTracking<UInt16> channel_ids;
-    for (const auto & [id, channel] : summary.channels)
-        if (channel.schema_id == 0 || summary.schemas.contains(channel.schema_id))
-            channel_ids.insert(id);
 
     /// Without the number of messages of each channel it is not known which channels have messages, so all of them are needed.
     /// With it, the statistics of some writers count only the channels that have messages, and the summary section has more.
-    if (statistics->channel_message_counts.empty()
-        && (statistics->channel_count != channel_ids.size() || statistics->schema_count != summary.schemas.size()))
+    if (statistics->channel_message_counts.empty())
+        return statistics->schema_count == summary.schemas.size()
+            && statistics->channel_count
+                == std::ranges::count_if(summary.channels, [&](const auto & channel) { return hasChannelWithSchema(summary, channel.first); });
+
+    return std::ranges::all_of(statistics->channel_message_counts, [&](const auto & count)
+    {
+        return count.second == 0 || hasChannelWithSchema(summary, count.first);
+    });
+}
+
+bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary)
+{
+    if (!hasAllMCAPChannels(summary) || summary.statistics->chunk_count != summary.chunks.size())
         return false;
 
-    for (const auto & [channel_id, num_messages] : statistics->channel_message_counts)
-        if (num_messages != 0 && !channel_ids.contains(channel_id))
-            return false;
-
-    for (const auto & chunk : summary.chunks)
-        for (const UInt16 channel_id : chunk.channel_ids)
-            if (!channel_ids.contains(channel_id))
-                return false;
-
-    return true;
+    return std::ranges::all_of(summary.chunks, [&](const auto & chunk)
+    {
+        return std::ranges::all_of(chunk.channel_ids, [&](UInt16 id) { return hasChannelWithSchema(summary, id); });
+    });
 }
 
 std::optional<MCAPReadPlan>

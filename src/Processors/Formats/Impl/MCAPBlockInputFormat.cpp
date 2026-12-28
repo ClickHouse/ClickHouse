@@ -68,7 +68,7 @@ static void addChannels(const MCAPSummary & summary, MCAPChannels & channels)
 {
     for (const auto & [_, schema] : summary.schemas)
         channels.addSchema(schema);
-    /// A channel without its schema has no messages, see `hasAllMCAPChunksAndChannels`.
+    /// A channel without its schema has no messages, see `hasAllMCAPChannels`.
     for (const auto & [_, channel] : summary.channels)
         if (channels.hasSchema(channel.schema_id))
             channels.addChannel(channel);
@@ -206,9 +206,11 @@ MCAPChannels MCAPSchemaReader::readChannels()
     if (auto file = format_settings.seekable_read ? MCAPFile::tryOpen(in) : std::nullopt)
     {
         const MCAPSummary summary = readMCAPSummary(*file, /* with_chunks = */ false, format_settings.mcap.allow_truncated_file);
-        addChannels(summary, channels);
-        if (summary.statistics && channels.size() >= summary.statistics->channel_count)
+        if (hasAllMCAPChannels(summary))
+        {
+            addChannels(summary, channels);
             return channels;
+        }
         file->rewind();
     }
 

@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/NestedUtils.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
@@ -51,7 +52,7 @@ void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
     }
 
     for (size_t i = 0; i < tuple->getElements().size(); ++i)
-        add(path.empty() ? tuple->getElementNames()[i] : path + "." + tuple->getElementNames()[i], tuple->getElement(i));
+        add(Nested::concatenateName(path, tuple->getElementNames()[i]), tuple->getElement(i));
 }
 
 bool MCAPFieldPaths::isWhole() const
@@ -223,7 +224,7 @@ ColumnPtr MCAPMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, 
     {
         ColumnWithTypeAndName field(column.path.empty() ? finished : type->getSubcolumn(column.path, finished), field_type, column.name);
         castColumnToRequestedType(field, column.type, cast_settings);
-        return field.column;
+        return field.column->convertToFullColumnIfConst();
     }
 
     if (type)
