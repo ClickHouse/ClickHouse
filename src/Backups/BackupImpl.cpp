@@ -291,7 +291,7 @@ namespace
     {
         const auto write_file = [&](const String & file_name)
         {
-            auto out = archive_writer.writeFile(file_name, info.size);
+            auto out = archive_writer.writeFile(file_name, info.size - info.base_size);
             auto read_buffer = entry->getReadBuffer(writer.getReadSettings());
             if (info.base_size != 0)
                 read_buffer->seek(info.base_size, SEEK_SET);
@@ -318,7 +318,7 @@ BackupImpl::BackupImpl(
     , archive_params(archive_params_)
     , open_mode(OpenMode::READ)
     , reader(std::move(reader_))
-    , lightweight_snapshot_reader_creator(lightweight_snapshot_reader_creator_)
+    , lightweight_snapshot_reader_creator(std::move(lightweight_snapshot_reader_creator_))
     , version(INITIAL_BACKUP_VERSION)
     , base_backup_info(params.base_backup_info)
     , log(getLogger("BackupImpl"))

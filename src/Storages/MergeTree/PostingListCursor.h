@@ -1,6 +1,6 @@
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
@@ -233,7 +233,7 @@ private:
 };
 
 using PostingListCursorPtr = std::shared_ptr<PostingListCursor>;
-using PostingListCursorMap = absl::flat_hash_map<std::string_view, PostingListCursorPtr>;
+using PostingListCursorMap = AbslFlatHashMap<std::string_view, PostingListCursorPtr>;
 
 /// Sorts the cursors for `lazyUnionPostingLists` by descending density, so the densest cursor fills the output first.
 void sortCursorsForUnion(std::vector<PostingListCursor *> & cursors);

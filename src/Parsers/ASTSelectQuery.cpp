@@ -775,15 +775,9 @@ void ASTSelectQuery::setFinal() // NOLINT method can be made const
 
 bool ASTSelectQuery::hasQueryParameters() const
 {
-    if (!has_query_parameters.has_value())
-    {
-        /// A query parameter alias does not make a view parameterized: it is substituted at `CREATE VIEW`.
-        has_query_parameters
-            = !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this), /*include_deferred_expressions=*/ true, /*include_parametrised_aliases=*/ false)
-                   .empty();
-    }
-
-    return  has_query_parameters.value();
+    /// A query parameter alias does not make a view parameterized: it is substituted at `CREATE VIEW`.
+    return !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this), /*include_deferred_expressions=*/ true, /*include_parametrised_aliases=*/ false)
+                .empty();
 }
 
 NameToNameMap ASTSelectQuery::getQueryParameters() const
