@@ -779,7 +779,9 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported iceberg format-version {}", version);
 
     Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
-    const auto source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_object_to_write->getArray(Iceberg::f_fields));
+    std::unordered_map<Int64, String> source_types;
+    if (!partition_columns.empty())
+        source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_object_to_write->getArray(Iceberg::f_fields));
     extendSchemaForPartitions(
         schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields), source_types);
     auto avro_schema = avro::compileJsonSchemaFromString(schema_representation);
