@@ -119,9 +119,6 @@ public:
             const IFunction::Monotonicity is_monotonic = { .is_monotonic = true };
             const IFunction::Monotonicity is_not_monotonic;
 
-            if (left.isNull() || right.isNull())
-                return is_not_monotonic;
-
             const auto * type_ptr = &type;
 
             if (const auto * lc_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
@@ -129,6 +126,16 @@ public:
 
             if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
                 type_ptr = nullable_type->getNestedType().get();
+
+            /// The factor transformation may declare that it is constant on the whole domain of `DateTime`.
+            if constexpr (requires { Transform::FactorTransform::is_always_monotonic_for_date_time; })
+            {
+                if (Transform::FactorTransform::is_always_monotonic_for_date_time && checkAndGetDataType<DataTypeDateTime>(type_ptr))
+                    return { .is_monotonic = true, .is_always_monotonic = true };
+            }
+
+            if (left.isNull() || right.isNull())
+                return is_not_monotonic;
 
             /// `LowCardinality` and `Nullable` carry no time zone of their own.
             const DateLUTImpl * date_lut = &DateLUT::instance();

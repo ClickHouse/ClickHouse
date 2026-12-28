@@ -3064,6 +3064,9 @@ struct ToRelativeDayNumImpl
 struct ToRelativeHourNumEpochSideTransform
 {
     static constexpr auto name = "ToRelativeHourNumEpochSide";
+    /// `DateTime` holds unsigned timestamps, which are all on the same side of the epoch,
+    /// so the function stays monotonic on any range of `DateTime`, including unbounded ones.
+    static constexpr bool is_always_monotonic_for_date_time = true;
     static UInt16 execute(Int64 t, const DateLUTImpl &) { return t >= 0; }
     static UInt16 execute(UInt32, const DateLUTImpl &) { return 1; }
     static UInt16 execute(Int32 d, const DateLUTImpl & time_zone) { return time_zone.toDate(ExtendedDayNum(d)) >= 0; }

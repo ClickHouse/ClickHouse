@@ -33,7 +33,7 @@ DROP TABLE t_pk_119578;
 
 SELECT '-- 4. Date32 ORDER BY d (America/New_York)';
 DROP TABLE IF EXISTS t_d32_119578;
-CREATE TABLE t_d32_119578 (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1, index_granularity_bytes = 0;
+CREATE TABLE t_d32_119578 (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
 INSERT INTO t_d32_119578 VALUES ('1969-12-30'), ('1969-12-31'), ('1970-01-01'), ('1970-01-02');
 SELECT
     (SELECT count() FROM t_d32_119578 WHERE toRelativeHourNum(d, 'America/New_York') <= 5),
@@ -48,3 +48,12 @@ INSERT INTO t_rmt_119578 VALUES ('1969-12-31 22:00:00', 2);
 OPTIMIZE TABLE t_rmt_119578 FINAL;
 SELECT d, v FROM t_rmt_119578 ORDER BY d;
 DROP TABLE t_rmt_119578;
+
+SELECT '-- 6. DateTime ORDER BY toRelativeHourNum(d): unsigned timestamps never cross the epoch, so the key is used for unbounded ranges';
+DROP TABLE IF EXISTS t_dt_119578;
+CREATE TABLE t_dt_119578 (d DateTime('UTC')) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
+INSERT INTO t_dt_119578 VALUES ('2025-01-01 00:00:00'), ('2025-01-01 05:00:00'), ('2025-01-02 00:00:00');
+SELECT
+    (SELECT count() FROM t_dt_119578 WHERE d >= toDateTime('2025-01-01 05:00:00', 'UTC') SETTINGS force_primary_key = 1),
+    (SELECT count() FROM t_dt_119578 WHERE d < toDateTime('2025-01-01 05:00:00', 'UTC') SETTINGS force_primary_key = 1);
+DROP TABLE t_dt_119578;

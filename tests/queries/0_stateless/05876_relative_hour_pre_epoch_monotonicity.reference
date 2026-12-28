@@ -13,3 +13,5 @@
 -- 5. ReplacingMergeTree ORDER BY toRelativeHourNum(d) keeps distinct pre-epoch keys
 1969-12-31 21:00:00	1
 1969-12-31 22:00:00	2
+-- 6. DateTime ORDER BY toRelativeHourNum(d): unsigned timestamps never cross the epoch, so the key is used for unbounded ranges
+2	1
