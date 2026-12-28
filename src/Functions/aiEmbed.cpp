@@ -69,7 +69,7 @@ public:
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::aiEmbed);
-        FunctionBaseAI::throwIfNotAllowed(context);
+        FunctionBaseAI::throwIfNotAllowed(context, name);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }

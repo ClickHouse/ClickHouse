@@ -16,6 +16,7 @@ class options_description;
 namespace DB
 {
 
+class ASTInsertQuery;
 class Context;
 struct Settings;
 
@@ -30,7 +31,7 @@ struct Settings;
 ///
 /// `dialect = 'clickhouse'` is additionally forced explicitly: dropping the session `dialect` is not
 /// enough, because the server takes the parser from the effective `dialect` of the authenticated user,
-/// which a settings profile may itself default to Kusto or PRQL.
+/// which a settings profile may itself default to Kusto or PromQL.
 ///
 /// `compatibility` is forwarded and the values it derived are kept but marked unchanged: they still select
 /// the client-side network codec, while the server re-derives them from `compatibility` itself — serializing
@@ -56,6 +57,12 @@ void highlight(const String & query, std::vector<LineEditor::Color> & colors, co
 String highlighted(const String & query, const Context & context, bool rainbow_parentheses, bool lexer_fallback = false);
 
 String formatQuery(String query);
+
+/// The end of the data of an `INSERT` that is written in the text of the queries right after the query (`insert_ast`,
+/// parsed from a text that ends at `all_queries_end`). The parser does not read the data, so the next query of the
+/// text is found this way: the rows of `VALUES` are skipped up to a semicolon, and the data in another format ends
+/// at an empty line. Without either of them, the data is the rest of the text.
+const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end);
 
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback);
 
