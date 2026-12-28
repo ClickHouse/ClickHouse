@@ -1,15 +1,21 @@
 #include <algorithm>
+#include <limits>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
-#include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/LimitStep.h>
-#include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/SortingStep.h>
-#include <Common/typeid_cast.h>
+#include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/hasNullable.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
+#include <Interpreters/convertFieldToType.h>
+#include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/SortingStep.h>
+#include <Common/typeid_cast.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -17,18 +23,61 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-/// Traces an output column of a pass-through expression to the input column it forwards:
-/// aliases are unwrapped, anything computed disqualifies.
-const String * traceThroughExpression(const ExpressionStep & expression, const String & name)
+/// If a group passes `HAVING`, every group ahead of it or tied with it must pass too. Only then
+/// can the merge use its top-K bounds before applying the filter. Keep the filter in the plan
+/// because some buckets convert without selection.
+std::optional<Aggregator::Params::TopKHaving> topKHavingBound(
+    const FilterStep & filter, const ActionsDAG::Node & rank, const SortColumnDescription & sort)
 {
-    const auto * node = expression.getExpression().tryFindInOutputs(name);
-    if (!node)
-        return nullptr;
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.front();
-    if (node->type != ActionsDAG::ActionType::INPUT)
-        return nullptr;
-    return &node->result_name;
+    const auto & dag = filter.getExpression();
+    if (sort.collator || dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
+        return {};
+
+    const auto * predicate = dag.findInOutputs(filter.getFilterColumnName()).getWithoutAlias();
+    if (predicate->type != ActionsDAG::ActionType::FUNCTION || predicate->children.size() != 2)
+        return {};
+
+    /// Put the operand that sorts first on the left, so `r > 2` and `2 < r` match the same descending sort.
+    const auto & name = predicate->function_base->getName();
+    auto * lhs = predicate->children[0]->getWithoutAlias();
+    auto * rhs = predicate->children[1]->getWithoutAlias();
+    if (name == "greater" || name == "greaterOrEquals")
+        std::swap(lhs, rhs);
+    else if (name != "less" && name != "lessOrEquals")
+        return {};
+    if (sort.direction < 0)
+        std::swap(lhs, rhs);
+    if (lhs != &rank || rhs->type != ActionsDAG::ActionType::COLUMN)
+        return {};
+
+    /// Comparisons reject NULLs and NaNs. Neither may sort ahead of a passing value. A comparison
+    /// of nested or runtime types need not order their elements the same way as the sort.
+    const auto type = removeLowCardinalityAndNullable(rank.result_type);
+    if (sort.nulls_direction != sort.direction && (canContainNull(*rank.result_type) || isFloat(type)))
+        return {};
+    if (!type->isComparable() || hasRuntimeTypedType(type) || hasTypeThatCanContainNulls(type)
+        || (!isFloat(type) && hasTypeThatCanContainFloat(type)))
+        return {};
+
+    /// The comparison must preserve the order of the result type. A nullable operand has no declared
+    /// comparison domain, but its non-NULL values still compare in numeric order. In `sum(price) > 0`
+    /// only the integer constant is rescaled. Rescaling a decimal rank itself could overflow.
+    const auto bound_type = removeLowCardinalityAndNullable(rhs->result_type);
+    const bool numeric = (isInteger(type) || isFloat(type)) && (isInteger(bound_type) || isFloat(bound_type));
+    if (!type->equals(*bound_type) && !numeric && !(isDecimal(type) && isInteger(bound_type))
+        && !predicate->function_base->getComparisonOrderDomain().isValid())
+        return {};
+
+    const auto value = tryConvertFieldToType(rhs->column->getField(), *type, bound_type.get(), {}, /*strict=*/true);
+    if (value.isNull() || value.isNaN())
+        return {};
+
+    /// Even a strict conversion can leave a string wider than the target `FixedString` column.
+    auto column = rank.result_type->createColumn();
+    if (!column->tryInsert(value))
+        return {};
+
+    return Aggregator::Params::TopKHaving{std::move(column), name == "less" || name == "greater"};
 }
 
 /// Whether the threshold merge may rank groups by values of this type. The `Subadditive` bound
@@ -92,14 +141,8 @@ Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunc
 
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & /*settings*/)
 {
-    /// The shape: Limit over Sorting (with a pushed-down limit, by one plain column) over zero
-    /// or more pass-through expressions over a final aggregation, and the sort column is one of
-    /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
-    /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, of a `max` descending or `min` ascending,
-    /// or of a `sum`, `countIf` or `sumIf` descending. `HAVING`,
-    /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
-    /// own steps and break the adjacency.
+    /// A limit over a sort by one aggregate, with only pass-through expressions and an optional
+    /// range on that aggregate between the sort and the final aggregation.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit || parent_node->children.size() != 1)
         return 0;
@@ -124,25 +167,30 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     if (description.size() != 1 || description.front().with_fill)
         return 0;
 
-    String column = description.front().column_name;
     const bool ascending = description.front().direction > 0;
-
+    auto traced = description;
+    constexpr size_t unlimited = std::numeric_limits<size_t>::max();
     QueryPlan::Node * node = sorting_node->children.front();
-    while (const auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
-    {
-        /// An `arrayJoin` between the aggregation and the sort changes row multiplicity per group,
-        /// and over an empty array it produces no row at all. The best n groups of a bucket are then
-        /// no longer a superset of the rows the limit needs, and the groups pruned inside the bucket
-        /// can be precisely the ones that would have survived. The sibling gates in
-        /// `optimizeGroupByTopK` and in the planner reject the same shape.
-        if (expression->getExpression().hasArrayJoin())
-            return 0;
+    if (!peelPassThroughExpressions(node, traced, unlimited))
+        return 0;
 
-        const String * traced = traceThroughExpression(*expression, column);
-        if (!traced || node->children.size() != 1)
+    std::optional<Aggregator::Params::TopKHaving> having;
+    if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+    {
+        auto & sort = traced.front();
+        const auto * output = filter->getExpression().tryFindInOutputs(sort.column_name);
+        if (!output || node->children.size() != 1)
             return 0;
-        column = *traced;
+        const auto * input = output->getWithoutAlias();
+        if (input->type != ActionsDAG::ActionType::INPUT)
+            return 0;
+        having = topKHavingBound(*filter, *input, sort);
+        if (!having)
+            return 0;
+        sort.column_name = input->result_name;
         node = node->children.front();
+        if (!peelPassThroughExpressions(node, traced, unlimited))
+            return 0;
     }
 
     auto * aggregating = typeid_cast<AggregatingStep *>(node->step.get());
@@ -153,6 +201,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// An in-order aggregation has no two-level conversion to run the selection in.
     if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || params.overflow_row
         || params.keys_size == 0)
+        return 0;
+
+    /// A group limit must see all groups, including those rejected by `HAVING`.
+    if (having && params.max_rows_to_group_by)
         return 0;
 
     /// `Nullable` keys take both optimizations. A method of several keys stores the NULL flags in its keys.
@@ -169,8 +221,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     for (size_t i = 0; i < params.aggregates.size(); ++i)
     {
         const auto & aggregate = params.aggregates[i];
-        if (aggregate.column_name != column)
+        if (aggregate.column_name != traced.front().column_name)
             continue;
+
+        aggregating->setTopKHaving(std::move(having));
 
         /// The top-K threshold merge (see `Aggregator::Params::threshold_top_k`) serves any
         /// aggregate with a declared merged-value bound; at run time it yields to the lone

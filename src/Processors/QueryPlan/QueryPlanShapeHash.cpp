@@ -453,6 +453,10 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
         hash.update(params.top_k->threshold_tracker != nullptr);
     }
 
+    hash.update(params.top_k_having.has_value());
+    if (params.top_k_having)
+        hash.update(params.top_k_having->strict);
+
     hash.update(params.having_prefilter_op);
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         hash.update(params.having_prefilter_count_index);

@@ -307,6 +307,25 @@ public:
         };
         std::optional<ThresholdTopKParams> threshold_top_k;
 
+        /// A `HAVING` comparison that keeps a prefix of the sort order. Its one-row column has the
+        /// aggregate's result type, so each top-K strategy can rank it like a finalized group.
+        struct TopKHaving
+        {
+            ColumnPtr value;
+            bool strict;
+        };
+        std::optional<TopKHaving> top_k_having;
+
+        /// Drops both the merge and the conversion strategies when the aggregation no longer
+        /// feeds the original `ORDER BY ... LIMIT`.
+        void disableBucketTopK()
+        {
+            threshold_top_k.reset();
+            bucket_top_k = 0;
+            result_bucket_top_k = 0;
+            top_k_having.reset();
+        }
+
         /// A bound on the aggregate at `having_prefilter_count_index`, a no-argument `count()`, whose rejected
         /// groups may be skipped. The filter above stays authoritative, so skipping fewer is still correct.
         enum class HavingPrefilterOp : UInt8
@@ -1075,6 +1094,9 @@ private:
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
     /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
     UInt64 bucket_top_k_min_rank = 0;
+
+    /// The inclusive boundary of `Params::top_k_having` in the order of `bucketTopKRanks`.
+    std::optional<UInt64> top_k_having_rank;
 
     LoggerPtr log = getLogger("Aggregator");
 
@@ -2064,10 +2086,9 @@ private:
     /// when the Top-K conversion truncates the chunk.
     /// `keep_table_buffer` leaves the converted table empty but with its buffer, for a caller that fills it again
     /// (the adaptive merge's units), where an ordinary conversion releases the buffer at once.
-    /// `top_k_threshold` serves the Top-K conversion: a floor for a descending order, a ceiling for an
-    /// ascending one. The caller guarantees that a cell ranked worse than the threshold has `bucket_top_k`
-    /// groups ahead of it in the output of the aggregation's other conversions, so it cannot reach the top,
-    /// and the conversion drops it. The worst rank of the order trivially qualifies: no cell is ranked worse.
+    /// `top_k_threshold` is a floor for a descending order and a ceiling for an ascending one.
+    /// The caller guarantees that a worse group either fails `HAVING` or has `bucket_top_k` groups
+    /// ahead of it. Without an adaptive threshold, the conversion uses the `HAVING` bound alone.
     template <typename Method>
     AggregatedChunks convertOneBucketToChunks(
         AggregatedDataVariants & data_variants,

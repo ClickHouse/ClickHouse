@@ -349,16 +349,11 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// `Aggregator::convertOneBucketToChunkTopK`, so the top-K threshold merge and the bucket-local
     /// Top-K conversion set by the first optimization pass would be silent no-ops there. Drop them,
     /// so that the plan does not claim an optimization the pipeline does not perform.
-    params.threshold_top_k.reset();
-    params.bucket_top_k = 0;
-    params.result_bucket_top_k = 0;
+    disableBucketTopK();
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
     params.top_k.reset();
-    /// The in-order pipeline has no two-level conversion to run the bucket-local Top-K in.
-    params.bucket_top_k = 0;
-    params.result_bucket_top_k = 0;
 }
 
 bool AggregatingStep::supportsDataflowStatisticsCollection() const
@@ -1221,6 +1216,9 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Bucket top-K by result: " << params.result_bucket_top_k
                      << (params.result_bucket_top_k_direction == -1 ? " descending" : " ascending") << '\n';
 
+    if (params.top_k_having)
+        settings.out << prefix << "Top-K HAVING bound: " << (params.top_k_having->strict ? "exclusive" : "inclusive") << '\n';
+
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
                      << params.having_prefilter_threshold << '\n';
@@ -1251,6 +1249,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         result_bucket_top_k_map->add("Ascending", params.result_bucket_top_k_direction != -1);
         map.add("Bucket Top-K By Result", std::move(result_bucket_top_k_map));
     }
+    if (params.top_k_having)
+        map.add("Top-K HAVING Bound", params.top_k_having->strict ? "exclusive" : "inclusive");
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
         auto having_prefilter_map = std::make_unique<JSONBuilder::JSONMap>();
@@ -1951,10 +1951,7 @@ void AggregatingStep::setFinal(bool new_value)
     /// A partial aggregation has no final conversion to run the bucket-local Top-K in, and the adaptive merge prunes by
     /// the counts that conversion produces.
     if (!final)
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+        disableBucketTopK();
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
     updateOutputHeader();

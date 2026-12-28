@@ -118,8 +118,6 @@ public:
         params.threshold_top_k = threshold_top_k;
     }
 
-    void disableThresholdTopK() { params.threshold_top_k.reset(); }
-
     /// Whether the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`) may compute this aggregation.
     /// Shared by the plan optimization that stamps the statistics key and by `transformPipeline`.
     [[nodiscard]] bool canUseRadixUniqExact() const;
@@ -151,11 +149,9 @@ public:
     /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
     [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
 
-    void disableBucketTopK()
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+    void disableBucketTopK() { params.disableBucketTopK(); }
+
+    void setTopKHaving(std::optional<Aggregator::Params::TopKHaving> having) { params.top_k_having = std::move(having); }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
