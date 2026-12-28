@@ -91,15 +91,10 @@ bool injectRequiredColumnsRecursively(
 
     /// In a default expression a name of an `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
     /// of the same name, which `StorageSnapshot` resolves it to. The column is not stored: it is evaluated from its own
-    /// default, so the inputs of that are read instead. The same holds for a name of a subcolumn of an `EPHEMERAL` column.
+    /// default, so the inputs of that are read instead.
     if (is_default_dependency)
     {
-        const auto & table_columns = storage_snapshot->metadata->getColumns();
-        /// A column with this name, e.g. an `ALIAS`, has priority over a subcolumn.
-        auto subcolumn = table_columns.has(column_name)
-            ? std::nullopt
-            : table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, column_name);
-        if (auto ephemeral_default = table_columns.getDefault(subcolumn ? subcolumn->getNameInStorage() : column_name);
+        if (auto ephemeral_default = storage_snapshot->metadata->getColumns().getDefault(column_name);
             ephemeral_default && ephemeral_default->kind == ColumnDefaultKind::Ephemeral)
         {
             IdentifierNameSet identifiers;
