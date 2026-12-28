@@ -200,3 +200,20 @@ ALTER TABLE t_lwu_type_l MODIFY COLUMN a String SETTINGS alter_sync = 0, mutatio
 SELECT 'L types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_l' AND active AND column = 'a' ORDER BY startsWith(name, 'patch-'));
 SELECT 'L read', finalizeAggregation(CAST(a, 'AggregateFunction(groupArrayIf, UInt64, UInt8)')) FROM t_lwu_type_l WHERE id = 1;
 DROP TABLE t_lwu_type_l;
+
+-- Part Nullable(String), patch String, killed MODIFY of `a` to Array(UInt32), which cannot be Nullable, and a pending MODIFY
+-- of `b` with a DEFAULT that reads `a`: the NULLs of `b` are replaced from the patched `a`.
+DROP TABLE IF EXISTS t_lwu_type_m;
+CREATE TABLE t_lwu_type_m (id UInt64, a Nullable(String), b Nullable(Int64)) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_type_m VALUES (0, '[1]', NULL), (1, NULL, NULL), (2, '[3]', NULL);
+SYSTEM STOP MERGES t_lwu_type_m;
+ALTER TABLE t_lwu_type_m MODIFY COLUMN a String DEFAULT '' SETTINGS alter_sync = 0, mutations_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_type_m' SYNC FORMAT Null;
+UPDATE t_lwu_type_m SET a = '[1000]' WHERE id = 0;
+ALTER TABLE t_lwu_type_m MODIFY COLUMN a Array(UInt32) DEFAULT [77] SETTINGS alter_sync = 0, mutations_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_type_m' SYNC FORMAT Null;
+ALTER TABLE t_lwu_type_m MODIFY COLUMN b Int64 DEFAULT a[1] SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'M types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_m' AND active AND column = 'a' ORDER BY startsWith(name, 'patch-'));
+SELECT 'M read', groupArray(a), groupArray(b) FROM (SELECT a, b FROM t_lwu_type_m ORDER BY id);
+DROP TABLE t_lwu_type_m;

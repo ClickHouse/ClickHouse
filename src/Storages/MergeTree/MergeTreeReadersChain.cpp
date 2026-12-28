@@ -14,6 +14,7 @@
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -767,16 +768,13 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
                 }
 
                 /// A type that keeps NULLs, which are replaced by a DEFAULT that may read other columns after the patches.
-                /// Without such a type the patch is applied after the conversions.
+                /// `Dynamic` keeps them for a type that cannot be `Nullable`, such as `Array`.
                 auto type_of_patched_column = type;
                 if (isNullableOrLowCardinalityNullable(type_before_conversions))
                 {
                     type_of_patched_column = makeNullableOrLowCardinalityNullableSafe(type);
                     if (!canContainNull(*type_of_patched_column))
-                    {
-                        column_it->order = ColumnForPatch::Order::AfterConversions;
-                        continue;
-                    }
+                        type_of_patched_column = make_intrusive<DataTypeDynamic>();
                 }
 
                 column_it->order = ColumnForPatch::Order::AfterColumnConversion;
