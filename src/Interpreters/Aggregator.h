@@ -203,7 +203,8 @@ public:
         /// Bucket-local Top-K of the final conversion, set by the `aggregation_bucket_top_k`
         /// plan optimization (never by users) when the plan proves this aggregation feeds
         /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
-        /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
+        /// `uniqExact` or `uniqExactIf`, a `max` descending or `min` ascending (see `bucket_top_k_extremum`), or a `sum`,
+        /// `countIf` or `sumIf` descending (see `bucket_top_k_positive_sum`). Each
         /// two-level bucket it selects materializes only its n best cells by that rank. Exact, because a group outside
         /// its own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
         /// out of the constructor and off the wire deliberately: it is a property of the plan
@@ -222,6 +223,16 @@ public:
             Min,
         };
         BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
+        /// The rank of `bucket_top_k` is a `sum`, `countIf` or `sumIf` descending, read like an extremum rank as the key of its result.
+        /// An argument can be `Nullable`, and a `Nullable` result is ordered `NULLS LAST`.
+        enum class BucketTopKPositiveSum : UInt8
+        {
+            None,
+            Sum,
+            CountIf,
+            SumIf,
+        };
+        BucketTopKPositiveSum bucket_top_k_positive_sum = BucketTopKPositiveSum::None;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -249,7 +260,8 @@ public:
         /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
         [[nodiscard]] bool selectsBestGroups(size_t groups) const
         {
-            if (bucket_top_k)
+            /// A positive-sum rank is selected by its result, unless the adaptive merge has a threshold.
+            if (bucket_top_k && bucket_top_k_positive_sum == BucketTopKPositiveSum::None)
                 return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
             return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
                 && valueSelectionPays(groups, result_bucket_top_k);
@@ -275,6 +287,13 @@ public:
         /// `count()` also weighs what the pruning would free (see
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
         [[nodiscard]] bool adaptiveMayThaw() const { return !adaptive_aggregator_disable_thaw; }
+
+        /// With a zero key threshold each new table would freeze immediately. A top-K heap keeps
+        /// its ordering boundary in the current table.
+        [[nodiscard]] bool adaptiveMayRelearn() const
+        {
+            return enable_adaptive_aggregator && adaptive_aggregator_freeze_threshold && !top_k;
+        }
 
         /// Top-K threshold merge (Fagin's Threshold Algorithm), set by the same plan optimization
         /// as `bucket_top_k` (never by users) when the plan proves this aggregation feeds
@@ -520,10 +539,11 @@ public:
 
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
+    /// A producer can replace `active_table` before the block and keep its old table for the merge.
     /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
-        AggregatedDataVariants & result,
+        AggregatedDataVariantsPtr & active_table,
         ColumnRawPtrs & key_columns,
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
@@ -552,11 +572,11 @@ public:
     /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
-    /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
-    /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
-    /// (see `spillAdaptiveTable`). Hands its partitions and any pruning bins to the session. The bins include
-    /// the groups of the last table. A producer without bins, such as one still learning in its first table,
-    /// leaves the merge to include its groups in the bounds.
+    /// Finishes a producer. If the aggregation has spilled, writes its completed tables and its active
+    /// table to disk when each write frees enough memory. Hands any remaining completed tables, partitions
+    /// and pruning bins to the session. The bins include the groups of all the producer's tables.
+    /// For a producer without bins, such as one still learning in its first table, the merge includes
+    /// its groups in the bounds.
     /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
     /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
     /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
@@ -564,9 +584,9 @@ public:
     /// assembles the merge.
     void finishAdaptiveProducer(AggregatedDataVariants & local_variants, AdaptiveAggregationProducer & adaptive) const;
 
-    /// Serves a spill request of the memory scheduler for an adaptive producer: writes its staged records to the
-    /// session's spill streams and, if that releases less than `at_least_bytes`, its table as well (see
-    /// `spillAdaptiveTable`). Unlike the writes over the external-aggregation threshold, these skip the floor of
+    /// Serves a spill request of the memory scheduler. Writes staged records first, then completed tables,
+    /// then the active table, stopping once the writes release `at_least_bytes`.
+    /// Unlike the writes over the external-aggregation threshold, these skip the floor of
     /// `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least `min_bytes_to_spill`,
     /// while the floor keeps a query that stays over the threshold from writing on every block. Returns the
     /// released bytes.
@@ -1039,7 +1059,15 @@ private:
         FinalizedResult,
         /// The key of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized like `FinalizedResult`.
         Extremum,
+        /// The key of a `sum`, `countIf` or `sumIf` (see `Params::bucket_top_k_positive_sum`), read like `Extremum`.
+        PositiveSum,
     };
+
+    /// Whether the rank is the order-preserving key of the result of its aggregate.
+    bool keyedBucketTopKRank() const
+    {
+        return bucket_top_k_rank == BucketTopKRank::Extremum || bucket_top_k_rank == BucketTopKRank::PositiveSum;
+    }
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
@@ -1048,6 +1076,29 @@ private:
     bool bucket_top_k_extremum_inverted = false;
     bool bucket_top_k_extremum_nullable = false;
 
+    /// Of a `PositiveSum` rank: its kind, whether its result is `Int64`, the types of its value and condition arguments
+    /// without `Nullable`, and whether its result is `Nullable`. A NULL result, of a group whose values are all NULL, has
+    /// the key 0, like the smallest value, which ranks before it (`NULLS LAST`), and no magnitude.
+    Params::BucketTopKPositiveSum bucket_top_k_positive_sum = Params::BucketTopKPositiveSum::None;
+    bool bucket_top_k_positive_sum_signed = false;
+    TypeIndex bucket_top_k_positive_sum_value_type = TypeIndex::Nothing;
+    TypeIndex bucket_top_k_positive_sum_condition_type = TypeIndex::Nothing;
+    bool bucket_top_k_positive_sum_nullable = false;
+
+    /// Whether the result of a keyed rank (see `keyedBucketTopKRank`) is `Nullable`.
+    bool keyedBucketTopKRankNullable() const { return bucket_top_k_extremum_nullable || bucket_top_k_positive_sum_nullable; }
+
+    /// The magnitude of the partial sum with the `PositiveSum` key `rank`, which `finalizeBucketTopKRank` has just read
+    /// into `scratch`, or `finalizeBucketTopKRanks` into its row `row`.
+    UInt64 positiveSumMagnitude(UInt64 rank, const IColumn & scratch, size_t row = 0) const;
+
+    /// Whether `finalizeBucketTopKRank` has just read the NULL result of a `PositiveSum` rank into `scratch`, or
+    /// `finalizeBucketTopKRanks` into its row `row`.
+    bool isNullPositiveSum(UInt64 rank, const IColumn & scratch, size_t row = 0) const
+    {
+        return bucket_top_k_positive_sum_nullable && rank == 0 && scratch.isNullAt(row);
+    }
+
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
     {
@@ -1055,12 +1106,13 @@ private:
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
 
-    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
+    /// Fills `keys[i]` with the `Extremum` or `PositiveSum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL
+    /// has the key 0.
     void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     bool bucketTopKRankNeedsFinalization() const
     {
-        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum;
+        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || keyedBucketTopKRank();
     }
 
     MutableColumnPtr createBucketTopKRankScratch() const;
@@ -1308,14 +1360,17 @@ private:
         bool all_keys_are_const,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Advances an adaptive producer's phase between blocks, in place of the baseline's conversion: writes
-    /// its staged records to disk when the query is `over_external_threshold`, thaws a frozen table whose
-    /// staged stream repeats, drops the distinct key counter of a thawed producer whose table holds nearly
-    /// all of its keys, and freezes a learning table at its bounds. A learning table counts the block's
-    /// `rows` toward the end of its slicing (see `adaptiveLearningSlices`). Returns false once the producer
-    /// is on the baseline path, whose checks then apply.
+    /// Advances the producer between blocks. Over the external threshold it spills staged records and
+    /// completed tables. A frozen producer can request a fresh table for the next block or thaw if its
+    /// staged stream repeats. A thawed producer drops the distinct key counter once its table holds nearly
+    /// all of its keys. A learning producer counts the block's `rows` toward the end of slicing
+    /// (see `adaptiveLearningSlices`) and freezes its table at its bounds. Returns false once the
+    /// producer is on the baseline path, whose checks then apply.
     bool advanceAdaptiveProducer(
         AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t rows, bool over_external_threshold) const;
+
+    /// Retains the frozen table for spill or merge and starts learning in a fresh table.
+    void startNewAdaptiveTable(AggregatedDataVariantsPtr & table, AdaptiveAggregationProducer & adaptive) const;
 
     /// Whether a learning table reached a bound of the freeze: its key count or the bytes of its hash-table buffer (see
     /// `AggregatedDataVariants::hashTableBufferBytes`).
@@ -1551,10 +1606,12 @@ private:
 
     /// Accounts the producer's batch of misses, which `appendDelayedRecords` staged with `staged`, then clears the
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
-    /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
+    /// and its footprint and sampled hashes to the evidence for relearning and thawing.
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
     void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
+
+    void addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
     /// group, with its bytes and the states of a row, and a source cell with its table's arena.
@@ -1725,6 +1782,9 @@ private:
     void spillAdaptiveTable(
         AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, MemoryTracker * aggregator_tracker) const;
 
+    /// Writes completed local tables using the same partition streams as the active table.
+    size_t spillCompletedTables(AdaptiveAggregationProducer & adaptive) const;
+
     /// Counts the groups written from one table and their uncompressed bytes, including streamed states.
     struct WrittenGroups
     {
@@ -1735,9 +1795,9 @@ private:
     template <typename Method>
     auto spilledGroupRecordFormat() const;
 
-    /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
-    /// `TableGroupsWriter`).
-    WrittenGroups writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const;
+    /// Accounts for a local table's merge work and top-K ranks, then writes its groups to the
+    /// producer's spill streams and counts them.
+    WrittenGroups writeTableGroups(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const;
     template <typename Method>
     class TableGroupsWriter;
 
@@ -2176,8 +2236,8 @@ private:
         Int32 bucket,
         bool keep_table_buffer) const;
 
-    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or an
-    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
+    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or a
+    /// keyed rank: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
@@ -2192,8 +2252,8 @@ private:
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
     /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
-    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
-    /// refers to.
+    /// is set, which is `UInt64` for a count rank. An `Extremum` or `PositiveSum` rank is mapped to its keys in `keys`, which
+    /// the span then refers to.
     [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
@@ -2478,6 +2538,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
+        case BucketTopKRank::PositiveSum:
             chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }

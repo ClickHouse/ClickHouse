@@ -362,7 +362,11 @@ private:
     bool executeDictionaryAggregationLease(ManyAggregatedData::DictionaryAggregationLease lease);
     bool retireCurrentDictionary();
 
-    /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
+    /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
+    /// the table in it between blocks.
+    [[nodiscard]] AggregatedDataVariantsPtr & activeTable() const { return many_data->variants[variant_index]; }
+
+    /// Rebuilds the active table with the shared kept keys (see `ManyAggregatedData::SharedKeptKeys`).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the
     /// kept key set first unless another stream has already frozen it.
     void applySharedKeptKeysCutoff(bool may_freeze);
@@ -393,9 +397,8 @@ private:
     /// `onCancel` can run concurrently with the reset of `many_data` after aggregation.
     /// Keep only the wakeup state alive, not the aggregation tables.
     const std::shared_ptr<ManyAggregatedData::DictionaryAggregationBackpressure> dictionary_backpressure;
-    /// Non-owning: completed transforms must not extend these tables' lifetimes after
+    /// Non-owning: completed transforms must not extend this table's lifetime after
     /// releasing `many_data`.
-    AggregatedDataVariants & variants;
     AggregatedDataVariantsPtr & dictionary_aggregation_result;
     ManyAggregatedData::DictionaryAggregationShards * current_dictionary_shards = nullptr;
     const IColumn * previous_single_dictionary = nullptr;
@@ -403,7 +406,6 @@ private:
     /// Dictionary shards are not spillable: see the constructor.
     bool spilling_under_memory_pressure = false;
     size_t dictionary_shard_offset = 0;
-    /// Index of `variants` in `many_data->variants` (for `SharedKeptKeys::applied`).
     size_t variant_index = 0;
 
     /// Per-transform context of the adaptive aggregation, created when the shared state exists
