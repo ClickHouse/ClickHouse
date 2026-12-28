@@ -3582,15 +3582,25 @@ def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
     channel.basic_publish(exchange=unique, routing_key="", body="3|4")
     check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 3 AND value = 4")
 
-    # Settings and `SQL SECURITY` are altered independently, and a table with a definer uses a changed setting.
+    # Settings and `SQL SECURITY` are altered independently, and a table with a definer uses a reset setting
+    # without being attached again: `5,6` does not parse with `|`.
     instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SQL SECURITY DEFINER")
-    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING format_csv_delimiter = ','")
+    instance.query(f"ALTER TABLE {db}.rabbitmq RESET SETTING format_csv_delimiter")
     definition = show_create()
     assert "SQL SECURITY DEFINER" in definition, definition
-    assert "format_csv_delimiter = ','" in definition, definition
+    assert "format_csv_delimiter" not in definition, definition
     assert re.search(r"rabbitmq_flush_interval_ms = 100\b", definition), definition
     channel.basic_publish(exchange=unique, routing_key="", body="5,6")
     check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 5 AND value = 6")
+
+    # The next `INSERT` writes both rows into one message, by default it is one row per message.
+    queue_name = channel.queue_declare(queue="", exclusive=True).method.queue
+    channel.queue_bind(exchange=unique, queue=queue_name, routing_key="")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_max_rows_per_message = 2")
+    instance.query(f"INSERT INTO {db}.rabbitmq SELECT number + 7, number FROM numbers(2)")
+    check_expected_result_polling(2, f"SELECT count() FROM {db}.view WHERE key IN (7, 8)")
+    _, _, body = channel.basic_get(queue=queue_name, auto_ack=True)
+    assert body == b"7,0\n8,1\n"
     connection.close()
 
     instance.query(f"CREATE TABLE {db}.rabbitmq_named (key UInt64, value UInt64) ENGINE = RabbitMQ(rabbit1)")
@@ -3598,3 +3608,24 @@ def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
         f"ALTER TABLE {db}.rabbitmq_named MODIFY SETTING rabbitmq_flush_interval_ms = 500"
     )
     assert "rabbitmq_flush_interval_ms" not in instance.query(f"SHOW CREATE TABLE {db}.rabbitmq_named FORMAT TSVRaw")
+
+
+def test_rabbitmq_alter_backoff(rabbitmq_cluster, db, unique):
+    # Without a view no cycle consumes anything, so nothing resets the delay to its start value.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_empty_queue_backoff_start_ms = 10,
+                     rabbitmq_empty_queue_backoff_end_ms = 2000,
+                     rabbitmq_empty_queue_backoff_step_ms = 2000;
+        """
+    )
+    rescheduled = rf"StorageRabbitMQ \({db}\.rabbitmq\).*Rescheduling background streaming process in"
+    instance.wait_for_log_line(f"{rescheduled} 2010$")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_empty_queue_backoff_end_ms = 10")
+    instance.wait_for_log_line(f"{rescheduled} 10$")

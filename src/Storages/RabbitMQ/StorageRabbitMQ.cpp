@@ -46,6 +46,7 @@
 
 #include <base/range.h>
 
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -1310,8 +1311,11 @@ void StorageRabbitMQ::threadFunc()
     }
     else
     {
-        /// Reschedule with backoff.
-        if (milliseconds_to_wait < (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_end_ms])
+        /// Reschedule with backoff. The delay may have been reached with other limits, which `ALTER` has changed since.
+        const UInt64 backoff_start_ms = (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_start_ms];
+        const UInt64 backoff_end_ms = (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_end_ms];
+        milliseconds_to_wait = std::clamp<UInt64>(milliseconds_to_wait, backoff_start_ms, std::max(backoff_start_ms, backoff_end_ms));
+        if (milliseconds_to_wait < backoff_end_ms)
             milliseconds_to_wait += (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_step_ms];
 
         LOG_DEBUG(log, "Rescheduling background streaming process in {}", milliseconds_to_wait);
