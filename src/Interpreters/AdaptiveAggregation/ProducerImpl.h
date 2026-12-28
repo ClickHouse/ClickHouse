@@ -486,7 +486,7 @@ namespace adaptive_producer_detail
         size_t row = row_begin;
         if (tails.startBlock())
         {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.isAllocated() ? &adaptive.count_bins : nullptr;
+            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.holdsRowCounts() ? &adaptive.count_bins : nullptr;
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
             bool open = true;
@@ -684,11 +684,12 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectArgumentMisses(
     return probe.probeRows(stager, row_begin, row_end);
 }
 
-template <typename LocalMethod, typename SharedMethod>
+template <typename LocalMethod, typename SharedMethod, typename FindState>
 requires MapAggregationMethod<LocalMethod>
 void NO_INLINE Aggregator::executeFrozenImpl(
     LocalMethod & local_method,
     std::type_identity<SharedMethod>,
+    std::type_identity<FindState>,
     Arena * aggregates_pool,
     const Columns & columns,
     size_t row_begin,
@@ -704,7 +705,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
 
     Arena scratch_pool;
 
-    typename LocalMethod::StateNoCache local_find_state(key_columns, key_sizes, aggregation_state_cache);
+    FindState local_find_state(key_columns, key_sizes, aggregation_state_cache);
     const auto keep_key_bytes = adaptiveMissesKeepKeyBytes<RecordKey>(local_find_state);
     /// Routing needs only the two-level twin's TYPE: the hash is the local table's canonical
     /// hash (identical to the twin's by construction - the pairing in `executeFrozen` binds a
@@ -910,6 +911,12 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         if (local_memory_tracker)
             local_scope.emplace(local_memory_tracker);
 
+#if USE_EMBEDDED_COMPILER
+        const bool use_compiled_functions = compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#else
+        const bool use_compiled_functions = false;
+#endif
+
         executeAggregateInstructions(
             aggregates_pool,
             row_begin,
@@ -920,16 +927,17 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             /*has_only_one_value_since_last_reset=*/false,
             /*all_keys_are_const=*/false,
             /*all_places_are_non_null=*/false,
-            /*use_compiled_functions=*/false);
+            use_compiled_functions);
     }
 }
 
 }
 
-#define INSTANTIATE_ADAPTIVE_FROZEN_KERNEL(NAME) \
+#define INSTANTIATE_ADAPTIVE_FROZEN_KERNEL_STATE(NAME, STATE) \
     template void Aggregator::executeFrozenImpl( \
         decltype(AggregatedDataVariants::NAME)::element_type &, \
         std::type_identity<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>, \
+        std::type_identity<STATE>, \
         Arena *, \
         const Columns &, \
         size_t, \
@@ -939,3 +947,10 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         AdaptiveAggregationProducer &, \
         bool, \
         MemoryTracker *) const;
+
+#define INSTANTIATE_ADAPTIVE_FROZEN_KERNEL(NAME) \
+    INSTANTIATE_ADAPTIVE_FROZEN_KERNEL_STATE(NAME, typename decltype(AggregatedDataVariants::NAME)::element_type::StateNoCache)
+
+#define INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL(NAME) \
+    INSTANTIATE_ADAPTIVE_FROZEN_KERNEL_STATE( \
+        NAME, ColumnsHashing::ChunkedState<typename decltype(AggregatedDataVariants::NAME)::element_type::StateNoCache>)
