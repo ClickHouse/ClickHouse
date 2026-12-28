@@ -1781,6 +1781,35 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         });
     }
 
+    /// The columns that were added later are not in the previous metadata at all, so the merge does not write them,
+    /// and the queries calculate their defaults for the rows of the merged part. It is the same only if the merge keeps the values
+    /// as they are: a summing or an aggregating merge combines the defaults of several rows into one row (the sum of `DEFAULT 1`
+    /// of two rows is `2`), and the queries would see the default of one row instead. Such a column cannot be written
+    /// with the previous metadata, so the parts are merged after the mutations are applied to them.
+    /// A column without a default expression gets the default value of its type, which a summing or an aggregating merge
+    /// of several such values does not change.
+    if (!merge_keeps_values && unfillable_column && unfillable_column->empty())
+    {
+        NameSet current_names_of_previous_columns;
+        for (const auto & previous_column : metadata_as_of_data_version.columns)
+            current_names_of_previous_columns.insert(get_current_name(previous_column.name));
+
+        for (const auto & current_column : current_metadata->columns)
+        {
+            const auto & current_default = current_column.default_desc;
+            if (current_default.kind != ColumnDefaultKind::Default && current_default.kind != ColumnDefaultKind::Materialized)
+                continue;
+
+            if (!current_default.expression || current_names_of_previous_columns.contains(current_column.name))
+                continue;
+
+            LOG_DEBUG(log, "The column {} was added after the metadata of version {}, and the merge would combine its defaults "
+                "that the queries calculate for every row of the parts", current_column.name, alter_version - 1);
+            *unfillable_column = current_column.name;
+            break;
+        }
+    }
+
     return std::make_shared<const StorageInMemoryMetadata>(std::move(metadata_as_of_data_version));
 }
 

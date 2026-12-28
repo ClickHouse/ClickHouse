@@ -953,6 +953,8 @@ private:
     /// or the type of such a column can be changed by a later `ALTER`. The result has the current default of such a column where
     /// it gives the same values, so the merge writes what the queries read from these parts now. If it is not possible for a column,
     /// its name is written to `unfillable_column`: a merge of these parts must not be assigned until the mutations are applied to them.
+    /// It is the same for a column that was added later with a default expression, if the merge sums or aggregates the values:
+    /// the merge does not write such a column, and the queries would calculate one default for the combined row.
     /// Without `for_merge` (a mutation), the defaults are the ones of that metadata: the commands are executed as of their version.
     StorageMetadataPtr getMetadataAsOfDataVersion(
         const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version,
