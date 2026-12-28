@@ -326,6 +326,11 @@ private:
         bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
+    void checkURIForBucket(
+        std::string_view bucket, const S3::URI & uri, const Aws::Endpoint::EndpointParameters & endpoint_params) const;
+    /// Validates the destination of every transport attempt, including retries whose authority
+    /// the SDK rewrote itself, against `RemoteHostFilter`. Throws `UNACCEPTABLE_URL`.
+    void checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const;
 
     /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
     template <typename RequestType>
@@ -340,7 +345,7 @@ private:
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
 
-    void updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws::Client::CoreErrors> error, Int64 attempt_no) const;
+    void updateNextTimeToRetryAfterRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error, Int64 attempt_no) const;
     void slowDownAfterRetryableError() const;
 
     void logConfiguration() const;
