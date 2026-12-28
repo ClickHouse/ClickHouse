@@ -8,6 +8,7 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableNode.h>
@@ -581,17 +582,19 @@ bool isSourceQuerySafeToRewrite(const QueryNode & source_query)
 
 using NodeSet = std::unordered_set<const IQueryTreeNode *>;
 
-void collectSubcolumnAccessesExposedToAggregation(const QueryTreeNodePtr & node, const QueryTreeNodes & group_by_keys, NodeSet & exposed)
+/// The grouping keys are looked up by a local hash: comparing every visited expression with every key would make
+/// the pass quadratic in the number of keys, e.g. for `GROUP BY ALL` over a wide projection. The keys and the
+/// expressions are parts of the same query, so the column sources are compared by identity.
+using GroupByKeys = QueryTreeNodeConstRawPtrWithLocalHashSet;
+
+void collectSubcolumnAccessesExposedToAggregation(const QueryTreeNodePtr & node, const GroupByKeys & group_by_keys, NodeSet & exposed)
 {
     if (!node)
         return;
 
     /// An expression that is a grouping key is fine as it is, and so is everything below it.
-    for (const auto & key : group_by_keys)
-    {
-        if (node->isEqual(*key))
-            return;
-    }
+    if (!group_by_keys.empty() && group_by_keys.contains(QueryTreeNodeConstRawPtrWithLocalHash(node.get())))
+        return;
 
     if (const auto * function_node = node->as<FunctionNode>())
     {
@@ -628,13 +631,16 @@ NodeSet collectSubcolumnAccessesExposedToAggregation(const QueryNode & query)
         return exposed;
 
     /// With `GROUPING SETS` the keys are nested one level deeper.
-    QueryTreeNodes group_by_keys;
+    GroupByKeys group_by_keys;
     for (const auto & key : query.getGroupBy().getNodes())
     {
         if (const auto * key_list = key->as<ListNode>(); key_list && query.isGroupByWithGroupingSets())
-            group_by_keys.insert(group_by_keys.end(), key_list->getNodes().begin(), key_list->getNodes().end());
+        {
+            for (const auto & set_key : key_list->getNodes())
+                group_by_keys.emplace(set_key.get());
+        }
         else
-            group_by_keys.push_back(key);
+            group_by_keys.emplace(key.get());
     }
 
     for (const auto & section : {query.getProjectionNode(), query.getHaving(), query.getWindowNode(), query.getQualify(),
@@ -665,6 +671,24 @@ void collectSubcolumnAccessesExposedToAggregationInAllScopes(const QueryTreeNode
 
     for (const auto & child : node->getChildren())
         collectSubcolumnAccessesExposedToAggregationInAllScopes(child, exposed);
+}
+
+/// Whether there is a `getSubcolumn` call anywhere in the tree, including the nested queries.
+bool hasSubcolumnAccess(const QueryTreeNodePtr & node)
+{
+    if (!node)
+        return false;
+
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionName() == "getSubcolumn")
+        return true;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (hasSubcolumnAccess(child))
+            return true;
+    }
+
+    return false;
 }
 
 /// A column of an outer query that a subquery lists among its correlated columns must not be replaced by a
@@ -1081,6 +1105,11 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
 
     /// Rewriting the projection must not change which rows the source query produces.
     if (!isSourceQuerySafeToRewrite(*rewritable_source))
+        return;
+
+    /// There is nothing to rewrite without subcolumn accesses. Checking it first spares the scans below,
+    /// which are not free for wide queries.
+    if (!hasSubcolumnAccess(query_tree_node))
         return;
 
     /// Collect all subcolumn accesses of the rewritable source and all columns grouped by source, except
