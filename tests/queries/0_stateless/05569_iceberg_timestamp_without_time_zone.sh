@@ -33,8 +33,9 @@ $CLICKHOUSE_LOCAL --session_timezone Asia/Shanghai -q "
 TABLE="t_${CLICKHOUSE_DATABASE}_${RANDOM}_ts"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 EVOLVED_PATH="${USER_FILES_PATH}/${TABLE}_evolved/"
+DROPPED_PATH="${USER_FILES_PATH}/${TABLE}_dropped/"
 
-trap 'rm -rf "${TABLE_PATH}" "${EVOLVED_PATH}" 2>/dev/null' EXIT
+trap 'rm -rf "${TABLE_PATH}" "${EVOLVED_PATH}" "${DROPPED_PATH}" 2>/dev/null' EXIT
 
 # Identity partitioning puts the timestamp into every manifest as a partition field, and the two INSERTs
 # write two data files. Background Iceberg compaction would rewrite the manifests, so it is pinned off.
@@ -104,5 +105,59 @@ ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
 echo "--- manifest partition field type, timestamptz promoted from unknown ---"
 grep -aho '"adjust-to-utc":[a-z]*' "${EVOLVED_PATH}metadata/"*.avro | sort -u
 
+# A data file of an older partition spec can have a schema without the source column of that spec. The flag of a new
+# manifest for such files still follows the type of that column, `timestamptz` here.
+for version in 2 3; do
+    path="${DROPPED_PATH}v${version}/"
+    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
+        CREATE TABLE ${TABLE}_dropped (ts Nullable(DateTime64(6)), id Int32)
+        ENGINE = IcebergLocal('${path}', 'Parquet') PARTITION BY (ts) SETTINGS iceberg_format_version = ${version};
+        INSERT INTO ${TABLE}_dropped VALUES ('2024-06-11 12:34:56.123456', 1);
+        INSERT INTO ${TABLE}_dropped VALUES ('2024-06-12 01:00:00', 2);
+        DROP TABLE ${TABLE}_dropped SYNC;
+    "
+    python3 - "${path}metadata" <<'PY'
+import copy, json, os, re, sys
+
+metadata_dir = sys.argv[1]
+version = max(int(m.group(1)) for m in (re.match(r"v(\d+)\.metadata\.json$", f) for f in os.listdir(metadata_dir)) if m)
+with open(os.path.join(metadata_dir, f"v{version}.metadata.json")) as fh:
+    metadata = json.load(fh)
+
+older = metadata["schemas"][0]
+for field in older["fields"]:
+    if field["name"] == "ts":
+        field["type"] = "timestamptz"
+current = copy.deepcopy(older)
+current["schema-id"] = older["schema-id"] + 1
+current["fields"] = [field for field in current["fields"] if field["name"] != "ts"]
+metadata["schemas"] = [older, current]
+metadata["current-schema-id"] = current["schema-id"]
+for snapshot in metadata["snapshots"]:
+    snapshot["schema-id"] = current["schema-id"]
+metadata["default-spec-id"] += 1
+metadata["partition-specs"].append({"spec-id": metadata["default-spec-id"], "fields": []})
+
+with open(os.path.join(metadata_dir, f"v{version + 1}.metadata.json"), "w") as fh:
+    json.dump(metadata, fh)
+PY
+    touch "${path}old_manifests"
+    # `OPTIMIZE ... MANIFEST` does not support format version 3, and only format version 3 has deletion vectors.
+    if [ "${version}" = 2 ]; then
+        echo "--- rewritten manifest partition field type, timestamptz source column dropped ---"
+        query="OPTIMIZE TABLE ${TABLE}_dropped MANIFEST"
+    else
+        echo "--- deletion vector manifest partition field type, timestamptz source column dropped ---"
+        query="ALTER TABLE ${TABLE}_dropped DELETE WHERE id = 1"
+    fi
+    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_compaction=1 \
+        --iceberg_manifest_min_count_to_compact=1 --iceberg_insert_single_manifest_for_all_partitions=1 --query "
+        CREATE TABLE ${TABLE}_dropped ENGINE = IcebergLocal('${path}', 'Parquet');
+        ${query};
+        DROP TABLE ${TABLE}_dropped SYNC;"
+    find "${path}metadata" -name '*.avro' -newer "${path}old_manifests" -exec grep -aho '"adjust-to-utc":[a-z]*' {} + | sort -u
+done
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE} SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}_evolved SYNC"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}_dropped SYNC"

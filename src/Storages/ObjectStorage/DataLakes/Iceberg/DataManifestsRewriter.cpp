@@ -498,7 +498,8 @@ void DataManifestsRewriter::writeManifest(
             .spec_id = group.partition_spec_id,
             .spec = resolved_spec.spec,
             .columns = resolved_spec.partition_columns,
-            .types = resolved_spec.partition_types},
+            .types = resolved_spec.partition_types,
+            .source_schema = resolved_spec.source_schema},
         write_format,
         sample_block,
         /*with_partition_summary=*/ true);
@@ -626,8 +627,8 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No Iceberg schema defines all source columns referenced by partition spec {}", spec_id);
     }
 
-    auto schema_for_spec = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
-    auto schema_fields = schema_for_spec->getArray(f_fields);
+    resolved.source_schema = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
+    auto schema_fields = resolved.source_schema->getArray(f_fields);
 
     /// The Iceberg type of each partition source column. `ChunkPartitioner` resolves the source columns among the
     /// top-level fields only, so a nested source column (or a source of a non-primitive type) is not supported.

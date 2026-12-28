@@ -121,6 +121,8 @@ private:
         Poco::JSON::Object::Ptr spec;
         std::vector<String> partition_columns;
         DataTypes partition_types;
+        /// The schema that `partition_types` are derived from.
+        Poco::JSON::Object::Ptr source_schema;
         /// False when a partition source column is nested or of the Iceberg type `binary`: then `partition_types` is
         /// not filled, and the manifests of the spec cannot be rewritten.
         bool is_supported = true;

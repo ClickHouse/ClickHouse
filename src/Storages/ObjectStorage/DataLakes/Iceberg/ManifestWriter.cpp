@@ -781,7 +781,10 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
     Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
     std::unordered_map<Int64, String> source_types;
     if (!partition_columns.empty())
-        source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_object_to_write->getArray(Iceberg::f_fields));
+    {
+        const auto & source_schema = partitioning.source_schema ? partitioning.source_schema : schema_object_to_write;
+        source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(source_schema->getArray(Iceberg::f_fields));
+    }
     extendSchemaForPartitions(
         schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields), source_types);
     auto avro_schema = avro::compileJsonSchemaFromString(schema_representation);

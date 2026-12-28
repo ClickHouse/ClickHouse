@@ -18,3 +18,7 @@ Nullable(DateTime64(6, \'UTC\'))
 "adjust-to-utc":false
 --- manifest partition field type, timestamptz promoted from unknown ---
 "adjust-to-utc":true
+--- rewritten manifest partition field type, timestamptz source column dropped ---
+"adjust-to-utc":true
+--- deletion vector manifest partition field type, timestamptz source column dropped ---
+"adjust-to-utc":true

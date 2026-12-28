@@ -23,6 +23,8 @@ public:
         Poco::JSON::Object::Ptr spec;
         std::vector<String> partition_columns;
         DataTypes partition_types;
+        /// The schema that `partition_types` are derived from.
+        Poco::JSON::Object::Ptr source_schema;
     };
 
     PartitionSpecResolver(Poco::JSON::Object::Ptr metadata_object_, IcebergSchemaProcessorPtr schema_processor_, ContextPtr context_);
