@@ -191,7 +191,7 @@ IProcessor::Status MergeTreeUnboundedStream::prepare()
     }
 
     const auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    const auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
@@ -210,7 +210,7 @@ void MergeTreeUnboundedStream::work()
         return;
 
     auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
@@ -228,16 +228,17 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    const Int64 no_timeout_ms = -1;
-    const auto time_to_next_idle_ms = read_state.getTimeToNextPartitionIdle(stream_settings);
-    const auto remaining_time_ms = read_budget.getRemainingTimeMs();
+    const auto time_to_next_event = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextProctimeWatermark() : read_state.calculateTimeToNextIdle();
+    const auto time_to_query_finish = read_budget.getRemainingTimeMs();
 
-    if (time_to_next_idle_ms && remaining_time_ms)
-        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_next_idle_ms, *remaining_time_ms)};
-    else if (time_to_next_idle_ms.has_value())
-        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_next_idle_ms};
+    if (time_to_next_event && time_to_query_finish)
+        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_next_event, *time_to_query_finish)};
+    else if (time_to_next_event.has_value())
+        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_next_event};
+    else if (time_to_query_finish.has_value())
+        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_query_finish};
     else
-        return {wake->fd(), EPOLLIN | EPOLLERR, remaining_time_ms.value_or(no_timeout_ms)};
+        return {wake->fd(), EPOLLIN | EPOLLERR, -1};
 }
 
 void MergeTreeUnboundedStream::updatePipeline(PipelineUpdate & update)
