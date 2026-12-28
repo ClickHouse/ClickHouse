@@ -617,12 +617,13 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     auto & actions_dag = *expression_actions.getActionsDAG();
     auto & dag_outputs = actions_dag.getOutputs();
 
-    /// A dropped output goes away, and is erased from `actions_after_join` as well. The dropped positions are sorted,
-    /// so one walk over the outputs finds them.
+    /// A dropped output goes away, and is erased from `actions_after_join` as well, unless an output that stays is the
+    /// same node. The dropped positions are sorted, so one walk over the outputs finds them.
     const auto & dropped_positions = plan.dropped_output_positions;
     ActionsDAG::NodeRawConstPtrs new_actions_after_join = actions_after_join;
     ActionsDAG::NodeRawConstPtrs new_outputs;
     new_outputs.reserve(dag_outputs.size() - dropped_positions.size() + (plan.adds_dummy_output ? 1 : 0));
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> dropped_nodes;
 
     size_t next_dropped = 0;
     for (size_t position = 0; position < dag_outputs.size(); ++position)
@@ -631,13 +632,17 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         if (next_dropped < dropped_positions.size() && dropped_positions[next_dropped] == position)
         {
             ++next_dropped;
-            new_actions_after_join.erase(
-                std::remove(new_actions_after_join.begin(), new_actions_after_join.end(), output_node), new_actions_after_join.end());
+            dropped_nodes.insert(output_node);
             continue;
         }
 
         new_outputs.push_back(output_node);
     }
+
+    /// Outputs can share a node: a column selected twice whose type `USING` changes.
+    for (const auto * output_node : new_outputs)
+        dropped_nodes.erase(output_node);
+    std::erase_if(new_actions_after_join, [&](const auto * action) { return dropped_nodes.contains(action); });
 
     if (plan.adds_dummy_output)
     {
@@ -976,7 +981,7 @@ static void predicateOperandsToCommonType(
     bool cast_to_subtype = false;
     try
     {
-        common_type = JoinCommon::compareBoolKeysAsUInt8(getLeastSupertype(DataTypes{left_type, right_type}), left_type, right_type);
+        common_type = promoteBoolForComparison(getLeastSupertype(DataTypes{left_type, right_type}), {left_type, right_type});
     }
     catch (Exception & ex)
     {
@@ -985,7 +990,7 @@ static void predicateOperandsToCommonType(
             if (auto subtype = JoinCommon::tryGetCommonSubtypeForJoinKeys(left_type, right_type))
             {
                 /// A converted key must report a NULL at the top level; see `removeNullableInsideTuple`.
-                subtype = JoinCommon::removeNullableInsideTuple(JoinCommon::compareBoolKeysAsUInt8(subtype, left_type, right_type));
+                subtype = JoinCommon::removeNullableInsideTuple(promoteBoolForComparison(subtype, {left_type, right_type}));
 
                 /// The `Join` table engine holds a hash table prebuilt over the original key columns, and its reuse
                 /// path cannot remap a key rewritten to a derived expression (see `chooseJoinAlgorithm`). The fallback
@@ -3115,7 +3120,7 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
         /// Without a common type the join reports the mismatch itself.
         if (auto common_type = has_strings_to_trim ? tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}) : nullptr)
         {
-            common_type = JoinCommon::compareBoolKeysAsUInt8(common_type, lhs_type, rhs_type);
+            common_type = promoteBoolForComparison(common_type, {lhs_type, rhs_type});
             auto normalize = [&](JoinActionRef & operand, const DataTypePtr & other_type)
             {
                 operand = JoinActionRef::transform({operand}, [&](ActionsDAG & dag, auto && nodes)
@@ -3298,7 +3303,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
 
     size_t max_node_id = id_to_node.size();
 
-    ActionsDAG::NodeRawConstPtrs nodes(num_nodes);
+    ActionsDAG::NodeRawConstPtrs nodes;
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -3306,7 +3311,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         if (node_id >= max_node_id)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Node id {} is out of range, must be less than {}", node_id, max_node_id);
 
-        nodes[i] = id_to_node[node_id];
+        nodes.push_back(id_to_node[node_id]);
     }
     return nodes;
 }
@@ -3447,6 +3452,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
     result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
+    result_step->estimated_without_statistics = estimated_without_statistics;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;

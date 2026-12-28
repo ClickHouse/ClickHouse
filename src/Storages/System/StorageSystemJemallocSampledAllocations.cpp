@@ -149,10 +149,15 @@ protected:
             }
 
             size_t col_num = 0;
-            res_columns.at(col_num++)->insert(current_stack);
+            res_columns.at(col_num)->insert(current_stack);
+            ++col_num;
             for (UInt64 field : fields)
-                res_columns.at(col_num++)->insert(field);
-            res_columns.at(col_num++)->insert(sample_interval);
+            {
+                res_columns.at(col_num)->insert(field);
+                ++col_num;
+            }
+            res_columns.at(col_num)->insert(sample_interval);
+            ++col_num;
         }
 
         if (file_input->eof())

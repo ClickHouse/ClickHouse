@@ -315,6 +315,8 @@ struct RegisteredFunctionArity
 std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const String & function_name, const ContextPtr & context)
 {
     auto resolver = FunctionFactory::instance().tryGet(function_name, context);
+    /// A probe is not a use: the UDF factories must not record the function for `query_log` or `make_distributed_plan`.
+    Context::SuppressQueryFactoriesInfoScope suppress_factories_info;
     if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
     {
         /// `has` first: `tryGet` instantiates `UserDefinedFunction` with empty parameters,
@@ -916,7 +918,7 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK. In scope {}",
+            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK or PROCTIME. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
@@ -941,7 +943,7 @@ void validateLambdaArgumentNames(const LambdaNode & lambda, const IdentifierReso
 
     if (std::ranges::any_of(query_scope->table_expression_node_to_data, reads_stream))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Lambda {} is in a query that reads a table as a stream with WATERMARK, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
+            "Lambda {} is in a query that reads a table as a stream with WATERMARK or PROCTIME, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
             lambda.formatASTForErrorMessage(),
             *it,
             scope.scope_node->formatASTForErrorMessage());
@@ -973,7 +975,11 @@ static DataTypePtr getLeastSupertypeForInArrayElements(
     for (const auto & arg : array_elements)
         arg_types.push_back(arg->getResultType());
 
-    return tryGetLeastSupertype(arg_types);
+    auto common_type = tryGetLeastSupertype(arg_types);
+    if (!common_type)
+        return nullptr;
+
+    return promoteBoolForComparison(std::move(common_type), arg_types);
 }
 
 template <typename CastNodeToType>
@@ -1591,7 +1597,10 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const DataTypePtr & target_type,
     IdentifierResolveScope & scope)
 {
-    if (node->getResultType()->equals(*target_type))
+    /// `equals` does not tell `Bool` from `UInt8`, so a cast of a `Bool` to an `UInt8` is kept: a function that infers its
+    /// type from the arguments, such as `array`, would otherwise take the `Bool` back.
+    const auto & node_type = node->getResultType();
+    if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
     auto cast_node = std::make_shared<FunctionNode>("CAST");
@@ -1705,8 +1714,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -2422,6 +2432,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree, size_t created_nodes)
+        {
+            countLambdaCopy(tree, scope, created_nodes);
+        };
+
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of
         /// a registered function, for which (x1, ..., xn) -> name(x1, ..., xn) is synthesized.
@@ -2433,7 +2448,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                countLambdaCopy(function_lookup.resolved_identifier, scope);
                 return function_lookup.resolved_identifier->clone();
+            }
 
             /// Mirroring the bare-function-name rewrite above, a column or an alias with the same
             /// name keeps priority over a registered function (and over the placeholder syntax):
@@ -2492,7 +2510,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function);
+                argument_node = fuseCompositionToLambda(
+                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
@@ -2572,7 +2591,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2582,7 +2601,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 
@@ -3738,21 +3757,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         else
             function_base = function->build(argument_columns);
 
-        bool allow_constant_folding = true;
-
-        auto * nearest_join_query_scope = scope.joins_count > 0 ? scope.getNearestQueryScope() : nullptr;
-        auto * nearest_join_query_scope_query_node = nearest_join_query_scope ? nearest_join_query_scope->scope_node->as<QueryNode>() : nullptr;
-        const auto * join_node = nearest_join_query_scope_query_node ? nearest_join_query_scope_query_node->getJoinTreeNode()->as<JoinNode>() : nullptr;
-        if (join_node && join_node->getStrictness() == JoinStrictness::Asof &&
-            scope.expressions_in_resolve_process_stack.has(join_node->getJoinExpression().get()))
-        {
-            /// Disable constant folding for ASOF JOIN ON expressions.
-            /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.
-            /// They instead indicate which columns should be used for finding the closest matching rows.
-            /// Even though whole expression is constant, code handling ASOF JOIN may expect presence of comparison function,
-            /// and consider query as malformed if we replace it to constant.
-            allow_constant_folding = false;
-        }
+        /// Disable constant folding for ASOF JOIN ON expressions.
+        /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.
+        /// They instead indicate which columns should be used for finding the closest matching rows.
+        /// Even though whole expression is constant, code handling ASOF JOIN may expect presence of comparison function,
+        /// and consider query as malformed if we replace it to constant.
+        bool allow_constant_folding = !scope.isResolvingAsofJoinExpression();
 
         /** If function is suitable for constant folding try to convert it to constant.
           * Example: SELECT plus(1, 1);
