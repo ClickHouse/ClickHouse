@@ -1,6 +1,7 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- no-parallel: the cache hit checks need the server-wide query condition cache, which an ATTACH TABLE in a concurrent test clears.
 -- no-parallel-replicas: the dynamic filter links the aggregation to the local reading step.
+-- no-random-detach: reattaching the table drops its entries from the query condition cache, which the cache hit checks count
 
 -- A grouping key of `GROUP BY ... LIMIT n` computed by a function that is deterministic only within one query
 -- (`joinGet` over a refilled `Join` table, `dictGet` after a reload) changes the number of groups per value of the

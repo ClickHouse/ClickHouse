@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- no-random-detach: the reattach hook attaches the view with the current database `default`, which writes a `ReferentialDeps`
+--                   warning to stderr: https://github.com/ClickHouse/ClickHouse/issues/146900
+
 -- Every query of a recursive CTE's UNION ALL that does not read the CTE is part of the non-recursive term,
 -- so it is evaluated once, wherever it stands in the union.
 -- https://github.com/ClickHouse/ClickHouse/issues/145734

@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- no-replicated-database: a refreshable view with a non-replicated target is refused on a Replicated database
+-- no-random-detach: reattaching the refreshable view restarts its refresh schedule, so the number of refreshes the test waits for differs
 
 -- A materialized view converts the EPHEMERAL columns of its target that it outputs to their declared types before
 -- the defaults of the target read them, as an INSERT into the target does.

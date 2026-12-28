@@ -1,6 +1,8 @@
--- Tags: no-shared-merge-tree, no-parallel, no-fasttest
+-- Tags: no-shared-merge-tree, no-parallel, no-fasttest, no-random-detach
 -- no-shared-merge-tree: SharedMergeTree doesn't load inactive parts to memory after restart
 -- no-parallel: SYSTEM ENABLE FAILPOINT is process-wide
+-- no-random-detach: reattaching the table restarts the asynchronous loading of outdated parts after `SYSTEM WAIT LOADING PARTS`,
+--                   so `system.parts` can see an incomplete set of outdated parts
 
 DROP TABLE IF EXISTS t_load_outdated_parts_schedule;
 
