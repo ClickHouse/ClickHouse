@@ -73,6 +73,7 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/ManualMergeSelector.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageQueryRunner.h>
 #include <Storages/StorageProxy.h>
@@ -92,6 +93,7 @@
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/CurrentThread.h>
 #include <Common/escapeForFileName.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
@@ -278,6 +280,29 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown action type: {}", std::to_string(action_type));
 }
 
+/// An `Alias` forwards the action lock to its target, which can be an `Alias` too, so `SYSTEM START|STOP <action>` needs
+/// the privilege on every table that `table` resolves through. Each table is checked before it is looked up, because
+/// looking up a table of a remote database connects to its server. A table of a database with `lazy_load_tables` is
+/// a `StorageTableProxy` until it is loaded. `STOP` loads `table` anyway to take its action lock, while `START` does not
+/// load it: one that is not loaded holds no action lock to remove. The later tables of the chain are loaded for `START`
+/// too: the action lock of `table` keeps blocking the target that the chain led to when the lock was taken, also after
+/// a table in between was detached and attached again, which leaves it not loaded. Of a later table only the
+/// `StorageTableProxy` is resolved, the only proxy that can wrap an `Alias`, so no table function is executed for it.
+bool isActionGrantedThroughAliases(const StoragePtr & table, const ContextPtr & context, AccessType access_type, bool start)
+{
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    for (auto alias = castStorage<StorageAlias>(table, start ? DeferredTable::Skip : DeferredTable::Load); alias;
+         alias = std::dynamic_pointer_cast<StorageAlias>(resolveStorageProxyLoading(alias->tryGetTargetTable())))
+    {
+        /// A cyclic chain is loadable state, and every table of it is checked by the time an alias repeats.
+        if (!visited.emplace(alias->getStorageID()).second)
+            break;
+        if (!alias->isTargetTableGranted(context, access_type, {}))
+            return false;
+    }
+    return true;
+}
+
 constexpr std::string_view table_is_not_replicated = "Table {} is not replicated";
 
 }
@@ -302,6 +327,14 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// The denial names only the alias, because `system.tables` hides its target from a user without access to it.
+            if (!isActionGrantedThroughAliases(table, getContext(), required_access_type, start))
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
+                    toString(required_access_type),
+                    table_id.getNameForLogs());
+
             if (start)
             {
                 manager->remove(table, action_type);
@@ -313,7 +346,10 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
     }
     else
     {
-        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+        /// The remote databases (`MySQL`, `PostgreSQL`, `Remote`) are skipped: their tables have no background actions,
+        /// and listing them connects to the remote server, so an unreachable server would fail the command and its address
+        /// would be reported even to a user who cannot see the database.
+        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
         {
             startStopActionInDatabase(action_type, start, elem.first, elem.second, getContext(), log);
         }
@@ -336,7 +372,16 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
         if (!access->isGranted(required_access_type, database_name, iterator->name()))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            /// The log is sent to the client with `send_logs_level`, so it must not name a table the user cannot see.
+            if (access->isGranted(AccessType::SHOW_TABLES, database_name, iterator->name()))
+                LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            continue;
+        }
+
+        /// See `startStopAction`.
+        if (!isActionGrantedThroughAliases(table, local_context, required_access_type, start))
+        {
+            LOG_INFO(log, "Access {} to the target denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
         }
 
@@ -1622,7 +1667,9 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         if (!access_is_granted_globally && !show_tables_is_granted_globally && !access->isGranted(AccessType::SHOW_TABLES, elem.first))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
+            /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+            if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
             continue;
         }
 
@@ -1689,6 +1736,11 @@ void InterpreterSystemQuery::dropReplica(ASTSystemQuery & query)
         {
             if (!access_is_granted_globally && !access->isGranted(AccessType::SYSTEM_DROP_REPLICA, elem.first))
             {
+                /// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed in the exception
+                /// or in the log below, and a list without them would be incomplete, so if the privilege is missing on such
+                /// a database, the denial asks for the global privilege instead.
+                if (!access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                    getContext()->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
                 required_access.emplace_back(elem.first);
                 LOG_INFO(log, "? Access {} denied, skipping database {}", "SYSTEM DROP REPLICA", elem.first);
             }
@@ -2115,7 +2167,9 @@ void InterpreterSystemQuery::dropDatabaseReplica(ASTSystemQuery & query)
                 continue;
             if (!access_is_granted_globally && !access->isGranted(AccessType::SYSTEM_DROP_REPLICA, elem.first))
             {
-                LOG_INFO(log, "Access {} denied, skipping database {}", "SYSTEM DROP REPLICA", elem.first);
+                /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+                if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                    LOG_INFO(log, "Access {} denied, skipping database {}", "SYSTEM DROP REPLICA", elem.first);
                 continue;
             }
 

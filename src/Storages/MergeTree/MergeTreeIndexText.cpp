@@ -281,6 +281,17 @@ const IPostingListCodec & PostingsSerialization::resolveCodec(UInt64 header)
     return *posting_list_codec;
 }
 
+/// Row ids are offsets of rows in the part, and the last row range of a token ends at its largest row id.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
 /// Raw posting lists are never compressed, so the flags are mutually exclusive.
 static void checkPostingListFlags(UInt64 header)
 {
@@ -619,6 +630,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part.rows_count);
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -679,6 +693,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            checkTokenRowsInPart(*infos[i], state.part.rows_count);
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
             analyzer->addTokenInfo(token, infos[i]);
