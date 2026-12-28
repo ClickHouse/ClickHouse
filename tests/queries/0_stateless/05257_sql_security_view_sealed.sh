@@ -220,7 +220,9 @@ CREATE VIEW $db.join_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT t_le
 CREATE VIEW $db.in_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left WHERE k IN (SELECT k FROM $db.t_right);
 CREATE VIEW $db.top_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left ORDER BY s LIMIT 2;
 CREATE VIEW $db.order_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left ORDER BY k;
+CREATE VIEW $db.plain_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left;
 GRANT SELECT ON $db.in_view TO $user;
+GRANT SELECT ON $db.plain_view TO $user;
 EOF
 for variant in "correlated_subqueries_use_in_memory_buffer = 0" "correlated_subqueries_default_join_kind = 'left'"; do
     for view in join_view in_view top_view order_view; do
@@ -245,6 +247,11 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "
     SELECT k, (SELECT count() FROM numbers(5) WHERE number < x.k) FROM $db.in_view AS x ORDER BY k
     SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0, use_index_for_in_with_subqueries = 0" 2>&1
 
+echo "a view that is sealed only for EXPLAIN, with the outer sort and limit pushed into its plan"
+${CLICKHOUSE_CLIENT} --user "$user" --query "
+    EXPLAIN SELECT k, (SELECT count() FROM numbers(5) WHERE number < x.k) FROM $db.plain_view AS x ORDER BY k LIMIT 2
+    SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0, optimize_read_in_order = 1, query_plan_read_in_order = 1" 2>&1 | grep -o -m1 -e ReadFromSealedView -e NOT_IMPLEMENTED
+
 echo "--- only a view that runs with other privileges and can hide rows is sealed"
 for view in definer_view none_view invoker_view projection_view policy_view; do
     echo -n "$view: "
@@ -263,4 +270,4 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN SELECT * FROM $db.param_vie
 echo -n "view_policy_view for the user with the policy: "
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN SELECT * FROM $db.view_policy_view WHERE secret = 'x'" | grep -c ReadFromSealedView
 
-${CLICKHOUSE_CLIENT} --query "DROP VIEW $db.policy_view; DROP VIEW $db.pr_policy_view; DROP VIEW $db.ck_policy_view; DROP VIEW $db.url_view; DROP VIEW $db.dist_policy_view; DROP VIEW $db.dist_ck_policy_view; DROP ROW POLICY policy05257 ON $db.policy_secrets; DROP ROW POLICY invoker_policy05257 ON $db.invoker_policy_secrets; DROP ROW POLICY view_policy05257 ON $db.view_policy_view; DROP VIEW $db.join_view, $db.in_view, $db.top_view, $db.order_view; DROP TABLE $db.t_left, $db.t_right; DROP USER $user, $definer"
+${CLICKHOUSE_CLIENT} --query "DROP VIEW $db.policy_view; DROP VIEW $db.pr_policy_view; DROP VIEW $db.ck_policy_view; DROP VIEW $db.url_view; DROP VIEW $db.dist_policy_view; DROP VIEW $db.dist_ck_policy_view; DROP ROW POLICY policy05257 ON $db.policy_secrets; DROP ROW POLICY invoker_policy05257 ON $db.invoker_policy_secrets; DROP ROW POLICY view_policy05257 ON $db.view_policy_view; DROP VIEW $db.join_view, $db.in_view, $db.top_view, $db.order_view, $db.plain_view; DROP TABLE $db.t_left, $db.t_right; DROP USER $user, $definer"
