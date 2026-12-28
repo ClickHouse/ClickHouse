@@ -85,8 +85,14 @@ SYSTEM DISABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 -- analysis has the set, and all 1000 rows when the speculative build was abandoned, in which case the
 -- deferred build also reads the subquery once more. The body of the `SQL SECURITY NONE` view is also logged
 -- as a child query with the same `log_comment`, so only the initial queries are selected.
+-- The last two columns tell that the runtime filters were built and that the join was not a hash join.
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, read_rows FROM system.query_log
+SELECT
+    log_comment,
+    read_rows,
+    ProfileEvents['RuntimeFiltersCreated'] > 0 AS has_runtime_filters,
+    arrayExists(event -> event LIKE 'HashJoinBuiltWith%', mapKeys(ProfileEvents)) AS is_hash_join
+FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment IN ('05618_clone', '05618_clone_recovered', '05618_runtime_filters', '05618_partial_merge')
 ORDER BY event_time_microseconds;
 
