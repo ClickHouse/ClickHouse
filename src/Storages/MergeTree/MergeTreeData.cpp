@@ -7313,6 +7313,14 @@ bool isLambda(const ASTPtr & ast)
     return function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2;
 }
 
+/// The number of parameters of a lambda, which is `lambda(tuple(x, y), body)`.
+size_t getNumberOfLambdaParameters(const ASTPtr & lambda)
+{
+    const auto & parameters = lambda->as<ASTFunction &>().arguments->children[0];
+    const auto * tuple = parameters->as<ASTFunction>();
+    return tuple && tuple->arguments ? tuple->arguments->children.size() : 1;
+}
+
 /// The names that an expression could take from the aliases of another one. Only the analyzer knows whether it does.
 NameSet getNamesOfPossibleAliases(const ASTPtr & ast)
 {
@@ -7405,10 +7413,7 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
             if (column.name != column_name)
                 shared_aliases[column.name].insert(alias);
             if (isLambda(node))
-            {
-                const auto & parameters = node->as<ASTFunction &>().arguments->children[0];
-                lambda_arities.emplace(alias, parameters->children.size());
-            }
+                lambda_arities.emplace(alias, getNumberOfLambdaParameters(node));
             else if (const auto * identifier = node->as<ASTIdentifier>())
                 identifier_aliases.emplace_back(alias, identifier->name());
         });
@@ -7483,9 +7488,12 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
         expression_list->children.push_back(std::move(expression));
     };
 
-    for (size_t i = 0; i < expression_list->children.size(); ++i)
+    /// The list grows while it is walked.
+    size_t next_expression = 0;
+    while (next_expression < expression_list->children.size())
     {
-        const auto names = getNamesOfPossibleAliases(expression_list->children[i]);
+        const auto names = getNamesOfPossibleAliases(expression_list->children[next_expression]);
+        ++next_expression;
 
         for (const auto & name : names)
             if (!known_aliases.contains(name) && is_alias_column(name))
@@ -7503,7 +7511,14 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
         }
     }
 
-    const auto resolved = resolveStoredExpression(expression_list, columns, context);
+    /// The evaluation resolves the list over the columns that it does not compute, so with `prefer_column_name_to_alias` as well, the
+    /// name of an `ALIAS` column of the list is its expression in the list.
+    ColumnsDescription columns_outside_list;
+    for (const auto & column : columns)
+        if (!added_columns.contains(column.name) || !is_alias_column(column.name))
+            columns_outside_list.add(column);
+
+    const auto resolved = resolveStoredExpression(expression_list, columns_outside_list, context);
     const auto & expression = resolved.expression->as<ListNode &>().getNodes().front();
 
     NameSet defining_columns;

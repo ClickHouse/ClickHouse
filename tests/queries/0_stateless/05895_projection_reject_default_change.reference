@@ -46,3 +46,7 @@ z2	((id + 9 AS not_used) * 1)
 --- a chain of other names of a lambda defined in other defaults
 11
 11
+--- an ALIAS column of the list is its expression with `prefer_column_name_to_alias` too, and `a.b` is not a part of `a`
+8
+--- another name of a lambda with two parameters
+30
