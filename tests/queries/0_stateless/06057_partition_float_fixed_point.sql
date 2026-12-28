@@ -19,7 +19,13 @@ CREATE TABLE t_partition_float_time (p Tuple(DateTime64(9, 'UTC'), Time64(3)), i
     ENGINE = MergeTree ORDER BY id PARTITION BY p;
 INSERT INTO t_partition_float_time VALUES
     (('2024-01-01 00:00:00.500000000', '00:00:01.500'), 1),
-    (('2024-01-01 00:00:00.500000001', '00:00:01.500'), 2);
+    (('2024-01-01 00:00:00.500000001', '00:00:01.500'), 2),
+    (('2024-01-01 00:00:00.500000002', '00:00:01.500'), 3);
+
+-- An optimized expression still has `Float64` precision, even when it folds to a literal.
+ALTER TABLE t_partition_float_time DROP PARTITION tuple((if(1, 1704067200.500000002, missing_identifier), 1.5 AS x)); -- { serverError INVALID_PARTITION_VALUE }
+-- An alias must not round a bare nanosecond timestamp through `Float64`.
+ALTER TABLE t_partition_float_time DROP PARTITION tuple((1704067200.500000002 AS ts, 1.5));
 
 -- An extra fractional digit in either field must not delete a partition.
 ALTER TABLE t_partition_float_time DROP PARTITION tuple((1704067200.5000000009, 1.5)); -- { serverError INVALID_PARTITION_VALUE }
@@ -92,3 +98,45 @@ INSERT INTO t_partition_wrapped_tuple VALUES ('1000000.00', 1), ('1000000.01', 1
 ALTER TABLE t_partition_wrapped_tuple DROP PARTITION CAST(tuple(CAST(1000000.01 AS Float32), 1) AS Dynamic); -- { serverError INVALID_PARTITION_VALUE }
 SELECT count() FROM t_partition_wrapped_tuple;
 DROP TABLE t_partition_wrapped_tuple;
+
+-- Resolve aliases before a common array or map type widens an ambiguous `Float32`.
+DROP TABLE IF EXISTS t_partition_alias_float;
+CREATE TABLE t_partition_alias_float (p Array(Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_alias_float VALUES (['1000000.00', '0.00'], 1), (['1000000.01', '0.00'], 2), (['0.10', '0.10'], 3), (['2.00', '3.00', '3.00'], 4);
+ALTER TABLE t_partition_alias_float UPDATE id = 0 IN PARTITION tuple(array(CAST(1000000.01 AS Float32) AS x, CAST(x - x AS Float64))) WHERE 1 SETTINGS mutations_sync = 2; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(CAST(1000000.01 AS Float32) AS x, CAST(0 AS Float64))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(CAST(0.1 AS Float32) AS x, x));
+-- A lambda's local alias is invisible to its siblings and may shadow an outer alias.
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(arraySum(arrayMap(n -> (2 AS x), [1])), x)); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(arraySum(arrayMap(n -> (2 AS x), [1])), 3 AS x, x));
+-- Expanding two `untuple` calls can move a literal without changing the argument count.
+INSERT INTO t_partition_alias_float VALUES (['1.00', '2.00', '3.00'], 5), (['1.00', '1.00', '3.00'], 6);
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(untuple(tuple()), 1 AS x, untuple(tuple(2, 3))));
+-- A lambda called `array` takes precedence over the built-in constructor.
+INSERT INTO t_partition_alias_float VALUES (['2.00', '3.00'], 7), (['1.00', '3.00'], 8);
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(1 AS x, length(arrayMap(((a, b) -> [2, 3]) AS array, [1], [1]))));
+SELECT id FROM t_partition_alias_float ORDER BY id;
+DROP TABLE t_partition_alias_float;
+
+DROP TABLE IF EXISTS t_partition_alias_map;
+CREATE TABLE t_partition_alias_map (p Map(String, Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_alias_map VALUES (map('a', '1000000.00', 'b', '0.00'), 1), (map('a', '1000000.01', 'b', '0.00'), 2);
+ALTER TABLE t_partition_alias_map DROP PARTITION tuple(map('a', CAST(1000000.01 AS Float32) AS x, 'b', CAST(0 AS Float64))); -- { serverError INVALID_PARTITION_VALUE }
+SELECT id FROM t_partition_alias_map ORDER BY id;
+DROP TABLE t_partition_alias_map;
+
+-- The analyzer can infer a variant for a mixed literal in an aliased tuple.
+DROP TABLE IF EXISTS t_partition_alias_mixed;
+CREATE TABLE t_partition_alias_mixed (p Tuple(Array(Decimal(38, 2)), UInt8)) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_alias_mixed VALUES ((['0.00', '0.10'], 1));
+ALTER TABLE t_partition_alias_mixed DROP PARTITION tuple(([0, '0.10'], 1 AS x)) SETTINGS use_variant_as_common_type = 1;
+SELECT count() FROM t_partition_alias_mixed;
+DROP TABLE t_partition_alias_mixed;
+
+-- A reference to an array alias is checked against its own destination scale.
+DROP TABLE IF EXISTS t_alias_ref;
+CREATE TABLE t_alias_ref (p Tuple(Array(UInt64), Array(Decimal(38, 2))), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_alias_ref VALUES (([1000000, 0], ['1000000.00', '0.00']), 1), (([1000000, 0], ['1000000.01', '0.00']), 2);
+ALTER TABLE t_alias_ref DROP PARTITION tuple((array(CAST(1000000.01 AS Float32), CAST(0 AS Float64)) AS a, a)); -- { serverError INVALID_PARTITION_VALUE }
+SELECT id FROM t_alias_ref ORDER BY id;
+DROP TABLE t_alias_ref;

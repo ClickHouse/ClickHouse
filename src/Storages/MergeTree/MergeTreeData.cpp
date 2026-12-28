@@ -31,6 +31,8 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
@@ -121,6 +123,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/TypeMismatchStrictness.h>
@@ -13230,7 +13233,7 @@ static Field convertFloatingPartitionNumber(Float value, const IDataType & type,
 }
 
 static void normalizePartitionNumbers(
-    Field & value, const IDataType * type, const IDataType * source_type = nullptr, bool validate_float_fallback = false,
+    Field & value, const IDataType * type, const IDataType * source_type,
     const IColumn * source_column = nullptr, size_t source_row = 0)
 {
     checkStackSize();
@@ -13242,7 +13245,7 @@ static void normalizePartitionNumbers(
             ConstantValue{ConstantValue::wrapToColumnConst(source_column->cut(source_row, 1)), source_type->getPtr()});
         if (active.getType().get() == source_type)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE, "Cannot determine the active type of the partition value");
-        normalizePartitionNumbers(value, type, active.getType().get(), validate_float_fallback, &active.getColumn()->getDataColumn());
+        normalizePartitionNumbers(value, type, active.getType().get(), &active.getColumn()->getDataColumn());
         return;
     }
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(source_column))
@@ -13258,14 +13261,7 @@ static void normalizePartitionNumbers(
         {
             const auto & literal = value.safeGet<NumberLiteral>();
             if (scale)
-            {
-                auto exact = parseFixedPointPartitionValue(literal.value, *nested_type, *scale);
-                if (validate_float_fallback && convertFloatingPartitionNumber(literal.toFloat64(), *nested_type, *scale) != exact)
-                    throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
-                        "Partition value {} cannot be converted exactly by the expression: use an explicitly typed partition value",
-                        literal.value);
-                value = std::move(exact);
-            }
+                value = parseFixedPointPartitionValue(literal.value, *nested_type, *scale);
             else
                 value = literal.toFloat64();
         }
@@ -13291,7 +13287,7 @@ static void normalizePartitionNumbers(
         for (auto & element : value.safeGet<Array>())
             normalizePartitionNumbers(element,
                 array ? array->getNestedType().get() : nullptr, source_array ? source_array->getNestedType().get() : nullptr,
-                validate_float_fallback, column ? &column->getData() : nullptr, offset++);
+                column ? &column->getData() : nullptr, offset++);
     }
     else if (value.getType() == Field::Types::Tuple)
     {
@@ -13304,7 +13300,7 @@ static void normalizePartitionNumbers(
         for (size_t i = 0; i < elements.size(); ++i)
             normalizePartitionNumbers(elements[i],
                 matching_tuple ? tuple->getElement(i).get() : nullptr, matching_source ? source_tuple->getElement(i).get() : nullptr,
-                validate_float_fallback, column ? &column->getColumn(i) : nullptr, source_row);
+                column ? &column->getColumn(i) : nullptr, source_row);
     }
     else if (value.getType() == Field::Types::Map)
     {
@@ -13319,7 +13315,7 @@ static void normalizePartitionNumbers(
         const auto * column = typeid_cast<const ColumnMap *>(source_column);
         size_t offset = column ? column->getNestedColumn().getOffset(source_row) : 0;
         for (auto & entry : value.safeGet<Map>())
-            normalizePartitionNumbers(entry, entry_type, source_entry_type, validate_float_fallback,
+            normalizePartitionNumbers(entry, entry_type, source_entry_type,
                 column ? &column->getNestedData() : nullptr, offset++);
     }
 }
@@ -13341,7 +13337,7 @@ static Field convertPartitionFieldToType(
     if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
     {
         Field normalized = value;
-        normalizePartitionNumbers(normalized, type.get(), value_type.get(), /*validate_float_fallback=*/ false, source_column);
+        normalizePartitionNumbers(normalized, type.get(), value_type.get(), source_column);
         Field converted = convertFieldToTypeOrThrow(normalized, *type);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
@@ -13437,13 +13433,9 @@ static Field convertPartitionFieldToType(
     return converted;
 }
 
-static DataTypes getPartitionConstructorTypes(const ASTFunction & function, const DataTypePtr & type)
+static DataTypes getPartitionConstructorTypes(const ASTFunction & function, size_t size, const DataTypePtr & type)
 {
-    if (!function.arguments)
-        return {};
-
     const auto nested_type = removeLowCardinalityAndNullable(type);
-    const size_t size = function.arguments->children.size();
     if (function.name == "tuple")
     {
         if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested_type.get()); tuple && size == tuple->getElements().size())
@@ -13478,20 +13470,20 @@ static bool partitionExpressionHasAliases(const IAST & ast)
         || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return partitionExpressionHasAliases(*child); });
 }
 
-static void validatePartitionLiteralFallback(const IAST & ast, const DataTypePtr & type)
+static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionAliases(const ASTPtr & ast, const ContextPtr & context)
 {
-    checkStackSize();
-    if (const auto * literal = ast.as<ASTLiteral>())
-    {
-        Field value = literal->value;
-        normalizePartitionNumbers(value, type.get(), nullptr, /*validate_float_fallback=*/ true);
-    }
-    else if (const auto * function = ast.as<ASTFunction>())
-    {
-        auto types = getPartitionConstructorTypes(*function, type);
-        for (size_t i = 0; i < types.size(); ++i)
-            validatePartitionLiteralFallback(*function->arguments->children[i], types[i]);
-    }
+    /// Resolve sibling aliases together, respecting lambda and subquery scopes. Keep
+    /// the original AST for bare literals, which may have more precision than `Float64`.
+    auto copy = ast->clone();
+    ASTPartition::resolveNumberLiterals(*copy);
+    ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(copy);
+    auto analysis_context = Context::createCopy(context);
+    auto expression = buildQueryTree(copy, analysis_context);
+    /// `buildQueryTree` clones its input. Remember that exact root before folding.
+    auto analysis_ast = expression->getOriginalAST();
+    QueryAnalyzer analyzer(/*only_analyze=*/ false);
+    analyzer.resolveConstantExpression(expression, nullptr, analysis_context);
+    return {std::move(expression), std::move(analysis_ast)};
 }
 
 struct EvaluatedPartitionValue
@@ -13503,7 +13495,7 @@ struct EvaluatedPartitionValue
     /// Keep the column for nested `Dynamic` and `Variant` alternatives until the numeric checks are done.
     ColumnPtr source_column = {};
 
-    const IColumn * tupleElementColumn(size_t i) const
+    [[nodiscard]] const IColumn * tupleElementColumn(size_t i) const
     {
         const IColumn * column = source_column.get();
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
@@ -13513,46 +13505,85 @@ struct EvaluatedPartitionValue
     }
 };
 
+/// A folded constructor retains its arguments before conversion to their common type.
+static const IQueryTreeNode & getPartitionSource(const QueryTreeNodePtr & resolved)
+{
+    const auto * constant = resolved->as<ConstantNode>();
+    const auto & source = constant && constant->hasSourceExpression() ? constant->getSourceExpression() : resolved;
+    return *source;
+}
+
 /// Check constructor source types with the normal function resolver, while converting
 /// each argument with its own source type so a common Float64 type cannot widen it.
 static EvaluatedPartitionValue evaluatePartitionValue(
-    const ASTPtr & ast, const DataTypePtr & type, const ContextPtr & context)
+    const ASTPtr & ast, const DataTypePtr & type, const ContextPtr & context, QueryTreeNodePtr resolved = {})
 {
     checkStackSize();
 
     const auto has_fixed_point_type = [](const IDataType & element) { return tryGetDecimalScale(element).has_value(); };
-    if (type && anyInTypeTree(*type, has_fixed_point_type))
+    const bool fixed_point = type && anyInTypeTree(*type, has_fixed_point_type);
+    if (fixed_point && ast)
     {
         if (const auto * literal = ast->as<ASTLiteral>())
         {
-            auto literal_type = applyVisitor(FieldToDataType(), literal->value);
+            auto literal_type = resolved ? resolved->getResultType() : applyVisitor(FieldToDataType(), literal->value);
             return {literal->value, literal_type, literal_type};
         }
 
-        if (const auto * function = ast->as<ASTFunction>())
+        if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
         {
-            const auto types = getPartitionConstructorTypes(*function, type);
-            if (partitionExpressionHasAliases(*ast))
+            const auto & arguments = function->arguments->children;
+            ASTPtr analysis_ast;
+            if (!resolved && (function->name == "array" || function->name == "tuple" || function->name == "map")
+                && partitionExpressionHasAliases(*ast))
+                std::tie(resolved, analysis_ast) = resolvePartitionAliases(ast, context);
+
+            /// A lambda alias can shadow the constructor name. In that case use
+            /// the resolved expression's typed result, without substituting its inputs.
+            const auto * constructor = resolved ? getPartitionSource(resolved).as<FunctionNode>() : nullptr;
+            const auto * resolved_arguments = constructor && constructor->getFunctionName() == function->name
+                && (!analysis_ast || constructor->getOriginalAST() == analysis_ast)
+                ? &constructor->getArguments().getNodes() : nullptr;
+            const size_t size = resolved_arguments ? resolved_arguments->size() : arguments.size();
+            const auto types = getPartitionConstructorTypes(*function, size, type);
+            if (!types.empty() && (!resolved || resolved_arguments))
             {
-                /// The ordinary analyzer resolves sibling aliases together. Verify that
-                /// its floating-point evaluation will preserve the bare selector values.
-                validatePartitionLiteralFallback(*ast, type);
-            }
-            else if (!types.empty())
-            {
-                const auto & arguments = function->arguments->children;
+                const auto * syntax = constructor && constructor->hasOriginalAST()
+                    ? constructor->getOriginalAST()->as<ASTFunction>() : nullptr;
                 ColumnsWithTypeAndName source_arguments;
-                source_arguments.reserve(arguments.size());
+                source_arguments.reserve(size);
                 Row values;
-                values.reserve(arguments.size());
-                for (size_t i = 0; i < arguments.size(); ++i)
+                values.reserve(size);
+                for (size_t i = 0; i < size; ++i)
                 {
-                    auto [value, value_type, expression_type, source_column] = evaluatePartitionValue(arguments[i], types[i], context);
-                    source_arguments.emplace_back(nullptr, expression_type, arguments[i]->tryGetAlias());
+                    ASTPtr argument;
+                    QueryTreeNodePtr resolved_argument;
+                    if (resolved_arguments)
+                    {
+                        resolved_argument = (*resolved_arguments)[i];
+                        const auto & origin = getPartitionSource(resolved_argument).getOriginalAST();
+                        /// `untuple` can shift arguments even when the total arity stays the same.
+                        /// Only reuse exact literals from the corresponding node in the analysis copy.
+                        if (origin && syntax && syntax->arguments && i < arguments.size() && i < syntax->arguments->children.size()
+                            && origin == syntax->arguments->children[i])
+                            argument = arguments[i];
+                        else if (origin && origin->as<ASTFunction>())
+                            /// An alias can name a constructor used with a different destination scale.
+                            argument = origin;
+                    }
+                    else
+                        argument = arguments[i];
+
+                    auto [value, value_type, expression_type, source_column] =
+                        evaluatePartitionValue(argument, types[i], context, resolved_argument);
+                    if (!resolved)
+                        source_arguments.emplace_back(nullptr, expression_type, argument->tryGetAlias());
                     values.push_back(convertPartitionFieldToType(value, value_type, types[i], source_column.get()));
                 }
 
-                auto expression_type = FunctionFactory::instance().get(function->name, context)->getReturnType(source_arguments);
+                auto expression_type = resolved
+                    ? resolved->getResultType()
+                    : FunctionFactory::instance().get(function->name, context)->getReturnType(source_arguments);
                 auto key_type = removeLowCardinalityAndNullable(type);
                 if (function->name == "tuple")
                     return {Tuple(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type, expression_type};
@@ -13566,9 +13597,17 @@ static EvaluatedPartitionValue evaluatePartitionValue(
                 return {std::move(entries), key_type, expression_type};
             }
         }
+    }
 
-        ASTPartition::resolveNumberLiterals(*ast);
-        const auto expression = evaluateConstantExpressionAsColumn(ast, context);
+    if (fixed_point || resolved)
+    {
+        /// Only a syntactic literal gets exact-literal handling above. A folded
+        /// expression must retain the type and value produced by the analyzer.
+        const auto * constant = resolved ? resolved->as<ConstantNode>() : nullptr;
+        if (!resolved)
+            ASTPartition::resolveNumberLiterals(*ast);
+        const auto expression = constant ? ConstantValue{constant->getColumn(), constant->getResultType()}
+                                         : evaluateConstantExpressionAsColumn(resolved ? resolved->toAST() : ast, context);
         const auto active = resolveActiveAlternative(expression);
         return {active.getField(), active.getType(), expression.getType(), active.getColumn()->getDataColumnPtr()};
     }
