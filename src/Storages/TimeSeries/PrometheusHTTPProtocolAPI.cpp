@@ -2,6 +2,7 @@
 
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
+#include <Common/typeid_cast.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
@@ -193,10 +194,14 @@ String unescapePrometheusLabelName(const String & name)
 
 PrometheusHTTPProtocolAPI::PrometheusHTTPProtocolAPI(ConstStoragePtr time_series_storage_, const ContextMutablePtr & context_)
     : WithMutableContext{context_}
-    , time_series_storage(storagePtrToTimeSeries(time_series_storage_))
+    , time_series_storage(time_series_storage_)
     , log(getLogger("PrometheusHTTPProtocolAPI"))
 {
-    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    distributed_target = resolvePrometheusQueryTarget(*time_series_storage, getContext());
+    if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(time_series_storage.get()))
+        checkTimeSeriesVersionSupportedByPromQL(*time_series);
+    auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
+    time_series_version = outerSamplesVersion(*time_series_storage, *metadata);
 }
 
 PrometheusHTTPProtocolAPI::~PrometheusHTTPProtocolAPI() = default;
@@ -208,7 +213,8 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
 {
     PrometheusQueryEvaluationSettings evaluation_settings;
     evaluation_settings.time_series_storage_id = time_series_storage->getStorageID();
-    evaluation_settings.time_series_version = time_series_storage->getVersion();
+    evaluation_settings.distributed = distributed_target;
+    evaluation_settings.time_series_version = time_series_version;
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(evaluation_settings.time_series_version);
     evaluation_settings.table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
@@ -470,7 +476,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
 void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first)
 {
     const auto & time_series_column_with_type
-        = result_block.getByName(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion()));
+        = result_block.getByName(TimeSeriesColumnNames::getOuterSamples(time_series_version));
     const auto & time_series_column = time_series_column_with_type.column;
     const auto & array_column = typeid_cast<const ColumnArray &>(*time_series_column);
     const auto & offsets = array_column.getOffsets();
@@ -530,10 +536,12 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
     const String & start_param,
     const String & end_param)
 {
+    /// The series of a Distributed table are read on its shards, not from a local tags table.
+    auto time_series = storagePtrToTimeSeries(time_series_storage);
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_version);
     auto table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
-    auto tags_table = time_series_storage->getTargetTable(ViewTarget::Tags, getContext());
+    auto tags_table = time_series->getTargetTable(ViewTarget::Tags, getContext());
     auto tags_table_metadata = tags_table->getInMemoryMetadataPtr(getContext(), false);
     auto table_id_type = tags_table_metadata->columns.get(TimeSeriesColumnNames::ID).type;
     const UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
@@ -549,7 +557,7 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'start' must not be greater than 'end'");
 
     /// Like the query path, the series are filtered by their stored time ranges; without stored time ranges the range is ignored (a superset is allowed).
-    auto time_series_settings = time_series_storage->getStorageSettings();
+    auto time_series_settings = time_series->getStorageSettings();
 
     auto tags_table_id = tags_table->getStorageID();
 
@@ -574,7 +582,7 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
                             quoteString(match_param));
 
         selects.push_back(StorageTimeSeriesSelector::makeSelectIDsQuery(
-            *time_series_storage, tags_table_id, *time_series_settings, table_timestamp_type, table_id_type, matchers, min_time, max_time, time_scale, getContext()));
+            *time_series, tags_table_id, *time_series_settings, table_timestamp_type, table_id_type, matchers, min_time, max_time, time_scale, getContext()));
     }
 
     return makeASTUnionAll(std::move(selects));
@@ -691,7 +699,7 @@ void PrometheusHTTPProtocolAPI::getMetadata(
 {
     const auto time_series_storage_id = time_series_storage->getStorageID();
 
-    const char * metric_family_column_name = TimeSeriesColumnNames::getInnerMetricFamily(time_series_storage->getVersion());
+    const char * metric_family_column_name = TimeSeriesColumnNames::getInnerMetricFamily(time_series_version);
 
     /// The metric families target table may declare its columns as String, LowCardinality(String) or Nullable(String),
     /// so normalize them to plain strings with NULL meaning an empty string.
