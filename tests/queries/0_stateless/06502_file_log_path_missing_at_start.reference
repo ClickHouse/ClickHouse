@@ -1,3 +1,4 @@
-dir	[1,2]
-glob	[1,2]
-single	[1,2]
+dir	[1,2,3]
+glob	[1,2,3]
+reset	[1,1,2,3]
+single	[1,2,3]

@@ -211,7 +211,8 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
-    /// Set by a successful `loadPath`. Used by the constructor and, after it, only by the background task.
+    /// Set by a successful `loadPath`, under `file_infos_mutex`. The background task, its only writer after the constructor,
+    /// also reads it without the mutex.
     bool path_loaded = false;
 
     /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
