@@ -525,6 +525,12 @@ SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON 
     query_plan_merge_filters = 1, query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable',
     short_circuit_function_evaluation_reorder_arguments = 1;
 
+SELECT '39. not reused: a constant with the same value in another time zone';
+SELECT lg.id, rg.id FROM (SELECT * FROM lg WHERE toHour(toDateTime(0, 'UTC') + id) >= 0) AS lg
+JOIN rg ON toHour(toDateTime(0, 'Asia/Tokyo') + lg.id) = rg.id ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+
 DROP TABLE l;
 DROP TABLE r;
 DROP TABLE lg;

@@ -169,3 +169,7 @@
 38. reused: in PREWHERE, a condition that is never evaluated lazily filters the rows before the expression
 1
 2	10463181535871660128
+39. not reused: a constant with the same value in another time zone
+1	9
+2	9
+3	9

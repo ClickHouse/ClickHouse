@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -1816,7 +1817,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
 
 bool ActionsDAG::isSameOperation(const Node & lhs, const Node & rhs)
 {
-    if (!lhs.isDeterministic() || !rhs.isDeterministic() || !isSameType(*lhs.result_type, *rhs.result_type))
+    if (!lhs.isDeterministic() || !rhs.isDeterministic() || !isSameTypeWithTimeZones(*lhs.result_type, *rhs.result_type))
         return false;
     /// Lambda-typed values carry an inner DAG that is not compared
     if (WhichDataType(lhs.result_type).isFunction())

@@ -369,7 +369,7 @@ public:
 
     /// Whether two nodes compute the same value once their arguments do (arguments are not compared): equal
     /// constants, or deterministic calls of one function resolved for the same result type with the same
-    /// captured settings. `deduplicateSubtrees` merges only such nodes.
+    /// captured settings. The time zone of `DateTime` is a part of the type here.
     static bool isSameOperation(const Node & lhs, const Node & rhs);
 
     /// Get an ActionsDAG in a following way:
