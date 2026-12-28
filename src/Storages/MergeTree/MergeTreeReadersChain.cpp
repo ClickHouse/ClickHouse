@@ -10,6 +10,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
@@ -65,6 +66,10 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             break;
         }
     }
+
+    /// Patch parts in Merge mode locate the rows they update by `_part_offset`.
+    if (!range_readers.empty() && std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
+        range_readers.front().setNeedPartOffsetsForPatches();
 
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
@@ -659,6 +664,18 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         MergeTreeRangeReader::filterColumns(read_columns, result.final_filter);
     }
 
+    if (result.part_offsets_for_patches)
+    {
+        Columns part_offsets{std::move(result.part_offsets_for_patches)};
+        result.part_offsets_for_patches = nullptr;
+
+        if (part_offsets.front()->size() != result.num_rows)
+            MergeTreeRangeReader::filterColumns(part_offsets, result.final_filter);
+
+        if (!result.columns_for_patches.has("_part_offset"))
+            result.columns_for_patches.insert({part_offsets.front(), make_intrusive<DataTypeUInt64>(), "_part_offset"});
+    }
+
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
     auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
@@ -794,7 +811,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
 void MergeTreeReadersChain::executePrewhereActions(
     MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
 {
-    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns);
+    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
     result.checkInternalConsistency();
 
     if (!result.can_return_prewhere_column_without_filtering && is_last_reader)

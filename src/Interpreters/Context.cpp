@@ -9283,20 +9283,30 @@ void Context::setDashboardsConfig(const Poco::Util::AbstractConfiguration & conf
     }
 }
 
-CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+static const CompressionCodecSelector & getCompressionCodecSelector(const ContextSharedPart & shared)
 {
-    callOnce(shared->compression_codec_selector_initialized, [&]
+    callOnce(shared.compression_codec_selector_initialized, [&]
     {
         constexpr auto config_name = "compression";
-        auto config = shared->getConfig();
+        auto config = shared.getConfig();
 
         if (config->has(config_name))
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
         else
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>();
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>();
     });
 
-    return shared->compression_codec_selector->choose(part_size, part_size_ratio);
+    return *shared.compression_codec_selector;
+}
+
+CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+{
+    return getCompressionCodecSelector(*shared).choose(part_size, part_size_ratio);
+}
+
+std::vector<CompressionCodecPtr> Context::getAllCompressionCodecs() const
+{
+    return getCompressionCodecSelector(*shared).getAllCodecs();
 }
 
 
@@ -9581,6 +9591,13 @@ const AzureSettingsByEndpoint & Context::getStorageAzureSettings() const
     return *shared->storage_azure_settings;
 }
 
+static thread_local size_t force_drop_flag_consumptions_in_current_thread = 0;
+
+size_t Context::getForceDropFlagConsumptionsInCurrentThread()
+{
+    return force_drop_flag_consumptions_in_current_thread;
+}
+
 void Context::checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const
 {
     if (!max_size_to_drop || size <= max_size_to_drop)
@@ -9593,8 +9610,14 @@ void Context::checkCanBeDropped(const String & database, const String & table, c
     {
         try
         {
-            fs::remove(force_file);
-            return;
+            /// The flag permits a single drop: only the check that actually removed the file may pass.
+            if (fs::remove(force_file))
+            {
+                ++force_drop_flag_consumptions_in_current_thread;
+                return;
+            }
+            /// A concurrent check has consumed the flag.
+            force_file_exists = false;
         }
         catch (...)
         {

@@ -3303,7 +3303,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
 
     size_t max_node_id = id_to_node.size();
 
-    ActionsDAG::NodeRawConstPtrs nodes(num_nodes);
+    ActionsDAG::NodeRawConstPtrs nodes;
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -3311,7 +3311,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         if (node_id >= max_node_id)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Node id {} is out of range, must be less than {}", node_id, max_node_id);
 
-        nodes[i] = id_to_node[node_id];
+        nodes.push_back(id_to_node[node_id]);
     }
     return nodes;
 }
@@ -3452,6 +3452,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
     result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
+    result_step->estimated_without_statistics = estimated_without_statistics;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;
