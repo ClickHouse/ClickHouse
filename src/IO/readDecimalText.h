@@ -128,7 +128,7 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
                                 chunk /= intExp10OfSize<UInt64>(places);
                                 n = kept;
                             }
-                            exponent -= n;
+                            exponent -= static_cast<int32_t>(n);
                         }
                         if (n)
                         {
