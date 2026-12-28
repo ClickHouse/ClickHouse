@@ -1742,7 +1742,6 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
     if (resolved_by_alias(right_source) && resolved_by_table_name(left_source))
         return JoinTableSide::Right;
 
-    /// The identifier is qualified by the name (`t` or `db.t`) of a table or view that both sides are copies of.
     auto qualified_by_same_table = [&]
     {
         /// Copies of a CTE or of a parameterized view can have different columns.
@@ -1770,7 +1769,6 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
         return consumed > 0 && 1 + consumed < identifier.getPartsSize();
     };
 
-    /// Both sides read the same column then, and the table name refers to the copy without an alias.
     if (left_source && right_source && left_source->hasAlias() != right_source->hasAlias()
         && !resolved_by_alias(left_source) && !resolved_by_alias(right_source) && qualified_by_same_table())
         return left_source->hasAlias() ? JoinTableSide::Right : JoinTableSide::Left;
