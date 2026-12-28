@@ -59,6 +59,8 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
     extern const int FAULT_INJECTED;
 }
 
@@ -729,12 +731,39 @@ bool GlueCatalog::updateMetadata(const String & namespace_name, const String & t
 
     request.SetTableInput(table_input);
 
-    auto response = glue_client->UpdateTable(request);
+    bool request_retried = false;
+    request.SetRequestRetryHandler([&request_retried](const Aws::AmazonWebServiceRequest &) { request_retried = true; });
 
-    if (!response.IsSuccess())
-        throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Can not update metadata in glue catalog {}", response.GetError().GetMessage());
+    try
+    {
+        auto response = glue_client->UpdateTable(request);
+        if (response.IsSuccess())
+            return true;
 
-    return true;
+        const auto error = response.GetError().GetErrorType();
+        /// Explicit rejections are safe to clean up only when no earlier request may have landed.
+        const bool rejected = !request_retried
+            && (error == Aws::Glue::GlueErrors::ACCESS_DENIED
+                || error == Aws::Glue::GlueErrors::INVALID_INPUT
+                || error == Aws::Glue::GlueErrors::VALIDATION
+                || error == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND);
+        throw DB::Exception(
+            rejected ? DB::ErrorCodes::ICEBERG_COMMIT_REJECTED : DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+            "Iceberg Glue commit failed for table {}.{}: {}",
+            namespace_name, table_name, response.GetError().GetMessage());
+    }
+    catch (...)
+    {
+        const int code = DB::getCurrentExceptionCode();
+        if (code == DB::ErrorCodes::ICEBERG_COMMIT_REJECTED || code == DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            throw;
+
+        /// The SDK may throw while reading a response after `UpdateTable` committed.
+        throw DB::Exception(
+            DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+            "Iceberg Glue commit outcome is unknown for table {}.{}, the data may have been committed: {}",
+            namespace_name, table_name, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+    }
 }
 
 bool GlueCatalog::updateSchema(

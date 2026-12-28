@@ -1,4 +1,7 @@
 #include <Access/ContextAccess.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/IdentifierNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableFunction.h>
@@ -206,8 +209,16 @@ String escapeGlobCharacters(const String & name)
 /// Filter subjects for `uri`: glob characters as written and escaped. Both empty: only the whole-source grant passes.
 std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source source, const String & uri)
 {
-    /// A blob path and a local path are names, used as written, but their dot and empty segments may be resolved on access.
-    if (source == AccessTypeObjects::Source::AZURE || source == AccessTypeObjects::Source::FILE)
+    /// Composed and checked by `getAzureURIForAccessCheck`.
+    if (source == AccessTypeObjects::Source::AZURE)
+    {
+        if (!uri.contains("://"))
+            return {};
+        return {uri, escapeGlobCharacters(uri)};
+    }
+
+    /// A local path is a name, used as written, but its dot and empty segments may be resolved on access.
+    if (source == AccessTypeObjects::Source::FILE)
     {
         if (hasDotSegment(uri) || uri.contains("//"))
             return {};
@@ -268,6 +279,28 @@ bool isSourceAccessGrantedForURI(
 
 }
 
+String ITableFunction::getAzureURIForAccessCheck(const String & container_url, const String & blob_path)
+{
+    /// A container URL is requested as a URL: any other character, a dot or an empty segment can change where it points.
+    const String prefix = container_url + "/";
+    static constexpr std::string_view scheme_delimiter = "://";
+    const size_t scheme_end = prefix.find(scheme_delimiter);
+    if (scheme_end == String::npos)
+        return {};
+    const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
+    if (path.empty() || !std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+        || hasDotSegment(path) || path.contains("//"))
+        return {};
+    /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
+    if (blob_path.starts_with('/') || hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
+        return {};
+    /// The scheme and the host are case-insensitive, so they are matched in lower case.
+    String uri = prefix + blob_path;
+    const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
+    std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
+    return uri;
+}
+
 void ITableFunction::checkSourceAccessForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
@@ -280,7 +313,32 @@ bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_qu
     const auto access_object = getSourceAccessObject();
     return !access_object
         || isSourceAccessGrantedForURI(
-            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, String(getFunctionURI()));
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, getFunctionURI());
+}
+
+void ITableFunction::appendNamedArgumentIndexes(
+    const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names)
+{
+    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
+    auto is_wrapper = [&](const FunctionNode * function_node)
+    { return function_node && std::ranges::find(wrapper_names, function_node->getFunctionName()) != wrapper_names.end(); };
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+        if (is_wrapper(arguments[i]->as<FunctionNode>()))
+            result.push_back(i);
+
+    for (size_t i = arguments.size(); i-- > 0;)
+    {
+        const auto * function_node = arguments[i]->as<FunctionNode>();
+        if (!function_node)
+            break;
+        if (is_wrapper(function_node))
+            continue;
+        const auto & function_arguments = function_node->getArguments().getNodes();
+        if (function_node->getFunctionName() != "equals" || function_arguments.size() != 2 || !function_arguments[0]->as<IdentifierNode>())
+            break;
+        result.push_back(i);
+    }
 }
 
 }

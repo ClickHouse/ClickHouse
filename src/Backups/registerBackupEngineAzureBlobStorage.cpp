@@ -15,6 +15,7 @@
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <TableFunctions/ITableFunction.h>
 
 #include <Poco/URI.h>
 
@@ -46,6 +47,7 @@ namespace
         AzureBlobStorage::ConnectionParams connection_params;
         String blob_path;
         String archive_name;
+        NamedCollectionPtr collection;
     };
 
     String removeFileNameFromURL(String & url)
@@ -118,6 +120,7 @@ namespace
 
         if (auto collection = backup_info.getNamedCollection(context))
         {
+            location.collection = collection;
             const String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             const String container_name = collection->get<String>("container");
             location.blob_path = collection->getOrDefault<String>("blob_path", "");
@@ -199,9 +202,10 @@ namespace
 
         /// The key that is accessed: an archive is opened under the split-off `blob_path`.
         const auto location = resolveAzureBackupLocation(backup_info, context);
-        target.uri = location.archive_name.empty()
-            ? location.blob_path
-            : String(std::filesystem::path(location.blob_path) / location.archive_name);
+        target.uri = ITableFunction::getAzureURIForAccessCheck(
+            location.connection_params.getContainerURLWithoutSAS(),
+            location.archive_name.empty() ? location.blob_path
+                                          : String(std::filesystem::path(location.blob_path) / location.archive_name));
         return target;
     }
 
@@ -307,6 +311,12 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 #if CLICKHOUSE_CLOUD
             auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    params.context,
+                    AccessTypeObjects::Source::AZURE,
+                    location.collection,
+                    {"connection_string", "container", "blob_path"},
+                    /*destination_keys=*/{"connection_string", "storage_account_url"});
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",

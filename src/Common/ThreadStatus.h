@@ -147,6 +147,10 @@ public:
     static ThreadGroupPtr createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group);
     static ThreadGroupPtr createForExplainAnalyze(ThreadGroupPtr parent_thread_group);
 
+    /// For work that a query does with another query context, whose settings the threads of the group read (for example, the
+    /// context of a background operation whose result the query calculates again). The memory and the counters are accounted to
+    /// the query of `parent_thread_group`.
+    static ThreadGroupPtr createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
     std::vector<UInt64> getInvolvedThreadIds() const;
     size_t getPeakThreadsUsage() const;
     UInt64 getGroupElapsedMs() const;
