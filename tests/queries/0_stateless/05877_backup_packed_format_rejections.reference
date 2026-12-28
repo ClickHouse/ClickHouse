@@ -1,0 +1,5 @@
+is not supported with an archive destination
+not supported with deduplicate_files
+not supported with ON CLUSTER
+not supported with experimental_lightweight_snapshot
+backup_pack_min_size (1001) must not exceed backup_pack_size (1000)

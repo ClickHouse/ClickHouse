@@ -49,7 +49,7 @@ NameToNameMap getSchemeMapper()
     if (!context)
         return mapper;
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     if (config.has("url_scheme_mappers"))
     {
         Strings config_keys;
@@ -75,21 +75,21 @@ String maskedURIString(const Poco::URI & uri)
     String result = uri.toString();
     maskURIUserinfo(result);
     /// With `compatibility_s3_presigned_url_query_in_path` the constructor folds the query of a presigned URL
-    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskPresignedURLParameters`
+    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskURICredentials`
     /// would not see the parameters. Put the '?' back: `toString` encodes '%' itself as `%25`, so a `%3F` can only
     /// come from a '?'. Only then put the '%' back, so a percent-encoded parameter name reads as written. Only the
     /// path is encoded: `toString` appends a raw query as is, and a folded query leaves none.
     boost::replace_all(result, "%3F", "?");
     if (uri.getRawQuery().empty())
         boost::replace_all(result, "%25", "%");
-    maskPresignedURLParameters(result);
+    maskURICredentials(result);
     return result;
 }
 
 /// With `compatibility_s3_presigned_url_query_in_path` the query of a presigned URL ends up in the bucket or the key.
 String maskedQuotedString(String value)
 {
-    maskPresignedURLParameters(value);
+    maskURICredentials(value);
     return quoteString(value);
 }
 
@@ -284,7 +284,13 @@ bool URI::checkRemoteHostFilter(const RemoteHostFilter & filter, bool throw_on_e
 void URI::addRegionToURI(std::string_view region)
 {
     if (auto pos = endpoint.find(".amazonaws.com"); pos != std::string::npos)
-        endpoint = fmt::format("{}.{}{}", std::string_view(endpoint).substr(0, pos), region, std::string_view(endpoint).substr(pos));
+    {
+        endpoint.insert(pos, fmt::format(".{}", region));
+
+        auto authority = uri.getAuthority();
+        authority.insert(authority.find(".amazonaws.com"), fmt::format(".{}", region));
+        uri.setAuthority(authority);
+    }
 }
 
 void URI::validateBucket(const String & bucket, const Poco::URI & uri)

@@ -66,7 +66,9 @@ void BackgroundJobsAssignee::postpone(bool refused_by_executor)
     if (!holder)
         return;
 
-    const size_t backoff_steps = refused_by_executor ? 0 : ++no_work_done_count;
+    if (!refused_by_executor)
+        ++no_work_done_count;
+    const size_t backoff_steps = refused_by_executor ? 0 : no_work_done_count;
     double random_addition = std::uniform_real_distribution<double>(0, sleep_settings.task_sleep_seconds_when_no_work_random_part)(rng);
 
     size_t next_time_to_execute = static_cast<size_t>(
