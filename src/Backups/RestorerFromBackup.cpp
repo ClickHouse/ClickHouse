@@ -169,7 +169,12 @@ namespace
     }
 
     /// The restored values of a `SimpleAggregateFunction` column are aggregated by the function of the definition in the backup.
-    void checkSimpleAggregateFunctionsAsInBackup(const StoragePtr & storage, const ASTCreateQuery & create_from_backup, const ContextPtr & context)
+    void checkSimpleAggregateFunctionsAsInBackup(
+        const StoragePtr & storage,
+        const ASTCreateQuery & create_from_backup,
+        const IBackup & backup,
+        const String & data_path_in_backup,
+        const ContextPtr & context)
     {
         auto check = [&](const ASTColumns * columns_in_backup, const StoragePtr & table)
         {
@@ -181,6 +186,11 @@ namespace
             for (const auto & ast : columns_in_backup->columns->children)
             {
                 const auto & column_in_backup = ast->as<const ASTColumnDeclaration &>();
+                /// The values of these columns are not stored, so the backup does not have them.
+                if (column_in_backup.default_specifier == ColumnDefaultSpecifier::Alias
+                    || column_in_backup.default_specifier == ColumnDefaultSpecifier::Ephemeral)
+                    continue;
+
                 const auto column = metadata->getColumns().tryGetPhysical(column_in_backup.name);
                 if (!column)
                     continue;
@@ -196,16 +206,21 @@ namespace
             }
         };
 
-        /// The data of a TimeSeries table is restored into its inner tables, and that of a materialized view into its inner table.
+        /// Only tables that receive data are compared: the inner tables of a TimeSeries table that have files in the backup,
+        /// and the inner table of a materialized view.
         const auto * view = typeid_cast<const StorageMaterializedView *>(storage.get());
         if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
         {
             for (auto kind : StorageTimeSeries::getTargetKinds())
-                if (time_series->isInnerTable(kind))
+                if (time_series->isInnerTable(kind)
+                    && backup.hasFiles(StorageTimeSeries::getTargetDataPathInBackup(backup, data_path_in_backup, kind)))
                     check(create_from_backup.getTargetInnerColumns(kind), time_series->tryGetTargetTable(kind, context));
         }
-        else if (view && view->hasInnerTable())
-            check(create_from_backup.columns_list, view->tryGetTargetTable());
+        else if (view)
+        {
+            if (view->isInnerTableDataInBackup())
+                check(create_from_backup.columns_list, view->tryGetTargetTable());
+        }
         else
             check(create_from_backup.columns_list, storage);
     }
@@ -1536,6 +1551,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         ASTPtr table_def_from_backup;
         bool is_predefined_table = false;
         bool has_data = false;
+        String data_path_in_backup;
 
         {
             std::lock_guard lock{mutex};
@@ -1547,6 +1563,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             table_def_from_backup = table_info.create_table_query;
             is_predefined_table = table_info.is_predefined_table;
             has_data = table_info.has_data;
+            data_path_in_backup = table_info.data_path_in_backup;
         }
 
         if (!restore_settings.allow_different_table_def && !is_predefined_table &&
@@ -1568,7 +1585,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         }
         else if (!is_predefined_table && has_data && restore_settings.shouldRestoreTableData())
         {
-            checkSimpleAggregateFunctionsAsInBackup(storage, table_def_from_backup->as<const ASTCreateQuery &>(), context);
+            checkSimpleAggregateFunctionsAsInBackup(
+                storage, table_def_from_backup->as<const ASTCreateQuery &>(), *backup, data_path_in_backup, context);
         }
     }
     catch (Exception & e)
