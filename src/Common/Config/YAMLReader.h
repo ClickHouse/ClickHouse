@@ -41,10 +41,10 @@ struct YAMLNode
     UInt64 expanded_bytes = 0;
     UInt64 expanded_depth = 0;
 
-    bool isNull() const { return type == Type::Null; }
-    bool isScalar() const { return type == Type::Scalar; }
-    bool isSequence() const { return type == Type::Sequence; }
-    bool isMap() const { return type == Type::Map; }
+    [[nodiscard]] bool isNull() const { return type == Type::Null; }
+    [[nodiscard]] bool isScalar() const { return type == Type::Scalar; }
+    [[nodiscard]] bool isSequence() const { return type == Type::Sequence; }
+    [[nodiscard]] bool isMap() const { return type == Type::Map; }
 };
 
 /// A YAML document parsed from text: the subset of YAML 1.2 that configuration files use.
@@ -78,7 +78,7 @@ public:
     YAMLDocument(const YAMLDocument &) = delete;
     YAMLDocument & operator=(const YAMLDocument &) = delete;
 
-    const YAMLNode & root() const { return *root_node; }
+    [[nodiscard]] const YAMLNode & root() const { return *root_node; }
 
     static constexpr UInt64 max_depth = 500;
     /// The characters of an implicit mapping key, from its anchor or tag to the `:`.

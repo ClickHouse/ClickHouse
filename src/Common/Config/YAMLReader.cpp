@@ -115,13 +115,13 @@ struct Properties
     bool has_tag = false;
     TagKind tag_kind = TagKind::None;
 
-    bool empty() const { return !has_anchor && !has_tag; }
+    [[nodiscard]] bool empty() const { return !has_anchor && !has_tag; }
 
     /// A plain scalar `null`, `~` or an empty node is null.
-    bool allowsNull() const { return tag_kind == TagKind::None || tag_kind == TagKind::QuestionMark; }
+    [[nodiscard]] bool allowsNull() const { return tag_kind == TagKind::None || tag_kind == TagKind::QuestionMark; }
 
     /// A scalar `<<` is a merge key: plain with `allowsNull`, or of any style with these tags.
-    bool makesMergeKey(bool is_plain) const
+    [[nodiscard]] bool makesMergeKey(bool is_plain) const
     {
         return tag_kind == TagKind::Merge || tag_kind == TagKind::QuestionMark || (is_plain && tag_kind == TagKind::None);
     }
@@ -186,26 +186,26 @@ private:
 
     [[noreturn]] void fail(std::string_view message) const { failAt(pos, message); }
 
-    bool atEnd() const { return pos >= text.size(); }
-    char current() const { return text[pos]; }
+    [[nodiscard]] bool atEnd() const { return pos >= text.size(); }
+    [[nodiscard]] char current() const { return text[pos]; }
 
     /// The character at an offset from the current position, or NUL after the end.
-    char peek(size_t offset) const { return pos + offset < text.size() ? text[pos + offset] : '\0'; }
+    [[nodiscard]] char peek(size_t offset) const { return pos + offset < text.size() ? text[pos + offset] : '\0'; }
 
-    bool isBlankOrBreakOrEndAt(size_t offset) const
+    [[nodiscard]] bool isBlankOrBreakOrEndAt(size_t offset) const
     {
         char c = peek(offset);
         return c == ' ' || c == '\t' || c == '\n' || c == '\0';
     }
 
     /// The same at an absolute position in the text.
-    bool isBlankOrBreakOrEndAtPosition(size_t position) const
+    [[nodiscard]] bool isBlankOrBreakOrEndAtPosition(size_t position) const
     {
         return position >= text.size() || isBlank(text[position]) || text[position] == '\n';
     }
 
     /// A `---` or `...` marker at the start of the line that begins at `line_begin`.
-    bool isDocumentMarkerAtPosition(size_t line_begin) const
+    [[nodiscard]] bool isDocumentMarkerAtPosition(size_t line_begin) const
     {
         if (text.size() - line_begin < 3 || !isBlankOrBreakOrEndAtPosition(line_begin + 3))
             return false;
@@ -213,7 +213,7 @@ private:
         return marker == "---" || marker == "...";
     }
 
-    Int64 column() const { return static_cast<Int64>(pos - line_start); }
+    [[nodiscard]] Int64 column() const { return static_cast<Int64>(pos - line_start); }
 
     void moveTo(size_t new_pos, size_t new_line_start)
     {
@@ -234,24 +234,24 @@ private:
             ++pos;
     }
 
-    bool atComment() const { return !atEnd() && current() == '#' && (pos == line_start || isBlank(text[pos - 1])); }
+    [[nodiscard]] bool atComment() const { return !atEnd() && current() == '#' && (pos == line_start || isBlank(text[pos - 1])); }
 
     /// At the end of a line: a line break, a comment or the end of the text.
-    bool atLineEnd() const { return atEnd() || current() == '\n' || atComment(); }
+    [[nodiscard]] bool atLineEnd() const { return atEnd() || current() == '\n' || atComment(); }
 
-    bool atDocumentMarker() const { return column() == 0 && isDocumentMarkerAtPosition(pos); }
+    [[nodiscard]] bool atDocumentMarker() const { return column() == 0 && isDocumentMarkerAtPosition(pos); }
 
-    bool atDocumentStart() const { return atDocumentMarker() && current() == '-'; }
-    bool atDocumentEnd() const { return atDocumentMarker() && current() == '.'; }
+    [[nodiscard]] bool atDocumentStart() const { return atDocumentMarker() && current() == '-'; }
+    [[nodiscard]] bool atDocumentEnd() const { return atDocumentMarker() && current() == '.'; }
 
-    bool atBlockSequenceEntry() const { return !atEnd() && current() == '-' && isBlankOrBreakOrEndAt(1); }
+    [[nodiscard]] bool atBlockSequenceEntry() const { return !atEnd() && current() == '-' && isBlankOrBreakOrEndAt(1); }
 
-    bool atExplicitKey(bool in_flow) const
+    [[nodiscard]] bool atExplicitKey(bool in_flow) const
     {
         return !atEnd() && current() == '?' && (isBlankOrBreakOrEndAt(1) || (in_flow && isFlowIndicator(peek(1))));
     }
 
-    bool atPropertyStart() const { return !atEnd() && (current() == '&' || current() == '!'); }
+    [[nodiscard]] bool atPropertyStart() const { return !atEnd() && (current() == '&' || current() == '!'); }
 
     void skipComment()
     {
@@ -480,7 +480,7 @@ private:
 
     /// The meaning of a tag with the handle `handle` (`!`, `!!` or `!name!`) and the suffix, with the `%TAG` directives.
     /// The tag is not built, so that a long prefix used many times costs nothing.
-    TagKind classifyTag(std::string_view handle, std::string_view suffix) const
+    [[nodiscard]] TagKind classifyTag(std::string_view handle, std::string_view suffix) const
     {
         std::string_view prefix = handle;
         if (auto it = tag_handles.find(handle); it != tag_handles.end())
@@ -492,7 +492,7 @@ private:
 
     /// The length of a character of a tag at the position, or 0. As in the earlier versions that used `yaml-cpp`:
     /// the word characters, `#;/?:@&=+$_.~*'()` and `%` with two hexadecimal digits, and also `,!` and `[]` in a verbatim tag.
-    size_t tagCharLength(size_t position, bool is_verbatim) const
+    [[nodiscard]] size_t tagCharLength(size_t position, bool is_verbatim) const
     {
         if (position >= text.size())
             return 0;
@@ -717,7 +717,7 @@ private:
         return node;
     }
 
-    bool canStartPlain(bool in_flow) const
+    [[nodiscard]] bool canStartPlain(bool in_flow) const
     {
         if (atEnd())
             return false;
@@ -726,11 +726,11 @@ private:
             return false;
         if (c == '-' || c == '?' || c == ':')
             return !isBlankOrBreakOrEndAt(1) && !(in_flow && isFlowIndicator(peek(1)));
-        return std::string_view(",[]{}#&*!|>'\"%@`").find(c) == std::string_view::npos;
+        return !std::string_view(",[]{}#&*!|>'\"%@`").contains(c);
     }
 
     /// Finds the `:` after an implicit key that starts at the current position on the current line.
-    std::optional<size_t> findImplicitKeyColon() const
+    [[nodiscard]] std::optional<size_t> findImplicitKeyColon() const
     {
         if (atEnd())
             return {};
@@ -1730,7 +1730,7 @@ void normalizeLineBreaks(StringWithMemoryTracking & text, std::string_view error
     bool has_lone_cr = false;
     for (size_t i = first_cr; i != String::npos && !has_lone_cr; i = text.find('\r', i + 1))
         has_lone_cr = i + 1 >= text.size() || text[i + 1] != '\n';
-    if (has_lone_cr && text.find('\n') != String::npos)
+    if (has_lone_cr && text.contains('\n'))
         throw Exception(
             ErrorCodes::CANNOT_PARSE_YAML, "{}: the text mixes line breaks `\\r` with `\\n`, use only one kind of line breaks", error_prefix);
 
@@ -1756,7 +1756,7 @@ void normalizeLineBreaks(StringWithMemoryTracking & text, std::string_view error
 YAMLDocument::YAMLDocument(std::string_view text, std::string_view error_prefix)
 {
     checkText(text, error_prefix);
-    if (text.find('\r') == std::string_view::npos)
+    if (!text.contains('\r'))
     {
         parse(text, error_prefix);
         return;
@@ -1790,7 +1790,7 @@ StringWithMemoryTracking readYAMLFile(const String & path)
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open YAML file {}", path);
     SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
-    struct stat file_stat;
+    struct stat file_stat{};
     if (::fstat(fd, &file_stat) != 0)
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to read YAML file {}", path);
     if (!S_ISREG(file_stat.st_mode))
