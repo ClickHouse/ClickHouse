@@ -1,8 +1,9 @@
 import pytest
 import random
+import time
 
 from helpers.cluster import CLICKHOUSE_CI_MIN_TESTED_VERSION, ClickHouseCluster
-from helpers.test_tools import TSV
+from helpers.test_tools import TSV, assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -25,6 +26,12 @@ node3 = cluster.add_instance(
     tag=CLICKHOUSE_CI_MIN_TESTED_VERSION,
     stay_alive=True,
     with_installed_binary=True,
+)
+
+node4 = cluster.add_instance(
+    "node4",
+    with_zookeeper=True,
+    main_configs=["configs/block_columns.xml"],
 )
 
 
@@ -198,3 +205,94 @@ def test_lwu_on_cluster(started_cluster):
         )
         == "1500\n"
     )
+
+
+def test_lwu_mutation_on_replica_with_settings_from_config(started_cluster):
+    db_name = "lwu_db" + str(random.randint(0, 10000000))
+    zk_path = f"/test/{db_name}/lwu_table"
+
+    def table_definition(replica):
+        return f"""{db_name}.{replica} (id UInt64, s String)
+            ENGINE = ReplicatedMergeTree('{zk_path}', '{replica}') ORDER BY id"""
+
+    # A detached table of an `Atomic` database cannot be attached with a full definition.
+    node4.query(
+        f"CREATE DATABASE {db_name} ENGINE = Ordinary",
+        settings={"allow_deprecated_database_ordinary": 1},
+    )
+    node4.query(f"CREATE TABLE {table_definition('r1')}")
+    node4.query(f"CREATE TABLE {table_definition('r2')}")
+
+    # `CREATE` writes the block column settings of the server configuration to the definition, `ATTACH` does not.
+    # So `r2` is like a table that was created by a version that did not write them.
+    node4.query(f"DETACH TABLE {db_name}.r2")
+    node4.query(f"ATTACH TABLE {table_definition('r2')}")
+
+    assert (
+        node4.query(
+            f"""
+        SELECT name, engine_full LIKE '%enable_block_number_column%' FROM system.tables
+        WHERE database = '{db_name}' ORDER BY name
+    """
+        )
+        == "r1\t1\nr2\t0\n"
+    )
+
+    node4.query(
+        f"INSERT INTO {db_name}.r1 SELECT number, toString(number) FROM numbers(1000)",
+        settings={"insert_keeper_fault_injection_probability": 0},
+    )
+    node4.query(f"SYSTEM SYNC REPLICA {db_name}.r2")
+
+    # The replica that has the patch part must not execute the mutation first.
+    node4.query(f"SYSTEM STOP MERGES {db_name}.r1")
+    node4.query(
+        "SYSTEM ENABLE FAILPOINT rmt_lightweight_update_sleep_after_block_allocation"
+    )
+
+    update = node4.get_query_request(
+        f"UPDATE {db_name}.r1 SET s = 'foo' WHERE id >= 500",
+        settings={"enable_lightweight_update": 1},
+    )
+
+    def wait_nonzero_during_update(query):
+        while update.process.poll() is None and node4.query(query) == "0\n":
+            time.sleep(0.1)
+
+    wait_nonzero_during_update(
+        f"SELECT count() FROM system.zookeeper WHERE path = '{zk_path}/block_numbers/all' AND name LIKE 'block-%'"
+    )
+    node4.query(
+        f"ALTER TABLE {db_name}.r1 DELETE WHERE id < 10 SETTINGS mutations_sync = 0"
+    )
+
+    # If `r2` gets the mutation while the update is not committed, keep the patch part out of its queue.
+    mutate_entries_query = f"""
+        SELECT count() FROM system.replication_queue
+        WHERE database = '{db_name}' AND table = 'r2' AND type = 'MUTATE_PART'"""
+
+    wait_nonzero_during_update(mutate_entries_query)
+    node4.query(f"SYSTEM STOP PULLING REPLICATION LOG {db_name}.r2")
+    update.get_answer()
+    assert_eq_with_retry(
+        node4, mutate_entries_query, "0", retry_count=600, sleep_time=0.1
+    )
+    node4.query(f"SYSTEM START PULLING REPLICATION LOG {db_name}.r2")
+    node4.query(f"SYSTEM START MERGES {db_name}.r1")
+
+    assert_eq_with_retry(
+        node4,
+        f"SELECT countIf(is_done) FROM system.mutations WHERE database = '{db_name}'",
+        "2",
+        retry_count=1200,
+        sleep_time=0.1,
+    )
+
+    for replica in ["r1", "r2"]:
+        node4.query(f"SYSTEM SYNC REPLICA {db_name}.{replica}")
+        assert (
+            node4.query(f"SELECT countIf(s = 'foo'), count() FROM {db_name}.{replica}")
+            == "500\t990\n"
+        )
+
+    node4.query(f"DROP DATABASE {db_name} SYNC")
