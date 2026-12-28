@@ -2,6 +2,7 @@
 #include <Columns/ColumnArray.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -186,7 +187,12 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
         if (input->type != ActionsDAG::ActionType::INPUT || is_joined_input(input))
             continue;
         const auto * array = typeid_cast<const DataTypeArray *>(input->result_type.get());
-        if (array && (isNativeNumber(array->getNestedType()) || isString(array->getNestedType())))
+        if (!array)
+            continue;
+        /// Direct reductions handle nulls internally. Keep the original restrictions for lambdas and sorts.
+        const auto & nested = array->getNestedType();
+        const auto element = operation == &node && args.size() == 1 ? removeNullable(nested) : nested;
+        if (isNativeNumber(element) || isString(element))
             split_nodes.insert(&node);
     }
 

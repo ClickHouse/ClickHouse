@@ -48,11 +48,16 @@ FROM variable_slices SETTINGS log_comment = '06430_nested_slice';
 SELECT arraySum(arrayMap(i -> ifNull(arraySlice(s, i, 2)[2], '') = toString(i), range(1, 100000)))
 FROM variable_slices SETTINGS log_comment = '06430_nullable_string_slice';
 
+CREATE TEMPORARY TABLE captured_lc (s Array(LowCardinality(String)));
+INSERT INTO captured_lc SELECT arrayMap(x -> toString(x), range(100000));
+SELECT arraySum(arrayMap(i -> length(s[i]), range(1, 100001)))
+FROM captured_lc SETTINGS max_memory_usage = '100Mi', log_comment = '06430_low_cardinality';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_nested_slice', '06430_nullable_slice',
+    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_low_cardinality', '06430_nested_slice', '06430_nullable_slice',
         '06430_nullable_string_slice', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
 GROUP BY log_comment ORDER BY log_comment;
 
@@ -93,3 +98,10 @@ SELECT arraySum(arrayMap(i -> length(arraySlice(a, 10001 - i % 2, 2)[1]), range(
 FROM skewed_variable SETTINGS max_memory_usage = '100Mi';
 SELECT arraySum(arrayMap(i -> length(ifNull(arraySlice(s, 10001 - i % 2, 2)[1], '')), range(256)))
 FROM skewed_variable SETTINGS max_memory_usage = '100Mi';
+
+-- Repeated lookups must also bound the decoded strings consumed by length.
+CREATE TEMPORARY TABLE large_lc (s Array(LowCardinality(String)));
+INSERT INTO large_lc SELECT [repeat('xx', 524288)];
+SELECT arraySum(arrayMap(i -> length(s[1 + i % 2]), range(256)))
+FROM large_lc SETTINGS max_memory_usage = '100Mi';
+SELECT arrayMap(i -> isNull(arrayElementOrNull(s, i)), [-1, 0, 2]) FROM large_lc;

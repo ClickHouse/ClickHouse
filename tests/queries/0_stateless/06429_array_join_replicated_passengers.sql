@@ -296,11 +296,16 @@ INSERT INTO aj_strings SELECT range(50000), arrayMap(x -> toString(x), range(500
 SELECT countIf(if(item % 2, arraySort(keys)[1], '') = '0')
 FROM aj_strings ARRAY JOIN items AS item SETTINGS log_comment = '06429_guarded_string';
 
+CREATE TEMPORARY TABLE aj_nullable (items Array(UInt64), keys Array(Nullable(UInt64)));
+INSERT INTO aj_nullable SELECT range(100000), arrayPushBack(range(100000), NULL);
+SELECT sum(if(item % 2, arrayMax(keys), 0))
+FROM aj_nullable ARRAY JOIN items AS item SETTINGS log_comment = '06429_guarded_nullable';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06429_guarded_max', '06429_guarded_lambda', '06429_guarded_string')
+    AND log_comment IN ('06429_guarded_max', '06429_guarded_nullable', '06429_guarded_lambda', '06429_guarded_string')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A skipped row has a zero key. Selecting that row must still throw.

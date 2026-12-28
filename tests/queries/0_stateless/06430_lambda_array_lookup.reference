@@ -10,8 +10,10 @@
 625024999
 4999950000
 50000
+488890
 06430_computed	1
 06430_fixed_slice	1
+06430_low_cardinality	1
 06430_nested_slice	1
 06430_nullable_slice	1
 06430_nullable_string_slice	1
@@ -34,3 +36,5 @@
 [['bbb'],['a','bbb'],[]]
 16777216
 134217728
+134217728
+[0,1,1]

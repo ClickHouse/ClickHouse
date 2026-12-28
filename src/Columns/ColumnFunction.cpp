@@ -614,7 +614,7 @@ static bool onlyUsedForArrayLookup(
     const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures, CaptureCharges & charged)
 {
     const auto * array = typeid_cast<const ColumnArray *>(captures[position].column.get());
-    if (!array || array->getData().lowCardinality() || typeid_cast<const ColumnMap *>(&array->getData()))
+    if (!array || typeid_cast<const ColumnMap *>(&array->getData()))
         return false;
 
     const auto & capture = expression.getCapture();
@@ -654,6 +654,8 @@ static bool onlyUsedForArrayLookup(
         const auto name = node.function_base->getName();
         if (name == "arraySlice" && node.children.size() == 3)
         {
+            if (array->getData().lowCardinality())
+                return false;
             const auto * length = node.children[2];
             const IColumn * size_column = length->column.get();
             /// The analyzer may pass a literal as a constant lambda capture.
@@ -685,6 +687,10 @@ static bool onlyUsedForArrayLookup(
         }
         else if (node.children.size() != 2 || (name != "arrayElement" && name != "arrayElementOrNull"))
             return false;
+        else if (array->getData().lowCardinality())
+            /// Default LowCardinality conversion decodes the compact array and preserves
+            /// replication for executeReplicated. Budget for repeated picks of the largest value.
+            charged.emplace_back(array, 1, true);
         found = true;
     }
     return found;
