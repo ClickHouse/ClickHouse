@@ -596,6 +596,13 @@ AvroSerializer::AvroSerializer(const ColumnsWithTypeAndName & columns, std::uniq
     valid_schema.setSchema(record_schema);
 }
 
+avro::NodePtr AvroSerializer::createSchemaForType(const DataTypePtr & type, const FormatSettings & settings_)
+{
+    AvroSerializer serializer({}, std::make_unique<AvroSerializerTraits>(settings_), settings_);
+    size_t type_name_increment = 0;
+    return serializer.createSchemaWithSerializeFn(type, type_name_increment, "column", "column").schema.root();
+}
+
 void AvroSerializer::setIcebergFieldIds(const avro::NodePtr & node, const String & path)
 {
     switch (node->type())

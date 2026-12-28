@@ -39,12 +39,14 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <fmt/format.h>
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
+#include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
 #include <base/EnumReflection.h>
@@ -293,6 +295,28 @@ static bool canBeDeserializedFromFixed(const DataTypePtr & target_type, size_t f
             return target_type->getSizeOfValueInMemory() == fixed_size;
         default:
             return false;
+    }
+}
+
+/// The name of the type inferred from the Avro schema that `AvroSerializer` creates for `type`, e.g. `Int32` for `UInt32`.
+/// Empty if `type` cannot be written to Avro.
+static String getInferredNameOfWrittenType(const DataTypePtr & type, const FormatSettings & settings)
+{
+    try
+    {
+        const auto schema = AvroSerializer::createSchemaForType(type, settings);
+        return AvroSchemaReader::avroNodeToDataType(schema, settings.schema_inference_allow_nullable_tuple_type)->getName();
+    }
+    catch (const avro::Exception &)
+    {
+        /// Avro does not accept every `Tuple` element name.
+        return {};
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::ILLEGAL_COLUMN)
+            throw;
+        return {};
     }
 }
 
@@ -643,7 +667,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 };
             }
 
-            if (root_node->leaves() == 2
+            if (root_node->leaves() == 2 && !target.isVariant()
                 && (root_node->leafAt(0)->type() == avro::AVRO_NULL || root_node->leafAt(1)->type() == avro::AVRO_NULL))
             {
                 int non_null_union_index = root_node->leafAt(0)->type() == avro::AVRO_NULL ? 1 : 0;
@@ -717,6 +741,22 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
 
                 UnorderedSetWithMemoryTracking<ColumnVariant::Discriminator> used_discriminators;
 
+                Names written_names; /// See `getInferredNameOfWrittenType`. Filled on first use.
+                auto find_by_written_type = [&](const avro::NodePtr & branch) -> std::optional<ColumnVariant::Discriminator>
+                {
+                    if (written_names.empty())
+                    {
+                        for (const auto & nested_type : nested_types)
+                            written_names.push_back(getInferredNameOfWrittenType(nested_type, settings));
+                    }
+
+                    const auto name = AvroSchemaReader::avroNodeToDataType(branch, settings.schema_inference_allow_nullable_tuple_type)->getName();
+                    /// Several alternatives can be written as equal Avro types, e.g. `Int128` and `IPv6`. Such a branch is ambiguous.
+                    if (std::ranges::count(written_names, name) != 1)
+                        return {};
+                    return static_cast<ColumnVariant::Discriminator>(std::ranges::find(written_names, name) - written_names.begin());
+                };
+
                 bool union_has_null = false;
                 for (size_t i = 0; i != root_node->leaves(); ++i)
                 {
@@ -729,9 +769,9 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                         continue;
                     }
                     const auto variant = AvroSchemaReader::avroNodeToDataType(avro_node);
-                    nested_deserializers.emplace_back(createDeserializeFn(avro_node, variant));
-
                     auto corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant->getName());
+                    if (!corresponding_discriminator)
+                        corresponding_discriminator = find_by_written_type(avro_node);
                     if (!corresponding_discriminator)
                         throw Exception(
                             ErrorCodes::ILLEGAL_COLUMN,
@@ -740,6 +780,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                             variant_type.getName(),
                             variant->getName());
 
+                    nested_deserializers.emplace_back(createDeserializeFn(avro_node, nested_types[*corresponding_discriminator]));
                     used_discriminators.insert(corresponding_discriminator.value());
                     union_index_to_global_discriminator.insert_or_assign(i, std::move(corresponding_discriminator.value()));
                 }
