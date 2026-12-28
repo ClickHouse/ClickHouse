@@ -2,6 +2,7 @@
 
 DROP TABLE IF EXISTS t_proj_no_key;
 DROP TABLE IF EXISTS t_proj_no_key_dynamic;
+DROP TABLE IF EXISTS t_proj_no_key_type;
 
 CREATE TABLE t_proj_no_key (id UInt64, v UInt64, PROJECTION p (SELECT id, v, _part_offset ORDER BY v))
 ENGINE = MergeTree ORDER BY tuple()
@@ -29,6 +30,20 @@ OPTIMIZE TABLE t_proj_no_key_dynamic FINAL DEDUPLICATE BY id;
 SELECT (SELECT count() FROM t_proj_no_key_dynamic WHERE isDynamicElementInSharedData(d) = 1 SETTINGS optimize_use_projections = 0)
     = (SELECT count() FROM t_proj_no_key_dynamic WHERE isDynamicElementInSharedData(d) = 1 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1);
 
+-- a column of the key changed its type without a rewrite of the parts: the projection is rebuilt
+CREATE TABLE t_proj_no_key_type (id UInt64, e Enum8('b' = 1, 'a' = 2), PROJECTION p (SELECT e, _part_offset ORDER BY toString(e)))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_no_key_type SELECT number, if(number % 2, 'a', 'b') FROM numbers(10);
+INSERT INTO t_proj_no_key_type SELECT number + 5, if(number % 2, 'a', 'b') FROM numbers(10);
+ALTER TABLE t_proj_no_key_type MODIFY COLUMN e Int8;
+
+OPTIMIZE TABLE t_proj_no_key_type FINAL DEDUPLICATE;
+
+SELECT (SELECT count() FROM t_proj_no_key_type WHERE toString(e) = '2' SETTINGS optimize_use_projections = 0)
+    = (SELECT count() FROM t_proj_no_key_type WHERE toString(e) = '2' SETTINGS optimize_use_projections = 1, force_optimize_projection = 1);
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT table, ProfileEvents['MergedProjections'], ProfileEvents['RebuiltProjections'] FROM system.part_log
@@ -37,3 +52,4 @@ ORDER BY table;
 
 DROP TABLE t_proj_no_key;
 DROP TABLE t_proj_no_key_dynamic;
+DROP TABLE t_proj_no_key_type;

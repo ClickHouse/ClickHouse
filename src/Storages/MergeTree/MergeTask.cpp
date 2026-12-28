@@ -1776,12 +1776,19 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
-/// a merge changes the layout of a dynamic column, so a key over the layout changes too
-static bool sortingKeyReadsDynamicColumn(const ProjectionDescription & projection)
+/// the projection parts keep their order only if the key reads the same values as at the write
+static bool sortingKeyReadsChangedValues(const ProjectionDescription & projection, const MergeTreeData::DataPartsVector & parts)
 {
-    return std::ranges::any_of(
-        projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(),
-        [](const auto & column) { return column.type->hasDynamicStructure(); });
+    return std::ranges::any_of(projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(), [&](const auto & column)
+    {
+        /// a merge changes the layout of a dynamic column, an ALTER the type without a rewrite
+        return column.type->hasDynamicStructure()
+            || std::ranges::any_of(parts, [&](const auto & part)
+            {
+                auto stored_column = part->tryGetColumn(column.name);
+                return stored_column && stored_column->type->getName() != column.type->getName();
+            });
+    });
 }
 
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
@@ -1970,7 +1977,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && !projection.where_clause_ast
             && !some_source_column_expired
-            && (global_ctx->metadata_snapshot->hasSortingKey() || !sortingKeyReadsDynamicColumn(projection));
+            && (global_ctx->metadata_snapshot->hasSortingKey()
+                || !sortingKeyReadsChangedValues(projection, global_ctx->future_part->parts));
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
