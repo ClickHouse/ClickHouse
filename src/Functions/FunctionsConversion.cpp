@@ -3096,8 +3096,8 @@ FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_sett
     return result;
 }
 
-/// The round trip of the optimized conversion: a DateTime is written as a CAST to String writes it, so a
-/// value converted through text does not depend on date_time_output_format or on how it is stored.
+/// A DateTime is written as a CAST to String writes it, so a value converted through text does not depend
+/// on date_time_output_format or on how it is stored. Every date_time_input_format can read this text.
 FormatSettings getJSONRoundTripFormatSettingsForValues(const FormatSettings & format_settings)
 {
     FormatSettings result = getJSONRoundTripFormatSettings(format_settings);
@@ -3996,7 +3996,7 @@ ColumnPtr convertObjectViaFormatParse(
     auto json_string = ColumnString::create();
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
-    FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
+    FormatSettings format_settings = getJSONRoundTripFormatSettingsForValues(cast_settings.format_settings);
     auto serialization = (text_from_type ? text_from_type : arguments[0].type)->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
