@@ -1,4 +1,4 @@
--- a condition on a doubled column stays unknown
+-- a condition on a column used many times stays unknown
 OK
 -- the condition next to it is estimated
 OK
