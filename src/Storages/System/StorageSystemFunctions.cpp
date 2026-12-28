@@ -51,63 +51,101 @@ namespace
     {
         size_t i = 0;
 
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(function_kind == FunctionKind::AGGREGATE);
-        res_columns[i++]->insert(function_kind == FunctionKind::WINDOW);
+        res_columns[i]->insert(name);
+        ++i;
+        res_columns[i]->insert(function_kind == FunctionKind::AGGREGATE);
+        ++i;
+        res_columns[i]->insert(function_kind == FunctionKind::WINDOW);
+        ++i;
 
         if constexpr (std::is_same_v<Factory, UserDefinedSQLFunctionFactory> || std::is_same_v<Factory, UserDefinedExecutableFunctionFactory>)
         {
-            res_columns[i++]->insert(false);
-            res_columns[i++]->insertDefault();
+            res_columns[i]->insert(false);
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
         }
         else
         {
-            res_columns[i++]->insert(factory.isCaseInsensitive(name));
+            res_columns[i]->insert(factory.isCaseInsensitive(name));
+            ++i;
             if (factory.isAlias(name))
-                res_columns[i++]->insert(factory.aliasTo(name));
+            {
+                res_columns[i]->insert(factory.aliasTo(name));
+                ++i;
+            }
             else
-                res_columns[i++]->insertDefault();
+            {
+                res_columns[i]->insertDefault();
+                ++i;
+            }
         }
 
-        res_columns[i++]->insert(create_query);
-        res_columns[i++]->insert(static_cast<Int8>(function_origin));
+        res_columns[i]->insert(create_query);
+        ++i;
+        res_columns[i]->insert(static_cast<Int8>(function_origin));
+        ++i;
 
         if constexpr (std::is_same_v<Factory, FunctionFactory> || std::is_same_v<Factory, AggregateFunctionFactory> || std::is_same_v<Factory, WindowFunctionFactory>)
         {
             if (factory.isAlias(name))
             {
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
             }
             else
             {
                 auto documentation = factory.getDocumentation(name);
-                res_columns[i++]->insert(documentation.description);
-                res_columns[i++]->insert(documentation.syntaxAsString());
-                res_columns[i++]->insert(documentation.argumentsAsString());
-                res_columns[i++]->insert(documentation.parametersAsString());
-                res_columns[i++]->insert(documentation.returnedValueAsString());
-                res_columns[i++]->insert(documentation.examplesAsString());
-                res_columns[i++]->insert(documentation.introducedInAsString());
-                res_columns[i++]->insert(documentation.categoryAsString());
+                res_columns[i]->insert(documentation.description);
+                ++i;
+                res_columns[i]->insert(documentation.syntaxAsString());
+                ++i;
+                res_columns[i]->insert(documentation.argumentsAsString());
+                ++i;
+                res_columns[i]->insert(documentation.parametersAsString());
+                ++i;
+                res_columns[i]->insert(documentation.returnedValueAsString());
+                ++i;
+                res_columns[i]->insert(documentation.examplesAsString());
+                ++i;
+                res_columns[i]->insert(documentation.introducedInAsString());
+                ++i;
+                res_columns[i]->insert(documentation.categoryAsString());
+                ++i;
             }
         }
         else
         {
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
         }
 
         /// Declarative signature (see IFunction::getSignatureString) and the
@@ -149,15 +187,20 @@ namespace
         }
         if (has_function_flags)
         {
-            res_columns[i++]->insert(is_deterministic);
-            res_columns[i++]->insert(is_higher_order);
+            res_columns[i]->insert(is_deterministic);
+            ++i;
+            res_columns[i]->insert(is_higher_order);
+            ++i;
         }
         else
         {
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
         }
-        res_columns[i++]->insert(signature);
+        res_columns[i]->insert(signature);
+        ++i;
     }
 
 }
@@ -177,26 +220,26 @@ ColumnsDescription StorageSystemFunctions::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the function."},
-        {"is_aggregate", std::make_shared<DataTypeUInt8>(), "Whether the function is an aggregate function."},
-        {"is_window", std::make_shared<DataTypeUInt8>(), "Whether the function is a window function that can only be used with an `OVER` clause."},
-        {"case_insensitive", std::make_shared<DataTypeUInt8>(), "Whether the function name can be used case-insensitively."},
-        {"alias_to", std::make_shared<DataTypeString>(), "The original function name, if the function name is an alias."},
-        {"create_query", std::make_shared<DataTypeString>(), "Obsolete."},
-        {"origin", std::make_shared<DataTypeEnum8>(getOriginEnumsValues()), "Obsolete."},
-        {"description", std::make_shared<DataTypeString>(), "A high-level description what the function does."},
-        {"syntax", std::make_shared<DataTypeString>(), "Signature of the function."},
-        {"arguments", std::make_shared<DataTypeString>(), "The function arguments."},
-        {"parameters", std::make_shared<DataTypeString>(), "The function parameters (only for aggregate function)."},
-        {"returned_value", std::make_shared<DataTypeString>(), "What does the function return."},
-        {"examples", std::make_shared<DataTypeString>(), "Usage example."},
-        {"introduced_in", std::make_shared<DataTypeString>(), "ClickHouse version in which the function was first introduced."},
-        {"categories", std::make_shared<DataTypeString>(), "The category of the function."},
-        {"deterministic", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"name", make_intrusive<DataTypeString>(), "The name of the function."},
+        {"is_aggregate", make_intrusive<DataTypeUInt8>(), "Whether the function is an aggregate function."},
+        {"is_window", make_intrusive<DataTypeUInt8>(), "Whether the function is a window function that can only be used with an `OVER` clause."},
+        {"case_insensitive", make_intrusive<DataTypeUInt8>(), "Whether the function name can be used case-insensitively."},
+        {"alias_to", make_intrusive<DataTypeString>(), "The original function name, if the function name is an alias."},
+        {"create_query", make_intrusive<DataTypeString>(), "Obsolete."},
+        {"origin", make_intrusive<DataTypeEnum8>(getOriginEnumsValues()), "Obsolete."},
+        {"description", make_intrusive<DataTypeString>(), "A high-level description what the function does."},
+        {"syntax", make_intrusive<DataTypeString>(), "Signature of the function."},
+        {"arguments", make_intrusive<DataTypeString>(), "The function arguments."},
+        {"parameters", make_intrusive<DataTypeString>(), "The function parameters (only for aggregate function)."},
+        {"returned_value", make_intrusive<DataTypeString>(), "What does the function return."},
+        {"examples", make_intrusive<DataTypeString>(), "Usage example."},
+        {"introduced_in", make_intrusive<DataTypeString>(), "ClickHouse version in which the function was first introduced."},
+        {"categories", make_intrusive<DataTypeString>(), "The category of the function."},
+        {"deterministic", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Whether the function returns the same result for the same arguments. NULL when unknown (e.g. aggregate or user-defined functions)."},
-        {"higher_order", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"higher_order", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Whether the function is higher-order — i.e. accepts at least one lambda expression as an argument (e.g. arrayMap, arrayFilter, mapApply). NULL when unknown."},
-        {"signature", std::make_shared<DataTypeString>(), "Declarative signature of the function, when available."}
+        {"signature", make_intrusive<DataTypeString>(), "Declarative signature of the function, when available."}
     };
 }
 
@@ -257,24 +300,42 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
                 continue;
 
             size_t i = 0;
-            res_columns[i++]->insert(function_name);
-            res_columns[i++]->insert(UInt64(0)); // is_aggregate
-            res_columns[i++]->insert(UInt8{0}); // is_window
-            res_columns[i++]->insert(false); // case_insensitive
-            res_columns[i++]->insertDefault(); // alias_to
-            res_columns[i++]->insert(format({context, *ast}));
-            res_columns[i++]->insert(static_cast<Int8>(FunctionOrigin::WASM_USER_DEFINED));
-            res_columns[i++]->insertDefault(); // description
-            res_columns[i++]->insertDefault(); // syntax
-            res_columns[i++]->insertDefault(); // arguments
-            res_columns[i++]->insertDefault(); // parameters
-            res_columns[i++]->insertDefault(); // returned_value
-            res_columns[i++]->insertDefault(); // examples
-            res_columns[i++]->insertDefault(); // introduced_in
-            res_columns[i++]->insertDefault(); // categories
-            res_columns[i++]->insertDefault(); // is_deterministic
-            res_columns[i++]->insert(UInt8{0}); // higher_order
-            res_columns[i++]->insertDefault(); // signature
+            res_columns[i]->insert(function_name);
+            ++i;
+            res_columns[i]->insert(UInt64(0)); // is_aggregate
+            ++i;
+            res_columns[i]->insert(UInt8{0}); // is_window
+            ++i;
+            res_columns[i]->insert(false); // case_insensitive
+            ++i;
+            res_columns[i]->insertDefault(); // alias_to
+            ++i;
+            res_columns[i]->insert(format({context, *ast}));
+            ++i;
+            res_columns[i]->insert(static_cast<Int8>(FunctionOrigin::WASM_USER_DEFINED));
+            ++i;
+            res_columns[i]->insertDefault(); // description
+            ++i;
+            res_columns[i]->insertDefault(); // syntax
+            ++i;
+            res_columns[i]->insertDefault(); // arguments
+            ++i;
+            res_columns[i]->insertDefault(); // parameters
+            ++i;
+            res_columns[i]->insertDefault(); // returned_value
+            ++i;
+            res_columns[i]->insertDefault(); // examples
+            ++i;
+            res_columns[i]->insertDefault(); // introduced_in
+            ++i;
+            res_columns[i]->insertDefault(); // categories
+            ++i;
+            res_columns[i]->insertDefault(); // is_deterministic
+            ++i;
+            res_columns[i]->insert(UInt8{0}); // higher_order
+            ++i;
+            res_columns[i]->insertDefault(); // signature
+            ++i;
             continue;
         }
 
@@ -329,24 +390,42 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
         }
 
         size_t i = 0;
-        res_columns[i++]->insert(registered.sql_name);
-        res_columns[i++]->insert(UInt64(0)); // is_aggregate
-        res_columns[i++]->insert(UInt8{0}); // is_window
-        res_columns[i++]->insert(false); // case_insensitive
-        res_columns[i++]->insertDefault(); // alias_to
-        res_columns[i++]->insert(create_query);
-        res_columns[i++]->insert(static_cast<Int8>(FunctionOrigin::WASM_USER_DEFINED));
-        res_columns[i++]->insertDefault(); // description
-        res_columns[i++]->insert(syntax);
-        res_columns[i++]->insert(arguments_str);
-        res_columns[i++]->insertDefault(); // parameters
-        res_columns[i++]->insert(returned_value_str);
-        res_columns[i++]->insertDefault(); // examples
-        res_columns[i++]->insertDefault(); // introduced_in
-        res_columns[i++]->insertDefault(); // categories
-        res_columns[i++]->insertDefault(); // is_deterministic
-        res_columns[i++]->insert(UInt8{0}); // higher_order
-        res_columns[i++]->insertDefault(); // signature
+        res_columns[i]->insert(registered.sql_name);
+        ++i;
+        res_columns[i]->insert(UInt64(0)); // is_aggregate
+        ++i;
+        res_columns[i]->insert(UInt8{0}); // is_window
+        ++i;
+        res_columns[i]->insert(false); // case_insensitive
+        ++i;
+        res_columns[i]->insertDefault(); // alias_to
+        ++i;
+        res_columns[i]->insert(create_query);
+        ++i;
+        res_columns[i]->insert(static_cast<Int8>(FunctionOrigin::WASM_USER_DEFINED));
+        ++i;
+        res_columns[i]->insertDefault(); // description
+        ++i;
+        res_columns[i]->insert(syntax);
+        ++i;
+        res_columns[i]->insert(arguments_str);
+        ++i;
+        res_columns[i]->insertDefault(); // parameters
+        ++i;
+        res_columns[i]->insert(returned_value_str);
+        ++i;
+        res_columns[i]->insertDefault(); // examples
+        ++i;
+        res_columns[i]->insertDefault(); // introduced_in
+        ++i;
+        res_columns[i]->insertDefault(); // categories
+        ++i;
+        res_columns[i]->insertDefault(); // is_deterministic
+        ++i;
+        res_columns[i]->insert(UInt8{0}); // higher_order
+        ++i;
+        res_columns[i]->insertDefault(); // signature
+        ++i;
     }
 }
 

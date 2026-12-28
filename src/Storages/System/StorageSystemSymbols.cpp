@@ -26,13 +26,13 @@ StorageSystemSymbols::StorageSystemSymbols(const StorageID & table_id_)
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"symbol", std::make_shared<DataTypeString>(), "Symbol name in the binary. It is mangled. You can apply demangle(symbol) to obtain a readable name."},
+        {"symbol", make_intrusive<DataTypeString>(), "Symbol name in the binary. It is mangled. You can apply demangle(symbol) to obtain a readable name."},
 #if USE_XRAY
-        {"symbol_demangled", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Demangled symbol used for XRay instrumentation."},
-        {"function_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "Function ID in the XRay instrumentation map."},
+        {"symbol_demangled", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Demangled symbol used for XRay instrumentation."},
+        {"function_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "Function ID in the XRay instrumentation map."},
 #endif
-        {"address_begin", std::make_shared<DataTypeUInt64>(), "Start address of the symbol, as an offset inside the main executable."},
-        {"address_end", std::make_shared<DataTypeUInt64>(), "End address of the symbol, as an offset inside the main executable."},
+        {"address_begin", make_intrusive<DataTypeUInt64>(), "Start address of the symbol, as an offset inside the main executable."},
+        {"address_end", make_intrusive<DataTypeUInt64>(), "End address of the symbol, as an offset inside the main executable."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -41,8 +41,8 @@ StorageSystemSymbols::StorageSystemSymbols(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemSymbols::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -99,8 +99,12 @@ protected:
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+                ++res_index;
+            }
+            ++src_index;
 #if USE_XRAY
             /// Demangling every symbol dominates the scan, so skip it unless an XRay column is read.
             if (read_xray_columns)
@@ -112,26 +116,50 @@ protected:
                 /// Not every function is instrumented, so we need to look for those which are.
                 if (instrumentation_function != instrumentation_functions->get<InstrumentationManager::FunctionName>().end())
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_name);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_id);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_name);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_id);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
             }
             else
                 src_index += 2;
 #endif
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+                ++res_index;
+            }
+            ++src_index;
 
             ++rows_count;
         }

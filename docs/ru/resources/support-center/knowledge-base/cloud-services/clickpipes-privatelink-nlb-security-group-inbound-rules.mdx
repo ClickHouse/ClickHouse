@@ -1,0 +1,73 @@
+---
+title: 'Тайм-аут ClickPipes при подключении через AWS PrivateLink, хотя целевые системы NLB работоспособны'
+sidebarTitle: 'Тайм-аут ClickPipes через PrivateLink при работоспособном NLB'
+slug: /resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules
+description: 'Группа безопасности на Network Load Balancer за сервисом конечной точки VPC может отбрасывать трафик ClickPipes, даже когда все проверки работоспособности AWS проходят успешно. Как подтвердить и устранить проблему.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Data Ingestion', 'Troubleshooting']
+keywords: ['ClickPipes', 'AWS PrivateLink', 'Network Load Balancer', 'security group', 'VPC endpoint service', 'reverse private endpoint', 'timeout']
+---
+
+Если ClickPipe, подключающийся через [сервис конечной точки VPC](/ru/integrations/clickpipes/networking/aws-privatelink#vpc-endpoint-service), не может связаться с вашими брокерами Kafka или базой данных, хотя обратная частная конечная точка готова, а все целевые системы вашего Network Load Balancer (NLB) работоспособны, проверьте, подключена ли к NLB группа безопасности. Если к load balancer подключена группа безопасности, её правила входящего трафика по умолчанию применяются и к трафику AWS PrivateLink, а под эти правила клиенты ClickPipes, как правило, не подпадают. Отключите применение правил входящего трафика к трафику PrivateLink для этого load balancer.
+
+Это касается только подхода с сервисом конечной точки VPC, при котором перед источником данных размещается ваш NLB. Подходы с ресурсом VPC и MSK multi-VPC не используют ваш load balancer.
+
+## Симптомы {#symptoms}
+
+* Шаг подключения при настройке ClickPipe после долгого ожидания завершается по тайм-ауту.
+* В консоли ClickHouse Cloud обратная частная конечная точка находится в статусе `Ready`.
+* В AWS соединение с конечной точкой принято, сервис конечной точки доступен, а все целевые системы в целевых группах NLB работоспособны.
+* Попытки подключения так и не доходят ни до брокеров, ни до базы данных.
+
+Тайм-аут, в отличие от отклонённого соединения или ошибки TLS, означает, что пакеты отбрасываются где-то по пути.
+
+## Почему проверки работоспособности остаются зелёными {#why-the-health-checks-stay-green}
+
+Здесь сказываются сразу два задокументированных свойства [групп безопасности для Network Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html):
+
+* На проверки работоспособности распространяются правила исходящего трафика группы безопасности, но не её правила входящего трафика. Работоспособная целевая система означает лишь, что load balancer может до неё достучаться, но ничего не говорит о том, пропускается ли клиентский трафик.
+* Когда правила входящего трафика применяются к трафику PrivateLink, они проверяются по частному IP-адресу клиента, а не по сетевому интерфейсу конечной точки. ClickPipes создаёт обратную частную конечную точку в собственном VPC, поэтому адрес клиента не принадлежит вам, и правила, разрешающие диапазон вашего VPC или ваши собственные группы безопасности, с ним не совпадают.
+
+Группа безопасности молча отбрасывает пакеты, не разрешённые ни одним правилом, поэтому клиент ждёт до истечения тайм-аута.
+
+## Подтверждение причины {#confirm-the-cause}
+
+Проверьте, назначены ли для load balancer группы безопасности и применяет ли он их правила входящего трафика к трафику PrivateLink:
+
+```bash
+aws elbv2 describe-load-balancers \
+    --load-balancer-arns <LOAD_BALANCER_ARN> \
+    --query 'LoadBalancers[].[SecurityGroups, EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic]'
+```
+
+Если у load balancer нет группы безопасности, причина в другом. Если группа безопасности есть и для её применения (enforcement) установлено значение `on`, повторите шаг подключения в ClickPipe и проверьте метрики CloudWatch для load balancer, имена которых начинаются с `SecurityGroupBlockedFlowCount_Inbound`. Они подсчитывают потоки, отклонённые правилами входящего трафика групп безопасности load balancer. Заблокированный трафик не отображается в других метриках load balancer.
+
+AWS публикует эти [метрики](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-cloudwatch-metrics.html) для load balancer и его Зон Доступности, а не для отдельного клиента. Если во время проверки ClickPipe — единственный клиент, который открывает соединения через load balancer, значение больше нуля подтверждает причину. Если тот же load balancer используют другие клиенты, отклонённые потоки могут относиться к ним, поэтому значение больше нуля служит лишь подсказкой, но не доказательством.
+
+## Решение {#fix}
+
+Отключите параметр load balancer **Enforce inbound rules on PrivateLink traffic** в консоли AWS или с помощью AWS CLI:
+
+```bash
+aws elbv2 set-security-groups \
+    --load-balancer-arn <LOAD_BALANCER_ARN> \
+    --security-groups <SECURITY_GROUP_IDS> \
+    --enforce-security-group-inbound-rules-on-private-link-traffic off
+```
+
+Для команды обязателен параметр `--security-groups`. Чтобы оставить группы безопасности без изменений, передайте уже подключённые группы (их выводит первая команда).
+
+Если вы управляете load balancer как кодом, тот же переключатель задаётся аргументом `enforce_security_group_inbound_rules_on_private_link_traffic` ресурса load balancer в Terraform и свойством `EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` в CloudFormation. Установите для него значение `off`.
+
+Затем повторите шаг подключения ClickPipe. Если время ожидания по-прежнему истекает, значит, причина не в группе безопасности или не только в ней: выполните остальные шаги из руководств по настройке, перечисленных в разделе [Связанные страницы](#related-pages).
+
+Этот параметр относится к load balancer, а не к отдельному соединению с конечной точкой. При значении `off` правила входящего трафика перестают фильтровать любой трафик, поступающий на этот load balancer через PrivateLink, — как от ClickPipes, так и от других потребителей сервиса конечной точки. Если load balancer используют и другие потребители и для них вы полагаетесь на правила входящего трафика, рассмотрите возможность создать отдельный load balancer и сервис конечной точки для ClickPipes.
+
+Правила входящего трафика группы безопасности по-прежнему применяются к трафику, который поступает не через PrivateLink. Доступ через сервис конечной точки по-прежнему ограничен списком разрешённых субъектов доступа, в который вы добавили аккаунт ClickPipes, а также подтверждением запросов на соединение, если сервис конечной точки этого требует.
+
+## Связанные страницы {#related-pages}
+
+* [AWS PrivateLink для ClickPipes](/ru/integrations/clickpipes/networking/aws-privatelink): поддерживаемые подходы и создание обратной частной конечной точки.
+* [Настройка AWS PrivateLink для предоставления ClickPipes доступа к частному RDS](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) и [Сервис конечной точки VPC AWS PrivateLink для кластера MSK](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster): руководства по настройке, в которых эта настройка выполняется как один из шагов.
+* [Пользовательский частный DNS](/ru/integrations/clickpipes/networking/aws-privatelink#custom-private-dns): для Kafka имена хостов брокеров, анонсируемые кластером, должны разрешаться в обратные частные конечные точки. Если имя хоста в них не разрешается, это отдельная причина сбоев соединения.

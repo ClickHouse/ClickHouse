@@ -1,0 +1,21 @@
+--- clickhouse-local: data lake table, create, insert, read
+6
+--- clickhouse-local: data lake table function
+x	Int32					
+3	6
+--- clickhouse-local: FileLog
+3
+--- clickhouse-local: dictionaries
+two
+matched
+one
+--- clickhouse-local: ATTACH TABLE FROM
+7
+0
+--- the server still requires user_files_path
+PATH_ACCESS_DENIED
+BAD_ARGUMENTS
+PATH_ACCESS_DENIED
+PATH_ACCESS_DENIED
+PATH_ACCESS_DENIED
+PATH_ACCESS_DENIED

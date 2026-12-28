@@ -26,6 +26,7 @@ class IOutputFormat;
 struct QueryStatusInfo;
 struct QueryPlanAndSets;
 struct Settings;
+struct Map;
 
 struct QueryResultDetails
 {
@@ -36,18 +37,32 @@ struct QueryResultDetails
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_created_at = {};
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_expires_at = {};
     std::unordered_map<String, String> additional_headers = {};
+    /// The file name of the query's `INTO OUTFILE` clause when the result is sent as that file (HTTP only).
+    std::optional<String> out_file = {};
     /// Whether the response is a stream of packets produced by a framing format (see
     /// `framing_output_format`). The HTTP handler uses it to fail closed: once such a response
     /// has started closing, nothing may be appended to it (see `HTTPHandler::trySendExceptionToClient`).
     bool framed = false;
+    /// The content type of the output format of a framed response. There `content_type` is the one of the
+    /// framing format, so it does not tell what the payload of the `data` packets is. The name of the format
+    /// does not tell it either if the content type depends on the settings: the `Chart` format writes
+    /// an image or a text. The HTTP handler sends it in the `X-ClickHouse-Format-Content-Type` header.
+    std::optional<String> format_content_type = {};
     /// The table columns the result columns come from, one per result column. Filled only for `SELECT` queries
     /// executed with `QueryFlags::collect_result_column_origins`, and empty if they are unknown.
     ResultColumnOrigins result_column_origins = {};
 };
 
+/// Adds the headers of a value of the `http_response_headers` setting to `result_details`.
+/// If they are not valid HTTP headers, throws BAD_ARGUMENTS, or adds none and returns false if `throw_if_invalid` is false.
+bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details, bool throw_if_invalid = true);
+
 using SetResultDetailsFunc = std::function<void(const QueryResultDetails &)>;
 using HandleExceptionInOutputFormatFunc = std::function<void(IOutputFormat & output_format, const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)>;
 using QueryFinishCallback = std::function<void()>;
+/// Called after the quota checks, before the query reads its data and before the interpreter of an `INSERT`
+/// resolves its table. The HTTP handler uses it to send a deferred HTTP 100 Continue response, so that a request
+/// rejected by a quota does not transfer its body, and to create the destination table of a path upload.
 using HTTPContinueCallback = std::function<void()>;
 
 
@@ -140,6 +155,9 @@ void normalizeAnalyzerSettings(ASTPtr ast);
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
 String formatQueryForLogging(const String & query, const Settings & settings);
 
+/// `log_comment` for logging, masked as the query text that sets it, before it is cut to `max_query_size`.
+String logCommentForLogging(const Settings & settings);
+
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
 QueryLogElement logQueryStart(
     const std::chrono::time_point<std::chrono::system_clock> & query_start_time,
@@ -153,8 +171,11 @@ QueryLogElement logQueryStart(
     bool log_as_internal,
     const String & query_database,
     const String & query_table,
-    bool async_insert);
+    bool async_insert,
+    bool * added_to_query_log = nullptr);
 
+/// If `added_to_query_log` is set, it is set to true when the element is added to `system.query_log`, and the element keeps
+/// its `profile_counters`, so that the caller can take the element as it was logged.
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
@@ -164,7 +185,8 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal);
+    bool log_as_internal,
+    bool * added_to_query_log = nullptr);
 
 void logQueryException(
     QueryLogElement & elem,
@@ -175,7 +197,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events = true);
+    bool charge_quota_profile_events = true,
+    bool * added_to_query_log = nullptr);
 
 void logExceptionBeforeStart(
     const String & query_for_logging,
