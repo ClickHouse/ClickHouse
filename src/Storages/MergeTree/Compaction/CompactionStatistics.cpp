@@ -44,7 +44,7 @@ constexpr static double DISK_USAGE_COEFFICIENT_TO_RESERVE = 1.1;
 namespace CompactionStatistics
 {
 
-UInt64 estimateNeededDiskSpace(
+UInt64 estimateNeededDiskSpaceForMerge(
     const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted, time_t current_time)
 {
     size_t bytes_size = 0;
@@ -65,6 +65,11 @@ UInt64 estimateNeededDiskSpace(
     }
 
     return static_cast<UInt64>(static_cast<double>(bytes_size) * DISK_USAGE_COEFFICIENT_TO_RESERVE);
+}
+
+UInt64 estimateNeededDiskSpaceForMutation(const MergeTreeDataPartPtr & source_part)
+{
+    return static_cast<UInt64>(static_cast<double>(source_part->getBytesOnDisk()) * DISK_USAGE_COEFFICIENT_TO_RESERVE);
 }
 
 UInt64 estimateAtLeastAvailableSpace(const PartsRange & range)
@@ -216,6 +221,9 @@ UInt64 getMaxSourcePartBytesForMutation(const MergeTreeData & data, String * out
 UInt64 getMaxResultPartRowsCount(const MergeTreeData & data)
 {
     auto metadata_snapshot = data.getInMemoryMetadataPtr(data.getContext(), false);
+    /// TODO(unique-key): support UInt64 row numbers in the dense index.
+    if (metadata_snapshot->hasUniqueKey())
+        return std::numeric_limits<UInt32>::max();
     const auto & secondary_indices = metadata_snapshot->getSecondaryIndices();
     /// Text index and vector similarity indexes don't support UInt64 indexes of rows.
     bool has_index_with_limit_on_rows = secondary_indices.hasType("text") || secondary_indices.hasType("vector_similarity");

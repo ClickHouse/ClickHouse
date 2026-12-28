@@ -37,6 +37,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int QUERY_WAS_CANCELLED;
+}
+
 PrettyBlockOutputFormat::PrettyBlockOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_, Style style_, bool mono_block_, bool color_, bool glue_chunks_)
      : IOutputFormat(header_, out_), format_settings(format_settings_), style(style_), mono_block(mono_block_), color(color_), glue_chunks(glue_chunks_)
@@ -401,6 +406,9 @@ void PrettyBlockOutputFormat::writingThread()
         /// already produced all of its output and keeps reading (for example, `SELECT DISTINCT` over a
         /// huge table) would not notice the error until it finishes, so cancel it with this exception.
         /// In the client the format outlives the query, so its process list element may be gone already.
+        /// But when the write says that the query is cancelled (Ctrl+C in the client), it is not an error of the query.
+        if (getCurrentExceptionCode() == ErrorCodes::QUERY_WAS_CANCELLED)
+            return;
         if (auto query_context = CurrentThread::tryGetQueryContext())
             if (auto process_list_element = query_context->getProcessListElementSafe())
                 process_list_element->cancelQuery(DB::CancelReason::CANCELLED_BY_ERROR, exception);

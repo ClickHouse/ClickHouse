@@ -83,7 +83,8 @@ framed="${CLICKHOUSE_TMP}/05061_pretty_squash_flush_framed.out"
 
 # The stateless test server caps `max_rows_to_read` in its default profile, which `numbers(1e18)`
 # exceeds before the query even starts (`clickhouse-local` above has no such cap).
-URL="${CLICKHOUSE_URL}&http_wait_end_of_query=0&http_response_buffer_size=0&framing_output_format=JSONEachPacketString&max_block_size=1&interactive_delay=3600000000&output_format_pretty_squash_consecutive_ms=50&max_execution_time=60&cancel_http_readonly_queries_on_client_close=1&max_rows_to_read=0"
+query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_framed"
+URL="${CLICKHOUSE_URL}&query_id=${query_id}&http_wait_end_of_query=0&http_response_buffer_size=0&framing_output_format=JSONEachPacketString&max_block_size=1&interactive_delay=3600000000&output_format_pretty_squash_consecutive_ms=50&max_execution_time=60&max_rows_to_read=0"
 
 ${CLICKHOUSE_CURL_COMMAND} -q -sS --no-buffer --max-time 60 "$URL" \
     -d "SELECT DISTINCT number % 2 AS x FROM numbers(1e18) FORMAT PrettyCompact" > "$framed" 2>/dev/null &
@@ -97,7 +98,15 @@ then
     echo "The data packet did not arrive while the query was running"
 fi
 
-{ kill "$pid"; wait "$pid"; } 2>/dev/null
+# Closing the connection would not cancel the query (a POST is not `readonly`). Cancel it and wait
+# for the response to end, so that nothing of the query outlives the test.
+start=$SECONDS
+killed=$($CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '${query_id}' SYNC FORMAT TSV" | wc -l)
+wait "$pid" 2>/dev/null
+if [ "$killed" -ne 1 ] || [ $((SECONDS - start)) -ge 30 ]
+then
+    echo "KILL QUERY did not end the framed query (matched ${killed}, $((SECONDS - start)) s)"
+fi
 
 grep -o -m 1 '"packet":"data"' "$framed"
 rm -f "$framed"

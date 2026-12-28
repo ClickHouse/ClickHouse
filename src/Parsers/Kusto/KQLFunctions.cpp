@@ -261,8 +261,12 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                         makeASTFunction("splitByString", asString(arguments[1]), asString(arguments[0])));
                     if (arguments.size() == 2)
                         return parts;
-                    /// The optional third argument selects one part, 0-based.
-                    return makeASTFunction("arrayElement", parts, makeASTFunction("plus", arguments[2], litI(1)));
+                    /// An indexed split still returns an array of strings, with at most one element.
+                    /// Negative indices must not count from the end, as arraySlice normally does.
+                    ASTPtr index = arguments[2];
+                    ASTPtr offset = makeASTFunction("plus", makeASTFunction("greatest", index->clone(), litI(0)), litI(1));
+                    ASTPtr length = makeASTFunction("if", makeASTFunction("less", index, litI(0)), litI(0), litI(1));
+                    return makeASTFunction("arraySlice", parts, offset, length);
                 }});
         result.emplace(
             "replace_string",
@@ -1319,8 +1323,12 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("make_set", rename("groupUniqArray", 1, 1));
         result.emplace("take_any", rename("any", 1, 1));
         result.emplace("dcount", rename("uniq", 1, 1));
-        result.emplace("arg_max", rename("argMax", 2, 2));
-        result.emplace("arg_min", rename("argMin", 2, 2));
+        result.emplace("count_distinct", rename("uniqExact", 1, 1));
+        /// Kusto selects by the first argument, but ClickHouse argMax/argMin select by the second.
+        result.emplace(
+            "arg_max", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMax", a[1], a[0]); }});
+        result.emplace(
+            "arg_min", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMin", a[1], a[0]); }});
 
         /// The `*if` family: `sumif(value, predicate)` maps onto ClickHouse's `-If` combinator.
         const auto conditional = [](std::string_view base)
@@ -1338,6 +1346,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("stdevif", conditional("stddevSamp"));
         result.emplace("varianceif", conditional("varSamp"));
         result.emplace("dcountif", conditional("uniq"));
+        result.emplace("count_distinctif", conditional("uniqExact"));
         result.emplace("take_anyif", conditional("any"));
         result.emplace(
             "countif", Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("countIf", a[0]); }});

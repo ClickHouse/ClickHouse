@@ -17,7 +17,6 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -189,6 +188,10 @@ void MergeTreeDataPartWriterOnDisk::initSkipIndices()
     const bool is_compact_part = index_granularity_info.mark_type.part_type == MergeTreeDataPartType::Compact;
     const StreamBaseManifestPtr manifest = is_compact_part ? nullptr : settings.stream_base_manifest;
 
+    WriteSettings index_write_settings = settings.query_write_settings;
+    index_write_settings.use_adaptive_write_buffer = settings.use_adaptive_write_buffer_for_skip_indexes;
+    index_write_settings.adaptive_write_buffer_initial_size = settings.adaptive_write_buffer_initial_size;
+
     for (const auto & skip_index : skip_indices)
     {
         auto index_name = skip_index->getFileName();
@@ -250,7 +253,7 @@ void MergeTreeDataPartWriterOnDisk::initSkipIndices()
                 settings.max_compress_block_size,
                 marks_compression_codec,
                 settings.marks_compress_block_size,
-                settings.query_write_settings,
+                index_write_settings,
                 packing);
 
             /// An encrypting part codec is applied to every block, so the index data is not written in plain text.
@@ -341,11 +344,9 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
 
             if (skip_index_accumulated_marks[i] == index_helper->index.granularity)
             {
-                Stopwatch serialization_watch;
                 auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
-                index_granule->serializeBinaryWithMultipleStreams(index_streams);
+                index_granule->serializeBinaryWithMultipleStreams(index_streams, getIndexSerializationState());
                 skip_index_accumulated_marks[i] = 0;
-                execution_stats.skip_indices_build_us[i] += serialization_watch.elapsedMicroseconds();
             }
 
             if (skip_indices_aggregators[i]->empty() && granule.mark_on_start)
@@ -383,22 +384,8 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
                 ++skip_index_accumulated_marks[i];
 
             execution_stats.skip_indices_build_us[i] += watch.elapsed();
-            execution_stats.skip_indices_rows[i] += granule.rows_to_write;
         }
     }
-}
-
-DataSkippingIndexWriteStatsByName MergeTreeDataPartWriterOnDisk::getSkipIndexWriteStats() const
-{
-    DataSkippingIndexWriteStatsByName result;
-    for (size_t i = 0; i < skip_indices.size(); ++i)
-    {
-        result[skip_indices[i]->index.name].add(DataSkippingIndexWriteStats{
-            .mode = DataSkippingIndexWriteStats::Mode::Calculated,
-            .rows = execution_stats.skip_indices_rows[i],
-            .build_us = execution_stats.skip_indices_build_us[i]});
-    }
-    return result;
 }
 
 void MergeTreeDataPartWriterOnDisk::fillPrimaryIndexChecksums(MergeTreeData::DataPart::Checksums & checksums)
@@ -476,11 +463,9 @@ void MergeTreeDataPartWriterOnDisk::fillSkipIndicesChecksums(MergeTreeData::Data
     {
         if (!skip_indices_aggregators[i]->empty())
         {
-            Stopwatch serialization_watch;
             auto & index_streams = skip_indices_streams[i];
             auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
-            index_granule->serializeBinaryWithMultipleStreams(index_streams);
-            execution_stats.skip_indices_build_us[i] += serialization_watch.elapsedMicroseconds();
+            index_granule->serializeBinaryWithMultipleStreams(index_streams, getIndexSerializationState());
         }
     }
 
@@ -690,6 +675,9 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
     for (auto & column : block)
         column.column = column.column->convertToFullColumnIfConst();
 
+    const IColumn::CalculateStatisticsSettings statistics_settings{
+        .object_shared_data_max_paths = settings.object_shared_data_max_paths_in_statistics};
+
     /// If block sample is empty, initialize it using current block (it will be the first block to write).
     if (block_sample.empty())
     {
@@ -706,7 +694,7 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
             if (column.column->hasDynamicStructure())
                 mutable_column->takeExactDynamicStructureFrom(*column.column);
             if (column.column->hasStatistics())
-                mutable_column->takeOrCalculateStatisticsFrom({column.column});
+                mutable_column->takeOrCalculateStatisticsFrom({column.column}, statistics_settings);
             sample_column.column = std::move(mutable_column);
             block_sample.insert(std::move(sample_column));
         }
@@ -737,7 +725,7 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
             if (column.column->hasStatistics())
             {
                 auto mutable_column = IColumn::mutate(std::move(column.column));
-                mutable_column->takeOrCalculateStatisticsFrom({sample_column.column});
+                mutable_column->takeOrCalculateStatisticsFrom({sample_column.column}, statistics_settings);
                 column.column = std::move(mutable_column);
             }
         }

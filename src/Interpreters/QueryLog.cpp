@@ -20,7 +20,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
 #include <IO/AsyncReadCounters.h>
@@ -33,6 +32,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/IPv6ToBinary.h>
 #include <Common/ProfileEvents.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -66,11 +66,6 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
     auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto array_low_cardinality_string = make_intrusive<DataTypeArray>(low_cardinality_string);
-    auto uint64 = make_intrusive<DataTypeUInt64>();
-    auto data_skipping_indices_stats_datatype = make_intrusive<DataTypeMap>(
-        low_cardinality_string,
-        make_intrusive<DataTypeTuple>(
-            DataTypes{uint64, uint64, uint64, uint64}, Names{"parts", "granules_before", "granules_after", "elapsed_us"}));
 
     return ColumnsDescription
     {
@@ -94,7 +89,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption by the query."},
 
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", make_intrusive<DataTypeString>(), " Query string."},
+        {"query", make_intrusive<DataTypeString>(), "Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, "
+            "are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on."},
         {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
         {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
@@ -104,15 +100,6 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"partitions", array_low_cardinality_string, "Names of the partitions present in the query."},
         {"projections", array_low_cardinality_string, "Names of the projections used during the query execution."},
         {"used_data_skipping_indices", array_low_cardinality_string, "Names of the data skipping indexes that excluded granules from the read, in the form `database.table.index`."},
-        {"data_skipping_indices_stats", data_skipping_indices_stats_datatype,
-            "The work and the result of each data skipping index in the index analysis, by the name in the form `database.table.index`. "
-            "`parts` is the number of parts the index was applied to, once for each condition that the index checked in a part, such as "
-            "the `WHERE` condition, a JOIN runtime filter or the `ORDER BY ... LIMIT` optimization. `granules_before` and `granules_after` are "
-            "the numbers of granules that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. "
-            "An index that comes after another one gets only the granules that the other one kept. With `use_skip_indexes_for_disjunctions` "
-            "a granule that several indexes exclude together under `OR` counts for each of them that found its part of the condition false in it. "
-            "A text index that answers `count()` itself (`query_plan_optimize_count_from_text_index`) keeps no granule. "
-            "The granules skipped while reading by the running threshold of `ORDER BY ... LIMIT` are not counted."},
         {"views", array_low_cardinality_string, "Names of the (materialized or live) views present in the query."},
         {"exception_code", make_intrusive<DataTypeInt32>(), "Code of an exception."},
         {"exception", make_intrusive<DataTypeString>(), "Exception message."},
@@ -135,6 +122,9 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"interface", getReportedClientInterfaceEnum(), "Interface that the query was initiated from, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
         {"is_secure", make_intrusive<DataTypeUInt8>(), "The flag whether a query was executed over a secure interface"},
         {"tls_sni", low_cardinality_string, "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", low_cardinality_string, "The TLS protocol version negotiated on the connection that this server received the query through, for example `TLSv1.3`. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Unlike `tls_sni`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_cipher", low_cardinality_string, "The TLS cipher suite negotiated on the connection that this server received the query through, in the notation of OpenSSL, for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_group", low_cardinality_string, "The group used for the key exchange of the TLS handshake on the connection that this server received the query through, in the notation of OpenSSL, for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
         {"os_user", low_cardinality_string, "Operating system username who runs clickhouse-client."},
         {"client_hostname", low_cardinality_string, "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", low_cardinality_string, "The clickhouse-client or another TCP client name."},
@@ -197,6 +187,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
         {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+
+        {"stateless_worker_cluster", low_cardinality_string, "The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`."},
     };
 }
 
@@ -216,48 +208,91 @@ NamesAndAliases QueryLogElement::getNamesAndAliases()
 
 void QueryLogElement::appendToBlock(MutableColumns & columns) const
 {
+    if (!forwarded_row.empty())
+    {
+        if (forwarded_row.size() != columns.size())
+        {
+            /// Only a bug can cause this. The row is skipped, because an exception here loses the whole batch of the flush.
+            LOG_ERROR(getLogger("QueryLog"), "Skipping a forwarded row of system.query_log: it has {} columns, expected {}",
+                forwarded_row.size(), columns.size());
+            chassert(false, "A forwarded row of system.query_log has a wrong number of columns");
+            return;
+        }
+        for (size_t col = 0; col < columns.size(); ++col)
+            columns[col]->insert(forwarded_row[col]);
+        return;
+    }
+
     size_t i = 0;
 
     const auto & hostname = getFQDNOrHostName();
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(hostname.data(), hostname.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(hostname.data(), hostname.size());
+    ++i;
     const std::string_view version = VERSION_STRING;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(version.data(), version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(version.data(), version.size());
+    ++i;
     const std::string_view system_processor = SYSTEM_PROCESSOR;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(system_processor.data(), system_processor.size());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(type);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(event_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(event_time_microseconds);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(query_start_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(query_start_time_microseconds);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(query_duration_ms);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(system_processor.data(), system_processor.size());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(type);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(event_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(event_time_microseconds);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(query_start_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(query_start_time_microseconds);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(query_duration_ms);
+    ++i;
 
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(read_rows);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(read_bytes);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(written_rows);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(written_bytes);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(result_rows);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(result_bytes);
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(read_rows);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(read_bytes);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(written_rows);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(written_bytes);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(result_rows);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(result_bytes);
+    ++i;
 
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(memory_usage);
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(memory_usage);
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(current_database.data(), current_database.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(query.data(), query.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(formatted_query.data(), formatted_query.size());
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(normalized_query_hash);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(current_database.data(), current_database.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(query.data(), query.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(formatted_query.data(), formatted_query.size());
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(normalized_query_hash);
+    ++i;
 
     const std::string_view query_kind_str = magic_enum::enum_name(query_kind);
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(query_kind_str.data(), query_kind_str.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(query_kind_str.data(), query_kind_str.size());
+    ++i;
 
     {
-        auto & column_databases = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_tables = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_columns = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_partitions = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_projections = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_data_skipping_indices = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_data_skipping_indices_stats = *columns[i++];
-        auto & column_views = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_databases = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_tables = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_columns = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_partitions = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_projections = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_data_skipping_indices = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_views = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
 
         auto fill_column = [](const std::set<String> & data, ColumnArray & column)
         {
@@ -279,31 +314,32 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         fill_column(query_partitions, column_partitions);
         fill_column(query_projections, column_projections);
         fill_column(used_data_skipping_indices, column_data_skipping_indices);
-
-        Map data_skipping_indices_stats_map;
-        data_skipping_indices_stats_map.reserve(data_skipping_indices_stats.size());
-        for (const auto & [name, stats] : data_skipping_indices_stats)
-            data_skipping_indices_stats_map.push_back(Tuple{name, Tuple{stats.parts, stats.granules_before, stats.granules_after, stats.elapsed_us}});
-        column_data_skipping_indices_stats.insert(data_skipping_indices_stats_map);
-
         fill_column(query_views, column_views);
     }
 
-    typeid_cast<ColumnInt32 &>(*columns[i++]).getData().push_back(exception_code);
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(exception.data(), exception.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(stack_trace.data(), stack_trace.size());
+    typeid_cast<ColumnInt32 &>(*columns[i]).getData().push_back(exception_code);
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(exception.data(), exception.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(stack_trace.data(), stack_trace.size());
+    ++i;
 
     appendClientInfo(client_info, columns, i);
 
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(ClickHouseRevision::getVersionRevision());
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(ClickHouseRevision::getVersionRevision());
+    ++i;
 
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(http_handler_name.data(), http_handler_name.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(http_request_url.data(), http_request_url.size());
+    typeid_cast<ColumnString &>(*columns[i]).insertData(http_handler_name.data(), http_handler_name.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(http_request_url.data(), http_request_url.size());
+    ++i;
 
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(log_comment.data(), log_comment.size());
+    typeid_cast<ColumnString &>(*columns[i]).insertData(log_comment.data(), log_comment.size());
+    ++i;
 
     {
-        auto & column_thread_ids = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_thread_ids = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
         auto & column_thread_ids_data = typeid_cast<ColumnUInt64 &>(column_thread_ids.getData());
 
         for (const UInt64 thread_id : thread_ids)
@@ -313,55 +349,55 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         offsets.push_back(offsets.back() + thread_ids.size());
     }
 
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(peak_threads_usage);
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(peak_threads_usage);
+    ++i;
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
-        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i]);
+        ++i;
     }
     else
     {
-        typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
+        typeid_cast<ColumnMap &>(*columns[i]).insertDefault();
+        ++i;
     }
 
-    {
-        /// Write into the subcolumns directly: IColumn::insert(Field) reaches
-        /// ColumnUnique::uniqueInsert(Field), which clones a whole ColumnString per boxed value.
-        /// Both key and value are LowCardinality here, so that would be two clones per entry.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
-        auto & offsets = column_map.getNestedColumn().getOffsets();
-        auto & tuple_column = column_map.getNestedData();
-        auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
-        auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
-
-        if (query_settings)
-        {
-            query_settings->forEach([&](std::string_view name, std::string_view value)
-            {
-                key_column.insertData(name.data(), name.size());
-                value_column.insertData(value.data(), value.size());
-            });
-        }
-
-        offsets.push_back(offsets.back() + (query_settings ? query_settings->size() : 0));
-    }
+    if (query_settings)
+        Settings::insertPackedStringIntoMapColumn(*query_settings, *columns[i]);
+    else
+        typeid_cast<ColumnMap &>(*columns[i]).insertDefault();
+    ++i;
 
     {
-        auto & column_aggregate_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_aggregate_function_combinator_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_database_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_data_type_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_dictionary_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_format_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_storage_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_table_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_executable_user_defined_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_sql_user_defined_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_row_policies_names = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_used_privileges = typeid_cast<ColumnArray &>(*columns[i++]);
-        auto & column_missing_privileges = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_aggregate_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_aggregate_function_combinator_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_database_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_data_type_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_dictionary_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_format_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_storage_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_table_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_executable_user_defined_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_sql_user_defined_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_row_policies_names = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_used_privileges = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
+        auto & column_missing_privileges = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
 
         auto fill_column = [](const auto & data, ColumnArray & column)
         {
@@ -392,26 +428,34 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         fill_column(used_privileges, column_used_privileges);
         fill_column(missing_privileges, column_missing_privileges);
 
-        typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(used_number_of_joins);
-        fill_column(used_join_algorithms, typeid_cast<ColumnArray &>(*columns[i++]));
-        fill_column(used_join_kinds, typeid_cast<ColumnArray &>(*columns[i++]));
-        fill_column(used_join_strictness, typeid_cast<ColumnArray &>(*columns[i++]));
-        fill_column(spilled_to_disk, typeid_cast<ColumnArray &>(*columns[i++]));
+        typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(used_number_of_joins);
+        ++i;
+        fill_column(used_join_algorithms, typeid_cast<ColumnArray &>(*columns[i]));
+        ++i;
+        fill_column(used_join_kinds, typeid_cast<ColumnArray &>(*columns[i]));
+        ++i;
+        fill_column(used_join_strictness, typeid_cast<ColumnArray &>(*columns[i]));
+        ++i;
+        fill_column(spilled_to_disk, typeid_cast<ColumnArray &>(*columns[i]));
+        ++i;
     }
 
     {
-        auto & tid_tuple = typeid_cast<ColumnTuple &>(*columns[i++]);
+        auto & tid_tuple = typeid_cast<ColumnTuple &>(*columns[i]);
+        ++i;
         typeid_cast<ColumnUInt64 &>(tid_tuple.getColumn(0)).getData().push_back(tid.start_csn);
         typeid_cast<ColumnUInt64 &>(tid_tuple.getColumn(1)).getData().push_back(tid.local_tid);
         typeid_cast<ColumnUUID &>(tid_tuple.getColumn(2)).getData().push_back(tid.host_id);
         typeid_cast<ColumnInt64 &>(tid_tuple.getColumn(3)).getData().push_back(tid.session_node_version);
     }
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(uint8_t(query_result_cache_usage));
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(uint8_t(query_result_cache_usage));
+    ++i;
 
     {
-        /// Same as for Settings above: avoid boxing through Field. Only the key is LowCardinality.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
+        /// Write into the subcolumns directly to avoid boxing through Field. Only the key is LowCardinality.
+        auto & column_map = typeid_cast<ColumnMap &>(*columns[i]);
+        ++i;
         auto & offsets = column_map.getNestedColumn().getOffsets();
         auto & tuple_column = column_map.getNestedData();
         auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
@@ -426,10 +470,12 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         offsets.push_back(offsets.back() + async_read_counters.size());
     }
 
-    typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(is_internal);
+    typeid_cast<ColumnUInt8 &>(*columns[i]).getData().push_back(is_internal);
+    ++i;
 
     {
-        auto & query_plan_column = *columns[i++];
+        auto & query_plan_column = *columns[i];
+        ++i;
         const size_t row_before_plan = query_plan_column.size();
         if (query_plan.empty())
         {
@@ -460,52 +506,95 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
             }
         }
     }
+
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(stateless_worker_cluster.data(), stateless_worker_cluster.size());
+    ++i;
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)
 {
-    typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+    typeid_cast<ColumnUInt8 &>(*columns[i]).getData().push_back(client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+    ++i;
 
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.connection_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.connection_address->port());
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.connection_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.connection_address->port());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.current_user.data(), client_info.current_user.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.current_query_id.data(), client_info.current_query_id.size());
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.current_address->port());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.current_user.data(), client_info.current_user.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.current_query_id.data(), client_info.current_query_id.size());
+    ++i;
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.current_address->port());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.initial_user.data(), client_info.initial_user.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.initial_query_id.data(), client_info.initial_query_id.size());
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.initial_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.initial_address->port());
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.initial_query_start_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(client_info.initial_query_start_time_microseconds);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.initial_user.data(), client_info.initial_user.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.initial_query_id.data(), client_info.initial_query_id.size());
+    ++i;
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.initial_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.initial_address->port());
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.initial_query_start_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(client_info.initial_query_start_time_microseconds);
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.authenticated_user.data(), client_info.authenticated_user.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.authenticated_user.data(), client_info.authenticated_user.size());
+    ++i;
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
-    typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
+    ++i;
+    typeid_cast<ColumnUInt8 &>(*columns[i]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_version.data(), client_info.tls_version.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_cipher.data(), client_info.tls_cipher.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_group.data(), client_info.tls_group.size());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.os_user.data(), client_info.os_user.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.client_name.data(), client_info.client_name.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.client_agent.data(), client_info.client_agent.size());
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.client_tcp_protocol_version);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_major));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_minor));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_patch));
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.os_user.data(), client_info.os_user.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.client_name.data(), client_info.client_name.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.client_agent.data(), client_info.client_agent.size());
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.client_tcp_protocol_version);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_major));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_minor));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_patch));
+    ++i;
 
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.script_query_number);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.script_line_number);
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.script_query_number);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.script_line_number);
+    ++i;
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientHTTPMethodEnumValue(client_info.http_method));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.http_host.data(), client_info.http_host.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.http_user_agent.data(), client_info.http_user_agent.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.http_referer.data(), client_info.http_referer.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.forwarded_for.data(), client_info.forwarded_for.size());
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(reportedClientHTTPMethodEnumValue(client_info.http_method));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.http_host.data(), client_info.http_host.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.http_user_agent.data(), client_info.http_user_agent.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.http_referer.data(), client_info.http_referer.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.forwarded_for.data(), client_info.forwarded_for.size());
+    ++i;
 
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.quota_key.data(), client_info.quota_key.size());
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(client_info.distributed_depth);
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.quota_key.data(), client_info.quota_key.size());
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(client_info.distributed_depth);
+    ++i;
 }
 }
