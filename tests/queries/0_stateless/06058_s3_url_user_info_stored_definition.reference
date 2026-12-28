@@ -1,14 +1,18 @@
 t
 t_disk
+t_url
 1
 2
 t
 t_disk
 t_parked
+t_url
 2
 1
 1
+url warning
 rejected table
+rejected url table
 rejected disk
 rejected disk in a full ATTACH
 a

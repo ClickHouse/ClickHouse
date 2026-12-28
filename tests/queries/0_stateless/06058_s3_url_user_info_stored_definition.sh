@@ -18,7 +18,8 @@ function add_user_info()
     $CLICKHOUSE_LOCAL --param_metadata="$1" --param_copy="$data.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
-            SELECT replaceAll(raw_blob, 'http://localhost:11111/', 'http://usr:pw@localhost:11111/') FROM file({metadata:String}, 'RawBLOB');
+            SELECT replaceAll(replaceAll(raw_blob, 'http://localhost:11111/', 'http://usr:pw@localhost:11111/'), 's3://', 's3://usr:pw@')
+            FROM file({metadata:String}, 'RawBLOB');
         INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
 }
 
@@ -34,30 +35,40 @@ $CLICKHOUSE_LOCAL --path="$data" -q "
     INSERT INTO d.t_disk VALUES (1);
     CREATE TABLE d.t_parked (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk_parked};
     INSERT INTO d.t_parked VALUES (2);
-    DETACH TABLE d.t_parked PERMANENTLY"
+    DETACH TABLE d.t_parked PERMANENTLY;
+    CREATE TABLE d.t_url (x UInt8) AS url('s3://bucket-06058/key.csv', 'CSV', 'x UInt8')"
 add_user_info "$data/metadata/d/t.sql"
 add_user_info "$data/metadata/d/t_disk.sql"
 add_user_info "$data/metadata/d/t_parked.sql"
+add_user_info "$data/metadata/d/t_url.sql"
 
-# Both tables load at the start, and `t` loads again after a short ATTACH. Each load writes a warning.
+# The tables load at the start, and `t` and `t_url` load again after a short ATTACH. Each load writes a warning.
 # The short ATTACH of `t_parked` makes its disk, which also ignores the user information with a warning.
 $CLICKHOUSE_LOCAL --path="$data" --logger.console=1 --logger.level=warning -q "
     SELECT name FROM system.tables WHERE database = 'd' ORDER BY name;
     SELECT * FROM d.t_disk;
     DETACH TABLE d.t;
     ATTACH TABLE d.t;
+    DETACH TABLE d.t_url;
+    ATTACH TABLE d.t_url;
     ATTACH TABLE d.t_parked;
     SELECT * FROM d.t_parked;
     SELECT name FROM system.tables WHERE database = 'd' ORDER BY name" 2>"$data.log"
 grep -cE 'The S3 URL of table d\.t( \([0-9a-f-]+\))? has user information' "$data.log"
 grep -c 'The endpoint of disk `disk_06058` has user information' "$data.log"
 grep -c 'The endpoint of disk `disk_06058_parked` has user information' "$data.log"
+# `url` gives the `s3://` URL of `t_url` to the `s3` table function, which logs it without the table name.
+grep -q 'The S3 URL of a stored table definition has user information' "$data.log" && echo 'url warning'
 
-# New SQL with the same URLs is rejected: a full definition, and the same disk definition, which finds the loaded disk.
+# New SQL with the same URLs is rejected: full definitions (also `AS url(...)`), and the same disk definition, which finds the loaded disk.
 $CLICKHOUSE_LOCAL --path="$data" -q "
     ATTACH TABLE d.t2 UUID '00000000-0000-0000-0000-000000006058' (x UInt8)
         ENGINE = S3('http://usr:pw@localhost:11111/test/06058.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
-    SELECT 'rejected table'"
+    SELECT 'rejected table';
+    CREATE TABLE d.t_url2 (x UInt8) AS url('s3://usr:pw@bucket-06058/key.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+    ATTACH TABLE d.t_url3 UUID '00000000-0000-0000-0000-000000006060' (x UInt8)
+        AS url('s3://usr:pw@bucket-06058/key.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+    SELECT 'rejected url table'"
 $CLICKHOUSE_LOCAL --path="$data" -q "
     CREATE TABLE d.t_disk2 (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk//http:\/\/localhost/http://usr:pw@localhost}" 2>&1 \
     | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk'
