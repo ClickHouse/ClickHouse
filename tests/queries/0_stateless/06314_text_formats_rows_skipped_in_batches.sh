@@ -11,7 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # - `regular`, `crlf`: quoted values with quotes, delimiters and line feeds inside; rows that end with `\n` or `\r\n`;
 # - `lf_cr`: every row ends with `\n\r`, which is one end of a row, so no row is skipped that way;
 # - `space_before_quote`: a quoted value with a line feed after a space, which only the reader of a field understands;
-# - `escapes` (`TabSeparated`): a line feed after a backslash is a part of a value.
+# - `escapes` (`TabSeparated`): a line feed after a backslash is a part of a value;
+# - `backslashes` (`TSVRaw`): a line feed after a backslash is the end of a row;
+# - `regular.tskv` (`TSKV`): the same values as in the other `regular` files.
 # The number of rows must be the same as when the rows are parsed, and the result of parallel parsing
 # the same as without it.
 
@@ -44,6 +46,14 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO FUNCTION file('${NAME}_escapes.tsv', RawBLOB, 'data String')
     SELECT arrayStringConcat(arrayMap(i -> concat(toString(i), '\t', if(i % 3 = 0, 'a\\\\\nb', 'a\\\\\\\\b'), '\t', toString(i * 3), '\n'), range(5000)))
     SETTINGS engine_file_truncate_on_insert = 1;
+
+    INSERT INTO FUNCTION file('${NAME}_backslashes.raw', TSVRaw, 'x UInt64, y UInt64, s String')
+    SELECT number, number * 3, if(number % 3 = 0, 'text\\\\', 'text') FROM numbers(20000)
+    SETTINGS engine_file_truncate_on_insert = 1;
+
+    INSERT INTO FUNCTION file('${NAME}_regular.tskv', TSKV, 'x UInt64, y UInt64, s String')
+    SELECT number, number * 3, ${VALUES} FROM numbers(20000)
+    SETTINGS engine_file_truncate_on_insert = 1;
 "
 
 # The rows are counted in the file itself, not taken from the cache of the numbers of rows.
@@ -66,6 +76,21 @@ do
         SELECT count() FROM ${table} SETTINGS optimize_count_from_files = 0, ${SETTINGS}"
 
     # The segments are small, so that there are many of them.
+    echo "${file}: with and without parallel parsing"
+    ${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}_parallel_${file}" --query "
+        SELECT count(), sum(cityHash64(*)) FROM ${table}
+        SETTINGS input_format_parallel_parsing = 1, max_threads = 4, max_parsing_threads = 4, min_chunk_bytes_for_parallel_parsing = 10000, ${SETTINGS}"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT count(), sum(cityHash64(*)) FROM ${table}
+        SETTINGS input_format_parallel_parsing = 0, ${SETTINGS}"
+done
+
+# `TSVRaw` and `TSKV` are split by the same code. In `TSVRaw` a backslash does not escape the line feed after it.
+for file_and_format in "backslashes.raw TSVRaw" "regular.tskv TSKV"
+do
+    read -r file format <<< "${file_and_format}"
+    table="file('${NAME}_${file}', ${format}, 'x UInt64, y UInt64, s String')"
+
     echo "${file}: with and without parallel parsing"
     ${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}_parallel_${file}" --query "
         SELECT count(), sum(cityHash64(*)) FROM ${table}

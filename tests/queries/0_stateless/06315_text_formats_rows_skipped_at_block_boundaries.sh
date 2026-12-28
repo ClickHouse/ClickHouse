@@ -123,11 +123,25 @@ ${CLICKHOUSE_CLIENT} --query "
         SELECT _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_crlf_*.csv', CSV, 'a String, b String')
         WHERE ${SAMPLE}
         GROUP BY _file, n
-        UNION ALL
-        SELECT _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_*.tsv', TSV, 'a String, b String')
-        WHERE ${SAMPLE}
-        GROUP BY _file, n
     )
+    SETTINGS input_format_parallel_parsing = 1, max_threads = 1, max_parsing_threads = 2, max_block_size = 1000,
+        min_chunk_bytes_for_parallel_parsing = 100, optimize_count_from_files = 0, ${SETTINGS}"
+
+# The segments of `TabSeparated` exactly: the numbers of rows in the segments of a file, and how many files have them.
+# All the files are read, so a limit that is off by one byte changes the numbers.
+echo "TabSeparated, segments of 100 bytes: the case, the rows in the segments of a file, the number of files"
+${CLICKHOUSE_CLIENT} --query "
+    WITH arrayStringConcat(arrayPopBack(splitByChar('_', substring(_file, position(_file, '_usual_') + length('_usual_')))), '_') AS name
+    SELECT name, rows_in_segments, count() FROM
+    (
+        SELECT name, _file, arrayMap(x -> x.2, arraySort(groupArray((n, c)))) AS rows_in_segments FROM
+        (
+            SELECT name, _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_*.tsv', TSV, 'a String, b String')
+            GROUP BY name, _file, n
+        )
+        GROUP BY name, _file
+    )
+    GROUP BY name, rows_in_segments ORDER BY name, rows_in_segments
     SETTINGS input_format_parallel_parsing = 1, max_threads = 1, max_parsing_threads = 2, max_block_size = 1000,
         min_chunk_bytes_for_parallel_parsing = 100, optimize_count_from_files = 0, ${SETTINGS}"
 
