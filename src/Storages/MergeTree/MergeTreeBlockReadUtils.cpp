@@ -596,9 +596,10 @@ static NameSet collectColumnsReadByDefaults(const ColumnsDescription & columns, 
         }
         else if (!columns.has(name_in_storage))
         {
-            /// An expression may read all columns `n.*` of a flattened `Nested` as `n`.
+            /// An expression may read all arrays `n.*` of a flattened `Nested` as `n`.
             for (const auto & nested_column : columns.getNested(name_in_storage))
-                names.push_back(nested_column.name);
+                if (isArray(nested_column.type))
+                    names.push_back(nested_column.name);
         }
     }
 

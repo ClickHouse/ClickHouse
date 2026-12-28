@@ -161,6 +161,19 @@ FROM (SELECT a, k, lagInFrame((a, k)) OVER (PARTITION BY _part ORDER BY _part_of
 DROP TABLE dst;
 DROP TABLE src;
 
+-- `n` consists of the arrays `n.*`: the column `n.y` is not a part of it.
+CREATE TABLE src (a UInt64, id UInt64, `n.x` Array(UInt64), `n.y` UInt64, w String) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO src SELECT intDiv(number, 10), number, [1], 1, 'bad' FROM numbers(100);
+ALTER TABLE src ADD COLUMN k UInt64, MODIFY ORDER BY (a, k);
+CREATE TABLE dst (a UInt64, id UInt64, `n.x` Array(UInt64), `n.y` UInt64, w String, k UInt64 DEFAULT toUInt64(w) + length(n)) ENGINE = MergeTree ORDER BY (a, k) PRIMARY KEY a
+SETTINGS index_granularity = 8, enable_block_number_column = 1, enable_block_offset_column = 1;
+ALTER TABLE dst ATTACH PARTITION tuple() FROM src;
+ALTER TABLE dst UPDATE `n.y` = 2 WHERE id = 1;
+SELECT 'throwing DEFAULT that reads a Nested, ALTER UPDATE of a column that is not an array', countIf(`n.y` = 2), (SELECT count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 'dst' AND active AND column = 'k') FROM dst;
+DROP TABLE dst;
+DROP TABLE src;
+
 -- The parameter `x` of the lambda is not the column `x`.
 CREATE TABLE src (a UInt64, id UInt64, x UInt64, w String) ENGINE = MergeTree ORDER BY a
 SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
