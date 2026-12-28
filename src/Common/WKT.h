@@ -94,6 +94,8 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
             return std::nullopt;
     }
 
+    /// The SQL reader fills missing points with zeros. Keep this legacy behavior for a single `M` tag.
+    const bool reject_missing_points = allow_two_ordinate_measure && (!measure_only || dimensions == 2);
     const size_t body_start = pos;
     while (pos < wkt.size())
     {
@@ -102,9 +104,9 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
         {
             result.push_back(ch);
             ++pos;
-            if (dimensions == 2 && (ch == '(' || ch == ','))
+            if (reject_missing_points && (ch == '(' || ch == ','))
             {
-                /// Prevent the 2D reader from filling in a missing point with zeros. Preserve empty lists.
+                /// An empty `MULTIPOINT` list is valid, but an empty point inside it is not.
                 const bool outer = pos == body_start + 1;
                 skip_separators(pos);
                 const bool empty_point = ch == '(' && pos < wkt.size() && wkt[pos] == ')'
