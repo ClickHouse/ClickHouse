@@ -572,8 +572,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 
@@ -1048,8 +1048,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 

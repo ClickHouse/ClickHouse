@@ -129,7 +129,8 @@ Options parseOptions(int argc, char ** argv)
         {
             if (i + 1 >= argc)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} requires a value", arg);
-            return argv[++i];
+            ++i;
+            return argv[i];
         };
         auto positive = [&]() -> unsigned
         {

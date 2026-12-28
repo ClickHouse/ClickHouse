@@ -86,6 +86,9 @@ enum class FilterResult
 /// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
 [[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
 
+/// True for a step that sends or receives the data of an exchange of a distributed plan.
+[[nodiscard]] bool isExchangeEndpointStep(const IQueryPlanStep & step);
+
 /// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
 [[nodiscard]] std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
@@ -177,6 +180,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// Whether a MergeTree read allows a second, row-addressed read of the rows it selected, which lazy materialization
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
+
+/// A rewrite that finds its columns by names cannot tell two columns of one name apart.
+bool hasDuplicatedNames(const Block & header);
 
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})

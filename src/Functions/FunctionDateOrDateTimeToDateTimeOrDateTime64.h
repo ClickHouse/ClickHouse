@@ -33,6 +33,12 @@ public:
     {
     }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// `Date` is clamped to the range of `DateTime`, and the functions can throw for `Date32` and `DateTime64`.
+        return isDateTime(removeLowCardinalityAndNullable(sample_columns[0].type));
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         /// When extended results are enabled, Date32 and DateTime64 inputs get a DateTime64 return
