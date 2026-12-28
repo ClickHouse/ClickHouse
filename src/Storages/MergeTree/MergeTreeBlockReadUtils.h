@@ -47,8 +47,7 @@ void addPatchPartsColumns(
     const Names & all_columns_to_read,
     bool has_lightweight_delete);
 
-/// The options with which `getReadTaskColumns` looks up the requested columns: a name means a stored column or subcolumn,
-/// also when an `ALIAS` or `EPHEMERAL` column has the same name.
+/// The options with which `getReadTaskColumns` looks up the requested columns. They do not find `ALIAS` and `EPHEMERAL` columns.
 GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns);
 
 MergeTreeReadTaskColumns getReadTaskColumns(
