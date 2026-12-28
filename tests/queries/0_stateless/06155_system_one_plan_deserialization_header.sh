@@ -7,8 +7,8 @@
 # `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, a `Join`
 # step whose DAG does not match its inputs or has no outputs, and a plan, or the plan of a set, whose root step has no output.
 # A `Join` step is also refused when its outputs are not computed from its actions after the join, when one of these
-# actions reads both sides, or when a `CROSS`, comma or `PASTE` join has keys or is `ASOF`, also in a plan that the client
-# declares a secondary query.
+# actions reads both sides, when it is not optimized and an output is an expression or repeats an input, or when a `CROSS`,
+# comma or `PASTE` join has keys or is `ASOF`. All of this holds also in a plan that the client declares a secondary query.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -175,7 +175,8 @@ def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=
     # The actions after the join, the optimizer flags: bit 0 tells that the join order is already chosen.
     return payload + vu(len(after)) + b"".join(map(vu, after)) + bytes([optimized])
 
-# The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
+# The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs, also in
+# a plan of a secondary query.
 AB = [inp("a", U8), inp("b", U8)]
 AAB = [inp("a", U8), inp("a", U8), inp("b", U8)]
 for label, nodes, outputs, left, right, sides in (
@@ -188,9 +189,10 @@ for label, nodes, outputs, left, right, sides in (
         ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
         ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
         ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
-    run(f"Join {label}", "Join", join(nodes, list(range(len(nodes))), outputs, sides),
-        [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
-        0 if sides is None else 2)
+    for query_kind in (1, 2):
+        run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, list(range(len(nodes))), outputs, sides),
+            [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
+            0 if sides is None else 2, query_kind)
 
 # The outputs of a `Join` step must be computed from its actions after the join, and a join kind without a condition
 # must have no keys and must not be `ASOF`, also in a plan of a secondary query.
@@ -198,8 +200,6 @@ def run_join(label, query_kind=1, sides=None, outputs=(0, 1), nodes=AB, columns=
     run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, [0, 1], list(outputs), sides, **kwargs),
         columns if outputs else [], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])],
         0 if sides is None else 2, query_kind)
-run_join("well-formed", 2)
-run_join("no output columns", 2, outputs=())
 run_join("Comma well-formed", kind=COMMA)
 run_join("Paste well-formed", kind=PASTE, strictness=ALL)   # `PasteJoin` runs only `ALL`
 for query_kind in (1, 2):
@@ -211,10 +211,21 @@ for query_kind in (1, 2):
         run_join(f"{name} with keys", query_kind, kind=kind, keys=[0])
 
 # A join returns only what is computed from one side. An output of an optimized step may read both, an action after the join may not.
-EQUALS = b"\x04" + sb("equals(a, b)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")   # a `FUNCTION` node over `a` and `b`
-BOTH_SIDES = dict(nodes=AB + [EQUALS], outputs=[2], columns=[("equals(a, b)", U8)], strictness=ALL)
+def func(name, type_, *args):
+    # A `FUNCTION` node whose arguments are the columns `args` of `AB`.
+    return (b"\x04" + sb(f"{name}({', '.join('ab'[i] for i in args)})") + type_ + vu(len(args)) + b"".join(map(vu, args))
+            + b"\x00" + sb(name))
+BOTH_SIDES = dict(nodes=AB + [func("equals", U8, 0, 1)], outputs=[2], columns=[("equals(a, b)", U8)], strictness=ALL)
+ONE_SIDE = dict(nodes=AB + [func("equals", U8, 0, 0)], outputs=[2], columns=[("equals(a, a)", U8)], strictness=ALL)
+CHANGED_TYPE = dict(nodes=AB + [func("toNullable", NULLABLE + U8, 0)], outputs=[2, 1],
+                    columns=[("toNullable(a)", NULLABLE + U8), ("b", U8)], strictness=ALL)
+REPEATED = CHANGED_TYPE | dict(outputs=[2, 0], columns=[("toNullable(a)", NULLABLE + U8), ("a", U8)])
 run_join("output of both sides", after=[0, 1], optimized=True, **BOTH_SIDES)
+run_join("output with a changed type not optimized", **CHANGED_TYPE)
 for query_kind in (1, 2):
+    run_join("output of both sides not optimized", query_kind, after=[0, 1], **BOTH_SIDES)
+    run_join("output expression of one side not optimized", query_kind, after=[0, 1], **ONE_SIDE)
+    run_join("input and its changed type not optimized", query_kind, **REPEATED)
     run_join("actions after join of both sides", query_kind, after=[2], **BOTH_SIDES)
     run_join("actions after join of both sides optimized", query_kind, after=[2], optimized=True, **BOTH_SIDES)
 

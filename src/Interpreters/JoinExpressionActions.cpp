@@ -91,6 +91,34 @@ size_t BitSet::hashImpl() const
     return hash;
 }
 
+const ActionsDAG::Node * tryTrackInputColumn(const ActionsDAG::Node * node)
+{
+    while (!node->children.empty())
+    {
+        if (node->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            const auto & function_name = node->function_base->getName();
+            if (function_name != "toNullable" && function_name != "_CAST" && function_name != "CAST")
+                return nullptr;
+        }
+
+        const ActionsDAG::Node * non_const_child = nullptr;
+        for (const auto * child : node->children)
+        {
+            if (child->type == ActionsDAG::ActionType::COLUMN)
+                continue;
+            if (non_const_child)
+                return nullptr;
+            non_const_child = child;
+        }
+
+        if (!non_const_child)
+            return nullptr;
+        node = non_const_child;
+    }
+    return node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
+}
+
 struct JoinExpressionActions::Data : boost::noncopyable
 {
     using NodeToSourceMapping = std::unordered_map<NodeRawPtr, BitSet>;

@@ -3379,7 +3379,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                                 inputs[i]->result_name, toString(input_sides[i]));
         }
         expression_actions = JoinExpressionActions(
-            *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
+            *left_header, *right_header, std::move(actions_dag), input_sides, ErrorCodes::INCORRECT_DATA);
     }
     else
     {
@@ -3388,7 +3388,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ErrorCodes::INCORRECT_DATA);
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
@@ -3436,6 +3436,22 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     readIntBinary(optimizer_flags, ctx.in);
 
     step->optimized = bool(optimizer_flags & 1);
+    /// Until the join order is chosen, an output is a constant or an input, as is or with a changed type, and no input is returned twice.
+    if (!step->optimized)
+    {
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> output_of_input;
+        for (const auto * output : step->expression_actions.getActionsDAG()->getOutputs())
+        {
+            if (output->type == ActionsDAG::ActionType::COLUMN)
+                continue;
+            const auto * input = tryTrackInputColumn(output);
+            if (!input || output_of_input.try_emplace(input, output).first->second != output)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Output {} of a deserialized JoinStepLogical that is not optimized is an expression or repeats an input",
+                    output->result_name);
+        }
+    }
+
     step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
     if (optimizer_flags & 4)
         step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;

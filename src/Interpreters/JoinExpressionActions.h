@@ -186,6 +186,9 @@ inline bool areIntersecting(const BitSet & lhs, const BitSet & rhs)
 }
 
 
+/// The input that `node` returns, possibly renamed or with its type changed by `toNullable` or `CAST`. Null for any other expression.
+const ActionsDAG::Node * tryTrackInputColumn(const ActionsDAG::Node * node);
+
 class JoinActionRef;
 
 class JoinExpressionActions
