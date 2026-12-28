@@ -74,6 +74,7 @@ $CLICKHOUSE_CLIENT <<SQL
 DROP USER IF EXISTS $USER;
 CREATE USER $USER;
 GRANT CREATE TEMPORARY TABLE ON *.* TO $USER;
+GRANT TABLE ENGINE ON Memory TO $USER;
 GRANT READ ON FILE TO $USER;
 CREATE TEMPORARY TABLE guess (v UInt64);
 CREATE VIEW v_names_guess AS SELECT v FROM guess;
@@ -112,17 +113,18 @@ SQL
 
 # The bodies of a chain of functions can be nested much deeper than one query, and that must not overflow the stack.
 # The query does not read `unread_table`, so nothing else expands the functions in its filter.
+# One body has only 60 levels, because a build with TSan lets a query use only 5% of the stack.
 echo 'deep chain'
-OPEN=$(printf 'abs(%.0s' {1..200})
-CLOSE=$(printf ')%.0s' {1..200})
+OPEN=$(printf 'abs(%.0s' {1..60})
+CLOSE=$(printf ')%.0s' {1..60})
 {
-    echo "DROP FUNCTION IF EXISTS ${UDF}_0; CREATE FUNCTION ${UDF}_0 AS x -> x;"
-    for i in {1..200}; do
-        echo "DROP FUNCTION IF EXISTS ${UDF}_$i; CREATE FUNCTION ${UDF}_$i AS x -> ${OPEN}${UDF}_$((i - 1))(x)${CLOSE};"
+    echo "CREATE OR REPLACE FUNCTION ${UDF}_0 AS x -> x;"
+    for i in {1..400}; do
+        echo "CREATE OR REPLACE FUNCTION ${UDF}_$i AS x -> ${OPEN}${UDF}_$((i - 1))(x)${CLOSE};"
     done
     echo "CREATE TEMPORARY TABLE tmp (id UInt64);"
-    echo "SELECT count() $FROM SETTINGS additional_table_filters = {'unread_table': '${UDF}_200(1) = 1'};"
-    for i in {0..200}; do
+    echo "SELECT count() $FROM SETTINGS additional_table_filters = {'unread_table': '${UDF}_400(1) = 1'};"
+    for i in {0..400}; do
         echo "DROP FUNCTION ${UDF}_$i;"
     done
 } | $CLICKHOUSE_CLIENT
