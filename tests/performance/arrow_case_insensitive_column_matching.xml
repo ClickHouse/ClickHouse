@@ -21,6 +21,14 @@
                 <value>D</value>
             </values>
         </substitution>
+        <!-- A single case mismatch or absent name should not index the entire schema. -->
+        <substitution>
+            <name>requested_columns</name>
+            <values>
+                <value>1</value>
+                <value>3000</value>
+            </values>
+        </substitution>
     </substitutions>
 
     <fill_query><![CDATA[
@@ -34,7 +42,7 @@
 
     <query><![CDATA[
         SELECT * FROM file('test_arrow_case_insensitive_{format}_*.{format}', {format},
-            arrayStringConcat(arrayMap(i -> concat('{name_prefix}', i, ' Int32'), range(1, 3001)), ', '))
+            arrayStringConcat(arrayMap(i -> concat('{name_prefix}', i, ' Int32'), range(1, {requested_columns} + 1)), ', '))
         FORMAT Null
     ]]></query>
 </test>
