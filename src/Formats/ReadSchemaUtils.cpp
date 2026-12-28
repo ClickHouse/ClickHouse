@@ -245,6 +245,14 @@ try
 
                     if (mode == SchemaInferenceMode::DEFAULT)
                     {
+                        /// The cache stores file order. An `INSERT SELECT` must still apply the
+                        /// destination's column order and inference hints as on a cache miss.
+                        if (!context->getInsertionTable().empty())
+                        {
+                            names_and_types = iterator_data.cached_columns->getAll();
+                            break;
+                        }
+
                         /// Both cache writers below already drop empty names, so normally there is nothing to remove here.
                         /// The schema is cached before the schema inference hints are applied to it.
                         auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
