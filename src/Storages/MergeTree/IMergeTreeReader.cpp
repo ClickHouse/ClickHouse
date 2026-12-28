@@ -281,7 +281,8 @@ IMergeTreeReader::IMergeTreeReader(
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
-            size_t current_pos = pos++;
+            size_t current_pos = pos;
+            ++pos;
             const auto & column_in_part = columns_to_read[current_pos];
 
             /// Only full String columns are supported.
@@ -628,7 +629,8 @@ ColumnPtr removeReplicatedRecursively(const ColumnPtr & column)
     size_t i = 0;
     mutable_column->forEachMutableSubcolumn([&](IColumn::WrappedPtr & subcolumn)
     {
-        subcolumn = std::move(new_subcolumns[i++]);
+        subcolumn = std::move(new_subcolumns[i]);
+        ++i;
     });
     return mutable_column;
 }
