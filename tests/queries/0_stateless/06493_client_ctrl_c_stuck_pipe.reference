@@ -1,0 +1,11 @@
+SELECT: exit code 0
+SELECT with logs in the same pipe: exit code 0
+pager: exit code 0
+INTO OUTFILE AND STDOUT: exit code 0
+complete rows at the end of the file: 1
+INTO OUTFILE AND STDOUT, JSONColumns: exit code 0
+rows in the file	50000	49999
+SELECT, JSONColumns: exit code 0
+SELECT that fails: exit code 139
+INSERT RETURNING: exit code 0
+clickhouse-local, Pretty: exit code 0
