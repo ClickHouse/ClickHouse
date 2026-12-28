@@ -24,6 +24,7 @@ namespace DB
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
+    PAUSEABLE_ONCE(external_authenticators_pause_after_ldap_check) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
@@ -128,6 +129,7 @@ namespace DB
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
     ONCE(object_storage_queue_fail_tags_fetch) \
+    ONCE(object_storage_queue_fail_register_once) \
     ONCE(distributed_cache_fail_continue_request) \
     ONCE(distributed_cache_temp_drop_publication_response) \
     ONCE(distributed_cache_temp_fail_owner_handoff) \
@@ -472,6 +474,7 @@ namespace DB
     PAUSEABLE(mt_alter_pause_after_metadata_publish) \
     PAUSEABLE(insert_pause_before_reading_serialization_hints) \
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
+    REGULAR(rmt_mutations_finalizing_task_skip) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
     REGULAR(text_index_preprocessor_analysis_throw) \
@@ -545,9 +548,11 @@ namespace DB
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
     REGULAR(transaction_force_unknown_state_after_commit) \
+    REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
+    PAUSEABLE_ONCE(unique_key_insert_pause_before_partition_guard) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(unique_key_merge_throw_before_publish) \
     ONCE(attach_to_group_failure) \
