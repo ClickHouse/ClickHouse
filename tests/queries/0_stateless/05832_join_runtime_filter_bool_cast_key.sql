@@ -7,6 +7,10 @@ SET query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = '
 SET enable_parallel_replicas = 0, join_algorithm = 'hash';
 SET date_time_overflow_behavior = 'ignore';
 SET allow_suspicious_variant_types = 1;
+-- Disable force_primary_key_reverse_order: the check of `RuntimeFilterRowsPassed` for the `ANTI JOIN` relies on the rows with the bytes 0 and 1 being in the first block
+-- of `probe_bool_set`. The runtime filter passes almost all rows, so it is disabled as poorly performing after the first block, and with a descending key
+-- (and the probe side read in several blocks, as on s3) the only rows it rejects are in a block it skips.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS probe_u8;
 DROP TABLE IF EXISTS probe_u8_si;
@@ -83,12 +87,12 @@ INSERT INTO build_true VALUES (true);
 CREATE TABLE build_false (flag Bool) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO build_false VALUES (false);
 
--- `RowBinary` keeps the byte 2 in a `Bool` column.
+-- `reinterpret` keeps the byte 2 in a `Bool` column.
 CREATE TABLE build_two (flag Bool) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO build_two SELECT * FROM format(RowBinary, 'flag Bool', unhex('02'));
+INSERT INTO build_two SELECT reinterpret(toUInt8(2), 'Bool');
 
 CREATE TABLE build_two_three (flag Bool) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO build_two_three SELECT * FROM format(RowBinary, 'flag Bool', unhex('0203'));
+INSERT INTO build_two_three SELECT reinterpret(toUInt8(2 + number), 'Bool') FROM numbers(2);
 
 CREATE TABLE build_bool_both (flag Bool) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO build_bool_both VALUES (false), (true);

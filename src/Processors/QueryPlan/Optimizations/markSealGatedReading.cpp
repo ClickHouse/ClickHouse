@@ -1,6 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -76,9 +77,11 @@ void tryMarkJoin(QueryPlan::Node & node)
     if (join_step->getJoin()->pipelineType() != JoinPipelineType::FillRightFirst)
         return;
 
-    const size_t probe_idx = join_step->swap_streams ? 1 : 0;
+    /// A set-operation join starts the build only after its probe side has a row, so this would deadlock.
+    if (join_step->getJoin()->getJoinSpec().set_operation != JoinSetOperation::None)
+        return;
 
-    auto * reading = findProbeSideReading(node.children[probe_idx]);
+    auto * reading = findProbeSideReading(node.children[0]);
     if (!reading)
         return;
 
@@ -108,10 +111,9 @@ void tryMarkJoin(QueryPlan::Node & node)
         BuildRuntimeFilterStep * covering_build_step = nullptr;
         for (const auto & descr : matches)
         {
-            /// The key of a global row index descriptor is not a column, whatever its display name is.
-            if (descr.is_global_row_index || descr.key_column_name != pk_column)
+            if (const auto * key_column = descr.tryGetKeyColumn(); !key_column || key_column->result_name != pk_column)
                 continue;
-            if (auto * build_step = findBuildSideRuntimeFilter(node.children[1 - probe_idx], descr.filter_id))
+            if (auto * build_step = findBuildSideRuntimeFilter(node.children[1], descr.filter_id))
             {
                 covering = &descr;
                 covering_build_step = build_step;

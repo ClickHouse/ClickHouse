@@ -28,8 +28,8 @@ INSERT INTO t_fly VALUES (1, NULL), (2, 5), (3, 1000);
 SYSTEM STOP MERGES t_fly;
 ALTER TABLE t_fly MODIFY COLUMN a Int64 DEFAULT c0 + 100 SETTINGS mutations_sync = 0, alter_sync = 0;
 SELECT a FROM t_fly ORDER BY a;
-SELECT a FROM t_fly PREWHERE c0 > 0 ORDER BY a SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
-SELECT c0 FROM t_fly PREWHERE a > 100 ORDER BY c0 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT a FROM t_fly PREWHERE c0 > 0 ORDER BY a SETTINGS optimize_move_to_prewhere = 1;
+SELECT c0 FROM t_fly PREWHERE a > 100 ORDER BY c0 SETTINGS optimize_move_to_prewhere = 1;
 SELECT countIf(explain LIKE '%LazilyReadFromMergeTree%') > 0 FROM (EXPLAIN SELECT a FROM t_fly ORDER BY c0 LIMIT 1)
     SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
 SELECT a FROM t_fly ORDER BY c0 LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
@@ -95,7 +95,7 @@ SELECT c0, a FROM t_patch_after ORDER BY c0;
 EOF
 
 # A dependency read by an earlier step may hold a value written after the ALTER.
-$CLICKHOUSE_CLIENT -q "SELECT a FROM t_patch_after PREWHERE c0 > 0 ORDER BY a SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1" 2>&1 | grep -o -m1 'UNKNOWN_IDENTIFIER'
+$CLICKHOUSE_CLIENT -q "SELECT a FROM t_patch_after PREWHERE c0 > 0 ORDER BY a SETTINGS optimize_move_to_prewhere = 1" 2>&1 | grep -o -m1 'UNKNOWN_IDENTIFIER'
 
 $CLICKHOUSE_CLIENT <<'EOF'
 SELECT 'LowCardinality(Nullable(String)) to String';
@@ -103,6 +103,8 @@ CREATE TABLE t_lc (c0 Int64, s LowCardinality(Nullable(String))) ENGINE = MergeT
 INSERT INTO t_lc VALUES (1, NULL), (2, 'x');
 ALTER TABLE t_lc MODIFY COLUMN s String DEFAULT toString(c0) SETTINGS mutations_sync = 2;
 SELECT c0, s FROM t_lc ORDER BY c0;
+
+DROP TABLE t_compact, t_wide, t_fly, t_keep, t_meta, t_mat, t_conv, t_patch, t_patch_after, t_lc;
 EOF
 
 # The conversion of `a` must read the converted `c0`, whatever the server's `prefer_column_name_to_alias` is.
