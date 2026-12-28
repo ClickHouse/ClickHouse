@@ -269,13 +269,13 @@ struct BoundNames
     /// An alias does not bind its name in its own expression.
     void removeAliasOf(const IAST & ast) { aliases.back().erase(ast.tryGetAlias()); }
 
-    bool hasAlias(const String & name) const
+    [[nodiscard]] bool hasAlias(const String & name) const
     {
         return std::ranges::any_of(aliases, [&](const auto & names) { return names.contains(name); });
     }
 
     /// Unlike a parameter, an alias is found only by the first part: the unquoted `a.b` does not refer to the alias `a.b`.
-    bool contains(const ASTIdentifier & identifier) const
+    [[nodiscard]] bool contains(const ASTIdentifier & identifier) const
     {
         return isLambdaParameterReference(identifier, parameters) || hasAlias(identifier.name_parts.front());
     }
@@ -807,11 +807,15 @@ struct ResolvedExpressionList
 
 /// Whether the expressions read a column that is not in the header, but has the name of a subcolumn (`a.b` of `a`)
 /// or of a `Nested` structure (`n` of `n.a`) of the header.
-bool readColumnNamedLikeSubcolumn(const Block & header, const IAST & expressions, const ColumnsDescription & columns)
+bool readColumnNamedLikeSubcolumn(const Block & header, const ASTs & expressions, const ColumnsDescription & columns)
 {
-    IdentifierNameSet names;
-    expressions.collectIdentifierNames(names);
-    std::erase_if(names, [&](const auto & name) { return header.has(name) || !columns.has(name); });
+    NameSet names;
+    for (const auto & expression : expressions)
+    {
+        auto expression_copy = expression->clone();
+        names.merge(bindNamesToColumns(expression_copy, columns));
+    }
+    std::erase_if(names, [&](const auto & name) { return header.has(name); });
 
     auto any_prefix = [](const String & name, auto && predicate)
     {
@@ -827,7 +831,7 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     /// The aliases of the list are the values of the columns.
-    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && readColumnNamedLikeSubcolumn(header, *expr_list, columns))
+    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && readColumnNamedLikeSubcolumn(header, expr_list->children, columns))
         execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 

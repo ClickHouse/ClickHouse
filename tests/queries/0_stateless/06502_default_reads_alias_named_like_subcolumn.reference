@@ -35,7 +35,7 @@ stored	11	11	11
 Memory	11	11	11
 an omitted stored column	11	11	11
 -- `prefer_column_name_to_alias` works as before if no default reads such a name
-1	12	11
+1	12	11	777	4
 -- a name that the expression itself binds still wins over the column, as in a SELECT
 lambda	777	777
 alias	1	50	50
@@ -61,6 +61,7 @@ SELECT	14	14	17	7
 549500
 1001000
 1001000
+499500
 1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
-0	0	1	1	1	1	1
+0	0	0	1	1	1	1	1
