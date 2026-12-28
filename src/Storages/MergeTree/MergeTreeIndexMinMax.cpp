@@ -25,7 +25,6 @@
 #include <limits>
 
 #include <Common/FieldAccurateComparison.h>
-#include <Common/checkStackSize.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 
@@ -46,25 +45,6 @@ namespace Setting
     extern const SettingsUInt64 minmax_index_bulk_filtering_min_granules;
 }
 
-/// ColumnVariant::getExtremes, which ColumnDynamic delegates to, ignores its rows and returns Null for
-/// both bounds; a nested Dynamic's Fields carry per-element type tags, which Field ordering compares first.
-/// `Object` (JSON) is not descended into: its untyped paths are `Dynamic` anyway, so a minmax index over it is
-/// governed by the dedicated `allow_minmax_index_for_json` gate, and typed `Dynamic`/`Variant` paths change nothing.
-/// This differs from the general `hasMeaningfulFieldExtremes`, which also descends into the typed paths of `Object`.
-static bool hasMeaningfulMinMaxExtremes(const IDataType & type)
-{
-    checkStackSize();
-
-    if (isDynamic(type) || isVariant(type))
-        return false;
-    if (isObject(type))
-        return true;
-    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
-        if (!hasMeaningfulMinMaxExtremes(*type.getChild(i)))
-            return false;
-    return true;
-}
-
 
 MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(const String & index_name_, const Block & index_sample_block_)
     : index_name(index_name_)
@@ -74,7 +54,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(const String & index_na
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
-        has_meaningful_extremes.push_back(hasMeaningfulMinMaxExtremes(*type));
+        has_runtime_typed_type.push_back(hasRuntimeTypedType(type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -91,7 +71,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
-        has_meaningful_extremes.push_back(hasMeaningfulMinMaxExtremes(*type));
+        has_runtime_typed_type.push_back(hasRuntimeTypedType(type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -180,22 +160,18 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
         normalizeBoolFields(min_ref);
         normalizeBoolFields(max_ref);
 
-        /// A multi-column index writes both bounds of every column consecutively into one stream.
-        const bool whole_universe = !has_meaningful_extremes[i];
+        /// The bounds of values whose type is known only at runtime may not cover the rows of the granule: `getExtremes`
+        /// orders such values by type name, or ignores them, and `Range` orders the resulting `Field`s by type tag.
+        if (has_runtime_typed_type[i])
+        {
+            min_ref = NEGATIVE_INFINITY;
+            max_ref = POSITIVE_INFINITY;
+        }
 
         if (update_in_place)
         {
-            if (whole_universe)
-            {
-                hyperrectangle[i].left = NEGATIVE_INFINITY;
-                hyperrectangle[i].right = POSITIVE_INFINITY;
-            }
             hyperrectangle[i].left_included = true;
             hyperrectangle[i].right_included = true;
-        }
-        else if (whole_universe)
-        {
-            hyperrectangle.emplace_back(Range::createWholeUniverse());
         }
         else
         {
@@ -448,6 +424,9 @@ ExpressionActionsPtr tryBuildMinMaxActions(
     for (size_t i = 0; i < index_data_types.size(); ++i)
     {
         if (hasTypeThatCanContainNulls(index_data_types[i]))
+            return nullptr;
+        /// `MergeTreeIndexGranuleMinMax::deserializeBinary` discards the bounds of such types, this path would use them.
+        if (hasRuntimeTypedType(index_data_types[i]))
             return nullptr;
         /// A `LowCardinality` input would make every comparison node return `LowCardinality(UInt8)`,
         /// and `can_be_true` is consumed as a plain `ColumnUInt8`. The bounds are read as full columns
@@ -1121,11 +1100,15 @@ void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definit
                 column.type->getName(), column.name);
         }
 
-        if (!hasMeaningfulMinMaxExtremes(*column.type))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "{} data type of column {} is not allowed in minmax index because the values of that data type can contain values "
-                "with different data types. Consider using typed subcolumns or cast column to a specific data type",
-                column.type->getName(), column.name);
+        auto check_not_dynamic_or_variant = [&](const IDataType & type)
+        {
+            if (isDynamic(type) || isVariant(type))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{} data type of column {} is not allowed in minmax index because the values of that data type can contain values "
+                    "with different data types. Consider using typed subcolumns or cast column to a specific data type",
+                    column.type->getName(), column.name);
+        };
+        forEachInTypeTree(*column.type, check_not_dynamic_or_variant);
     }
 }
 
