@@ -829,7 +829,10 @@ ColumnPtr IExecutableFunction::execute(
         {
             /// Replace replicated columns to their filtered nested columns.
             if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-                argument.column = nested_columns[col_idx++];
+            {
+                argument.column = nested_columns[col_idx];
+                ++col_idx;
+            }
             /// Change size for constants.
             else if (const auto * column_const = checkAndGetColumn<ColumnConst>(argument.column.get()))
                 argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
@@ -1087,7 +1090,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     return base;
 }
 
-void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments [[maybe_unused]]) const
+void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments) const
 {
     checkNumberOfArguments(arguments.size());
     getLambdaArgumentTypesImpl(arguments);
