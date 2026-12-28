@@ -132,7 +132,8 @@ Expression (Project names)
 06511_sql	2500
 06511_between	20400
 06511_none	20400
--- a filter on both sides of the first join must be stated at both
+-- a filter that can go to both sides of the first join is stated at both or at one
+2	13276
 2	13276
 -- a node with two uses keeps the rows for its other use
 300	857200

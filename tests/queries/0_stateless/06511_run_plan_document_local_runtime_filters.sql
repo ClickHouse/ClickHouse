@@ -120,7 +120,7 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
     AND log_comment IN ('06511_auto', '06511_between', '06511_one', '06511_none', '06511_sql') AND read_rows > 0
 ORDER BY read_rows, log_comment;
 
-SELECT '-- a filter on both sides of the first join must be stated at both';
+SELECT '-- a filter that can go to both sides of the first join is stated at both or at one';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
   {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
@@ -134,7 +134,7 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
   {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
   {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day AND item = date_day", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 
 -- The filter of `j_dates` works on the rows of `right`, but not on the saved rows, which `counts` reads too.
 SELECT '-- a node with two uses keeps the rows for its other use';

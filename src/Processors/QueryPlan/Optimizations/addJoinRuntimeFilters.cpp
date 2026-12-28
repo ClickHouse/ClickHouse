@@ -96,6 +96,36 @@ bool isFilterOfRead(const QueryPlan::Node & node)
     return typeid_cast<const FilterStep *>(node.step.get()) && node.children.front()->children.empty();
 }
 
+bool isInSubtree(const QueryPlan::Node & root, const QueryPlan::Node * searched)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{&root};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        if (node == searched)
+            return true;
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+    return false;
+}
+
+bool hasPlaceInSubtree(const QueryPlan::Node & root, const PlacesOfJoin & stated)
+{
+    return std::ranges::any_of(stated.places, [&](const auto & place) { return isInSubtree(root, place.root); });
+}
+
+/// Replaces the filter step by an expression that returns the same columns of all rows.
+void removeFilter(QueryPlan::Node & node)
+{
+    auto & filter = typeid_cast<FilterStep &>(*node.step);
+    auto & dag = filter.getExpression();
+    if (filter.removesFilterColumn())
+        std::erase(dag.getOutputs(), &dag.findInOutputs(filter.getFilterColumnName()));
+    dag.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
+    node.step = std::make_unique<ExpressionStep>(filter.getInputHeaders().front(), std::move(dag));
+}
+
 class FilterMover
 {
 public:
@@ -217,11 +247,23 @@ private:
                 && std::ranges::any_of(stated->places, [&](const auto & place) { return !place.source && isAtPlace(node, place); });
         };
 
-        VectorWithMemoryTracking<QueryPlan::Node *> nodes_to_visit{&filter_node};
+        struct NodeToVisit
+        {
+            QueryPlan::Node * node = nullptr;
+            bool is_in_task_of_join = false;
+        };
+        VectorWithMemoryTracking<NodeToVisit> nodes_to_visit{{.node = &filter_node, .is_in_task_of_join = places.only_below_exchanges}};
         while (!nodes_to_visit.empty())
         {
-            auto * node = nodes_to_visit.back();
+            const auto [node, is_in_task_of_join] = nodes_to_visit.back();
             nodes_to_visit.pop_back();
+
+            /// A filter goes to both inputs of a join and to all inputs of a union. Each of these filters only removes rows that
+            /// the join with the filter does not return, so the plan is correct with any part of them.
+            const bool is_not_stated = stated && isRuntimeFilterOnly(*node) && usesFilter(*node, filter_keys)
+                && !hasPlaceInSubtree(*node, *stated);
+            if (is_not_stated && !is_in_task_of_join)
+                removeFilter(*node);
 
             while (isRuntimeFilterOnly(*node) && usesFilter(*node, filter_keys) && !is_place(node->children.front()))
             {
@@ -229,7 +271,9 @@ private:
                 /// Two filters at one place are one step: a read finds its key column only in the lowest filter above it.
                 const bool can_merge_filters = isRuntimeFilterOnly(*child);
                 /// The other uses of a shared subplan need the rows that this join does not need.
-                const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get());
+                const bool is_exchange = dynamic_cast<const LogicalExchangeStep *>(child->step.get()) != nullptr;
+                const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get())
+                    && !(is_not_stated && is_exchange);
                 const bool is_changed = (can_merge_filters && tryMergeFilters(node, nodes, extra_settings))
                     || (can_go_down
                         && (tryMergeExpressions(node, nodes, extra_settings) || tryPushDownFilter(node, nodes, extra_settings)
@@ -240,7 +284,9 @@ private:
                 moveRootsOfPlaces(child, node);
             }
 
-            nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+            const bool are_inputs_in_task = is_in_task_of_join && !dynamic_cast<const LogicalExchangeStep *>(node->step.get());
+            for (auto * child : node->children)
+                nodes_to_visit.push_back({.node = child, .is_in_task_of_join = are_inputs_in_task});
         }
     }
 
