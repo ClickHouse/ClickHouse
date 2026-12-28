@@ -23,6 +23,7 @@ namespace DB
 {
 
 class KeyCondition;
+class QueryStatus;
 class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
@@ -129,7 +130,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -149,7 +151,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -161,7 +164,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
@@ -220,7 +224,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        QueryStatus * query_status);
 
     struct PartFilterCounters
     {
@@ -350,6 +355,7 @@ public:
 
     struct IndexAnalysisContext
     {
+        const MergeTreeData & data;
         StorageMetadataPtr metadata_snapshot;
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
         const SelectQueryInfo & query_info;
@@ -466,7 +472,7 @@ public:
     static RangesInDataParts filterPartsByPrimaryKeyAndSkipIndexes(IndexAnalysisContext & filter_context, RangesInDataParts parts_with_ranges, ReadFromMergeTree::IndexStats & index_stats);
 
     /// Throws if an index in `force_data_skipping_indices` is not among the useful ones.
-    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings);
+    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context);
 
     /// Filter parts using query condition cache.
     static void filterPartsByQueryConditionCache(

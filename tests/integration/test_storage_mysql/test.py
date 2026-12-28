@@ -2652,6 +2652,36 @@ def test_insert_ignores_values_quoting_settings(started_cluster):
         conn.close()
 
 
+def test_insert_ignores_write_utf8_bom(started_cluster):
+    # The byte order mark would be in the middle of the `INSERT` sent to MySQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.bom_sink")
+        cursor.execute("CREATE TABLE clickhouse.bom_sink (v VARCHAR(255))")
+    conn.commit()
+
+    query = (
+        f"INSERT INTO FUNCTION mysql('mysql80:3306', 'clickhouse', 'bom_sink', 'root', '{mysql_pass}') "
+        "VALUES ('a')"
+    )
+    try:
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"clickhouse local --output_format_write_utf8_bom=1 --query {shlex.quote(query)}",
+            ]
+        )
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT v FROM clickhouse.bom_sink")
+            assert cursor.fetchall() == (("a",),)
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.bom_sink")
+        conn.commit()
+        conn.close()
+
+
 if __name__ == "__main__":
     with contextmanager(started_cluster)() as cluster:
         for name, instance in list(cluster.instances.items()):
