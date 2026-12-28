@@ -20,6 +20,8 @@ FLAT='UEFSMRUAFRwVHCwVBBUAFQYVBgAAAgAAAAQBAAAAAAEAAAAVABUcFRwsFQAVABUGFQYAAAIAAA
 # SIMPLE_V2 changed to x = [1, 2], [3]: the second page continues row 0 (num_rows 0), and the offset index
 # gives it, the empty page and the last page the same first row.
 CONTINUED_V2='UEFSMRUEFRgVHEwVBhUAEgAADCwBAAAAAgAAAAMAAAAVBhUOFQ5cFQIVABUCFRAVBBUEEgAAAgACAwECABUGFQ4VDlwVAhUAFQAVEBUEFQQSAAACAQIDAQIBFQYVAhUCXBUAFQAVABUQFQAVABIAAAEVBhUOFQ5cFQIVABUCFRAVBBUEEgAAAgACAwICAhlMFkAVOhYAABZ6FToWAgAWtAEVLhYCABbiARU6FgIAABUEGUw1ABgGc2NoZW1hFQIANQIYAXgVAhUGTDwAAAA1BBgEbGlzdBUCABUCJQIYB2VsZW1lbnQAFgQZHBkcJgAcFQIZNQAGEBk4AXgEbGlzdAdlbGVtZW50FQIWBhaQAhaUAiZAJggpLBUEFQAVAgAVABUQFQgAPCkmBgAZRgAAAAYAABacAhVCABaQAhYEJggWlAIAKCBwYXJxdWV0LWNwcC1hcnJvdyB2ZXJzaW9uIDI0LjAuMBkcHAAAAL0AAABQQVIx'
+# FLAT written as non-repeated data page v2 (pyarrow, uncompressed): the second page has num_values = num_rows = 0.
+FLAT_V2='UEFSMRUGFRQVFFwVBBUAFQQVABUEFQASAAAEAQAAAAABAAAAFQYVFBUUXBUAFQAVABUAFQQVABIAAAQBAgAAAAMAAAAVBhUUFRRcFQQVABUEFQAVBBUAEgAABAEEAAAABQAAABUGFRQVFFwVBBUAFQQVABUEFQASAAAEAQYAAAAHAAAAGUECAgICGUgEAAAAAAQCAAAABAQAAAAEBgAAABlIBAEAAAAEAwAAAAQFAAAABAcAAAAVAhlGAAAAACmGAAQAAAAEAAQAGUwWCBVAFgAAFkgVQBYEABaIARVAFgQAFsgBFUAWCAAAFQQZLDUAGAZzY2hlbWEVAgAVAiUCGAF4ABYMGRwZHCYAHBUCGSUGABkYAXgVABYMFoACFoACJgg8GAQHAAAAGAQAAAAAFgAoBAcAAAAYBAAAAAAREQAZHBUAFQAVCAA8KQYZJgAMAAAWkgMVQhaIAhWKAQAWgAIWDCYIFoACACggcGFycXVldC1jcHAtYXJyb3cgdmVyc2lvbiAyMy4wLjEZHBwAAACnAAAAUEFSMQ=='
 
 D=$(cd "$CLICKHOUSE_TMP" && pwd)
 echo "$SIMPLE_V1" | base64 --decode > "$D/simple_v1.parquet"
@@ -95,3 +97,22 @@ for x in 0 5 6; do
     ${CLICKHOUSE_LOCAL} -q "SELECT 'required x = $x', groupArray(x) FROM (SELECT x FROM file('$D/required.parquet') WHERE x = $x)
         SETTINGS input_format_parquet_page_filter_push_down = 1, input_format_parquet_use_offset_index = 1"
 done
+
+# Non-repeated data page v2: the second page has no values and no rows in its header, so both indexes stay usable,
+# which is visible with the column index giving the last page [100, 100] instead of [6, 7].
+echo "$FLAT_V2" | base64 --decode > "$D/flat_v2.parquet"
+${CLICKHOUSE_LOCAL} -q "SELECT overlay(overlay(base64Decode('$FLAT_V2'), '\\x64', 157), '\\x64', 179) FORMAT RawBLOB" > "$D/flat_v2_stats.parquet"
+# The same, but the second page header has 2 values and 2 rows (2, 3) while the offset index still gives it no rows.
+${CLICKHOUSE_LOCAL} -q "SELECT overlay(overlay(base64Decode('$FLAT_V2'), '\\x04', 45), '\\x04', 49) FORMAT RawBLOB" > "$D/flat_v2_hidden.parquet"
+for use_offset_index in 1 0; do
+    ${CLICKHOUSE_LOCAL} -q "SELECT 'flat_v2', $use_offset_index, groupArray(x) FROM (SELECT x FROM file('$D/flat_v2.parquet') ORDER BY x)
+        SETTINGS input_format_parquet_use_offset_index = $use_offset_index"
+done
+for page_filter_push_down in 1 0; do
+    ${CLICKHOUSE_LOCAL} -q "SELECT 'flat_v2_stats x = 6', $page_filter_push_down, groupArray(x) FROM (SELECT x FROM file('$D/flat_v2_stats.parquet') WHERE x = 6)
+        SETTINGS input_format_parquet_page_filter_push_down = $page_filter_push_down, input_format_parquet_use_offset_index = 1"
+done
+${CLICKHOUSE_LOCAL} -q "SELECT 'flat_v2_stats', groupArray(x) FROM (SELECT x FROM file('$D/flat_v2_stats.parquet') WHERE x < 2 OR x = 5 ORDER BY x)
+    SETTINGS input_format_parquet_page_filter_push_down = 1, input_format_parquet_use_offset_index = 1"
+${CLICKHOUSE_LOCAL} -q "SELECT 'flat_v2_hidden x = 2', groupArray(x) FROM (SELECT x FROM file('$D/flat_v2_hidden.parquet') WHERE x = 2 ORDER BY x)
+    SETTINGS input_format_parquet_page_filter_push_down = 1, input_format_parquet_use_offset_index = 1"
