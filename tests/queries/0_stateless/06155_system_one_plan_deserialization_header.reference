@@ -126,6 +126,16 @@ Join inputs of one name with swapped sides secondary INCORRECT_DATA
 Join inputs of one name and side secondary AMBIGUOUS_COLUMN_NAME
 Join inputs of one name and side in another order secondary INCORRECT_DATA
 Join output listed twice not optimized executed 0
+Join output under an unused alias INCORRECT_DATA
+Join output under an alias in the outputs executed 0
+Join output under an unused alias secondary INCORRECT_DATA
+Join output under an alias in the outputs secondary executed 0
+Join under a step that reads a changed type of another output executed 1
+Join under a step that reads the argument of an alias executed 1
+Join under a step that reads an output listed twice executed 1
+Join under a step that reads a changed type of another output secondary executed 1
+Join under a step that reads the argument of an alias secondary executed 1
+Join under a step that reads an output listed twice secondary executed 1
 Set from a subquery executed 0
 GatherSend over a set from a subquery INCORRECT_DATA
 Set from a subquery with GatherSend INCORRECT_DATA

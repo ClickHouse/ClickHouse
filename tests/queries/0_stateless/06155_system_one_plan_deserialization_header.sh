@@ -272,6 +272,14 @@ for query_kind in (1, 2):
             [("ReadNothing", b"", left), ("ReadNothing", b"", [B8])], 0, query_kind)
 run_join("output listed twice not optimized", outputs=[0, 0, 1], columns=[A8, A8, B8])
 
+# An `ALIAS` after the join returns its argument only while an output reads the alias.
+ALIAS_C = b"\x02" + sb("c") + U8 + vu(1) + vu(0) + b"\x00"   # the first node `AS c`
+C8 = ("c", U8)
+UNDER_ALIAS = dict(nodes=AB + [ALIAS_C], after=[2, 1], kind=INNER, strictness=ALL, optimized=True)
+for query_kind in (1, 2):
+    run_join("output under an unused alias", query_kind, **UNDER_ALIAS)
+    run_join("output under an alias in the outputs", query_kind, outputs=[2, 0, 1], columns=[C8, A8, B8], **UNDER_ALIAS)
+
 # The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
 SET_HASH = bytes(range(16))
 def node(step, columns, payload, *children):
@@ -287,6 +295,19 @@ READ_A = node("ReadNothing", [("a", U8)], b"")
 READ_B = node("ReadNothing", [("b", U8)], b"")
 SET = b"\x01" + sb("__set") + b"\x21" + vu(0) + b"\x03" + b"\x00" + SET_HASH   # a `COLUMN` node, a constant `Set`
 EXPRESSION = node("Expression", [("a", U8)], dag([inp("a", U8), SET], [0], [0]), READ_A)
+
+# The step above a join may read only one of its outputs, and the join still returns what that one is computed from.
+D8, NULLABLE_D8 = ("dummy", U8), ("toNullable(dummy)", NULLABLE + U8)
+for query_kind in (1, 2):
+    for label, nodes, outputs, after, columns, read in (
+            ("a changed type of another output", [to_nullable(U8)], [0, 2, 1], [0, 1], [D8, NULLABLE_D8, B8], 1),
+            ("the argument of an alias", [ALIAS_C], [2, 0, 1], [2, 1], [C8, D8, B8], 1),
+            ("an output listed twice", [], [0, 1, 0], [0, 1], [D8, B8, D8], 2)):
+        payload = join([inp(*D8), inp(*B8)] + nodes, [0, 1], outputs, after=after, kind=LEFT, strictness=ALL, optimized=True)
+        root = node("Expression", [columns[read]], dag([inp(*column) for column in columns], [0, 1, 2], [read]),
+                    node("Join", columns, payload, node("ReadFromSystemOne", [D8], b""), READ_B))
+        send(f"Join under a step that reads {label}" + (" secondary" if query_kind == 2 else ""), vu(VERSION) + body(root, vu(0)), query_kind)
+
 def gather(child):
     return node("GatherSend", [], sb("x") + vu(0), child)
 for label, root, sets in (

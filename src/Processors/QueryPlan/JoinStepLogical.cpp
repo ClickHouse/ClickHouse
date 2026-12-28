@@ -651,6 +651,11 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 
     const bool changes_outputs = !dropped_positions.empty() || plan.adds_dummy_output;
 
+    /// What the join returns now, collected before the unused actions are removed: an `ALIAS` returns its argument.
+    ActionsDAG::NodeRawConstPtrs returned_values;
+    for (const auto * action : actions_after_join)
+        returned_values.push_back(action->type == ActionsDAG::ActionType::ALIAS ? action->children.at(0) : action);
+
     /// An input reading a column its side keeps stays, also where nothing needs it any more; one reading a
     /// column the side dropped goes. A column a side keeps beyond what the join reads, or appends, is
     /// consumed by an input of its own, so that it stops here.
@@ -704,6 +709,13 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     for (const auto & node : actions_dag.getNodes())
         remaining_nodes.insert(&node);
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
+
+    /// A remaining output may read a value that was returned only for a dropped output or alias: the join still returns it.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned_nodes(new_actions_after_join.begin(), new_actions_after_join.end());
+    const auto read_nodes = findReachableNodes(dag_outputs, [&](const auto * node) { return returned_nodes.contains(node); });
+    for (const auto * value : returned_values)
+        if (read_nodes.contains(value) && returned_nodes.insert(value).second)
+            new_actions_after_join.push_back(value);
     actions_after_join = std::move(new_actions_after_join);
 
     for (size_t side = 0; side < 2; ++side)
@@ -3311,14 +3323,20 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
     return nodes;
 }
 
-/// A join returns the nodes of `actions_after_join`, an `ALIAS` there through its argument, and computes its outputs from them.
+/// A join returns the nodes of `actions_after_join` and computes its outputs from them. An `ALIAS` there returns its argument,
+/// but only while an output reads the alias: the unused columns pass removes it otherwise.
 /// Returns the first output that reads another input, with that input.
 static std::optional<std::pair<String, String>> findOutputInputNotAfterJoin(
     const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & actions_after_join)
 {
+    const auto read_by_outputs = findReachableNodes(dag.getOutputs());
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned;
     for (const auto * action : actions_after_join)
-        returned.insert(action->type == ActionsDAG::ActionType::ALIAS ? action->children.at(0) : action);
+    {
+        returned.insert(action);
+        if (action->type == ActionsDAG::ActionType::ALIAS && read_by_outputs.contains(action))
+            returned.insert(action->children.at(0));
+    }
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     for (const auto * output : dag.getOutputs())
