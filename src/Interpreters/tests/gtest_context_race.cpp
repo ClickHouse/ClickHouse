@@ -147,7 +147,8 @@ TEST(Context, TableFunctionResultsCopyRace)
         UInt64 i = 1;
         while (!stop.load(std::memory_order_relaxed))
         {
-            auto ast = makeASTFunction("numbers", make_intrusive<ASTLiteral>(Field(i++)));
+            auto ast = makeASTFunction("numbers", make_intrusive<ASTLiteral>(Field(i)));
+            ++i;
             try
             {
                 (void)context->executeTableFunction(ast);
@@ -331,9 +332,9 @@ TEST(Context, GetReadSettingsRace)
 /// threads target `max_read_buffer_size` and three siblings, all read by
 /// `doSettingsSanityCheckClamp`, and stay below its clamp ceilings so the values survive.
 ///
-/// `makeBackgroundContext` asserts on the process-wide static `background_context_instance`, so
-/// `setDefaultProfiles` can succeed at most once per binary: this is the only test that calls it,
-/// and it must not be repeated within one process.
+/// `makeBackgroundContext` asserts that the `ContextSharedPart` has no background context yet, and every
+/// test shares the fixture's one, so `setDefaultProfiles` can succeed at most once per binary: this is
+/// the only test that calls it, and it must not be repeated within one process.
 ///
 /// This test only carries signal on a ThreadSanitizer build. On every other build it passes either
 /// way.
@@ -378,7 +379,8 @@ TEST(Context, SetDefaultProfilesRace)
             size_t iteration = 0;
             while (!stop.load(std::memory_order_relaxed))
             {
-                const UInt64 size = ++iteration % 2 ? 1048576 : 2097152;
+                ++iteration;
+                const UInt64 size = iteration % 2 ? 1048576 : 2097152;
                 context->setSetting("max_read_buffer_size", Field(size));
                 context->setSetting("max_read_buffer_size_local_fs", Field(size));
                 context->setSetting("max_read_buffer_size_remote_fs", Field(size));
