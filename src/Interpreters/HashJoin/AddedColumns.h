@@ -9,6 +9,8 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/TableJoin.h>
 
+#include <algorithm>
+#include <limits>
 #include <span>
 
 namespace DB
@@ -19,7 +21,6 @@ namespace ErrorCodes
 }
 
 class ExpressionActions;
-using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class MatchedRowsStats;
 
@@ -170,13 +171,14 @@ public:
         const Block & saved_block_sample,
         const HashJoin & join,
         const IColumn * left_asof_key_,
-        ExpressionActionsPtr additional_filter_expression_,
+        size_t max_joined_block_rows_,
         const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos_,
         bool is_join_get_,
         bool record_refs_for_stats)
         : left_block(left_block_.getSourceBlock())
-        , additional_filter_expression(additional_filter_expression_)
+        , additional_filter_expression(join.getTableJoin().getMixedJoinExpression().get())
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
+        , max_joined_block_rows(max_joined_block_rows_ ? max_joined_block_rows_ : std::numeric_limits<size_t>::max())
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
         , amac_mode(join.getTableJoin().hashJoinAmacMode())
@@ -188,7 +190,8 @@ public:
             ++num_columns_to_add;
 
         record_row_refs = num_columns_to_add > 0 || record_refs_for_stats;
-        lazy_output.reserve(rows_to_add);
+        if (record_row_refs)
+            lazy_output.reserve(std::min(rows_to_add, max_joined_block_rows));
 
         columns.reserve(num_columns_to_add);
         lazy_output.type_name.reserve(num_columns_to_add);
@@ -276,11 +279,13 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
-    Block left_block;
-    ExpressionActionsPtr additional_filter_expression;
+    /// The probe borrows the source block until it splits off the remaining rows.
+    /// The join owns the expression for the lifetime of the probe.
+    const Block & left_block;
+    const ExpressionActions * const additional_filter_expression;
     const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos;
 
-    size_t max_joined_block_rows = 0;
+    const size_t max_joined_block_rows;
     size_t rows_to_add;
     bool need_filter = false;
     bool enable_prefetch = true;

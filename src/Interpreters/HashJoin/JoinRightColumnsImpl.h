@@ -677,23 +677,23 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     const bool need_filter = Features::need_filter || added_columns.need_filter;
 
     const size_t batch_position = data.batch_first_row - data.first_row;
-    if (batch_position == 0)
-    {
-        if (need_filter)
-        {
-            added_columns.filter = IColumn::Filter(data.rows, 0);
-            added_columns.matched_rows.reserve(data.rows);
-        }
-
-        if constexpr (Features::need_replication)
-            added_columns.offsets_to_replicate = IColumn::Offsets(data.rows);
-    }
-
     const ColumnPtr filter_col = evaluateAdditionalFilter(data);
     PaddedSpan<const UInt8> filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
     const PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
     const IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
     const size_t left_rows = row_replicate_offset.size();
+
+    /// One left row can fill the entire batch. Size the output for the rows that reached the
+    /// predicate, because the next call will build its own output for the rest of the block.
+    const size_t processed_rows = batch_position + left_rows;
+    if (need_filter)
+    {
+        added_columns.filter.resize_fill(processed_rows);
+        added_columns.matched_rows.reserve(processed_rows);
+    }
+    if constexpr (Features::need_replication)
+        added_columns.offsets_to_replicate.resize(processed_rows);
+
     if (auto * sink = data.left_block_state.probe_hit_rate_sink)
     {
         chassert(num_disjuncts == 1);
@@ -854,20 +854,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             added_columns.matched_left_rows += matched_left;
     }
 
-    /// After the last batch of the call, trim the filter to the rows the call processed. The loop above may stop early at
-    /// `max_joined_block_rows`, and the left block is cut to the processed rows downstream. The required right key column is
-    /// built from the filter, so it must have the same rows as the cut left block.
-    if (left_rows < data.batch_rows || batch_position + data.batch_rows == data.rows)
-    {
-        const size_t left_block_rows = batch_position + left_rows;
-        if constexpr (Features::need_replication)
-        {
-            added_columns.offsets_to_replicate.resize(left_block_rows);
-            added_columns.filter.resize(left_block_rows);
-        }
-        else if (need_filter)
-            added_columns.filter.resize(left_block_rows);
-    }
     return left_rows;
 }
 
