@@ -158,12 +158,12 @@ DROP TABLE t_scalar_subquery_projection;
 SELECT '-- Projection sorting key on an if with constant strings, merge after the ALTER';
 DROP TABLE IF EXISTS t_lc_projection;
 -- optimize_if_transform_const_strings_to_lowcardinality makes an if with constant string branches LowCardinality.
-CREATE TABLE t_lc_projection (id UInt64, a UInt64, s String, PROJECTION p (SELECT id, s ORDER BY s))
+-- The ALTER must not change the projection's key itself: such an ALTER is refused.
+CREATE TABLE t_lc_projection (id UInt64, a UInt64, s String ALIAS if(a = 1, 'fresh', 'old'), PROJECTION p (SELECT id, s ORDER BY s))
 ENGINE = ReplacingMergeTree ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild';
-INSERT INTO t_lc_projection VALUES (1, 0, 'x');
-INSERT INTO t_lc_projection VALUES (2, 1, 'y');
-ALTER TABLE t_lc_projection MODIFY COLUMN s ALIAS if(a = 1, 'fresh', 'old')
-SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+INSERT INTO t_lc_projection (id, a) VALUES (1, 0);
+INSERT INTO t_lc_projection (id, a) VALUES (2, 1);
+ALTER TABLE t_lc_projection COMMENT COLUMN a 'c' SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
 INSERT INTO t_lc_projection (id, a) VALUES (3, 1);
 OPTIMIZE TABLE t_lc_projection FINAL;
 SELECT id, s FROM t_lc_projection ORDER BY id;
