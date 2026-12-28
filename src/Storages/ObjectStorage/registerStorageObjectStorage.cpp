@@ -137,6 +137,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     /// still starts and the table is merely inaccessible) instead of escalating, controlled by the server
     /// setting `s3_load_table_anonymously_if_credentials_restricted`.
     configuration->is_loading_from_existing_metadata = isLoadingFromExistingMetadata(args.mode);
+    configuration->analyze_partition_key = !expectsExistingState(args.mode) || context->getUserID().has_value();
 
     /// Only a user-issued `CREATE` may apply the `file_like_engine_default_partition_strategy`
     /// default; ATTACH / startup / RESTORE / replicated-DDL replay must load pre-existing

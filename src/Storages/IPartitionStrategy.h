@@ -28,7 +28,7 @@ struct IPartitionStrategy
 
     virtual ~IPartitionStrategy() = default;
 
-    /// Rebuilt on every call if non-deterministic. A sink calls it once and reuses the result for all its chunks,
+    /// Built on every call. A sink calls it once and reuses the result for all its chunks,
     /// so a stateful function keeps its state across the chunks of one INSERT.
     [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const = 0;
 
@@ -60,8 +60,6 @@ protected:
     const KeyDescription partition_key_description;
     const Block sample_block;
     const String database;
-
-    std::optional<PartitionExpressionActionsAndColumnName> cached_result;
 };
 
 /*
@@ -87,7 +85,8 @@ struct PartitionStrategyFactory
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
         /// Only used by the `hive` strategy, to make the read glob match compressed files as well.
-        const std::string & compression_method = "auto");
+        const std::string & compression_method = "auto",
+        bool analyze_partition_key = true);
 };
 
 /*
