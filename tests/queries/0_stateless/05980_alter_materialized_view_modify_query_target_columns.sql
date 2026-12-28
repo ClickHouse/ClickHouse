@@ -51,3 +51,11 @@ SET allow_materialized_view_with_bad_select = 0;
 ALTER TABLE mv_gone MODIFY QUERY SELECT payment_id FROM payments WHERE payment_id > 0; -- { serverError UNKNOWN_TABLE }
 SET allow_materialized_view_with_bad_select = 1;
 ALTER TABLE mv_gone MODIFY QUERY SELECT payment_id FROM payments WHERE payment_id > 0;
+
+DROP TABLE mv;
+DROP TABLE rmv;
+DROP TABLE mv_gone;
+DROP TABLE enriched;
+DROP TABLE enriched_rmv;
+DROP TABLE orders;
+DROP TABLE payments;
