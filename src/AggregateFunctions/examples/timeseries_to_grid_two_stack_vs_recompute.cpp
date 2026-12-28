@@ -13,8 +13,6 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesCompensatedSum.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesIntegralToGrid.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesLinearRegression.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMax.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMin.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesVariance.h>
 
@@ -62,8 +60,8 @@ DateTime64 gridPoint(size_t grid_index)
 /// The raw samples of a bucket, passed to the aggregators that take ranges of sorted samples.
 using RawSamples = AggregateFunctionTimeseriesSamples<DateTime64, Float64>;
 
-/// One bucket map per series. The bucket type is per aggregator family: most keep raw samples
-/// (`RawSamples`), while the maximum stores its `Summary` directly.
+/// One bucket map per series. The bucket type is the one of the aggregator: raw samples (`RawSamples`)
+/// or a summary.
 template <typename Bucket>
 using Dataset = std::vector<UnorderedMapWithMemoryTracking<size_t, Bucket>>;  /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 
@@ -177,23 +175,11 @@ int mainEntryExampleTimeSeriesToGridTwoStackVsRecompute(int, char **)
         [](size_t stack_size) { return LinearRegressionTraits::Aggregator{stack_size, /* grid_start */ DateTime64(0), /* predict_offset */ Float64(0), /* column_to_grid_multiplier */ 1, /* column_ticks_per_second */ 1}; },
         checksum);
 
-    /// Compensated sum (`timeSeriesSumToGrid` / `timeSeriesAvgToGrid` share the same `Summary`, so one measurement
-    /// covers both).
+    /// Compensated sum (`timeSeriesSumToGrid`). `timeSeriesAvgToGrid` keeps a mean, whose merge does more work, and is not
+    /// measured here.
     using CompensatedSumTraits = AggregateFunctionTimeseriesCompensatedSumTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* is_avg */ false>;
     runFunction("timeSeriesSumToGrid", buildDataset<RawSamples>(),
         [](size_t stack_size) { return CompensatedSumTraits::Aggregator{stack_size}; },
-        checksum);
-
-    /// Maximum (`timeSeriesMaxToGrid` / `timeSeriesTimestampOfMaxToGrid` differ only in the result; the buckets are summaries).
-    using MaxTraits = AggregateFunctionTimeseriesMaxTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* return_timestamp */ false>;
-    runFunction("timeSeriesMaxToGrid", buildDataset<typename MaxTraits::Bucket>(),
-        [](size_t stack_size) { return typename MaxTraits::Aggregator{stack_size}; },
-        checksum);
-
-    /// Minimum (`timeSeriesMinToGrid` / `timeSeriesTimestampOfMinToGrid` differ only in the result; the buckets are raw samples).
-    using MinTraits = AggregateFunctionTimeseriesMinTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* return_timestamp */ false>;
-    runFunction("timeSeriesMinToGrid", buildDataset<RawSamples>(),
-        [](size_t stack_size) { return typename MinTraits::Aggregator{stack_size}; },
         checksum);
 
     /// Variance (`timeSeriesStdvarToGrid` / `timeSeriesStddevToGrid` differ only in the result; the buckets are raw samples).
