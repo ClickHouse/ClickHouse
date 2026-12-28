@@ -12,6 +12,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
@@ -433,7 +434,8 @@ private:
             }
             case ProtobufTypedField::Kind::Map:
             {
-                const auto & array = assert_cast<const ColumnMap &>(values).getNestedColumn();
+                const ColumnPtr map = removeRepeatedKeys(assert_cast<const ColumnMap &>(values).getNestedColumn());
+                const auto & array = assert_cast<const ColumnArray &>(*map);
                 const auto & entries = assert_cast<const ColumnTuple &>(array.getData());
                 const ColumnPtr entry_values = convert(field.children.front(), entries.getColumnPtr(1));
                 return ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{entries.getColumnPtr(0), entry_values}), array.getOffsetsPtr()));
@@ -442,6 +444,28 @@ private:
         if (!nullable)
             return res;
         return ColumnNullable::create(res, nulls);
+    }
+
+    /// A message can have several entries with one key, and the value of the key is in the last of them.
+    static ColumnPtr removeRepeatedKeys(const ColumnArray & map)
+    {
+        const IColumn & keys = assert_cast<const ColumnTuple &>(map.getData()).getColumn(0);
+        const auto & offsets = map.getOffsets();
+        IColumn::Filter is_last(keys.size(), 1);
+        auto new_offsets = ColumnArray::ColumnOffsets::create();
+        new_offsets->reserve(offsets.size());
+        size_t num_entries = 0;
+        for (size_t row = 0; row < offsets.size(); ++row)
+        {
+            UnorderedSetWithMemoryTracking<std::string_view> found_keys;
+            for (size_t i = offsets[row]; i > offsets[row - 1]; --i)
+                is_last[i - 1] = found_keys.insert(keys.getDataAt(i - 1)).second;
+            num_entries += found_keys.size();
+            new_offsets->insertValue(num_entries);
+        }
+        if (num_entries == keys.size())
+            return map.getPtr();
+        return ColumnArray::create(map.getData().filter(is_last, num_entries), std::move(new_offsets));
     }
 
     static ColumnPtr convertEnum(const ProtobufTypedField & field, const ColumnInt32 & column, const ColumnPtr & nulls)

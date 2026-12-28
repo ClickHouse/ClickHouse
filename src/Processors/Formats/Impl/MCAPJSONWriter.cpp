@@ -6,7 +6,6 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Base64.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
@@ -227,30 +226,16 @@ void MCAPJSONWriter::writeMap(const Node & node, const IColumn & column, size_t 
         return;
     }
 
-    /// A message can have several entries with one key, and the value of the key is in the last of them.
-    VectorWithMemoryTracking<String> keys(end - begin);
-    VectorWithMemoryTracking<UInt8> is_last(end - begin);
-    UnorderedSetWithMemoryTracking<std::string_view> found_keys;
-    for (size_t i = keys.size(); i > 0; --i)
-    {
-        WriteBufferFromOwnString key;
-        node.serialization->serializeText(entries.getColumn(0), begin + i - 1, key, getSettings());
-        keys[i - 1] = key.str();
-        is_last[i - 1] = found_keys.insert(keys[i - 1]).second;
-    }
-
     writeChar('{', out);
-    bool is_first = true;
-    for (size_t i = 0; i < keys.size(); ++i)
+    for (size_t i = begin; i < end; ++i)
     {
-        if (!is_last[i])
-            continue;
-        if (!is_first)
+        if (i != begin)
             writeChar(',', out);
-        is_first = false;
-        writeValidString(keys[i], out);
+        WriteBufferFromOwnString key;
+        node.serialization->serializeText(entries.getColumn(0), i, key, getSettings());
+        writeValidString(key.str(), out);
         writeChar(':', out);
-        writeNode(node.children.front(), entries.getColumn(1), begin + i, out, omitted_paths);
+        writeNode(node.children.front(), entries.getColumn(1), i, out, omitted_paths);
     }
     writeChar('}', out);
 }

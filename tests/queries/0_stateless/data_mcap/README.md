@@ -61,8 +61,8 @@ writes most of them with the reference Python writer (`pip install mcap zstandar
   whose type starts a chain of 1100 message types, each the type of a field
   of the previous one.
 - `protobuf_repeated_map_key.mcap` — a Protobuf message that has two entries
-  of one key in a map of numbers and in a map of messages, and a message with a
-  map of 5000 entries.
+  of one key in a map of numbers and in a map of messages, and a message with
+  5000 entries of one key.
 - `other_encodings.mcap` — one message in each of the channels that the format
   does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
   message in big endian and a JSON object.

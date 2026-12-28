@@ -590,7 +590,7 @@ with open(out / "protobuf_repeated_map_key.mcap", "wb") as f:
     payload = first.SerializeToString(deterministic=True) + second.SerializeToString(deterministic=True)
     channel = writer.register_channel("/repeated", "protobuf", schema)
     writer.add_message(channel, START, payload, START, 0)
-    # More entries than the limit of the size of an array.
+    # More entries of one key than the limit of the size of an array.
     first.numbers.pop("first")
     first.parts.clear()
     writer.add_message(channel, START + 1, first.SerializeToString() * 5000, START, 1)
