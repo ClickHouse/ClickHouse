@@ -1595,6 +1595,42 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         return true;
     };
 
+    /// Evaluates a `LIKE` pattern by scanning the dictionary. For a map, the pattern has to match any of the keys or values,
+    /// and each of them is tokenized on its own, so the matching tokens give the rows in the same way as for a string.
+    /// Requires explicit opt-in via use_text_index_like_evaluation_by_dictionary_scan because scanning
+    /// the index dictionary for pattern-matching tokens has non-trivial overhead.
+    auto try_search_like_pattern = [&]
+    {
+        if (!like_optimization_supported_tokenizers.contains(tokenizer->getType()) || has_preprocessor || has_postprocessor
+            || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+            return false;
+
+        /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
+        /// Add support for multiple patterns later with hint mode:
+        /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
+        /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
+        /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
+        /// 4. Fall-back to the brute-force search for other cases for now.
+        /// Follow-up:
+        /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
+        /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
+        /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
+        auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
+        const bool is_infix = isInfixPattern(value_field.safeGet<String>());
+        if (patterns.size() != 1 || (!is_infix && !affix_patterns_allowed))
+            return false;
+
+        const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
+        const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
+
+        out.function = RPNElement::FUNCTION_LIKE;
+        out.text_search_queries.emplace_back(
+            std::make_shared<TextSearchQuery>(
+                function_name, TextSearchMode::Any, pattern_read_mode,
+                VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+        return true;
+    };
+
     if (has_map_keys_column || has_map_values_column)
     {
         if (!value_data_type.isStringOrFixedString())
@@ -1612,13 +1648,21 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return true;
         };
 
+        auto make_map_like_function = [&]
+        {
+            if (try_search_like_pattern())
+                return true;
+
+            return tokenizer->supportsStringLike() && make_map_function(stringLikeToTokens(value_field));
+        };
+
         /// mapContainsKey* can be used only with an index defined as `mapKeys(Map(String, ...))`
         if (has_map_keys_column)
         {
             if (function_name == "mapContainsKey" || function_name == "has")
                 return make_map_function(stringToTokens(value_field, /*compact=*/ true));
-            if (function_name == "mapContainsKeyLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+            if (function_name == "mapContainsKeyLike")
+                return make_map_like_function();
         }
 
         /// mapContainsValue* can be used only with an index defined as `mapValues(Map(String, ...))`
@@ -1626,8 +1670,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         {
             if (function_name == "mapContainsValue")
                 return make_map_function(stringToTokens(value_field, /*compact=*/ true));
-            if (function_name == "mapContainsValueLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+            if (function_name == "mapContainsValueLike")
+                return make_map_like_function();
         }
 
         return false;
@@ -1976,37 +2020,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     /// Currently, not all token extractors support LIKE-style matching.
     if (function_name == "like")
     {
-        /// Requires explicit opt-in via use_text_index_like_evaluation_by_dictionary_scan because scanning
-        /// the index dictionary for pattern-matching tokens has non-trivial overhead.
-        if (like_optimization_supported_tokenizers.contains(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
-            && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
-        {
-            /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
-            /// Add support for multiple patterns later with hint mode:
-            /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
-            /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
-            /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
-            /// 4. Fall-back to the brute-force search for other cases for now.
-            /// Follow-up:
-            /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
-            /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
-            /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
-            const auto & like_pattern = value_field.safeGet<String>();
-            auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
-            const bool is_infix = isInfixPattern(like_pattern);
-            if (patterns.size() == 1 && (is_infix || affix_patterns_allowed))
-            {
-                const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
-                const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
-
-                out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
-                return true;
-            }
-        }
+        if (try_search_like_pattern())
+            return true;
 
         /// When the like optimization is not enabled, we fallback to the HINT mode.
         if (!tokenizer->supportsStringLike())
