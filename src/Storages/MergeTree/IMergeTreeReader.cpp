@@ -169,7 +169,8 @@ IMergeTreeReader::IMergeTreeReader(
     for (const auto & column : getColumns())
     {
         /// Decided on the requested name, as `injectRequiredColumns` decides it, not on a remapped `Nested` leaf.
-        const auto & original_column = *requested_column++;
+        const auto & original_column = *requested_column;
+        ++requested_column;
         std::optional<String> subcolumn_name_in_part;
         auto & source = sources_of_columns.emplace_back();
         if (original_column.isSubcolumn())
@@ -287,7 +288,8 @@ IMergeTreeReader::IMergeTreeReader(
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
-            size_t current_pos = pos++;
+            size_t current_pos = pos;
+            ++pos;
 
             /// Only full String and Nullable(String) columns are supported.
             if (column.isSubcolumn() || !isString(removeNullable(column.type)))
@@ -490,7 +492,16 @@ void IMergeTreeReader::fillMissingColumns(
                 auto converted_column = converted_read_columns.begin();
                 available_columns.clear();
                 for (size_t i = 0; i < columns_to_read.size(); ++i)
-                    available_columns.push_back(isExtractedFromSource(i) ? columns_to_read[i] : *converted_column++);
+                {
+                    if (isExtractedFromSource(i))
+                    {
+                        available_columns.push_back(columns_to_read[i]);
+                        continue;
+                    }
+
+                    available_columns.push_back(*converted_column);
+                    ++converted_column;
+                }
             }
 
             DB::fillMissingColumns(
@@ -625,6 +636,27 @@ void IMergeTreeReader::evaluateMissingDefaults(
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
+        /// `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        const auto & combined_columns = storage_snapshot->metadata->getColumns();
+
+        /// A subcolumn with the name of an `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`) is not
+        /// that column. In the default expressions the name means the `EPHEMERAL` column, as on insert, so the subcolumn
+        /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
+        auto is_subcolumn_named_as_ephemeral = [&](const NameAndTypePair & column)
+        {
+            if (!column.isSubcolumn())
+                return false;
+            const auto * description = combined_columns.tryGet(column.name);
+            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        };
+
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
+        /// column is never read, so a column with its name there is such a subcolumn.
+        /// The block may become empty, the number of rows is passed to the expressions separately.
+        for (const auto & column : combined_columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
+                additional_columns.erase(column.name);
+
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
@@ -633,6 +665,12 @@ void IMergeTreeReader::evaluateMissingDefaults(
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (res_columns[pos] && is_subcolumn_named_as_ephemeral(*it))
+            {
+                /// Already read, it is returned as is.
+                continue;
+            }
+
             if (res_columns[pos])
             {
                 /// If column is already read, request it as is.
@@ -673,6 +711,8 @@ void IMergeTreeReader::evaluateMissingDefaults(
                 continue;
 
             res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
+            if (is_subcolumn_named_as_ephemeral(*it))
+                continue;
             if (!additional_columns.has(it->name))
                 additional_columns.insert({res_columns[pos], it->type, it->name});
             if (full_requested_columns_set.emplace(it->name).second)
@@ -690,7 +730,11 @@ void IMergeTreeReader::evaluateMissingDefaults(
             if (is_extracted_from_source(pos, it->name))
                 continue;
 
-            if (additional_columns.has(it->name))
+            bool named_as_ephemeral = is_subcolumn_named_as_ephemeral(*it);
+            if (named_as_ephemeral && res_columns[pos])
+                continue;
+
+            if (!named_as_ephemeral && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

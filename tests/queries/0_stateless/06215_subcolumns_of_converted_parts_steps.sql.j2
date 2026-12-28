@@ -144,5 +144,40 @@ ALTER TABLE t_{{ side }} MODIFY COLUMN x Tuple(a String) DEFAULT tuple('1') SETT
 {{ q(label, 'pw', 't_before', 't_after', 'id', "x.a = '2'") }}
 {% endfor %}
 
+-- The same, for a value of a `Map` key that the patch part does not have: its default is of the new type.
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1), (2);
+ALTER TABLE t_{{ side }} ADD COLUMN x Map(String, UInt8);
+UPDATE t_{{ side }} SET x = map('j', 7) WHERE id = 1;
+ALTER TABLE t_{{ side }} MODIFY COLUMN x Map(String, String) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' absent map' %}
+{{ q(label, 'k', 't_before', 't_after', 'id, x.key_k', '') }}
+{{ q(label, 'jk', 't_before', 't_after', 'id, x.key_j, x.key_k, x', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id', "x.key_k = ''") }}
+{% endfor %}
+
+-- A subcolumn extracted from its source and an `EPHEMERAL` column of the same name: the default of `c` reads the column.
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, a String, `a.size0` UInt64 EPHEMERAL id + 10) ENGINE = MergeTree ORDER BY id SETTINGS {{ kind_settings }};
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} (id, a) VALUES (1, '[10,20]'), (2, '[30]');
+ALTER TABLE t_{{ side }} ADD COLUMN c UInt64 DEFAULT `a.size0`;
+ALTER TABLE t_{{ side }} MODIFY COLUMN a Array(UInt8) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' ephemeral' %}
+{{ q(label, 'c', 't_before', 't_after', 'id, c, a.size0', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id, c', 'a.size0 = 2') }}
+{% endfor %}
+
 DROP TABLE t_before;
 DROP TABLE t_after;

@@ -288,3 +288,13 @@ w absent pw	[(1)]	OK
 c absent a	[(1,\'2\'),(2,\'1\')]	OK
 c absent xa	[(1,(\'2\'),\'2\'),(2,(\'1\'),\'1\')]	OK
 c absent pw	[(1)]	OK
+w absent map k	[(1,\'\'),(2,\'\')]	OK
+w absent map jk	[(1,\'7\',\'\',{\'j\':\'7\'}),(2,\'\',\'\',{})]	OK
+w absent map pw	[(1),(2)]	OK
+c absent map k	[(1,\'\'),(2,\'\')]	OK
+c absent map jk	[(1,\'7\',\'\',{\'j\':\'7\'}),(2,\'\',\'\',{})]	OK
+c absent map pw	[(1),(2)]	OK
+w ephemeral c	[(1,11,2),(2,12,1)]	OK
+w ephemeral pw	[(1,11)]	OK
+c ephemeral c	[(1,11,2),(2,12,1)]	OK
+c ephemeral pw	[(1,11)]	OK
