@@ -43,6 +43,9 @@ wait_for_row()
 
 echo "Unbounded, appended records"
 out=${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_appended.out
+# Remove the output before starting each background query: the loops below wait for it to become non-empty,
+# and the redirection of the background query may truncate a stale output only after the first check.
+rm -f "$out"
 $STREAMING_CLIENT -q "SELECT DISTINCT value FROM file_log STREAM TAIL WHERE value NOT LIKE '%incomplete%' LIMIT 1" > "$out" &
 pid=$!
 wait_for_row "$out" "$dir/a.log" "new"
@@ -50,6 +53,7 @@ wait $pid
 cat "$out"
 
 echo "Unbounded, new files"
+rm -f "$out"
 $STREAMING_CLIENT -q "SELECT DISTINCT value FROM file_log STREAM TAIL WHERE value NOT LIKE '%incomplete%' AND value != 'new' LIMIT 1" > "$out" &
 pid=$!
 for i in {1..600}
