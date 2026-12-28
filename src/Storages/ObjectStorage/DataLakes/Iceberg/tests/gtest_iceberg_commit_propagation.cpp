@@ -92,7 +92,9 @@ public:
     {
         if (object.remote_path.ends_with("version-hint.text"))
             return false;
-        return exists_answer(exists_calls++);
+        const size_t call = exists_calls;
+        ++exists_calls;
+        return exists_answer(call);
     }
 
     std::string getName() const override { return "ThrowingObjectStorage"; }

@@ -1,0 +1,8 @@
+3	105
+3	105
+id		
+a		
+a.y	EPHEMERAL	9
+z	ALIAS	`a.x`
+d	DEFAULT	`a.y` + 100
+3	105
