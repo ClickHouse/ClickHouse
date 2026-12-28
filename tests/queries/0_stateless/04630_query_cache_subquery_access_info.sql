@@ -81,6 +81,10 @@ ORDER BY event_time_microseconds;
 
 -- `view` leaves its query argument unresolved in the query tree, so the access info collector must not
 -- descend into it. The second run of each query is answered from the query cache and used to throw `LOGICAL_ERROR`.
+-- Clear the cache so that the first run of each query below is a miss: otherwise the `UNION` member
+-- `SELECT x FROM t_subquery_access` can be answered by the entry stored by the first query of the test.
+SYSTEM CLEAR QUERY CACHE;
+
 SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(3)) SETTINGS use_query_cache = 1);
 SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(3)) SETTINGS use_query_cache = 1);
 SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(4)) UNION ALL SELECT x FROM t_subquery_access SETTINGS use_query_cache = 1);
