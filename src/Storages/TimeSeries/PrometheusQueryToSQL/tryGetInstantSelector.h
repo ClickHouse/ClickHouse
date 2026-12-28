@@ -10,4 +10,7 @@ namespace DB::PrometheusQueryToSQL
 /// and offset. Returns nullptr for any other expression.
 const PrometheusQueryTree::InstantSelector * tryGetInstantSelector(const Node * node);
 
+/// An equality matcher on a non-empty `__name__` limits the selector to one metric.
+bool selectsSingleMetric(const PrometheusQueryTree::InstantSelector & selector);
+
 }

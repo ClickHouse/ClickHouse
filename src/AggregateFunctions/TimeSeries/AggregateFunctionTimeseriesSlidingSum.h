@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 #include <base/Decimal.h>
@@ -21,8 +22,9 @@ namespace DB
 /// and `SummaryType::merge(const SummaryType &)` combines two of them (associative).
 ///
 /// The removal strategy is chosen automatically:
-///  - if `SummaryType` is *invertible* - it has `void unmerge(const SummaryType & leaving, const SummaryType * new_first)`
-///    - a single running sum is kept, `add` merges into it and `removeBefore` unmerges the values leaving the window.
+///  - if `SummaryType` has `unmerge(const SummaryType & leaving, const SummaryType * new_first)`, keep a running sum.
+///    A void return means removal always succeeds. A bool return of false requests one ordered rebuild after
+///    all expired buckets have been removed, for example when subtracting a counter reset would lose precision.
 ///  - otherwise the value cannot be subtracted, so:
 ///     - if `stack_size > 0`: a two-stack monoid queue (the "Two-Stacks" sliding-window algorithm). Values entering at
 ///       the right edge are pushed onto the back stack, values leaving at the left edge are popped from the front
@@ -89,7 +91,21 @@ public:
             {
                 const SummaryType leaving = std::move(window.front().second);
                 window.pop_front();
-                current_sum.unmerge(leaving, window.empty() ? nullptr : &window.front().second);
+                const auto * new_first = window.empty() ? nullptr : &window.front().second;
+                if constexpr (std::is_same_v<decltype(current_sum.unmerge(leaving, new_first)), bool>)
+                {
+                    if (!current_sum.unmerge(leaving, new_first))
+                    {
+                        while (!window.empty() && window.front().first <= cut_off)
+                            window.pop_front();
+                        current_sum = SummaryType{};
+                        for (const auto & bucket : window)
+                            current_sum.merge(bucket.second);
+                        return;
+                    }
+                }
+                else
+                    current_sum.unmerge(leaving, new_first);
             }
         }
         else if (use_two_stacks)

@@ -18,6 +18,17 @@ namespace DB::ErrorCodes
 namespace DB::PrometheusQueryToSQL
 {
 
+ASTPtr makeGridHasValuesCondition()
+{
+    return makeASTFunction(
+        "arrayExists",
+        makeASTFunction(
+            "lambda",
+            makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
+            makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>("x"))),
+        make_intrusive<ASTIdentifier>(ColumnNames::Values));
+}
+
 SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & context)
 {
     if (query_piece.type != ResultType::INSTANT_VECTOR)

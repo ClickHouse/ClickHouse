@@ -1668,6 +1668,12 @@ void RestorerFromBackup::addDataRestoreTask(DataRestoreTask && new_task)
     data_restore_tasks.push_back(std::move(new_task));
 }
 
+void RestorerFromBackup::addDataRestoreGuard(std::shared_ptr<void> guard)
+{
+    std::lock_guard lock{mutex};
+    data_restore_guards.emplace_back(std::move(guard));
+}
+
 void RestorerFromBackup::runDataRestoreTasks()
 {
     /// Every earlier stage has joined its own tasks, so this is the first point where a test can

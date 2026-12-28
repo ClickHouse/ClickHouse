@@ -12,6 +12,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 #include <algorithm>
 
 
@@ -134,14 +135,8 @@ namespace
         checkStackSize();
 
         if (node->node_type == NodeType::InstantSelector)
-        {
-            const auto & matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
-            return std::ranges::any_of(matchers, [](const Matcher & matcher)
-            {
-                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ
-                    && !matcher.label_value.empty();
-            });
-        }
+            return selectsSingleMetric(static_cast<const PrometheusQueryTree::InstantSelector &>(*node));
+
         const auto * argument = getLabelPreservingArgument(node);
         return argument && hasSingleMetricName(argument);
     }

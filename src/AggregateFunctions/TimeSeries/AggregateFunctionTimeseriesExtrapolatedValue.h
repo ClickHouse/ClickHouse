@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 
@@ -57,6 +58,15 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         ValueType last_value = 0;
         UInt64 count = 0;
         Float64 resets = 0;
+        bool exact_resets = true;
+
+        void addReset(Float64 value)
+        {
+            resets += value;
+            /// Nonnegative integer contributions and all their partial sums are exactly representable below 2^53.
+            /// Use a strict bound because 2^53 + 1 can round down to 2^53.
+            exact_resets = exact_resets && value >= 0 && value == std::trunc(value) && resets < 0x1p53;
+        }
 
         void merge(const Summary & added)
         {
@@ -70,34 +80,47 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
             if constexpr (check_resets)
             {
                 if (last_value > added.first_value)
-                    resets += static_cast<Float64>(last_value);     /// reset across the bucket boundary
+                    addReset(static_cast<Float64>(last_value)); /// Reset across the bucket boundary.
+                if (added.resets != 0)
+                {
+                    resets += added.resets;
+                    exact_resets = exact_resets && added.exact_resets && resets < 0x1p53;
+                }
             }
-            resets += added.resets;
             last_timestamp = added.last_timestamp;
             last_value = added.last_value;
             count += added.count;
         }
 
-        void unmerge(const Summary & leaving, const Summary * new_first)
+        bool unmerge(const Summary & leaving, const Summary * new_first)
         {
-            resets -= leaving.resets;
-            count -= leaving.count;
-            if (new_first)
+            if (!new_first)
             {
-                if constexpr (check_resets)
-                {
-                    if (leaving.last_value > new_first->first_value)
-                        resets -= static_cast<Float64>(leaving.last_value);     /// drop the cross-boundary reset
-                }
-                first_timestamp = new_first->first_timestamp;
-                first_value = new_first->first_value;
+                *this = Summary{};
+                return true;
             }
+
+            if constexpr (check_resets)
+            {
+                const bool boundary_reset = leaving.last_value > new_first->first_value;
+                /// Subtracting a large reset can lose a smaller one. Replay the window if removal may be inexact.
+                if (!exact_resets && (leaving.resets != 0 || boundary_reset))
+                    return false;
+                resets -= leaving.resets;
+                if (boundary_reset)
+                    resets -= static_cast<Float64>(leaving.last_value);
+            }
+
+            count -= leaving.count;
+            first_timestamp = new_first->first_timestamp;
+            first_value = new_first->first_value;
+            return true;
         }
     };
 
     /// Sliding aggregator for rate/increase/delta: preaggregates each bucket into a `Summary` and keeps the window's
-    /// summary in a `SlidingSum`. `Summary` is invertible, so the window is maintained with a single running
-    /// sum in O(1) per bucket; `getResult` reads its first/last sample, count and resets.
+    /// summary in a `SlidingSum`. Updates take O(1) per bucket unless removing a reset requires replaying
+    /// the retained summaries. `getResult` reads the endpoints, count and resets.
     struct Aggregator
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
@@ -130,7 +153,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
                     else if constexpr (check_resets)
                     {
                         if (summary.last_value > value)
-                            summary.resets += static_cast<Float64>(summary.last_value);
+                            summary.addReset(static_cast<Float64>(summary.last_value));
                     }
                     summary.last_timestamp = timestamp;
                     summary.last_value = value;

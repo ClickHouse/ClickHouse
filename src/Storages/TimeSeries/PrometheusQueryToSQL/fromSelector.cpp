@@ -9,9 +9,9 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-
-#include <algorithm>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -42,15 +42,7 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
-        const bool single_metric_name = std::ranges::any_of(
-            instant_selector_node->matchers,
-            [](const PrometheusQueryTree::Matcher & matcher)
-            {
-                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
-                    && !matcher.label_value.empty();
-            });
-        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
+        res.metric_name_count = selectsSingleMetric(*instant_selector_node) ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
@@ -176,14 +168,7 @@ namespace
         filter_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
         filter_builder.from_table = context.subqueries.back().name;
 
-        const String filter_iterator_name = "x";
-        filter_builder.where = makeASTFunction(
-            "arrayExists",
-            makeASTFunction(
-                "lambda",
-                makeASTFunction("tuple", make_intrusive<ASTIdentifier>(filter_iterator_name)),
-                makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>(filter_iterator_name))),
-            make_intrusive<ASTIdentifier>(ColumnNames::Values));
+        filter_builder.where = makeGridHasValuesCondition();
 
         vector_grid.select_query = filter_builder.getSelectQuery();
         return std::move(vector_grid);

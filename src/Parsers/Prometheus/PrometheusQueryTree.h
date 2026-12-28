@@ -213,6 +213,10 @@ public:
         bool bool_modifier = false;
         [[nodiscard]] const Node * getLeftArgument() const { return children.at(0); }
         [[nodiscard]] const Node * getRightArgument() const { return children.at(1); }
+        [[nodiscard]] bool hasModifiers() const
+        {
+            return bool_modifier || on || ignoring || group_left || group_right || !labels.empty() || !extra_labels.empty();
+        }
         BinaryOperator() { node_type = NodeType::BinaryOperator; }
         Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
         [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;

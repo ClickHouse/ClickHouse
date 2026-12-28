@@ -1,0 +1,10 @@
+a	[0,4,NULL,8]
+b	[NULL,NULL,5,NULL]
+c	[NULL,nan,NULL,NULL]
+a	[NULL,2,NULL,NULL]
+[0,4,NULL,8]	[0,4,8]	a	[]
+[NULL,NULL,5,NULL]	[5]	b	[]
+[NULL,nan,NULL,NULL]	[nan]	c	[]
+0	Array(Nullable(Float64))
+grid_projection_mixed	1	0
+grid_projection_only	0	0
