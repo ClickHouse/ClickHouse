@@ -173,3 +173,7 @@ updates of both kinds around the change of the type
 overwritten values of the changed column are not converted
 1	11	20
 2	11	20
+different columns are filled in different blocks, and a column has the name of an internal one
+1	7	101	0
+2	102	8	0
+3	7	8	0

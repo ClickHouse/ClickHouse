@@ -518,7 +518,15 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(
 
     writeVarUInt(input.columns(), structure);
     std::ranges::for_each(input, write_column);
+    writeVarUInt(requested_columns.size(), structure);
     std::ranges::for_each(requested_columns, write_column);
+
+    /// The name of a column with the rows does not identify the column that it fills, see `evaluateMissingDefaults`.
+    for (const auto & [column_name, rows_name] : rows_to_fill)
+    {
+        writeStringBinary(column_name, structure);
+        writeStringBinary(rows_name, structure);
+    }
 
     const String & key = structure.str();
     auto it = missing_defaults_actions.find(key);

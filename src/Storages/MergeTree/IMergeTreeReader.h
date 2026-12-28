@@ -267,9 +267,9 @@ protected:
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
 
-    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
-    /// There are two if patch parts are applied by sorting key columns missing in the part: these columns
-    /// are computed first, and then are in the block for which the other missing columns are computed.
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns, and by the columns to fill.
+    /// There are several if blocks have different columns to fill, or if patch parts are applied by sorting key columns
+    /// missing in the part: these columns are computed first, and then are in the block for the other missing columns.
     mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
 
     /// Column, serialization and level (of nesting) of column
