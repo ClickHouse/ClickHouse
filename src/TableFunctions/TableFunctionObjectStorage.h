@@ -20,6 +20,7 @@ class Context;
 class StorageS3Configuration;
 class StorageAzureConfiguration;
 class StorageHDFSConfiguration;
+class StorageSFTPConfiguration;
 class StorageLocalConfiguration;
 struct S3StorageSettings;
 struct AzureStorageSettings;
@@ -89,7 +90,7 @@ protected:
         bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return Definition::storage_engine_name; }
-    std::string_view getFunctionURI() const override { return configuration->getRawURI(); }
+    String getFunctionURI() const override { return configuration->getRawURI(); }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
@@ -97,9 +98,13 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
+    void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;
+    /// Whether `checkPathsIfSourceGrantFiltered` decided for an insert, once it decided.
+    mutable std::optional<bool> paths_checked_for_insert;
     mutable ObjectStoragePtr object_storage;
     mutable bool object_storage_is_readonly = false;
     ColumnsDescription structure_hint;
@@ -118,6 +123,10 @@ using TableFunctionAzureBlob = TableFunctionObjectStorage<AzureDefinition, Stora
 
 #if USE_HDFS
 using TableFunctionHDFS = TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
+#endif
+
+#if USE_SSH
+using TableFunctionSFTP = TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
 #endif
 
 

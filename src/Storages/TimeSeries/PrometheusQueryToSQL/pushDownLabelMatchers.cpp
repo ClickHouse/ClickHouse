@@ -138,7 +138,8 @@ namespace
             const auto & matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
             return std::ranges::any_of(matchers, [](const Matcher & matcher)
             {
-                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ;
+                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ
+                    && !matcher.label_value.empty();
             });
         }
         const auto * argument = getLabelPreservingArgument(node);

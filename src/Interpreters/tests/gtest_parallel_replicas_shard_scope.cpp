@@ -5,6 +5,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <Poco/AutoPtr.h>
@@ -45,7 +46,10 @@ HostsByShard makeHosts(size_t shards, size_t replicas_per_shard)
     {
         Strings replicas;
         for (size_t j = 0; j < replicas_per_shard; ++j)
-            replicas.push_back("127.0.0." + std::to_string(host++));
+        {
+            replicas.push_back("127.0.0." + std::to_string(host));
+            ++host;
+        }
         hosts.push_back(std::move(replicas));
     }
     return hosts;
@@ -145,8 +149,7 @@ ClusterPtr makeConfigCluster(
     }
     xml << "</" << name << "></remote_servers></clickhouse>";
 
-    std::istringstream stream(xml.str());
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml.str());
     return std::make_shared<Cluster>(*config, settings, "remote_servers", name);
 }
 
