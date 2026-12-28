@@ -43,14 +43,14 @@ LoggerPtr getMergeTreeReadersChainLogger()
     return log;
 }
 
-static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeReaders & range_readers);
+static VectorWithMemoryTracking<ColumnsUsage> collectColumnsUsage(const RangeReaders & range_readers, bool has_patches);
 static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers);
 
 MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_)
     : range_readers(std::move(range_readers_))
     , patch_readers(std::move(patch_readers_))
     , patches_results(patch_readers.size())
-    , overwritten_columns(collectOverwrittenColumns(range_readers))
+    , columns_usage(collectColumnsUsage(range_readers, !patch_readers.empty()))
     , columns_computed_by_mutation_steps(collectColumnsComputedByMutationSteps(range_readers))
     , is_initialized(true)
 {
@@ -218,16 +218,37 @@ static bool isPassedOn(const ActionsDAG::Node & node)
             && node.children[0]->result_name == node.result_name);
 }
 
-/// For every reader, the columns (by names in storage) that an on-fly mutation overwrites in this or in a later step
-/// before anything reads them. The chain is walked backwards: a step overwrites its outputs and reads its inputs,
-/// so a column that is both read and overwritten by one step (`UPDATE col = f(col)`) is needed before that step.
-/// The last element is empty, because nothing is overwritten after the last reader.
-static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeReaders & range_readers)
+void ColumnsUsage::addRead(const String & name, std::optional<UInt64> version)
 {
+    overwritten.erase(name);
+    if (version)
+        versions[name] = *version;
+    else
+        versions.erase(name);
+}
+
+void ColumnsUsage::addOverwrite(const String & name, std::optional<UInt64> version)
+{
+    addRead(name, version);
+    overwritten.insert(name);
+}
+
+/// For every reader, the usage of the columns in this and in the later steps. The chain is walked backwards: a step
+/// overwrites its outputs and reads its inputs, so a column that is both read and overwritten by one step
+/// (`UPDATE col = f(col)`) is needed before that step. A column that a step only returns is not used by the step.
+/// Nothing is used after the last reader, and all columns must have the latest values there.
+static VectorWithMemoryTracking<ColumnsUsage> collectColumnsUsage(const RangeReaders & range_readers, bool has_patches)
+{
+    NameSet all_columns;
     UnorderedMapWithMemoryTracking<String, String> names_in_storage;
     for (const auto & reader : range_readers)
+    {
         for (const auto & column : reader.getReader()->getColumns())
+        {
             names_in_storage.emplace(column.name, column.getNameInStorage());
+            all_columns.insert(column.getNameInStorage());
+        }
+    }
 
     auto get_name_in_storage = [&](const String & name) -> const String &
     {
@@ -235,9 +256,9 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
         return it == names_in_storage.end() ? name : it->second;
     };
 
-    auto process_step = [&](const PrewhereExprStep & step, NameSet & columns)
+    auto process_step = [&](const PrewhereExprStep & step, std::optional<UInt64> version, ColumnsUsage & usage)
     {
-        columns.erase(get_name_in_storage(step.filter_column_name));
+        usage.addRead(get_name_in_storage(step.filter_column_name), version);
         if (!step.actions)
             return;
 
@@ -251,7 +272,9 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
                 if (isPassedOn(*output))
                     continue;
 
-                columns.insert(get_name_in_storage(output->result_name));
+                const auto & name = get_name_in_storage(output->result_name);
+                all_columns.insert(name);
+                usage.addOverwrite(name, version);
                 if (const auto * update = tryGetUpdateOfAllRows(output); update && update->children[2]->result_name == output->result_name)
                     updates_of_all_rows.insert(update);
             }
@@ -265,30 +288,36 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
             const size_t num_read_arguments = updates_of_all_rows.contains(&node) ? 2 : node.children.size();
             for (size_t arg = 0; arg < num_read_arguments; ++arg)
                 if (isPassedOn(*node.children[arg]))
-                    columns.erase(get_name_in_storage(node.children[arg]->result_name));
+                    usage.addRead(get_name_in_storage(node.children[arg]->result_name), version);
         }
     };
 
-    VectorWithMemoryTracking<NameSet> overwritten_columns(range_readers.size() + 1);
+    VectorWithMemoryTracking<ColumnsUsage> columns_usage(range_readers.size() + 1);
     for (size_t i = range_readers.size(); i > 0; --i)
     {
-        auto & columns = overwritten_columns[i - 1];
-        columns = overwritten_columns[i];
+        auto & usage = columns_usage[i - 1];
+        usage = columns_usage[i];
 
+        const auto version = has_patches ? getMaxPatchVersionForStep(range_readers, i - 1) : std::nullopt;
         if (const auto * step = range_readers[i - 1].getPrewhereInfo())
-            process_step(*step, columns);
+            process_step(*step, version, usage);
 
         /// Before the actions of the step, the `DEFAULT` expressions are evaluated for the columns of its reader, and for
         /// the NULLs that patches wrote to the columns of the previous readers.
-        for (size_t j = 0; j < i && !columns.empty(); ++j)
+        for (size_t j = 0; j < i && (version || !usage.overwritten.empty()); ++j)
         {
-            auto read_columns = range_readers[j].getReader()->getColumnsReadByDefaults(columns, /*are_columns_read=*/ j + 1 < i);
+            const auto read_columns = range_readers[j].getReader()->getColumnsReadByDefaults(usage.overwritten, /*are_columns_read=*/ j + 1 < i);
+            if (read_columns.empty())
+                continue;
+
             /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`.
-            std::erase_if(columns, [&](const auto & name) { return read_columns.contains(name) || read_columns.contains(Nested::extractTableName(name)); });
+            for (const auto & name : all_columns)
+                if (read_columns.contains(name) || read_columns.contains(Nested::extractTableName(name)))
+                    usage.addRead(name, version);
         }
     }
 
-    return overwritten_columns;
+    return columns_usage;
 }
 
 static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers)
@@ -653,19 +682,20 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     Block rows_to_fill;
 
     DataTypes types_before_conversions;
-    if (!patch_readers.empty() || !overwritten_columns[reader_index].empty())
+    const auto & usage = columns_usage[reader_index];
+    if (!patch_readers.empty() || !usage.overwritten.empty())
         types_before_conversions = merge_tree_reader->getTypesBeforeConversions();
 
     /// The values that an on-fly mutation is about to overwrite may be not convertible (e.g. `CAST('x' AS UInt64)` before
     /// `UPDATE v = '100'`), so they are replaced by any values of the new type, unless something reads them before that.
     /// They need neither patches nor defaults.
     VectorWithMemoryTracking<size_t> overwritten_positions;
-    if (!overwritten_columns[reader_index].empty())
+    if (!usage.overwritten.empty())
     {
         size_t pos = 0;
         for (const auto & column : merge_tree_reader->getColumns())
         {
-            if (overwritten_columns[reader_index].contains(column.getNameInStorage())
+            if (usage.overwritten.contains(column.getNameInStorage())
                 && (!read_columns[pos] || !column.type->equals(*types_before_conversions[pos])))
             {
                 read_columns[pos] = nullptr;
@@ -685,13 +715,13 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
                 block.getByPosition(i).type = types_before_conversions[i];
 
         /// The columns are read on this step, so the versions of the same columns read by the previous steps are obsolete,
-        /// and the patches are applied without min version.
+        /// and the patches are applied from the version of the part.
         for (const auto & column : result_header)
             if (auto name = getDataVersionColumnName(column.name); result.patch_versions_block.has(name))
                 result.patch_versions_block.erase(name);
 
-        auto pending_patches = getPendingPatches(
-            block, overwritten_columns[reader_index], /*min_version=*/ {}, getMaxPatchVersionForStep(range_readers, reader_index));
+        /// A column that this step only returns gets later patches as well, because the values that they replace may be not convertible.
+        auto pending_patches = getPendingPatches(block, /*previous_usage=*/ nullptr, usage);
 
         missing_positions = addMissingColumnsToPatch(block, pending_patches, result.num_rows, rows_to_fill);
         patched_columns = applyPatches(
@@ -947,19 +977,32 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
 }
 
 PendingPatches MergeTreeReadersChain::getPendingPatches(
-    const Block & block, const NameSet & overwritten, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const
+    const Block & block, const ColumnsUsage * previous_usage, const ColumnsUsage & usage) const
 {
+    /// Whether the column in the block already has the patch or does not need it yet.
+    auto is_out_of_range = [&](const IMergeTreeDataPartInfoForReader & patch_part, const String & name_in_storage)
+    {
+        if (previous_usage)
+        {
+            auto it = previous_usage->versions.find(name_in_storage);
+            if (it == previous_usage->versions.end() || !patchHasHigherDataVersion(patch_part, it->second))
+                return true;
+        }
+
+        /// A deleted row does not appear again, so it is not needed for the older versions as well.
+        if (name_in_storage == RowExistsColumn::name)
+            return false;
+
+        auto it = usage.versions.find(name_in_storage);
+        return it != usage.versions.end() && patchHasHigherDataVersion(patch_part, it->second);
+    };
+
     PendingPatches pending_patches;
 
     for (const auto & patch_reader : patch_readers)
     {
         auto & columns_to_patch = pending_patches.emplace_back();
         const auto & patch = patch_reader->getPatchPart();
-
-        if (min_version.has_value() && !patchHasHigherDataVersion(*patch.part, *min_version))
-            continue;
-
-        const bool is_newer = max_version.has_value() && patchHasHigherDataVersion(*patch.part, *max_version);
 
         const auto & patch_columns = patch.part->getColumnsDescription();
         const auto & alter_conversions = patch.part->getAlterConversions();
@@ -968,10 +1011,6 @@ PendingPatches MergeTreeReadersChain::getPendingPatches(
         for (const auto & column : block)
         {
             if (isPatchPartSystemColumn(column.name))
-                continue;
-
-            /// A deleted row does not appear again, so it is not needed for the older versions as well.
-            if (is_newer && column.name != RowExistsColumn::name)
                 continue;
 
             std::optional<NameAndTypePair> subcolumn;
@@ -989,7 +1028,7 @@ PendingPatches MergeTreeReadersChain::getPendingPatches(
 
             /// A rename is recorded for the column, not for its subcolumns.
             const String & name_in_storage = subcolumn ? subcolumn->getNameInStorage() : column.name;
-            if (overwritten.contains(name_in_storage))
+            if (usage.overwritten.contains(name_in_storage) || is_out_of_range(*patch.part, name_in_storage))
                 continue;
 
             const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(name_in_storage);
@@ -1023,26 +1062,21 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
 
     auto & current_reader = range_readers.at(reader_index);
 
-    auto min_version = getMaxPatchVersionForStep(range_readers, reader_index);
-    auto max_version = getMaxPatchVersionForStep(range_readers, reader_index + 1);
-
-    if (min_version == max_version)
+    /// The columns used by the previous step have the data version of the step. The others already have the patches that they need.
+    const auto version = getMaxPatchVersionForStep(range_readers, reader_index);
+    if (!version)
         return;
 
-    if (min_version.has_value())
-    {
-        for (auto & column : result.patch_versions_block)
-            column.column = ColumnUInt64::create(result.patch_versions_block.rows(), *min_version);
-    }
-
     auto block = current_reader.getSampleBlock().cloneWithColumns(std::exchange(result.columns, {}));
-    /// The values that the next steps overwrite may be not convertible to the types of the columns.
-    auto pending_patches = getPendingPatches(block, overwritten_columns[reader_index + 1], min_version, max_version);
+    auto pending_patches = getPendingPatches(block, &columns_usage[reader_index], columns_usage[reader_index + 1]);
 
     if (!pending_patches.empty())
     {
-        /// Prevent patch rows with versions <= min_version from re-applying stale updates.
-        const UInt64 current_data_version = std::max(source_data_version, min_version.value_or(0));
+        for (auto & column : result.patch_versions_block)
+            column.column = ColumnUInt64::create(result.patch_versions_block.rows(), *version);
+
+        /// Prevent patch rows that are not newer than the step from re-applying stale updates.
+        const UInt64 current_data_version = std::max(source_data_version, *version);
         Block rows_to_fill;
         auto patched_columns = applyPatches(
             block, result.patch_versions_block, result.columns_for_patches, current_data_version,

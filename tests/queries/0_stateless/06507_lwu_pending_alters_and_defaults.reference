@@ -177,3 +177,18 @@ different columns are filled in different blocks, and a column has the name of a
 1	7	101	0
 2	102	8	0
 3	7	8	0
+values of the changed column that later lightweight updates replace are not converted
+1	100	10
+2	10	20
+3	100	10
+4	5	10
+1	100	10	100
+2	10	20	10
+3	6	10	100
+4	6	10	5
+100
+10
+6
+6
+3
+4

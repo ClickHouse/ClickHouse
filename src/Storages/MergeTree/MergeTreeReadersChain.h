@@ -1,6 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
@@ -31,6 +32,18 @@ struct PatchedColumn
 };
 
 using PatchedColumns = VectorWithMemoryTracking<PatchedColumn>;
+
+/// How the steps of the chain use the columns (by names in storage), starting from some reader.
+struct ColumnsUsage
+{
+    /// An on-fly mutation overwrites these columns before anything reads them.
+    NameSet overwritten;
+    /// The data versions as of which the columns are read or overwritten next. The other columns are needed with all patches.
+    UnorderedMapWithMemoryTracking<String, UInt64> versions;
+
+    void addRead(const String & name, std::optional<UInt64> version);
+    void addOverwrite(const String & name, std::optional<UInt64> version);
+};
 
 /// Cached for the same reason as `getMergeTreeRangeReaderLogger`: a readers chain is built for every
 /// read task, and `getLogger` would take a process-global mutex each time.
@@ -98,9 +111,10 @@ private:
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
 
-    /// The patches with the data versions in (min_version, max_version] that update the columns of the block, except `overwritten`.
+    /// The patches that bring the columns of the block to the versions of their next usage. If the columns were already used
+    /// by a previous step, they have the patches up to the versions of `previous_usage`, otherwise it is null.
     [[nodiscard]] PendingPatches getPendingPatches(
-        const Block & block, const NameSet & overwritten, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const;
+        const Block & block, const ColumnsUsage * previous_usage, const ColumnsUsage & usage) const;
 
     /// Applies the pending patches to the columns that the block has in the same type as the patch.
     void applyPatchesInPlace(
@@ -139,8 +153,8 @@ private:
     /// Only the steps before it keep the columns they project out.
     size_t last_reader_evaluating_defaults = 0;
 
-    /// For every reader, the columns whose values are not needed, see `collectOverwrittenColumns`.
-    VectorWithMemoryTracking<NameSet> overwritten_columns;
+    /// For every reader, see `collectColumnsUsage`.
+    VectorWithMemoryTracking<ColumnsUsage> columns_usage;
 
     NameSet columns_computed_by_mutation_steps;
 

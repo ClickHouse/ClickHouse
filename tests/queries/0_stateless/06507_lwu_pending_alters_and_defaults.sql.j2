@@ -241,3 +241,20 @@ SYSTEM STOP MERGES t_lwu_pending;
 ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT 7, MODIFY COLUMN a_ UInt64 DEFAULT 8;
 SELECT * FROM t_lwu_pending ORDER BY id SETTINGS max_threads = 1, max_block_size = 1;
 DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'values of the changed column that later lightweight updates replace are not converted';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(String), b UInt64, c UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_pending VALUES (1, 'bad', 10, 0), (2, NULL, 10, 0), (3, 'bad', 10, 0), (4, '5', 10, 0);
+SYSTEM STOP MERGES t_lwu_pending;
+UPDATE t_lwu_pending SET a = 'bad too' WHERE id = 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+UPDATE t_lwu_pending SET a = 100 WHERE id IN (1, 3);
+UPDATE t_lwu_pending SET b = 20 WHERE id = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+ALTER TABLE t_lwu_pending UPDATE c = a WHERE 1;
+UPDATE t_lwu_pending SET a = 6 WHERE id IN (3, 4);
+SELECT id, a, b, c FROM t_lwu_pending ORDER BY id;
+SELECT a FROM t_lwu_pending ORDER BY id;
+SELECT id FROM t_lwu_pending WHERE a = 6 ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
