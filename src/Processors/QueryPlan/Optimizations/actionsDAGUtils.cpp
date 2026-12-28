@@ -1,3 +1,5 @@
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -16,6 +18,7 @@
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
@@ -66,6 +69,20 @@ static bool readsArgumentNames(const ActionsDAG & lambda_dag)
             return true;
     }
     return false;
+}
+
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag)
+{
+    const auto & time_zone = DateLUT::instance().getTimeZone();
+    return std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            return false;
+        if (hasImplicitTimeZoneOtherThan(*node.result_type, time_zone))
+            return true;
+        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+        return capture && usesOtherImplicitTimeZone(capture->getActionsDAGForSemanticAnalysis());
+    });
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
@@ -164,7 +181,7 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
-    if (!inner_type.equals(outer_type))
+    if (!inner_type.equals(outer_type) || !haveSameImplicitTimeZones(inner_type, outer_type))
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))
@@ -385,9 +402,15 @@ static MatchedTrees::Matches matchTreesImpl(
                         {
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
-                            /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// the DAG was built with, and differently-typed results are not one calculation. Neither are the
+                            /// results in other implicit time zones, which `IDataType::equals` ignores.
+                            /// The same structure gives the same value for a function that reads the names of its arguments only
+                            /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
-                                && parent->result_type->equals(*frame.node->result_type))
+                                && parent->result_type->equals(*frame.node->result_type)
+                                && haveSameImplicitTimeZones(*parent->result_type, *frame.node->result_type)
+                                && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
+                                    || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)
@@ -722,7 +745,8 @@ void applyActionsToSortDescription(
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes)
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions)
 {
     struct Frame
     {
@@ -758,6 +782,14 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
                         stack.pop();
                         continue;
                     }
+                }
+
+                /// The caller computes the node another way, so its children are not needed.
+                if (substitutions && substitutions->contains(frame.node))
+                {
+                    visited.insert(frame.node);
+                    stack.pop();
+                    continue;
                 }
             }
 
@@ -1073,6 +1105,7 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
     /// OR or a NOT, or in an unrelated expression computed alongside the filter — must not
     /// be used for pruning.
     VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts = {predicate};
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
     while (!conjuncts.empty())
     {
         const auto * node = conjuncts.back();
@@ -1086,6 +1119,8 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 
         if (node->function_base->getName() == "and")
         {
+            if (!expanded.insert(node).second)
+                continue;
             conjuncts.insert(conjuncts.end(), node->children.begin(), node->children.end());
             continue;
         }
@@ -1106,7 +1141,7 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
         /// predicate applies only one cast, so the inner cast would be lost.
         const auto * key_arg = node->children[1];
         size_t casts = 0;
-        FunctionBasePtr cast;
+        const ActionsDAG::Node * cast = nullptr;
         while (!key_arg->children.empty())
         {
             if (key_arg->type == ActionsDAG::ActionType::ALIAS)
@@ -1115,7 +1150,7 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
                      && (key_arg->function_base->getName() == "CAST" || key_arg->function_base->getName() == "_CAST"))
             {
                 ++casts;
-                cast = key_arg->function_base;
+                cast = key_arg;
                 key_arg = key_arg->children.front();
             }
             else
@@ -1131,34 +1166,34 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
         if (casts > 1)
             continue;
 
+        /// the key as an expression over the columns of the read
+        ActionsDAG key_dag;
+        const ActionsDAG::Node * key = nullptr;
+
         /// The global row index of the read, `_part_starting_offset + _part_offset` in either order, is reported
         /// as a global row index key: it is not a column, but granules can be skipped easily using that.
-        if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
-            && key_arg->function_base->getName() == "plus" && key_arg->children.size() == 2)
+        if (isRuntimeFilterGlobalRowIndex(*key_arg))
         {
-            auto input_name = [](const ActionsDAG::Node * arg) -> std::optional<String>
-            {
-                while (arg->type == ActionsDAG::ActionType::ALIAS)
-                    arg = arg->children.front();
-                if (arg->type != ActionsDAG::ActionType::INPUT)
-                    return std::nullopt;
-                return arg->result_name;
-            };
-            auto lhs = input_name(key_arg->children[0]);
-            auto rhs = input_name(key_arg->children[1]);
-            if (lhs && rhs
-                && ((*lhs == "_part_offset" && *rhs == "_part_starting_offset") || (*lhs == "_part_starting_offset" && *rhs == "_part_offset")))
-            {
-                res.push_back(
-                    {std::move(filter_id), String(runtime_filter_global_row_index_key_name), key_arg->result_type, /*is_global_row_index=*/true, cast});
-            }
-            continue;
+            /// the reader finds this key by its name, so the arguments are always in this order (both are UInt64)
+            const auto & type = key_arg->children.front()->result_type;
+            const auto & part_offset = key_dag.addInput("_part_offset", type);
+            const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", type);
+            key = &key_dag.addFunction(
+                key_arg->function_base, {&part_offset, &part_starting_offset}, String(runtime_filter_global_row_index_node_name));
         }
-
-        if (key_arg->type != ActionsDAG::ActionType::INPUT)
+        else if (key_arg->type == ActionsDAG::ActionType::INPUT)
+            key = &key_dag.addInput(key_arg->result_name, key_arg->result_type);
+        else
             continue;
 
-        res.push_back({std::move(filter_id), key_arg->result_name, key_arg->result_type, /*is_global_row_index=*/false, cast});
+        if (cast)
+        {
+            const auto & type_name = *cast->children.back();
+            key = &key_dag.addFunction(
+                cast->function_base, {key, &key_dag.addColumn(type_name.column, type_name.result_type, type_name.result_name)}, {});
+        }
+        key_dag.getOutputs().push_back(key);
+        res.emplace_back(std::move(filter_id), std::move(key_dag));
     }
 
     return res;
@@ -1167,6 +1202,48 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name)
 {
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
+}
+
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
+            && node.children.size() >= 2)
+            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
+                calls.emplace_back(&node, label->getDataAt(0));
+    return calls;
+}
+
+static bool containsCompiledFunction(const ActionsDAG::Node * node, const NameSet * compiled_inputs)
+{
+    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
+        return true;
+
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return compiled_inputs && compiled_inputs->contains(node->result_name);
+
+    const auto & children = node->children;
+    if (children.empty())
+        return false;
+
+    bool result = false;
+    for (const auto & child : children)
+        result |= containsCompiledFunction(child, compiled_inputs);
+    return result;
+}
+
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs)
+{
+    NameSet result;
+    for (const auto * node : actions_dag.getOutputs())
+    {
+        if (containsCompiledFunction(node, compiled_inputs))
+        {
+            result.insert(node->result_name);
+        }
+    }
+    return result;
 }
 
 }
