@@ -250,6 +250,12 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     aggregator = std::make_unique<Aggregator>(aggregator_header, params);
 
+    /// A part whose rule is already finished holds aggregated rows: re-aggregating them would
+    /// recompute `SET` over one row per group instead of the rows it was aggregated from.
+    /// Keep its bounds and let `execute` pass the block through.
+    if (old_ttl_info.ttl_finished)
+        new_ttl_info = old_ttl_info;
+
     /// Retired until a row says otherwise: taking this from the pre-merge `old_ttl_info.max`
     /// instead would retire the rule on rows a patch applied by this merge moved past the TTL.
     new_ttl_info.ttl_finished = true;
@@ -257,6 +263,10 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
 void TTLAggregationAlgorithm::execute(Block & block)
 {
+    /// Rows of a finished part are already aggregated; aggregating them again would
+    /// recompute `SET` over one row per group. Pass the block through unchanged.
+    if (old_ttl_info.ttl_finished)
+        return;
 
     bool some_rows_were_aggregated = false;
     bool has_aggregated_rows = false;
