@@ -274,8 +274,11 @@ std::vector<ColumnPtr> collectSuspectMaterializations(const DataTypePtr & type, 
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -442,8 +445,11 @@ std::vector<ColumnPtr> makeRepresentativeColumns(const DataTypePtr & type, std::
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -817,8 +823,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                                 }
 
                                 size_t r = 0;
-                                while (r < selection.size() && ++selection[r] == representative_columns[r].size())
+                                while (r < selection.size())
                                 {
+                                    ++selection[r];
+                                    if (selection[r] != representative_columns[r].size())
+                                        break;
                                     selection[r] = 0;
                                     ++r;
                                 }
@@ -893,8 +902,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
 
                     /// Advance the mixed-radix counter over the candidates of each suspect argument.
                     size_t s = 0;
-                    while (s < selection.size() && ++selection[s] == suspect_columns[s]->size())
+                    while (s < selection.size())
                     {
+                        ++selection[s];
+                        if (selection[s] != suspect_columns[s]->size())
+                            break;
                         selection[s] = 0;
                         ++s;
                     }
