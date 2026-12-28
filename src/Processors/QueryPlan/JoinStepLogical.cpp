@@ -2286,6 +2286,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
 
     std::vector<const ActionsDAG::Node *> required_residual_nodes;
+    /// A condition can share nodes (`x + x` in a chain), so each node is visited once: the number of paths is exponential.
+    std::unordered_set<const ActionsDAG::Node *> visited_condition_nodes;
     auto collect_required_input_nodes = [&](const JoinActionRef & condition)
     {
         if (!condition)
@@ -2296,6 +2298,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
+            if (!visited_condition_nodes.insert(node).second)
+                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (actions_after_join_fold.contains(node))
@@ -2386,6 +2390,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
         for (const auto & expression : used_expressions)
             used_nodes.insert(expression.getNode());
 
+        /// The used expressions can share nodes (`p1 = p0 AND p0` chains), so each node is visited once,
+        /// not once per path: otherwise the walk takes exponential time in the depth of such a chain.
+        std::unordered_set<const ActionsDAG::Node *> visited;
         std::stack<const ActionsDAG::Node *> stack;
         for (const auto * node : used_nodes)
             for (const auto * child : node->children)
@@ -2394,6 +2401,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
+            if (!visited.insert(node).second)
+                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (!used_nodes.contains(node))
@@ -3095,6 +3104,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
     result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
+    result_step->estimated_without_statistics = estimated_without_statistics;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;
