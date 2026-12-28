@@ -576,14 +576,10 @@ namespace
                     out_pod[i] = DecimalUtils::decimalFromComponents<Out>(static_cast<typename Out::NativeType>(def[i]), 0, out_scale);
                 else if constexpr (is_decimal<Out>)
                 {
-                    if (def_scale == out_scale)
-                        out_pod[i] = static_cast<typename Out::NativeType>(def[i]);
-                    else
-                    {
-                        const auto whole = static_cast<typename Out::NativeType>(DecimalUtils::getWholePart(def[i], def_scale));
-                        const auto fract = static_cast<typename Out::NativeType>(DecimalUtils::getFractionalPart(def[i], def_scale));
-                        out_pod[i] = DecimalUtils::decimalFromComponents<Out>(whole, fract, out_scale);
-                    }
+                    /// The result type is a supertype of the input type, so `out_scale >= def_scale`
+                    /// and the rescaled value fits.
+                    out_pod[i] = static_cast<typename Out::NativeType>(def[i].value)
+                        * DecimalUtils::scaleMultiplier<typename Out::NativeType>(out_scale - def_scale);
                 }
                 else
                     out_pod[i] = static_cast<Out>(def[i]); // NOLINT(bugprone-signed-char-misuse,cert-str34-c)
