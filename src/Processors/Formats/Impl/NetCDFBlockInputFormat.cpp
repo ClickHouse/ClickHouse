@@ -258,8 +258,11 @@ VectorWithMemoryTracking<size_t> orderRowAxes(size_t num_axes, const VectorWithM
 
         /// A successor that is already ordered was taken out of turn to break a contradiction.
         for (size_t successor : successors[chosen])
-            if (--in_degree[successor] == 0 && !is_ordered[successor])
+        {
+            --in_degree[successor];
+            if (in_degree[successor] == 0 && !is_ordered[successor])
                 ready.push(successor);
+        }
     }
 
     return order;
@@ -350,7 +353,9 @@ NetCDFTableLayout getNetCDFTableLayout(const NetCDFHeader & header, const Format
         UnorderedMapWithMemoryTracking<size_t, size_t> uses;
         for (size_t dimension_id : effective_dimensions[i])
         {
-            size_t use = uses[dimension_id]++;
+            size_t & num_uses = uses[dimension_id];
+            size_t use = num_uses;
+            ++num_uses;
             if (use == 0)
             {
                 variable_axes[i].push_back(dimension_id);
@@ -447,7 +452,10 @@ NetCDFTableLayout getNetCDFTableLayout(const NetCDFHeader & header, const Format
             size_t & attempt = next_column_name_attempts[dimension.name];
             String column_name = make_column_name(attempt);
             while (used_column_names.contains(column_name))
-                column_name = make_column_name(++attempt);
+            {
+                ++attempt;
+                column_name = make_column_name(attempt);
+            }
 
             NetCDFTableLayout::Column column;
             column.name = std::move(column_name);
@@ -579,7 +587,8 @@ void NetCDFBlockInputFormat::prepareNullValues(ColumnState & state)
         for (size_t offset = 0; offset + size <= sentinels.data.size(); offset += size)
         {
             /// Preparing a `missing_value` attribute of millions of values takes a while.
-            if (++num_processed % 65536 == 0 && isCancelled())
+            ++num_processed;
+            if (num_processed % 65536 == 0 && isCancelled())
                 return;
 
             const char * value = sentinels.data.data() + offset;
