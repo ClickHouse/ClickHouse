@@ -1683,7 +1683,7 @@ struct ConstantKeyHash
     size_t operator()(const ConstantKey & k) const
     {
         SipHash h;
-        k.sample->result_type->updateHash(h);
+        updateHashWithString(h, k.sample->result_type->getName());
         k.sample->column->updateHashWithValue(0, h);
         h.update(k.sample->is_masked_secret);
         return h.get64();
@@ -1816,7 +1816,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
 
 bool ActionsDAG::isSameOperation(const Node & lhs, const Node & rhs)
 {
-    if (!lhs.isDeterministic() || !rhs.isDeterministic() || !lhs.result_type->equals(*rhs.result_type))
+    if (!lhs.isDeterministic() || !rhs.isDeterministic() || !isSameType(*lhs.result_type, *rhs.result_type))
         return false;
     /// Lambda-typed values carry an inner DAG that is not compared
     if (WhichDataType(lhs.result_type).isFunction())
