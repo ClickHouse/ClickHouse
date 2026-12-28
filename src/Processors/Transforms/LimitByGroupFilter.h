@@ -72,7 +72,7 @@ public:
     }
 
     /// The number of groups seen so far.
-    [[nodiscard]] size_t getTotalRowCount() const { return group_counts.size(); }
+    [[nodiscard]] size_t getTotalRowCount() const { return num_assigned_groups; }
 
     /// The memory of the hash table, its key arena, the group counts, and the fingerprints.
     [[nodiscard]] size_t getTotalByteCount() const;
@@ -145,11 +145,25 @@ private:
     /// of a type without an order keeps fingerprints, so the call stays out of the row loop.
     NO_INLINE void addGroupFingerprint(size_t row, const ColumnRawPtrs & key_columns);
 
+    /// Makes room for one more fingerprint, so that `addGroupFingerprint` does not throw before storing it.
+    void reserveGroupFingerprint();
+
+    /// Appends the counts of the groups whose `push_back` into `group_counts` threw (see `num_assigned_groups`)
+    /// and restores the spare capacity of `group_fingerprints`. Called before the groups are used again.
+    void completeAssignedGroups();
+
     /// Splits the rows into runs and counts them; returns false when cancellation stopped the loop. With
     /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
     /// rejects. Stores the number of processed rows in `processed_rows`.
+    template <bool checked_insertion, bool prefetch, typename Method>
+    NO_INLINE bool consumeImpl(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// Chooses the `consumeImpl` instantiation for a chunk: the unchecked loop prefetches the hash table once it
+    /// outgrows the L2 cache.
     template <bool checked_insertion, typename Method>
-    bool consumeImpl(
+    bool consume(
         Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
         const InsertionCheck * can_insert, UInt64 & processed_rows);
 
@@ -189,10 +203,17 @@ private:
     /// and at least the window end otherwise.
     VectorWithMemoryTracking<UInt64> group_counts;
 
+    /// The number of group indices given to keys. A key gets its index right after `emplaceKey`, before anything
+    /// that can throw, so that every key in the table has a valid index and the row loop does not test for keys
+    /// without one. It is one more than `group_counts.size()` only after `push_back` threw for the key that got
+    /// the last index; `completeAssignedGroups` appends that count before the groups are used again.
+    size_t num_assigned_groups = 0;
+
     /// Whether every group keeps the fingerprint of its key columns: set for a filter that keeps fingerprints
     /// and a key of a type without an order.
     bool retains_fingerprints = false;
-    /// Fingerprints of the groups, indexed like `group_counts`.
+    /// Fingerprints of the groups, indexed like `group_counts`. Has spare capacity for the next group once
+    /// `completeAssignedGroups` ran, so that the fingerprint of a key that has its group index is always stored.
     VectorWithMemoryTracking<UInt128> group_fingerprints;
 
     /// Slices from the current chunk that will be returned.
