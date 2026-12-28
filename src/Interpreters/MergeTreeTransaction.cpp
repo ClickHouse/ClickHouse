@@ -206,10 +206,10 @@ void NonTransactionalRemovalLocks::lock(
 void NonTransactionalRemovalLocks::store()
 {
     /// Drain as we go, so that the destructor only releases the locks that were not stored.
-    size_t stored = 0;
+    bool is_first_part = true;
     while (!locked_parts.empty())
     {
-        if (stored++ > 0)
+        if (!is_first_part)
         {
             fiu_do_on(FailPoints::non_transactional_removal_store_fail_after_first_part,
             {
@@ -224,6 +224,7 @@ void NonTransactionalRemovalLocks::store()
         /// Release via `unlockRemovalTID` so `UNLOCK_PART` pairs with the acquire's `LOCK_PART`.
         SCOPE_EXIT({ locked.part->version->unlockRemovalTID(Tx::NonTransactionalTID, locked.context, {}); });
         locked.part->version->setAndStoreRemovalTID(Tx::NonTransactionalTID);
+        is_first_part = false;
     }
 }
 
