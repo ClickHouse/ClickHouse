@@ -44,7 +44,14 @@ ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --query "
 # [4 bytes compressed size][4 bytes decompressed size][ZSTD frame], so the 4 bytes of the frame magic
 # number start at offset 25. Damaging its first byte keeps every size and every mark of the part as it
 # is, so the part still loads; only the frame is no longer a frame.
-DATA_FILE=$(find "${WORKING_DIR}" -name 'n.bin')
+# `system.parts` names the directory of the part, so that the test does not depend on the storage
+# layout of a `clickhouse-local` run; the part has one column and no skip index, so the one `.bin`
+# file in that directory is the data of `n`.
+PART_PATH=$(${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --query \
+    "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active")
+DATA_FILE=$(ls "${PART_PATH}"*.bin 2>/dev/null | head -1)
+[ -n "${DATA_FILE}" ] || { echo "no data file of the part in '${PART_PATH}'"; exit 1; }
+chmod u+w "${DATA_FILE}"
 printf '\xff' | dd of="${DATA_FILE}" bs=1 seek=25 conv=notrunc status=none
 
 ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --query "${READ_FIRST_ROW}, checksum_on_read = 0" 2>&1 \

@@ -21,8 +21,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PY="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_gcs.py"
 FIFO="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_gcs.port"
 
-# A fake GCS JSON API on localhost: multipart upload, download, delete. The *first* delete of a bucket answers by bucket -- `gone` 404, `denied`
-# 403 -- and every later delete answers 200, so the blobs of the dropped tables are removed and nothing keeps retrying against it.
+# A fake GCS JSON API on localhost: multipart upload, download, delete. The *first* delete of a bucket answers by the name of the bucket -- a
+# `gone*` one 404, a `denied*` one 403 -- and every later delete answers 200, so the blobs of the dropped tables are removed, not retried forever.
 cat > "$PY" <<'PYEOF'
 import http.server as hs, json, urllib.parse as up
 OBJ, SEEN = {}, set()
@@ -48,8 +48,8 @@ class H(hs.BaseHTTPRequestHandler):
         _, p = self.split()
         b = p[3]
         first = b not in SEEN; SEEN.add(b)
-        if first and b == "gone": return self.rsp(404, b'{"error": {"code": 404, "message": "no such object"}}')
-        if first and b == "denied": return self.rsp(403, b'{"error": {"code": 403, "message": "forbidden"}}')
+        if first and b.startswith("gone"): return self.rsp(404, b'{"error": {"code": 404, "message": "no such object"}}')
+        if first and b.startswith("denied"): return self.rsp(403, b'{"error": {"code": 403, "message": "forbidden"}}')
         OBJ.pop((b, up.unquote("/".join(p[5:]))), None)
         self.rsp(200, b"{}")
     def do_GET(self):
@@ -63,32 +63,30 @@ srv = hs.ThreadingHTTPServer(("127.0.0.1", 0), H); srv.daemon_threads = True
 print(srv.server_address[1], flush=True)
 srv.serve_forever()
 PYEOF
-rm -f "$FIFO" && mkfifo "$FIFO"
-python3 "$PY" > "$FIFO" 2>/dev/null &
-GCS_PID=$!
-# The fixture stays up until every dead blob of the dropped tables is gone: a disk left with blobs would send their removal to a dead endpoint.
+rm -f "$FIFO" && mkfifo "$FIFO"; python3 "$PY" > "$FIFO" 2>/dev/null & GCS_PID=$!
+# The fixture stays up until every dead blob of the dropped tables of every attempt is gone: a disk left with blobs would send their removal to a
+# dead endpoint. The disks of an attempt that this run never made do not exist, so only the attempts of `$RUN_S` are waited for.
 cleanup() {
-    $CLICKHOUSE_CLIENT --query "
-        SYSTEM DISABLE FAILPOINT disk_object_storage_fail_commit_metadata_transaction;
-        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_gone';
-        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_denied';
-        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_nolog';" > /dev/null 2>&1
+    for S in ${RUN_S:-0}; do $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT disk_object_storage_fail_commit_metadata_transaction;
+        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_gone$S'; SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_denied$S';
+        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_nolog$S';" > /dev/null 2>&1; done
     kill $GCS_PID 2>/dev/null; wait $GCS_PID 2>/dev/null; rm -f "$FIFO" "$PY"
 }
-trap cleanup EXIT
-read -r PORT < "$FIFO"
+trap cleanup EXIT; read -r PORT < "$FIFO"; RUN_S=""
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --use_native_gcs 1 --async_insert 0 --enable_filesystem_cache 0"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_filesystem_cache_on_write_operations 0 --use_page_cache_for_object_storage 0"
-# The tables are temporary, so the whole test is one client session: a table that outlived the test on the dead fake GCS is never written to
-# metadata and cannot keep the server from starting again. `$LOG_OFF` turns the log off after the CREATE TABLE of `nolog`, so of that disk only
-# the delete of the rollback goes unrecorded. Every merge tree setting that the randomizer varies and that changes which files the part has is
-# pinned below; the part is compact and in full storage, i.e. more than one blob, so a tolerated delete has a next object to go on to.
-SQL="SET enable_blob_storage_log = 1;"
-LOG_OFF=""
+# The tables are temporary, so one attempt is one client session: a table that outlived the test on the dead fake GCS is never written to metadata
+# and cannot keep the server from starting again. `$LOG_OFF` turns the log off after the CREATE TABLE of `nolog`, so of that disk only the delete of
+# the rollback goes unrecorded. Every merge tree setting that the randomizer varies and that changes which files the part has is pinned below; the
+# part is compact and in full storage, i.e. more than one blob, so a tolerated delete has a next object to go on to. The failpoint is server-global
+# and fires once, so a background metadata transaction of the server can take an arming before the INSERT reaches it; the client then reports the
+# missing FAULT_INJECTED and the attempt is repeated on fresh buckets, which the deletes of the tables of the lost attempt cannot answer for.
+for S in 1 2 3; do
+SQL="SET enable_blob_storage_log = 1;"; LOG_OFF=""; RUN_S="$RUN_S $S"
 for BUCKET in gone denied nolog; do
     SQL="$SQL
         CREATE TEMPORARY TABLE t_$BUCKET (a UInt32) ENGINE = MergeTree ORDER BY a
-        SETTINGS disk = disk(name = '${CLICKHOUSE_DATABASE}_$BUCKET', type = gcs, endpoint = 'http://127.0.0.1:$PORT/$BUCKET/p/',
+        SETTINGS disk = disk(name = '${CLICKHOUSE_DATABASE}_$BUCKET$S', type = gcs, endpoint = 'http://127.0.0.1:$PORT/$BUCKET$S/p/',
             use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0),
             min_bytes_for_wide_part = 1048576, min_bytes_for_full_part_storage = 0, index_granularity = 8192, index_granularity_bytes = 10485760,
             ratio_of_defaults_for_sparse_serialization = 0.9375, compute_exact_num_defaults_for_sparse_columns = 1, serialization_info_version = 'with_types',
@@ -100,19 +98,21 @@ for BUCKET in gone denied nolog; do
     [ "$BUCKET" = denied ] && LOG_OFF="SET enable_blob_storage_log = 0;"
 done
 # `max_rows_to_read = 0`: every test of the run writes to this log, so the rows of this test cannot be found without reading theirs.
-LOG="FROM system.blob_storage_log WHERE event_date >= yesterday() AND disk_name"
-LIM="SETTINGS max_rows_to_read = 0"
+LOG="FROM system.blob_storage_log WHERE event_date >= yesterday() AND disk_name"; LIM="SETTINGS max_rows_to_read = 0"
 DEL="countIf(error_code != 0), anyIf(error_code, error_code != 0), countIf(error_code = 0) > 0, countIf(error_code != 0 AND error = '')"
-$CLICKHOUSE_CLIENT --query "$SQL
+OUT=$($CLICKHOUSE_CLIENT --query "$SQL
     SELECT '--- rows of the rolled back INSERT that are visible ---';
     SELECT 't_gone', count() FROM t_gone;
     SELECT 't_denied', count() FROM t_denied;
     SELECT 't_nolog', count() FROM t_nolog;
     SYSTEM FLUSH LOGS blob_storage_log;
     SELECT '--- deletes of the disk: failed ones, the status code of the failed one, a later delete, failed ones without a message ---';
-    SELECT 'gone', $DEL $LOG = '${CLICKHOUSE_DATABASE}_gone' AND event_type = 'Delete' $LIM;
-    SELECT 'denied', $DEL $LOG = '${CLICKHOUSE_DATABASE}_denied' AND event_type = 'Delete' $LIM;
+    SELECT 'gone', $DEL $LOG = '${CLICKHOUSE_DATABASE}_gone$S' AND event_type = 'Delete' $LIM;
+    SELECT 'denied', $DEL $LOG = '${CLICKHOUSE_DATABASE}_denied$S' AND event_type = 'Delete' $LIM;
     SELECT '--- delete rows and upload rows of the disk whose delete had the log turned off ---';
     SELECT 'nolog', countIf(event_type = 'Delete'), countIf(event_type = 'Upload') > 0
-        $LOG = '${CLICKHOUSE_DATABASE}_nolog' $LIM;
-    DROP TEMPORARY TABLE t_gone; DROP TEMPORARY TABLE t_denied; DROP TEMPORARY TABLE t_nolog;"
+        $LOG = '${CLICKHOUSE_DATABASE}_nolog$S' $LIM;
+    DROP TEMPORARY TABLE t_gone; DROP TEMPORARY TABLE t_denied; DROP TEMPORARY TABLE t_nolog;" 2>&1)
+case "$OUT" in *'was expected'*) continue;; esac
+break; done
+printf '%s\n' "$OUT"
