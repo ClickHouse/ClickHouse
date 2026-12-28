@@ -187,7 +187,8 @@ InProcessFileLock::InProcessFileLock(const String & path, FileLockDeadline deadl
         return;
     {
         std::lock_guard lock(registry.mutex);
-        if (--entry->users == 0)
+        --entry->users;
+        if (entry->users == 0)
             registry.entries.erase(key);
     }
     throw Exception(ErrorCodes::KERBEROS_ERROR, "Timeout waiting for the lock of the file {}, held by another thread", path);
@@ -198,7 +199,8 @@ InProcessFileLock::~InProcessFileLock()
     entry->mutex.unlock();
     auto & registry = fileLockRegistry();
     std::lock_guard lock(registry.mutex);
-    if (--entry->users == 0)
+    --entry->users;
+    if (entry->users == 0)
         registry.entries.erase(key);
 }
 

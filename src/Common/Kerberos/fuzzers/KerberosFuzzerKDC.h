@@ -190,7 +190,8 @@ public:
 
     String exchange(std::string_view realm, std::string_view request) override
     {
-        if (++exchanges > 10)
+        ++exchanges;
+        if (exchanges > 10)
             abort();
 
         RequestSummary summary;

@@ -71,7 +71,9 @@ public:
     UInt8 readUInt8()
     {
         require(1);
-        return static_cast<UInt8>(data[position++]);
+        const auto value = static_cast<UInt8>(data[position]);
+        ++position;
+        return value;
     }
 
     UInt16 readUInt16()

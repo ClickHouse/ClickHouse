@@ -40,7 +40,8 @@ Element parseElement(std::string_view input, std::string_view what)
     if (size == 0)
         throwMalformed(what, "unexpected end of data");
 
-    UInt8 identifier = bytes[position++];
+    UInt8 identifier = bytes[position];
+    ++position;
     Tag tag;
     tag.tag_class = static_cast<TagClass>(identifier & 0xC0);
     tag.constructed = (identifier & 0x20) != 0;
@@ -54,7 +55,8 @@ Element parseElement(std::string_view input, std::string_view what)
         {
             if (position >= size)
                 throwMalformed(what, "truncated tag");
-            UInt8 byte = bytes[position++];
+            UInt8 byte = bytes[position];
+            ++position;
             if (number == 0 && byte == 0x80)
                 throwMalformed(what, "non-minimal tag number");
             number = (number << 7) | (byte & 0x7F);
@@ -70,7 +72,8 @@ Element parseElement(std::string_view input, std::string_view what)
 
     if (position >= size)
         throwMalformed(what, "truncated length");
-    UInt8 first_length_byte = bytes[position++];
+    UInt8 first_length_byte = bytes[position];
+    ++position;
     size_t length = 0;
     if (first_length_byte < 0x80)
     {
@@ -90,7 +93,10 @@ Element parseElement(std::string_view input, std::string_view what)
         if (bytes[position] == 0)
             throwMalformed(what, "non-minimal length");
         for (size_t i = 0; i < length_size; ++i)
-            length = (length << 8) | bytes[position++];
+        {
+            length = (length << 8) | bytes[position];
+            ++position;
+        }
         if (length < 0x80)
             throwMalformed(what, "non-minimal length");
     }
