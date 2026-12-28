@@ -23,6 +23,7 @@ public:
     void addInterpreterContext(std::shared_ptr<const Context> context) { interpreter_context.emplace_back(std::move(context)); }
 
     virtual void setHasDependentMaterializedViews(bool /*has_dependent_views*/) {}
+    virtual void setCheckPreconditionsOnStart(bool /*value*/) {}
 
 protected:
     virtual void consume(Chunk & chunk) = 0;
