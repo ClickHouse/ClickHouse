@@ -272,8 +272,9 @@ namespace
     bool copyHasItsOwnRows(StoragePtr table)
     {
         table = unwrapStorageProxy(table);
-        /// A copy of a materialized view without TO gets its own inner table.
-        if (const auto * view = dynamic_cast<const StorageMaterializedView *>(table.get()); view && view->hasInnerTable())
+        /// A copy of a materialized view without TO gets its own inner table. A copy of a refreshable one also refreshes itself.
+        if (const auto * view = dynamic_cast<const StorageMaterializedView *>(table.get());
+            view && view->hasInnerTable() && !view->isRefreshable())
             table = unwrapStorageProxy(view->tryGetTargetTable());
         return !table || !(table->isExternalDatabase() || table->readsFromOtherTables() || table->isView());
     }
@@ -564,9 +565,9 @@ StorageMaterializedView::StorageMaterializedView(
             /// The view is not registered yet, so nothing else would drop the inner table created above.
             StorageMaterializedView::dropInnerTableIfAny(/*sync=*/ false, local_context);
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Refreshable materialized view without APPEND cannot store its result in a table with the engine {}: "
-                "its rows are kept in another table or in an external database, so each refresh would add rows "
-                "instead of replacing them. Use APPEND, or a table engine that stores its own data, for example MergeTree",
+                "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
+                "they are kept in another table or in an external database. "
+                "Use APPEND, or a table engine that stores its own data, for example MergeTree",
                 unwrapStorageProxy(target)->getName());
         }
     }

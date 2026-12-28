@@ -3740,8 +3740,9 @@ Without `APPEND`, a refresh fills a copy of the target table and exchanges the t
 * a table in an external database, for example `MySQL` or `PostgreSQL`
 * a table that keeps its rows in other tables: `Alias`, `Buffer` with a destination or `Distributed`
 * a materialized view with its own `TO` table
+* a refreshable materialized view, because the copy also refreshes itself
 
-Use `APPEND` with such a target. Views created before version 27.1 still work as before: each refresh adds rows. To fix such a view, recreate it with `APPEND` or with another target.
+Use `APPEND` with such a target. Views created before version 27.1 still refresh as before, so their rows can be wrong. To fix such a view, recreate it with `APPEND` or with another target.
 
 Differences from regular non-refreshable materialized views:
 * No insert trigger. When new data is inserted into the table specified in `SELECT`, it's *not* automatically pushed to the refreshable materialized view. Instead, data insertion only takes place during the periodic or manual refresh runs.
