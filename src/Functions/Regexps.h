@@ -279,7 +279,7 @@ private:
 using DeferredConstructedRegexpsPtr = std::shared_ptr<DeferredConstructedRegexps>;
 
 template <bool save_indices, bool with_edit_distance>
-inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String> & str_patterns, [[maybe_unused]] std::optional<UInt32> edit_distance)
+inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String> & str_patterns, std::optional<UInt32> edit_distance)
 {
     /// Common pointers
     VectorWithMemoryTracking<const char *> patterns;
