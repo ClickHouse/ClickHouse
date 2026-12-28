@@ -6,6 +6,11 @@
 
 #include <base/defines.h>
 
+namespace boost
+{
+template <typename T> class intrusive_ptr;
+}
+
 
 [[noreturn]] void throwBadTypeidCast(const std::type_info & from, const std::type_info & to);
 
@@ -72,6 +77,19 @@ struct is_shared_ptr<std::shared_ptr<T>> : std::true_type
 template <typename T>
 inline constexpr bool is_shared_ptr_v = is_shared_ptr<T>::value;
 
+template <typename T>
+struct is_intrusive_ptr : std::false_type
+{
+};
+
+template <typename T>
+struct is_intrusive_ptr<boost::intrusive_ptr<T>> : std::true_type
+{
+};
+
+template <typename T>
+inline constexpr bool is_intrusive_ptr_v = is_intrusive_ptr<T>::value;
+
 }
 
 template <typename To, typename From>
@@ -84,6 +102,21 @@ To typeid_cast(const std::shared_ptr<From> & from) noexcept
     {
         if (from && typeidEquals(typeid(*from), typeid(typename To::element_type)))
             return std::static_pointer_cast<typename To::element_type>(from);
+        return nullptr;
+    }
+}
+
+template <typename To, typename From>
+requires detail::is_intrusive_ptr_v<To>
+To typeid_cast(const boost::intrusive_ptr<From> & from) noexcept
+{
+    using ToElement = typename To::element_type;
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<ToElement>>)
+        return To(static_cast<ToElement *>(from.get()));
+    else
+    {
+        if (from && typeidEquals(typeid(*from), typeid(ToElement)))
+            return To(static_cast<ToElement *>(from.get()));
         return nullptr;
     }
 }

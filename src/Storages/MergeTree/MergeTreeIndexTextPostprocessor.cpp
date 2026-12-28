@@ -148,7 +148,7 @@ std::optional<MergeTreeIndexTextInlineFilter> tryExtractInlineFilter(const ASTPt
 }
 
 MergeTreeIndexTextPostprocessor::MergeTreeIndexTextPostprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
-    : string_type(std::make_shared<DataTypeString>())
+    : string_type(make_intrusive<DataTypeString>())
 {
     if (!expression_ast)
         return;

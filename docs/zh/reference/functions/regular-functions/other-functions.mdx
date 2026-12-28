@@ -6104,6 +6104,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+引入版本：v26.12.0
+
+返回 stream 中当前行的时间属性，即该行的事件时间。
+
+对于通过 `STREAM ... WATERMARK FOR column AS expression` 读取的表中的行，该值即为该列的值。
+该值并非表中的列，因此该函数不能用于 `PREWHERE`。
+
+<Note>
+  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
+</Note>
+
+**语法**
+
+```sql
+timeAttribute()
+```
+
+**别名**：`rowTime`
+
+**参数**
+
+* 无。
+
+**返回值**
+
+返回当前行的时间属性，类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date) 或 [`Date32`](/zh/reference/data-types/date32) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+
+**示例**
+
+**stream 中每一行的时间**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 引入版本：v1.1.0

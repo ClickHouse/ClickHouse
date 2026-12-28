@@ -3,11 +3,12 @@
 #include <IO/Deflate/CPUFeatures.h>
 
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 
 #include <algorithm>
 #include <cstring>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #    include <arm_neon.h>
 #elif defined(__x86_64__)
 #    include <immintrin.h>
@@ -206,13 +207,20 @@ constexpr bool buildDecodeTable(
 
     for (UInt32 i = 0; i < part_size; ++i)
     {
-        sorted_syms[part_offsets[0][lens[i]]++] = static_cast<UInt16>(i);
-        sorted_syms[part_offsets[1][lens[part_size + i]]++] = static_cast<UInt16>(part_size + i);
-        sorted_syms[part_offsets[2][lens[2 * part_size + i]]++] = static_cast<UInt16>(2 * part_size + i);
-        sorted_syms[part_offsets[3][lens[3 * part_size + i]]++] = static_cast<UInt16>(3 * part_size + i);
+        sorted_syms[part_offsets[0][lens[i]]] = static_cast<UInt16>(i);
+        ++part_offsets[0][lens[i]];
+        sorted_syms[part_offsets[1][lens[part_size + i]]] = static_cast<UInt16>(part_size + i);
+        ++part_offsets[1][lens[part_size + i]];
+        sorted_syms[part_offsets[2][lens[2 * part_size + i]]] = static_cast<UInt16>(2 * part_size + i);
+        ++part_offsets[2][lens[2 * part_size + i]];
+        sorted_syms[part_offsets[3][lens[3 * part_size + i]]] = static_cast<UInt16>(3 * part_size + i);
+        ++part_offsets[3][lens[3 * part_size + i]];
     }
     for (UInt32 sym = parts * part_size; sym < num_syms; ++sym)
-        sorted_syms[part_offsets[3][lens[sym]]++] = static_cast<UInt16>(sym);
+    {
+        sorted_syms[part_offsets[3][lens[sym]]] = static_cast<UInt16>(sym);
+        ++part_offsets[3][lens[sym]];
+    }
 
     /// Skip the unused symbols.
     sorted_syms += len_counts[0];
@@ -290,7 +298,10 @@ constexpr bool buildDecodeTable(
             const UInt32 index = reverseBits(code + i, len);
             table[index] = entry;
             if (len <= max_short_len)
-                short_codewords->items[short_codewords->count++] = {entry, static_cast<UInt16>(index), static_cast<UInt8>(len)};
+            {
+                short_codewords->items[short_codewords->count] = {entry, static_cast<UInt16>(index), static_cast<UInt8>(len)};
+                ++short_codewords->count;
+            }
         }
         sorted_syms += count;
         code = (code + count) << 1;
@@ -312,7 +323,8 @@ constexpr bool buildDecodeTable(
     while (count == 0)
     {
         code <<= 1;
-        count = len_counts[++len];
+        ++len;
+        count = len_counts[len];
     }
     UInt32 codeword = __builtin_bitreverse32(code) >> (32 - len);
 
@@ -341,7 +353,8 @@ constexpr bool buildDecodeTable(
             table[subtable_prefix] = (subtable_start << ENTRY_PAYLOAD_SHIFT) | ENTRY_EXCEPTIONAL | ENTRY_SUBTABLE | (subtable_bits << 8) | table_bits;
         }
 
-        const UInt32 entry = makeEntry(results[*sorted_syms++], len - table_bits);
+        const UInt32 entry = makeEntry(results[*sorted_syms], len - table_bits);
+        ++sorted_syms;
         const UInt32 stride = 1U << (len - table_bits);
         for (UInt32 i = subtable_start + (codeword >> table_bits); i < cur_table_end; i += stride)
             table[i] = entry;
@@ -355,7 +368,10 @@ constexpr bool buildDecodeTable(
         codeword |= bit;
         --count;
         while (count == 0)
-            count = len_counts[++len];
+        {
+            ++len;
+            count = len_counts[len];
+        }
     }
 }
 
@@ -478,7 +494,7 @@ constexpr size_t FASTLOOP_MAX_BYTES_WRITTEN = 6 + 1 + MAX_MATCH_LEN + 31 + 1;
 constexpr size_t COMBINED_ENTRIES_MIN_INPUT = 512;
 
 
-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(MEMORY_SANITIZER)
+#if CH_SIMD_ARM && !defined(MEMORY_SANITIZER)
 #    define DEFLATE_PATTERN_COPY 1
 using Vector16 = uint8x16_t;
 ALWAYS_INLINE Vector16 loadVector16(const UInt8 * p) { return vld1q_u8(reinterpret_cast<const unsigned char *>(p)); }
@@ -567,7 +583,9 @@ ALWAYS_INLINE void copyMatchFast(UInt8 * dst, const UInt8 * src, const UInt8 * d
     {
         do
         {
-            *dst++ = *src++;
+            *dst = *src;
+            ++dst;
+            ++src;
         } while (dst < dst_end);
     }
 #endif
@@ -650,7 +668,10 @@ void Decompressor::reset()
             while (BITS_LEFT() < CONSUMABLE_BITS) \
             { \
                 if (in_next != in_end) [[likely]] \
-                    bitbuf |= static_cast<UInt64>(*in_next++) << BITS_LEFT(); \
+                { \
+                    bitbuf |= static_cast<UInt64>(*in_next) << BITS_LEFT(); \
+                    ++in_next; \
+                } \
                 else \
                     ++overread_count; \
                 bitsleft += 8; \
@@ -751,7 +772,8 @@ ALWAYS_INLINE inline DecompressStatus Decompressor::decompressImpl(
             out_used = 0;
             return DecompressStatus::NeedOutput;
         }
-        *out_next++ = pending_literal;
+        *out_next = pending_literal;
+        ++out_next;
         has_pending_literal = false;
     }
 
@@ -833,7 +855,8 @@ next_block:
             precode_lens[PRECODE_LENS_PERMUTATION[i]] = bitbuf & 7;
             bitbuf >>= 3;
             bitsleft -= 3;
-        } while (++i < num_explicit_precode_lens);
+            ++i;
+        } while (i < num_explicit_precode_lens);
         for (; i < NUM_PRECODE_SYMS; ++i)
             precode_lens[PRECODE_LENS_PERMUTATION[i]] = 0;
 
@@ -856,7 +879,8 @@ next_block:
 
             if (presym < 16)
             {
-                lens[i++] = static_cast<UInt8>(presym);
+                lens[i] = static_cast<UInt8>(presym);
+                ++i;
                 continue;
             }
 
@@ -1032,7 +1056,8 @@ have_decode_tables:
                 const UInt64 literals = entry;
                 entry = litlen_table[bitbuf & litlen_table_mask];
                 REFILL_BITS_FAST();
-                *out_next++ = static_cast<UInt8>(literals >> ENTRY_PAYLOAD_SHIFT);
+                *out_next = static_cast<UInt8>(literals >> ENTRY_PAYLOAD_SHIFT);
+                ++out_next;
                 continue;
             }
             if (entry & ENTRY_EXCEPTIONAL) [[unlikely]]
@@ -1127,7 +1152,8 @@ generic_loop:
                 }
 
                 /// Two literals, and there is room for one.
-                *out_next++ = static_cast<UInt8>(entry >> ENTRY_PAYLOAD_SHIFT);
+                *out_next = static_cast<UInt8>(entry >> ENTRY_PAYLOAD_SHIFT);
+                ++out_next;
                 pending_literal = static_cast<UInt8>(entry >> (ENTRY_PAYLOAD_SHIFT + 8));
                 has_pending_literal = true;
                 suspend_phase = Phase::HuffmanBlock;
@@ -1161,7 +1187,8 @@ generic_loop:
                     suspend_status = DecompressStatus::NeedOutput;
                     goto rollback;
                 }
-                *out_next++ = static_cast<UInt8>(entry >> ENTRY_PAYLOAD_SHIFT);
+                *out_next = static_cast<UInt8>(entry >> ENTRY_PAYLOAD_SHIFT);
+                ++out_next;
             }
 
             const size_t length = ((entry >> ENTRY_LENGTH_SHIFT) & 0xFF) + MIN_MATCH_LEN

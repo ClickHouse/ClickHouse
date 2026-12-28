@@ -50,11 +50,21 @@ std::string toWire(auto value)
     return {reinterpret_cast<const char *>(&value), sizeof(value)};
 }
 
+enum class AuthReply
+{
+    Accept,
+    Close,
+    Reject,
+};
+
 /// Does not read while it writes, like Keeper.
 class FakeKeeper
 {
 public:
-    explicit FakeKeeper(Poco::Net::ServerSocket & listener_) : listener(listener_), thread([this] { run(); }) { }
+    explicit FakeKeeper(Poco::Net::ServerSocket & listener_, AuthReply auth_reply_ = AuthReply::Accept)
+        : listener(listener_), auth_reply(auth_reply_), thread([this] { run(); })
+    {
+    }
 
     ~FakeKeeper()
     {
@@ -101,7 +111,17 @@ private:
 
             auto error = Coordination::Error::ZOK;
             std::string body;
-            if (op == Coordination::OpNum::Create)
+            if (op == Coordination::OpNum::Auth)
+            {
+                if (auth_reply == AuthReply::Close)
+                {
+                    socket.close();
+                    throw Poco::IOException("connection closed");
+                }
+                if (auth_reply == AuthReply::Reject)
+                    error = Coordination::Error::ZAUTHFAILED;
+            }
+            else if (op == Coordination::OpNum::Create)
                 body = toWire(int32_t{2}) + "/x";
             else if (op == Coordination::OpNum::Get && request.contains("/large"))
             {
@@ -166,6 +186,7 @@ private:
     }
 
     Poco::Net::ServerSocket & listener;
+    const AuthReply auth_reply;
     Poco::Net::StreamSocket socket;
     std::atomic<bool> stop{false};
     std::thread thread;
@@ -248,6 +269,58 @@ TEST(ZooKeeperClient, ThreadStartFailureIsConnectionLoss)
     {
         EXPECT_EQ(e.code, Coordination::Error::ZCONNECTIONLOSS);
         EXPECT_TRUE(e.message().contains("Cannot schedule a task")) << e.message();
+    }
+}
+
+/// Callers retry only Keeper hardware errors, so a connection closed while the client authenticates must be a lost connection.
+TEST(ZooKeeperClient, AuthConnectionClosedIsConnectionLoss)
+{
+    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
+    FakeKeeper keeper(listener, AuthReply::Close);
+
+    zkutil::ShuffleHost host;
+    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
+    zkutil::ZooKeeperArgs args;
+    args.connection_timeout_ms = TIMEOUT_MS;
+    args.operation_timeout_ms = TIMEOUT_MS;
+    args.auth_scheme = "digest";
+    args.identity = "user:password";
+
+    try
+    {
+        Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
+        FAIL() << "The client was created although its connection was closed during authentication";
+    }
+    catch (const Coordination::Exception & e)
+    {
+        EXPECT_EQ(e.code, Coordination::Error::ZCONNECTIONLOSS);
+        EXPECT_TRUE(e.message().contains("Cannot authenticate")) << e.message();
+    }
+}
+
+/// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
+TEST(ZooKeeperClient, AuthRejectionKeepsItsError)
+{
+    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
+    FakeKeeper keeper(listener, AuthReply::Reject);
+
+    zkutil::ShuffleHost host;
+    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
+    zkutil::ZooKeeperArgs args;
+    args.connection_timeout_ms = TIMEOUT_MS;
+    args.operation_timeout_ms = TIMEOUT_MS;
+    args.auth_scheme = "digest";
+    args.identity = "user:password";
+
+    try
+    {
+        Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
+        FAIL() << "The client was created although Keeper rejected its authentication";
+    }
+    catch (const Coordination::Exception & e)
+    {
+        EXPECT_EQ(e.code, Coordination::Error::ZMARSHALLINGERROR);
+        EXPECT_TRUE(e.message().contains("Error received in reply to auth request")) << e.message();
     }
 }
 

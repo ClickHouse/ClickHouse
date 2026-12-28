@@ -17,7 +17,6 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
-#include <Poco/Base64Encoder.h>
 #include <Poco/DateTimeFormat.h>
 #include <Poco/DateTimeFormatter.h>
 #include <Poco/DateTimeParser.h>
@@ -268,7 +267,7 @@ void Client::refreshCertificatesTask(const Poco::Util::AbstractConfiguration & c
                 return;
             }
 
-            auto order_callback = [&](std::string token)
+            auto order_callback = [&](const std::string & token)
             {
                 auto path = zkutil::joinZooKeeperPath(zookeeper_path, acme_hostname, "challenges", token);
 
@@ -487,8 +486,9 @@ std::string Client::requestChallenge(const std::string & uri)
         LOG_WARNING(log, "Got ACME challenge request, but private key is not yet initialized");
         sleepForSeconds(1);
 
-        if (retry_budget-- == 0)
+        if (retry_budget == 0)
             break;
+        --retry_budget;
     }
 
     if (!keys_initialized)

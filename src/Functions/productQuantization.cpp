@@ -133,7 +133,7 @@ public:
         const UInt64 nbits = getConstUInt(arguments[5], name, 5);
         if (const std::string err = ProductQuantizer::validateParams(dimensions, m, nbits); !err.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {}: {}", name, err);
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

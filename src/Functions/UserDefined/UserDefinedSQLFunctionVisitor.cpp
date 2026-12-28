@@ -23,6 +23,7 @@
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -34,6 +35,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Core/Settings.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -58,25 +60,36 @@ extern const int BAD_ARGUMENTS;
 extern const int UNSUPPORTED_METHOD;
 }
 
-namespace
-{
-
 /// The parser also builds an `ASTFunction` for the name of a codec, statistics or index type, engine, table function
 /// or aggregate function in a data type (`Name`). A SQL UDF replaces only a `Call`; the arguments of a `Name` are calls,
 /// except the codecs of `FirstApplicable` and `Multiple`.
-enum class Slot : uint8_t
+enum class UserDefinedSQLFunctionVisitor::Slot : uint8_t
 {
     Call,
     Name,
     NameList,
+    DictionaryExpression,
 };
+
+namespace
+{
 
 bool isCodecCombinator(const String & name)
 {
     return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
 }
 
-Slot getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
+bool isCall(const ASTFunction & function)
+{
+    if (!canBeUserDefinedSQLFunctionCall(function) || function.isLambdaFunction() || isASTLambdaFunction(function))
+        return false;
+    const auto kind = function.getKind();
+    return kind == ASTFunction::Kind::ORDINARY_FUNCTION || kind == ASTFunction::Kind::WINDOW_FUNCTION;
+}
+
+}
+
+UserDefinedSQLFunctionVisitor::Slot UserDefinedSQLFunctionVisitor::getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
 {
     if (parent_slot == Slot::NameList)
         return Slot::Name;
@@ -128,45 +141,6 @@ Slot getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
     return Slot::Call;
 }
 
-bool isCall(const IAST & ast, Slot slot)
-{
-    const auto * function = ast.as<ASTFunction>();
-    if (!function || slot != Slot::Call || function->isLambdaFunction() || isASTLambdaFunction(*function))
-        return false;
-    const auto kind = function->getKind();
-    return kind == ASTFunction::Kind::ORDINARY_FUNCTION || kind == ASTFunction::Kind::WINDOW_FUNCTION;
-}
-
-/// Visits `ast`, which sits in `slot`, bottom-up and passes every call to `replace`.
-template <typename Replace>
-void visitSlots(ASTPtr & ast, Slot slot, Replace && replace)
-{
-    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
-    const auto * ttl_element = ast->template as<ASTTTLElement>();
-
-    for (auto & child : ast->children)
-    {
-        if (!child)
-            return;
-
-        if (ttl_element && child == ttl_element->recompression_codec)
-            continue;
-
-        const auto * old_ptr = child.get();
-        visitSlots(child, getChildSlot(*ast, slot, old_ptr), replace);
-
-        /// Some AST classes have naked pointers to children elements as members.
-        /// We have to replace them if the child was replaced.
-        if (child.get() != old_ptr)
-            ast->updatePointerToChild(old_ptr, child);
-    }
-
-    if (isCall(*ast, slot))
-        replace(ast);
-}
-
-}
-
 void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 {
     chassert(ast);
@@ -179,23 +153,53 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
     /// The depth was checked when the query was parsed, and a replacement makes the query deeper.
     /// A query without a replacement is not checked: it can be a stored definition that was created with other settings.
     const size_t max_depth = settings[Setting::max_ast_depth];
-    if (visit(ast, context_, budget) && max_depth)
+    if (visit(ast, context_, budget, Slot::Call) && max_depth)
         ast->checkDepth(max_depth);
 }
 
-bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget)
+bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, Slot slot)
 {
+    /// The root of a dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
+    /// where a string literal at the root is SQL text.
+    if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>())
+        return attribute->expression && visit(attribute->expression, context_, budget, Slot::DictionaryExpression);
+
+    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
+    const auto * ttl_element = ast->template as<ASTTTLElement>();
+
     bool has_replacement = false;
 
-    visitSlots(ast, Slot::Call, [&](ASTPtr & node)
+    for (auto & child : ast->children)
+    {
+        if (!child)
+            return has_replacement;
+
+        if (ttl_element && child == ttl_element->recompression_codec)
+            continue;
+
+        auto * old_ptr = child.get();
+        has_replacement |= visit(child, context_, budget, getChildSlot(*ast, slot, old_ptr));
+        auto * new_ptr = child.get();
+
+        /// Some AST classes have naked pointers to children elements as members.
+        /// We have to replace them if the child was replaced.
+        if (new_ptr != old_ptr)
+            ast->updatePointerToChild(old_ptr, new_ptr);
+    }
+
+    if (slot != Slot::Call)
+        return has_replacement;
+
+    if (const auto * function = ast->template as<ASTFunction>(); function && isCall(*function))
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
-        if (auto replace_result = tryToReplaceFunction(node->as<ASTFunction &>(), udf_in_replace_process, context_, budget))
+        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget);
+        if (replace_result)
         {
-            node = replace_result;
+            ast = replace_result;
             has_replacement = true;
         }
-    });
+    }
 
     return has_replacement;
 }
@@ -289,9 +293,10 @@ void collectNames(const IAST & tree, NamesInTree & names)
             if (!identifier->name_parts.empty() && !identifier->name_parts.front().empty())
                 names.identifiers.insert(identifier->name_parts.front());
         }
-        else if (const auto * function = node->as<ASTFunction>())
+        else if (const auto * function = node->as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
         {
-            names.functions.insert(function->name);
+            if (!isFunctionComposition(*function))
+                names.functions.insert(function->name);
         }
 
         if (auto alias = node->tryGetAlias(); !alias.empty())
@@ -734,6 +739,10 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     ExpandedASTBudget & budget,
     const Scope * outer_scope)
 {
+    /// The `f | g` operator is not a call of a SQL function named `__compose`.
+    if (isFunctionComposition(function))
+        return nullptr;
+
     if (udf_in_replace_process.contains(function.name))
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Recursive function call detected during function call {}",
@@ -1026,7 +1035,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && isCall(*child, Slot::Call) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && isCall(*inner_function) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.

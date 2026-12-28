@@ -5,6 +5,7 @@
     "ru/reference/settings/server-settings/settings",
     "ru/reference/settings/server-settings/settings/access-control",
     "ru/reference/settings/server-settings/settings/aggregate-function",
+    "ru/reference/settings/server-settings/settings/ai-call",
     "ru/reference/settings/server-settings/settings/ai-function",
     "ru/reference/settings/server-settings/settings/allow",
     "ru/reference/settings/server-settings/settings/allow-experimental",

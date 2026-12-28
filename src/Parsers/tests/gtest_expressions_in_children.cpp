@@ -12,6 +12,7 @@
 #include <Parsers/ASTShowTablesQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTToJSON.h>
+#include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/ParserQuery.h>
@@ -54,6 +55,8 @@ const std::string queries[] = {
     "BACKUP TABLE t PARTITION 'marker', TABLE u PARTITIONS 'marker', tuple(marker) TO Disk('marker', 'p') "
         "SETTINGS base_backup = Disk('marker', 'b'), id = 'x', cluster_host_ids = [['h']]",
     "RESTORE TABLE t PARTITION 'marker' FROM Disk('d', 'marker') SETTINGS allow_non_empty_tables = true",
+    /// The list of partitions of this one was a child from the start, but the member did not follow its replacement.
+    "UPDATE t SET a = 'marker' IN PARTITION 'marker', tuple(marker) WHERE b = marker",
 };
 
 /// Queries with clauses that are not expressions, so that there is nothing to find in them.
@@ -123,7 +126,8 @@ bool keepsExpressionsInMembers(const IAST & node)
         || node.as<ASTColumnsApplyTransformer>()
         || node.as<ASTCreateRowPolicyQuery>()
         || node.as<ASTCreateMaskingPolicyQuery>()
-        || node.as<ASTBackupQuery>();
+        || node.as<ASTBackupQuery>()
+        || node.as<ASTUpdateQuery>();
 }
 
 /// What a visitor that rewrites a query does (`ReplaceQueryParameterVisitor`, for one): it puts
