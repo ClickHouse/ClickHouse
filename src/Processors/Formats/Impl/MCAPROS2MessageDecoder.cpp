@@ -476,7 +476,8 @@ public:
     /// Returns null if there are none.
     DataTypePtr build(const ROS2Message & message, const MCAPFieldPaths & paths, ROS2TypedFields & fields)
     {
-        if (++depth > mcap_max_message_depth)
+        ++depth;
+        if (depth > mcap_max_message_depth)
             throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A ROS 2 schema has more than {} message types inside of each other", mcap_max_message_depth);
         SCOPE_EXIT({ --depth; });
 
@@ -510,7 +511,8 @@ private:
     {
         if (paths.empty())
             return nullptr;
-        if (++num_fields > mcap_max_message_fields)
+        ++num_fields;
+        if (num_fields > mcap_max_message_fields)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the ROS 2 messages of a topic has more than {} fields", mcap_max_message_fields);
 
         switch (field.kind)

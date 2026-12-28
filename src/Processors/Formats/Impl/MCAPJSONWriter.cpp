@@ -73,7 +73,10 @@ void writeFloat(T value, WriteBuffer & out)
     char buffer[DoubleConverter<false>::MAX_REPRESENTATION_LENGTH + 1];
     size_t size = writeFloatTextFastPath(value, buffer, /*force_decimal_point=*/ true);
     if (buffer[size - 1] == '.')
-        buffer[size++] = '0';
+    {
+        buffer[size] = '0';
+        ++size;
+    }
     out.write(buffer, size);
 }
 

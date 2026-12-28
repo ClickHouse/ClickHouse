@@ -133,8 +133,11 @@ private:
 
             ++num_built;
             for (const int importer : importers[file])
-                if (--num_imports_to_build[importer] == 0)
+            {
+                --num_imports_to_build[importer];
+                if (num_imports_to_build[importer] == 0)
                     ready.push_back(importer);
+            }
         }
 
         if (num_built != files.file_size())
@@ -288,7 +291,8 @@ private:
     /// Of a field that is not repeated, or of one value of another field.
     ProtobufTypedField buildValue(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
-        if (++num_fields > mcap_max_message_fields)
+        ++num_fields;
+        if (num_fields > mcap_max_message_fields)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the Protobuf messages of a topic has more than {} fields", mcap_max_message_fields);
 
         ProtobufTypedField res;
