@@ -117,6 +117,7 @@ public:
         const TableSchema & table_schema_,
         const DB::NameToNameMap & physical_names_map_,
         const DB::Names & partition_columns_,
+        const DB::NameSet & binary_columns_,
         const DB::ActionsDAG * filter_,
         DB::IDataLakeMetadata::FileProgressCallback callback_,
         size_t list_batch_size_,
@@ -137,6 +138,7 @@ public:
         , table_schema(table_schema_)
         , expression_schema(table_schema_)
         , partition_columns(partition_columns_)
+        , binary_columns(binary_columns_)
         , callback(callback_)
         , list_batch_size(list_batch_size_)
         , log(log_)
@@ -227,7 +229,7 @@ public:
     {
         if (filter.has_value() && enable_engine_predicate)
         {
-            auto predicate = getEnginePredicate(filter.value(), predicate_exception, getContext(), table_schema);
+            auto predicate = getEnginePredicate(filter.value(), binary_columns, predicate_exception, getContext(), table_schema);
             return KernelScan(KernelUtils::unwrapResult(
                 ::scan(
                     state.snapshot.get(),
@@ -943,6 +945,7 @@ private:
     const DB::NamesAndTypesList table_schema;
     DB::NamesAndTypesList expression_schema;
     DB::Names partition_columns;
+    const DB::NameSet binary_columns;
     const DB::IDataLakeMetadata::FileProgressCallback callback;
     const size_t list_batch_size;
     const LoggerPtr log;
@@ -1166,13 +1169,13 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
     };
 }
 
-std::optional<size_t> TableSnapshot::getTotalRows() const
+std::optional<size_t> TableSnapshot::getTotalRows(DB::ContextPtr) const
 {
     std::lock_guard lock(mutex);
     return getSnapshotStats().total_rows;
 }
 
-std::optional<size_t> TableSnapshot::getTotalBytes() const
+std::optional<size_t> TableSnapshot::getTotalBytes(DB::ContextPtr) const
 {
     std::lock_guard lock(mutex);
     return getSnapshotStats().total_bytes;
@@ -1258,8 +1261,7 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     });
 
     object_metadata_cache = createObjectMetadataCache();
-    auto * engine_builder = helper_.createReadBuilder(object_metadata_cache);
-    engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = buildEngine(helper_.createReadBuilder(object_metadata_cache));
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
     KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
@@ -1286,8 +1288,7 @@ TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQuer
 {
     if (!helper_.readsThroughObjectStorage())
         return {};
-    return KernelExternEngine(KernelUtils::unwrapResult(
-        ::builder_build(helper_.createReadBuilder(object_metadata_cache)), "builder_build"));
+    return KernelExternEngine(buildEngine(helper_.createReadBuilder(object_metadata_cache)));
 }
 
 DB::ObjectIterator TableSnapshot::iterate(
@@ -1330,6 +1331,7 @@ DB::ObjectIterator TableSnapshot::iterate(
         schema->table_schema,
         schema->physical_names_map,
         schema->partition_columns,
+        schema->binary_columns,
         filter_dag,
         callback,
         list_batch_size,
@@ -1348,7 +1350,7 @@ void TableSnapshot::initOrUpdateSchemaIfChanged() const
     if (!schema.has_value())
     {
         auto state = getKernelSnapshotState();
-        auto [table_schema, physical_names_map, timestamp_ntz_paths]
+        auto [table_schema, physical_names_map, timestamp_ntz_paths, binary_columns]
             = getTableSchemaFromSnapshot(state->snapshot.get(), state->engine.get());
 
         if (table_schema.empty())
@@ -1377,6 +1379,7 @@ void TableSnapshot::initOrUpdateSchemaIfChanged() const
             .physical_names_map = std::move(physical_names_map),
             .partition_columns = std::move(partition_columns),
             .timestamp_ntz_paths = std::move(timestamp_ntz_paths),
+            .binary_columns = std::move(binary_columns),
         });
     }
 }
