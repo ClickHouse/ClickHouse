@@ -9,6 +9,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -43,6 +44,8 @@
 #include <IO/SharedThreadPools.h>
 #include <IO/ReadHelpers.h>
 #include <base/sleep.h>
+
+#include <unordered_map>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -143,8 +146,6 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (default_expr_info.expr_list)
         validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), stored_context);
 
-    columns_desc.checkAliasColumnsAreNotCyclic();
-
     constexpr bool escape_index_filenames = true; /// We don't care, we are only doing validation and discarding the result
     bool is_implicitly_created = false; /// Same
     if (columns.indices)
@@ -182,6 +183,29 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
         KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.ttl_table && primary_key.has_value())
         TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
+}
+
+/// The `ALIAS` columns that are not in `stored_columns` with the same expression.
+Names getNewOrModifiedAliasColumns(const ASTExpressionList & stored_columns, const ColumnsDescription & new_columns)
+{
+    std::unordered_map<String, String> stored_expressions;
+    for (const auto & child : stored_columns.children)
+    {
+        const auto & declaration = child->as<const ASTColumnDeclaration &>();
+        if (declaration.default_specifier == ColumnDefaultSpecifier::Alias)
+            stored_expressions.emplace(declaration.name, declaration.getDefaultExpression()->formatWithSecretsOneLine());
+    }
+
+    Names result;
+    for (const auto & column : new_columns)
+    {
+        if (column.default_desc.kind != ColumnDefaultKind::Alias)
+            continue;
+        auto it = stored_expressions.find(column.name);
+        if (it == stored_expressions.end() || it->second != column.default_desc.expression->formatWithSecretsOneLine())
+            result.push_back(column.name);
+    }
+    return result;
 }
 }
 
@@ -225,6 +249,11 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
 
     if (!ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
     {
+        /// A stored table may already have a cyclic `ALIAS` column, and an unrelated `ALTER` must not fail on it.
+        if (validate_new_create_query && !isSecondaryDDLReplay(context))
+            metadata.columns.checkAliasColumnsAreNotCyclic(
+                getNewOrModifiedAliasColumns(*ast_create_query.columns_list->columns, metadata.columns));
+
         ASTPtr new_columns = InterpreterCreateQuery::formatColumns(metadata.columns);
         ASTPtr new_codec_declarations = InterpreterCreateQuery::formatCodecDeclarations(metadata.columns);
         ASTPtr new_indices = InterpreterCreateQuery::formatIndices(metadata.secondary_indices);

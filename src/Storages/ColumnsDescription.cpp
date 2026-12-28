@@ -1510,13 +1510,14 @@ void collectAliasDependenciesFromAST(
             collectAliasDependenciesFromAST(child, candidate_names, dependencies);
 }
 
-/// Names an ALIAS expression can read from the table, subqueries included. An identifier whose name or
-/// first part is a parameter of an enclosing lambda reads that parameter, as in the analyzer.
+/// Names an ALIAS expression can read from the table. An identifier whose name or first part is
+/// a parameter of an enclosing lambda reads that parameter, as in the analyzer.
 void collectNamesReadFromTable(const ASTPtr & node, Names & lambda_parameters, NameSet & names)
 {
     checkStackSize();
 
-    if (!node)
+    /// New columns cannot have subqueries. In a stored column, a subquery can read its own columns of the same name.
+    if (!node || node->as<ASTSubquery>())
         return;
 
     if (const auto * identifier = node->as<ASTIdentifier>())
@@ -1859,14 +1860,11 @@ Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const N
 
 void ColumnsDescription::checkAliasColumnsAreNotCyclic() const
 {
-    Strings alias_columns;
-    for (const auto & column : columns)
-        if (column.default_desc.kind == ColumnDefaultKind::Alias)
-            alias_columns.push_back(column.name);
+    checkAliasColumnsAreNotCyclic(getAliases().getNames());
+}
 
-    if (alias_columns.empty())
-        return;
-
+void ColumnsDescription::checkAliasColumnsAreNotCyclic(const Names & alias_columns) const
+{
     /// Binds a name the way the analyzer resolves an identifier in an ALIAS expression: a column of
     /// that name, else the first `.`-prefix column whose type has the rest as a subcolumn.
     auto bind_to_column = [this](const String & name) -> const ColumnDescription *

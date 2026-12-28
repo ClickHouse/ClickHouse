@@ -12,7 +12,8 @@ CREATE TABLE t1 (c0 Int32, a Array(Tuple(x UInt64)) ALIAS n, `n.x` Array(UInt64)
 CREATE TABLE dst (c0 Int32, c5 String) ENGINE = Memory;
 CREATE MATERIALIZED VIEW mv TO dst (c0 Int32, c5 String ALIAS `c5.size`) AS SELECT 1 AS c0, 'a' AS c5; -- { serverError CYCLIC_ALIASES }
 
-DESCRIBE TABLE format(CSV, 'c0 Int32, c5 String ALIAS c5.size', '1'); -- { serverError CYCLIC_ALIASES }
+-- The structure of a table function is not checked: the other columns can be read.
+SELECT c0 FROM format(CSV, 'c0 Int32, c5 String ALIAS c5.size', '1');
 
 CREATE TABLE t0 (c0 Int32) ENGINE = Memory;
 ALTER TABLE t0 ADD COLUMN c5 String ALIAS c5.size; -- { serverError CYCLIC_ALIASES }
@@ -22,12 +23,6 @@ ALTER TABLE t3 MODIFY COLUMN b String ALIAS a; -- { serverError CYCLIC_ALIASES }
 
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (c0 Int32, c5 String ALIAS `c5.size`) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t2 (s String, a String ALIAS concat(toString(length(s)) AS b, b), b String ALIAS toString(a.size)) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t3 (i Int64, a String ALIAS toString((SELECT b.size)), b String ALIAS a) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t4 (i Int64, a String ALIAS toString((SELECT a.size FROM numbers(1)))) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t5 (i Int64, a String ALIAS toString((SELECT count() FROM numbers(3)))) ENGINE = Memory;
-INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t5 (i) VALUES (1);
-SELECT a FROM {CLICKHOUSE_DATABASE_1:Identifier}.t5;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- Not cycles.

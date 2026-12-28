@@ -1042,9 +1042,6 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     if (columns_list.codec_declarations)
         applyCodecDeclarations(*columns_list.codec_declarations, res, context_, mode);
 
-    if (isFreshDefinition(mode))
-        res.checkAliasColumnsAreNotCyclic();
-
     return res;
 }
 
@@ -2012,7 +2009,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         properties.constraints.checkExpressionsPreserveRowCount();
         properties.constraints.checkNamesAreUnique();
-        properties.columns.checkAliasColumnsAreNotCyclic();
 
         for (const auto & index : properties.indices)
             checkTextIndexPreAndPostProcessorPermissions(index, getContext());
@@ -2021,6 +2017,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// An internal CREATE repeats a stored or already checked definition, e.g. the target a refreshable view re-creates.
     if (!internal && !isReplayedTableDefinition(mode, create, getContext()))
     {
+        /// A backup may have a table created by a version without this check.
+        if (!is_restore_from_backup)
+            properties.columns.checkAliasColumnsAreNotCyclic();
+
         for (const auto & [name, _] : properties.columns.getColumnTTLs())
             if (!properties.columns.hasPhysical(name))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",

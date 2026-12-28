@@ -52,6 +52,10 @@ SELECT c0 FROM m; -- { serverError CYCLIC_ALIASES }
 
 SELECT c0 FROM t_mutual; -- { serverError CYCLIC_ALIASES }
 
+-- The \`ALIAS\` columns in the custom key are replaced with their expressions, which cannot terminate here.
+SELECT count() FROM t_mutual SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_count = 2, parallel_replica_offset = 0,
+    cluster_for_parallel_replicas = '', automatic_parallel_replicas_mode = 0, parallel_replicas_custom_key = 'c0', parallel_replicas_mode = 'custom_key_sampling'; -- { serverError BAD_ARGUMENTS }
+
 -- Not cycles.
 INSERT INTO t_ok (x, arr) VALUES (3, [1, 2]);
 SELECT a, b, c0 FROM t_ok;
@@ -79,5 +83,14 @@ INSERT INTO t_sub (x) VALUES (1);
 SELECT s FROM t_sub SETTINGS enable_scopes_for_with_statement = 0;
 WITH 100 AS x SELECT s FROM t_sub SETTINGS enable_scopes_for_with_statement = 0;
 WITH 100 AS x SELECT s FROM t_sub SETTINGS enable_scopes_for_with_statement = 1;
+
+-- A stored table with a cycle can still be altered, backed up and restored, but no new cyclic column can be made from it.
+ALTER TABLE t_self ADD COLUMN y UInt8 ALIAS x + 1;
+ALTER TABLE t_self ADD COLUMN z Nullable(IPv6) ALIAS c0; -- { serverError CYCLIC_ALIASES }
+CREATE TABLE t_copy AS t_self; -- { serverError CYCLIC_ALIASES }
+BACKUP TABLE t_self TO Memory('05546') FORMAT Null;
+RESTORE TABLE t_self AS t_restored FROM Memory('05546') FORMAT Null;
+INSERT INTO t_restored (x) VALUES (1);
+SELECT y FROM t_restored;
 "
 rm -rf "${CLICKHOUSE_TMP:?}/05546_data" "${CLICKHOUSE_TMP:?}/05546_data.sql"
