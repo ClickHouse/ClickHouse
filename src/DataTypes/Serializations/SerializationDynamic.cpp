@@ -965,6 +965,54 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
 }
 
+void SerializationDynamic::deserializeBinaryIntoString(String & value, ReadBuffer & istr, const FormatSettings & settings)
+{
+    /// See the comment in `deserializeBinary`: the nesting depth comes from the data.
+    checkStackSize();
+
+    DataTypePtr type;
+    SerializationPtr serialization;
+    MutableColumnPtr column;
+    readParsedValueIntoString(value, istr, [&](ReadBuffer & buf)
+    {
+        if (const auto * element = tryReadSimpleType(buf))
+        {
+            type = element->type;
+            serialization = element->serialization;
+        }
+        else
+        {
+            type = decodeDataType(buf, settings.binary.max_binary_type_complexity);
+            if (!isNothing(type))
+                serialization = getDataTypesCache().getSerialization(type->getName(), type);
+        }
+
+        if (isNothing(type))
+            return;
+
+        DataTypeVariant::checkAllowedInsideVariant(type);
+        column = type->createColumn();
+        serialization->deserializeBinary(*column, buf, settings);
+    });
+
+    if (isNothing(type))
+    {
+        value.clear();
+        return;
+    }
+
+    /// With `type_json_skip_duplicated_paths` decoding drops repeated paths of `JSON` values,
+    /// which can be inside any type with dynamic structure, so the input bytes no longer match the value.
+    if (settings.json.type_json_skip_duplicated_paths && type->hasDynamicStructure())
+    {
+        value.clear();
+        WriteBufferFromString buf(value);
+        encodeDataType(type, buf);
+        serialization->serializeBinary(*column, 0, buf, getDefaultFormatSettings());
+        buf.finalize();
+    }
+}
+
 template <typename ReadFieldFunc, typename CheckForNullFunc, typename TryDeserializeVariantFunc, typename DeserializeVariant>
 static void deserializeTextImpl(
     IColumn & column,
