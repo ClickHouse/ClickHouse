@@ -399,7 +399,9 @@ QueryProcessingStage::Enum StorageBuffer::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    if (auto destination = getDestinationTable())
+    auto destination = getDestinationTable();
+    query_info.forwarding_targets.insert_or_assign(this, destination);
+    if (destination)
     {
         /// `read` unites the destination with the buffers, so anything past `FetchColumns` has to be merged above both.
         const bool merged_above = to_stage > QueryProcessingStage::FetchColumns;
@@ -462,7 +464,9 @@ void StorageBuffer::read(
 
     const auto & metadata_snapshot = storage_snapshot->metadata;
 
-    if (auto destination = getDestinationTable())
+    const auto target_it = query_info.forwarding_targets.find(this);
+    auto destination = target_it != query_info.forwarding_targets.end() ? target_it->second : getDestinationTable();
+    if (destination)
     {
         /// Any grant on the destination implies `SHOW_TABLES` on it, so this denies a user with no access to the
         /// destination before the refresh below, which could otherwise cost them remote I/O or show them its errors.

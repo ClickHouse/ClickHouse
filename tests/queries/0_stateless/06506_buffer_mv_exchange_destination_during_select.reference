@@ -1,0 +1,9 @@
+buf_exchange ok
+mv_exchange ok
+rmv_exchange ok
+buf_mv_exchange ok
+buf_replace ok
+mv_replace ok
+buf_merge ok
+mv_merge ok
+3
