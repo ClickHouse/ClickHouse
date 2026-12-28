@@ -75,7 +75,7 @@ concept LookupMethod = requires(const FindKeysArgs & args)
 
 /// Not inlined: it runs once per block and disjunct, so one copy serves every key search of the key getter type.
 template <typename KeyGetter, bool is_asof_join>
-NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, [[maybe_unused]] bool prefetches)
+NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool prefetches)
 {
     const JoinOnKeyColumns & keys = args.keys();
     /// A key getter reads the keys by row, so the key columns hold the rows, not values (see `ValuesLookup`).
