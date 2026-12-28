@@ -49,6 +49,7 @@ public:
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
     /// As `isColumnDropped`, but only for `DROP COLUMN`, not `CLEAR COLUMN`.
     [[nodiscard]] bool isColumnRemoved(const std::string & name, bool share_nested_offsets) const;
+    [[nodiscard]] bool hasDroppedColumns() const { return !dropped_columns.empty(); }
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);

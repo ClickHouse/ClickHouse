@@ -58,7 +58,7 @@
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslFlatHashSet.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -524,10 +524,11 @@ void ActionsDAG::Node::updateOwnHash(
     /// tree at hand to tell a genuine qualifier from user text that looks like one, and none is needed:
     /// the type and (for a constant) the value are hashed too, so two nodes whose names normalize
     /// together stay apart on everything else.
-    /// An INPUT's name is normalized only when the header it reads from is known - which is exactly when
-    /// the name can be a planner-composed one. Two inputs whose names then normalize together
-    /// (`__table1.id` and `__table2.id`, one column from each side of a join) are told apart by where
-    /// each sits in that header.
+    /// When the header it reads from is known, an INPUT found in it is identified by where it sits there and
+    /// not by its name, as in `writeCacheKeyColumnName`: a position tells apart two inputs whose names
+    /// normalize together (`__table1.id` and `__table2.id`, one column from each side of a join), and the
+    /// name can spell a folded constant: a condition moved to PREWHERE reaches the step above the read as
+    /// `greater(__table1.ts, 1798384111_DateTime)`. A name the header lacks is normalized.
     ///
     /// With no header the DAG sits at a read, where an INPUT is a physical column and its name is
     /// already the same in every build. Normalizing there would be all cost and no benefit: a column
@@ -535,14 +536,15 @@ void ActionsDAG::Node::updateOwnHash(
     /// PREWHERE predicates would share a statistics entry.
     /// A lambda names a captured constant after its value: hashing that name would make the hash differ between executions.
     const bool name_spells_constant = folded_constants && type == ActionType::INPUT && column;
-    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant)
+    const bool position_identifies = build_independent && type == ActionType::INPUT && input_header && input_header->has(result_name);
+    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant && !position_identifies)
     {
         const bool normalize = build_independent && !(type == ActionType::INPUT && !input_header);
         updateHashWithString(hash_state, normalize ? normalizeGeneratedTableQualifiers(result_name) : result_name);
     }
 
     if (build_independent && type == ActionType::INPUT && input_header)
-        hash_state.update(input_header->has(result_name) ? input_header->getPositionByName(result_name) : input_header->columns());
+        hash_state.update(position_identifies ? input_header->getPositionByName(result_name) : input_header->columns());
 
     if (result_type)
         updateHashWithString(hash_state, result_type->getName());
@@ -969,7 +971,7 @@ static const ActionsDAG::Node & addCastImpl(
     ActionsDAG::NodeRawConstPtrs children = {&node_to_cast, cast_type_constant_node};
     auto func_base_cast = createInternalCast(ColumnWithTypeAndName{node_to_cast.result_type, node_to_cast.result_name}, cast_type, cast_kind, {}, context);
 
-    return dag.addFunction(func_base_cast, std::move(children), result_name);
+    return dag.addFunction(func_base_cast, std::move(children), std::move(result_name));
 }
 
 const ActionsDAG::Node & ActionsDAG::addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context)
@@ -1686,6 +1688,7 @@ struct FunctionCandidate
 {
     const ActionsDAG::Node * representative;
     std::vector<const ActionsDAG::Node *> arg_classes;
+    UInt128 captured_hash;
 };
 
 EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
@@ -1735,6 +1738,11 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         if (!factory_handle)
             continue;
 
+        /// Calls built under different values of a setting they capture compute different values, see `IFunctionBase::updateHash`
+        SipHash captured;
+        node.function_base->updateHash(captured);
+        const UInt128 captured_hash = captured.get128();
+
         /// for name-sensitive functions keep raw children so siblings already merged by ec
         /// do not drag the parent into the same class
         const bool look_through_aliases = node.function_base->isNameInsensitive();
@@ -1775,6 +1783,8 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         {
             if (!cand.representative->result_type->equals(*node.result_type))
                 continue;
+            if (cand.captured_hash != captured_hash)
+                continue;
             if (!same_arg_classes(cand.arg_classes))
                 continue;
             ec.unite(cand.representative, &node);
@@ -1782,7 +1792,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
             break;
         }
         if (!merged)
-            candidates.push_back({&node, std::move(arg_classes)});
+            candidates.push_back({&node, std::move(arg_classes), captured_hash});
     }
 
     return ec;
@@ -2155,7 +2165,7 @@ Block ActionsDAG::updateHeader(const Block & header) const
     size_t num_input_positions = 0;
 
     {
-        using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+        using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
         AbslFlatHashMap<std::string_view, inline_vector> input_positions;
         input_positions.reserve(inputs.size());
 
@@ -2210,7 +2220,7 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
 {
     MatchedInputPositions result;
 
-    using inline_vector = absl::InlinedVector<size_t, 7>;
+    using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>;
     AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
@@ -2323,7 +2333,10 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     return result_columns;
 }
 
-ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs, const NodeRawConstPtrs & required_outputs)
+ActionsDAG ActionsDAG::foldActionsByProjection(
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
+    const NodeRawConstPtrs & required_outputs,
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions)
 {
     ActionsDAG dag;
     UnorderedMapWithMemoryTracking<const Node *, const Node *> inputs_mapping;
@@ -2379,6 +2392,23 @@ ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTrack
                         node = mapped_input;
                     }
 
+                    stack.pop_back();
+                    continue;
+                }
+
+                if (auto substitution = substitutions.find(frame.node); substitution != substitutions.end())
+                {
+                    /// The node is computed as its substitute: fold the substitute first, then take its result.
+                    const auto * substitute = substitution->second;
+                    auto [folded_substitute, is_new] = mapping.emplace(substitute, nullptr);
+                    if (is_new)
+                    {
+                        stack.push_back({.node = substitute});
+                        continue;
+                    }
+
+                    const auto * folded = folded_substitute->second;
+                    mapping[frame.node] = folded;
                     stack.pop_back();
                     continue;
                 }
@@ -2827,6 +2857,11 @@ bool ActionsDAG::hasNonDeterministic() const
     return false;
 }
 
+bool ActionsDAG::hasNodesToFold() const
+{
+    return std::ranges::any_of(nodes, [](const Node & node) { return node.column && !node.children.empty(); });
+}
+
 namespace
 {
 
@@ -2883,12 +2918,14 @@ bool ActionsDAG::hasUnsafeHiddenLambdaBody(const Node & node, const std::functio
     return false;
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const Node & root, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
-    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers);
+    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers, runtime_filters_read_value);
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
     /// A lambda body reads the call's arguments too: the ones it does not capture arrive as formal parameters.
     static constexpr auto is_representation_read = [](const IFunctionBase & function) { return !function.isDeterministic(); };
@@ -2914,7 +2951,11 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsRe
         auto [node, reads_representation] = to_visit.back();
         to_visit.pop_back();
 
-        if (!reads_representation && (!node->isDeterministic() || call_reads_representation(node)))
+        /// The lookup itself reads the value of the key; the functions that compute the key are checked as usual.
+        const bool is_runtime_filter_reading_value = runtime_filters_read_value
+            && node->type == ActionType::FUNCTION && node->function_base->getName() == "__applyFilter";
+
+        if (!reads_representation && ((!node->isDeterministic() && !is_runtime_filter_reading_value) || call_reads_representation(node)))
         {
             reads_representation = true;
             if (outermost_readers && readers_seen.insert(node).second)
@@ -3463,7 +3504,7 @@ void ActionsDAG::unite(ActionsDAG && second)
     outputs.append_range(second.outputs);
 }
 
-ActionsDAG::SplitResult ActionsDAG::split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
+ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
 {
     /// Split DAG into two parts.
     /// (first_nodes, first_outputs) is a part which will have split_nodes in result.
@@ -4339,7 +4380,10 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         auto reads_replaced_input_representation = [&](const Node * conjunct)
         {
-            for (const auto * input : getInputsReadByRepresentation(*conjunct))
+            /// A runtime filter is applied to the cast of the opposite side's key, which has the type and the values of the
+            /// key the filter was built for, so its copy passes every row that can match. Being not deterministic, it must
+            /// not be taken for a function that tells the cast from the key (`isConstant`, `toColumnTypeName`).
+            for (const auto * input : getInputsReadByRepresentation(*conjunct, nullptr, /*runtime_filters_read_value=*/ true))
                 if (cross_type_allowed_nodes.contains(input))
                     return true;
             return false;

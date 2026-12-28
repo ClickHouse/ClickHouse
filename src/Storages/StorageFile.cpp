@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/StorageFile.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -247,7 +248,10 @@ size_t dotDotClimb(const std::string & pattern)
     for (const auto & segment : pathFromString(pattern))
     {
         if (segment == "..")
-            lowest = std::min(lowest, --depth);
+        {
+            --depth;
+            lowest = std::min(lowest, depth);
+        }
         else if (!segment.empty() && segment != "/" && segment != "." && segment != "**")
             ++depth;
     }
@@ -1479,7 +1483,8 @@ namespace
                     return {nullptr, std::nullopt, std::nullopt};
                 }
 
-                path = paths[current_index++];
+                path = paths[current_index];
+                ++current_index;
                 file_stat = getFileStat(path, false, -1, "File");
             } while (getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files] && file_stat.st_size == 0);
 
@@ -2005,7 +2010,8 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
     const String & compression_method,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
-    const std::optional<ArchiveInfo> & archive_info)
+    const std::optional<ArchiveInfo> & archive_info,
+    bool structure_is_required)
 {
     if (format == "Distributed")
     {
@@ -2037,14 +2043,14 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
         if (format)
             return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
 
-        return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+        return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
     }
 
     ReadBufferFromFileIterator read_buffer_iterator(paths, format, compression_method, format_settings, context);
     if (format)
         return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
 
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription StorageFile::getTableStructureFromFile(
@@ -2063,9 +2069,11 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
     const DB::String & compression_method,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
-    const std::optional<ArchiveInfo> & archive_info)
+    const std::optional<ArchiveInfo> & archive_info,
+    bool structure_is_required)
 {
-    return getTableStructureAndFormatFromFileImpl(std::nullopt, paths, compression_method, format_settings, context, archive_info);
+    return getTableStructureAndFormatFromFileImpl(
+        std::nullopt, paths, compression_method, format_settings, context, archive_info, structure_is_required);
 }
 
 bool StorageFile::supportsSubsetOfColumns(const ContextPtr & context) const
@@ -2120,7 +2128,7 @@ size_t StorageFile::getMaxReadStreams(size_t num_streams, ContextPtr)
     return std::min(num_streams, std::max(1uz, files_to_read));
 }
 
-StorageFile::StorageFile(int table_fd_, CommonArguments args)
+StorageFile::StorageFile(int table_fd_, const CommonArguments & args)
     : StorageFile(args)
 {
     /// This check goes before any use of the descriptor: otherwise the error would depend on whether
@@ -2142,7 +2150,7 @@ StorageFile::StorageFile(int table_fd_, CommonArguments args)
     setStorageMetadata(args);
 }
 
-StorageFile::StorageFile(FileSource file_source_, CommonArguments args)
+StorageFile::StorageFile(FileSource file_source_, const CommonArguments & args)
     : StorageFile(args)
 {
     paths = std::move(file_source_.paths);
@@ -2164,7 +2172,7 @@ StorageFile::StorageFile(FileSource file_source_, bool distributed_processing_, 
     distributed_processing = distributed_processing_;
 }
 
-StorageFile::StorageFile(const std::string & relative_table_dir_path, CommonArguments args)
+StorageFile::StorageFile(const std::string & relative_table_dir_path, const CommonArguments & args)
     : StorageFile(args)
 {
     if (relative_table_dir_path.empty())
@@ -2184,7 +2192,7 @@ StorageFile::StorageFile(const std::string & relative_table_dir_path, CommonArgu
     setStorageMetadata(args);
 }
 
-StorageFile::StorageFile(CommonArguments args)
+StorageFile::StorageFile(const CommonArguments & args)
     : IStorage(args.table_id)
     , format_name(args.format_name)
     , format_settings(args.format_settings)
@@ -2201,7 +2209,7 @@ StorageFile::StorageFile(CommonArguments args)
     /// If you know answers to these questions, consider adding a comment or something.
 }
 
-void StorageFile::setStorageMetadata(CommonArguments args)
+void StorageFile::setStorageMetadata(const CommonArguments & args)
 {
     StorageInMemoryMetadata storage_metadata;
 
@@ -2230,7 +2238,8 @@ void StorageFile::setStorageMetadata(CommonArguments args)
     else
     {
         if (format_name == "auto")
-            format_name = getTableStructureAndFormatFromFile(paths, compression_method, format_settings, args.getContext(), archive_info).second;
+            format_name = getTableStructureAndFormatFromFile(
+                paths, compression_method, format_settings, args.getContext(), archive_info, /*structure_is_required=*/false).second;
         /// We don't allow special columns in File storage.
         if (!args.columns.hasOnlyOrdinary())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table engine File doesn't support special columns like MATERIALIZED, ALIAS or EPHEMERAL");
@@ -2417,7 +2426,8 @@ StorageFileSource::StorageFileSource(
     LazyFileRegistryPtr lazy_row_index_registry_,
     TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     const UUID & query_condition_cache_table_id_,
-    SplitFilePtr split_file_)
+    SplitFilePtr split_file_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , storage(std::move(storage_))
@@ -2428,6 +2438,7 @@ StorageFileSource::StorageFileSource(
     , query_condition_cache_table_id(query_condition_cache_table_id_)
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
     , split_file(std::move(split_file_))
+    , rows_to_read_counter(*this, std::move(rows_to_read_total_))
     , columns_description(info.columns_description)
     , requested_columns(info.requested_columns)
     , requested_virtual_columns(info.requested_virtual_columns)
@@ -2603,6 +2614,8 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     auto num_rows_from_cache = tryGetNumRowsFromCache(current_archive_entry_cache_key.value_or(current_path), file_stat.st_mtime);
     if (!num_rows_from_cache)
         return false;
+
+    rows_to_read_counter.countFile(*num_rows_from_cache);
 
     /// We should not return single chunk with all number of rows,
     /// because there is a chance that this chunk will be materialized later
@@ -2781,6 +2794,7 @@ Chunk StorageFileSource::generate()
                         current_path = files_iterator->next();
                     }
                     current_archive_entry_cache_key.reset();
+                    rows_to_read_counter.nextFile(!current_path.empty());
                     if (current_path.empty())
                     {
                         read_buf.reset();
@@ -3141,7 +3155,12 @@ Chunk StorageFileSource::generate()
         }
 
         Chunk chunk;
-        if (reader->pull(chunk))
+        const bool has_chunk = reader->pull(chunk);
+        /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
+        if (input_format)
+            rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
+
+        if (has_chunk)
         {
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
@@ -3528,22 +3547,9 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
-    if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
-        || need_only_count)
-        return false;
-
-    if (info.formatReadsHivePartitionColumns() || filter_actions_dag || query_info.prewhere_info || query_info.row_level_filter)
-        return false;
-
-    /// Every output column must come from the format unchanged: virtual columns are appended after the read, and a
-    /// `DEFAULT` column is recomputed for the values the format reports as missing.
-    for (const auto & column : *getOutputHeader())
-    {
-        const auto * format_column = info.format_header.findByName(column.name);
-        if (!format_column || !format_column->type->equals(*column.type) || info.columns_description.hasDefault(column.name))
-            return false;
-    }
-    return true;
+    return (boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) && !storage->archive_info
+        && !need_only_count && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
 }
 
 void ReadFromFile::applyFilters(ActionDAGNodes added_filter_nodes)
@@ -4009,8 +4015,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     format_filter_info->need_row_numbers
         = lazy_row_index_registry != nullptr || VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
-    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && !filter_actions_dag
-        && !query_info.prewhere_info && !query_info.row_level_filter;
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
     format_filter_info->keep_filter_column_statistics = filter_actions_dag && !storage->use_table_fd && !storage->archive_info
         && ctx->getSettingsRef()[Setting::use_parquet_metadata_cache];
     auto top_k_query_condition_cache_key = makeTopKQueryConditionCacheKey();
@@ -4043,6 +4048,22 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     auto split_file = trySplitSingleFile(format_filter_info, query_condition_cache_table_id, split_file_read_lock);
     if (split_file)
         num_streams = std::min(split_file->buckets.size(), max_num_streams);
+
+    /// The buckets of a split file have its footer, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    std::optional<size_t> split_file_rows;
+    if (split_file && !format_filter_info->hasFilter())
+        split_file_rows = getNumRowsOfBuckets(split_file->buckets);
+
+    /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`.
+    RowsToReadTotalPtr rows_to_read_total;
+    if (!split_file_rows && !storage->use_table_fd && storage->format_name != "Distributed")
+    {
+        if (split_file)
+            rows_to_read_total = std::make_shared<RowsToReadTotal>(split_file->buckets.size(), getQueryInfo().trivial_limit);
+        else if (auto files = files_iterator->tryGetFiles(); files && !files->empty())
+            rows_to_read_total = std::make_shared<RowsToReadTotal>(files->size(), getQueryInfo().trivial_limit);
+    }
 
     Pipes pipes;
     pipes.reserve(num_streams);
@@ -4078,7 +4099,14 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             query_condition_cache_table_id,
-            split_file);
+            split_file,
+            rows_to_read_total);
+
+        if (i == 0 && split_file_rows)
+        {
+            const UInt64 limit = getQueryInfo().trivial_limit;
+            source->addTotalRowsApprox(limit ? std::min<UInt64>(*split_file_rows, limit) : *split_file_rows);
+        }
 
         pipes.emplace_back(std::move(source));
     }
@@ -4350,7 +4378,7 @@ public:
         std::string path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         const ContextPtr & context_,
         int flags_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
@@ -4358,8 +4386,8 @@ public:
         , table_name_for_log(table_name_for_log_)
         , table_fd(table_fd_)
         , use_table_fd(use_table_fd_)
-        , base_path(base_path_)
-        , path(path_)
+        , base_path(std::move(base_path_))
+        , path(std::move(path_))
         , compression_method(compression_method_)
         , format_name(format_name_)
         , format_settings(format_settings_)
@@ -4378,7 +4406,7 @@ public:
         const std::string & path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         const ContextPtr & context_,
         int flags_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
@@ -4386,7 +4414,7 @@ public:
         , table_name_for_log(table_name_for_log_)
         , table_fd(table_fd_)
         , use_table_fd(use_table_fd_)
-        , base_path(base_path_)
+        , base_path(std::move(base_path_))
         , path(path_)
         , compression_method(compression_method_)
         , format_name(format_name_)
@@ -4538,14 +4566,14 @@ public:
         String path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         ContextPtr context_,
         int flags_)
         : PartitionedSink(partition_strategy_, context_, std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
-        , path(path_)
+        , path(std::move(path_))
         , metadata_snapshot(metadata_snapshot_)
         , table_name_for_log(table_name_for_log_)
-        , base_path(base_path_)
+        , base_path(std::move(base_path_))
         , compression_method(compression_method_)
         , format_name(format_name_)
         , format_settings(format_settings_)
@@ -4924,10 +4952,11 @@ void registerStorageFile(StorageFactory & factory)
             else if (const auto * literal = engine_args_ast[1]->as<ASTLiteral>())
             {
                 auto type = literal->value.getType();
+                /// A numeric descriptor comes from outside of the process (e.g. a redirection of the shell): it is a kernel one.
                 if (type == Field::Types::Int64)
-                    source_fd = static_cast<int>(literal->value.safeGet<Int64>());
+                    source_fd = fromKernelFileDescriptor(static_cast<int>(literal->value.safeGet<Int64>()));
                 else if (type == Field::Types::UInt64)
-                    source_fd = static_cast<int>(literal->value.safeGet<UInt64>());
+                    source_fd = fromKernelFileDescriptor(static_cast<int>(literal->value.safeGet<UInt64>()));
                 else if (type == Field::Types::String)
                     file_source = StorageFile::FileSource::parse(literal->value.safeGet<String>(), factory_args.getLocalContext());
                 else
