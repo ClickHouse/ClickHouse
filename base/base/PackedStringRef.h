@@ -98,7 +98,9 @@ struct PackedStringRefT : PackedStringRefWords<HASH_BYTES>
 
     /// Low 56 bits of `high`: the packed pointer of the medium / large encodings.
     /// Linux x86-64 user addresses can use all 56 bits with 5-level paging.
-    /// On illumos amd64 the upper byte is a sign extension of bit 55.
+    /// AArch64 virtual addresses take at most 52 bits. Pointer tagging that sets the top
+    /// bits (e.g. HWASan) would make truncation lossy. The setters assert the invariant.
+    /// On illumos amd64 the upper 16 bits are a sign extension of bit 47.
     static constexpr uint64_t POINTER_MASK = (uint64_t(1) << (PACKED_POINTER_BYTES * 8)) - 1;
 
 private:
@@ -106,7 +108,7 @@ private:
     {
 #if defined(OS_SUNOS) && defined(__x86_64__)
         /// Discard the tag and restore the high byte of upper-half mappings on illumos.
-        return reinterpret_cast<const char *>(static_cast<int64_t>(word << 8) >> 8);
+        return reinterpret_cast<const char *>(static_cast<int64_t>(word << 16) >> 16);
 #else
         return reinterpret_cast<const char *>(word & POINTER_MASK);
 #endif
