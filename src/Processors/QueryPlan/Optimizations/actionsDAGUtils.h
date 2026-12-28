@@ -24,6 +24,10 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 /// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
 VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
 
+/// Whether `dag`, e.g. a key expression, computes something in an implicit time zone other than `DateLUT::instance()`. The query
+/// can have an expression with the same name and other values then, so it must not be matched with `dag` by name.
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag);
+
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
@@ -159,10 +163,14 @@ void applyActionsToSortDescription(
 /// a consistent input substitution map cannot be constructed.
 ///
 /// The primary use case is to construct the input substitution map required by `ActionsDAG::foldActionsByProjection`.
+///
+/// A node found in `substitutions` needs no match: the caller computes it another way and passes the same map to
+/// `ActionsDAG::foldActionsByProjection`. A match of the node itself still takes precedence.
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes);
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions = nullptr);
 
 /// The arguments of a function node in the shape `IFunctionBase` methods expect: the result type of
 /// every child, and its constant column where the child has one. Whether a function is injective or
