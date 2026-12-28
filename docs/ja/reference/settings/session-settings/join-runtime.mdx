@@ -17,17 +17,21 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="524288" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "JOIN ランタイムフィルタが Production tier の機能になりました。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "JOINランタイムフィルタが Production tier の機能になりました。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "新しい設定"}]}]} />
 
 JOINランタイムフィルタとして使用される ブルームフィルタ のサイズ (バイト単位) です (`enable_join_runtime_filters` 設定を参照) 。
+
+サーバー間で送信されないランタイムフィルタでは、サイズは 32 バイトの倍数に切り捨てられます。ただし、32 バイトを下回ることはありません。
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "JOIN ランタイムフィルタがProduction tierの機能になりました。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "JOINランタイムフィルタがProduction tierの機能になりました。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "新しい設定"}]}]} />
 
-JOINのランタイムフィルタとして使用されるブルームフィルタのハッシュ関数の数 (enable&#95;join&#95;runtime&#95;filters 設定を参照) 。
+JOINランタイムフィルタとして使用されるブルームフィルタのハッシュ関数の数 (enable&#95;join&#95;runtime&#95;filters 設定を参照) 。
+
+この設定は、サーバー間で送信されるランタイムフィルタにのみ適用されます (`distributed_plan_join_runtime_filters` を参照) 。それ以外のランタイムフィルタでは、32 バイトのブロックを構成する 8 個のワードそれぞれで 1 ビットずつがセットされます。
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
@@ -35,7 +39,9 @@ JOINのランタイムフィルタとして使用されるブルームフィル�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "JOIN ランタイムフィルタ が Production tier の機能になりました。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "新しい設定"}]}]} />
 
-ランタイムブルームフィルタ内の set bits の数がこの比率を超えると、オーバーヘッドを減らすために、そのフィルターは完全に無効化されます。
+ランタイムブルームフィルタ内の 1 に設定されたビット の数がこの比率を超えると、オーバーヘッドを減らすために、そのフィルタは完全に無効化されます。
+
+サーバー間で送信されないランタイムフィルタはキーごとに 8 ビットを設定するため、代わりにほぼ同じ偽陽性率に達した時点で無効化されます。具体的には、1 に設定されたビットの比率が、この比率の `join_runtime_bloom_filter_hash_functions` / 8 乗 (デフォルト設定では 0.875) を超えると無効化されます。
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

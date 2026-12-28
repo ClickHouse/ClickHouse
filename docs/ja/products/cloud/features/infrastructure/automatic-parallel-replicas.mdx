@@ -161,9 +161,9 @@ flowchart TD
     M -- yes --> P[Run on all replicas]
 ```
 
-1. **サイズチェック。** ClickHouse は、クエリが読み取るデータ量を見積もります。レプリカあたり N MiB 未満
-   (`automatic_parallel_replicas_min_bytes_per_replica`、デフォルトは 1 MiB) の場合は、並列
-   レプリカを使っても効果が見込めないため、クエリはそれ以上の処理を行わずに 1 つのレプリカで実行されます。
+1. **サイズチェック。** ClickHouse は、クエリが読み取るデータ量を見積もります。レプリカあたりのしきい値
+   (`automatic_parallel_replicas_min_bytes_per_replica`、デフォルトはレプリカの `max_threads`
+   個の各スレッドにつき 16 MiB) 未満の場合、クエリはそれ以上の処理を行わずに 1 つのレプリカで実行されます。
 2. **統計情報。** このクエリの統計情報がまだない場合、クエリは 1 つのレプリカで実行され、ClickHouse は
    2 つの値を記録します。読み取った圧縮バイト数と、各レプリカが送り返す必要のある
    圧縮バイト数です。
@@ -188,13 +188,13 @@ ClickHouse は 2 つの実行方法を比較するために、クエリを (並�
 
 ほとんどのワークロードでは、デフォルト値のままで問題ありません。
 
-| 設定                                                                                                                                                                       | デフォルト | 制御内容                                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- | ------------------------------------------------------------------------------------------------------------- |
-| [`automatic_parallel_replicas_mode`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`   | 自動判定を有効 (`1`)、無効 (`0`)、または統計情報の収集のみ (`2`) に切り替えます。                                                            |
-| [`automatic_parallel_replicas_min_bytes_per_replica`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | 1 MiB | レプリカあたりの読み取り量がこの値未満のクエリは、常に 1 つのレプリカで実行されます。値を大きくすると、より多くの小規模なクエリが 1 つのレプリカで実行されるようになります。`0` を指定すると制限がなくなります。 |
-| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5` | クエリの読み取りのうち、すべてのレプリカで重複して実行されることを許容する割合の上限です。`1` を指定すると、重複量にかかわらず許容します。                                       |
-| [`automatic_parallel_replicas_statistics_drift_ratio`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5` | クエリが読み取るデータ量がどの程度変化したら統計情報を再収集するかを指定します。                                                                      |
-| [`automatic_parallel_replicas_remember_boundary`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`   | 1 つのレプリカで実行すると判定済みのクエリを記憶し、再度判定のコストが発生しないようにします。                                                              |
+| 設定                                                                                                                                                                       | デフォルト  | 制御内容                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`automatic_parallel_replicas_mode`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`    | 自動判定を有効 (`1`)、無効 (`0`)、または統計情報の収集のみ (`2`) に切り替えます。                                                                                                                                                                                                               |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | `auto` | レプリカあたりの読み取り量がこの値未満のクエリは、常に 1 つのレプリカで実行されます。`auto` の場合はしきい値が自動的に決定されます。`max_threads` の各スレッドにつき `automatic_parallel_replicas_min_bytes_per_replica_thread` (デフォルトは 16 MiB) が割り当てられるため、規模の大きいレプリカほどしきい値が高くなります。値を明示的に指定すると、このしきい値をオーバーライドできます。`0` を指定すると制限がなくなります。 |
+| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5`  | クエリの読み取りのうち、すべてのレプリカで重複して実行されることを許容する割合の上限です。`1` を指定すると、重複量にかかわらず許容します。                                                                                                                                                                                          |
+| [`automatic_parallel_replicas_statistics_drift_ratio`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | クエリが読み取るデータ量がどの程度変化したら統計情報を再収集するかを指定します。                                                                                                                                                                                                                         |
+| [`automatic_parallel_replicas_remember_boundary`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 1 つのレプリカで実行すると判定済みのクエリを記憶し、再度判定のコストが発生しないようにします。                                                                                                                                                                                                                 |
 
 通常の並列レプリカの設定も適用されます:
 [`max_parallel_replicas`](/ja/reference/settings/session-settings/max#max_parallel_replicas)、

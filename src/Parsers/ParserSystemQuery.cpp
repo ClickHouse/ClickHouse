@@ -12,7 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -241,12 +243,12 @@ enum class SystemQueryTargetType : uint8_t
         }
         else
             return false;
-
-        if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
-            res->with_tables = true;
     }
     else
         res->is_drop_whole_replica = true;
+
+    if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
+        res->with_tables = true;
 
     return true;
 }
@@ -296,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -320,6 +322,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP ICEBERG METADATA CACHE", Type::CLEAR_ICEBERG_METADATA_CACHE},
             {"DROP PAIMON METADATA CACHE", Type::CLEAR_PAIMON_METADATA_CACHE},
             {"DROP PARQUET METADATA CACHE", Type::CLEAR_PARQUET_METADATA_CACHE},
+            {"DROP VORTEX METADATA CACHE", Type::CLEAR_VORTEX_METADATA_CACHE},
             {"DROP POINT IN POLYGON CACHE", Type::CLEAR_POINT_IN_POLYGON_CACHE},
             {"DROP FILESYSTEM CACHE", Type::CLEAR_FILESYSTEM_CACHE},
             {"DROP DISTRIBUTED CACHE", Type::CLEAR_DISTRIBUTED_CACHE},
@@ -830,19 +833,25 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                 return false;
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
-            /// SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster] [FOR TABLE [db.]table]
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
 
+            const bool prewarm = res->type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE;
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {
-                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
+                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected)
+                    || !parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
                     return false;
-                if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+
+                if (prewarm && ParserKeyword{Keyword::INDEX}.ignore(pos, expected)
+                    && !ParserIdentifier{}.parse(pos, res->index, expected))
                     return false;
             }
+            else if (prewarm)
+                return false;
             break;
         }
         case Type::CLEAR_FILESYSTEM_CACHE:
@@ -916,6 +925,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     res->schema_cache_storage = toStringView(Keyword::AZURE);
                 else if (ParserKeyword{Keyword::GCS}.ignore(pos, expected))
                     res->schema_cache_storage = toStringView(Keyword::GCS);
+                else if (ParserKeyword{Keyword::SFTP}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::SFTP);
                 else
                     return false;
             }
@@ -1251,6 +1262,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         res->children.push_back(res->database);
     if (res->table)
         res->children.push_back(res->table);
+    if (res->index)
+        res->children.push_back(res->index);
     if (res->query_settings)
         res->children.push_back(res->query_settings);
 
@@ -1258,9 +1271,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
@@ -1383,6 +1396,10 @@ Clears the per-URL Confluent Schema Registry caches used by the `AvroConfluent` 
 
 Clears the parquet metadata cache.
 
+## SYSTEM CLEAR|DROP VORTEX METADATA CACHE {#drop-vortex-metadata-cache}
+
+Clears the cache of parsed footers of `Vortex` files, see the setting `use_vortex_metadata_cache`.
+
 ## SYSTEM CLEAR|DROP PAIMON METADATA CACHE {#drop-paimon-metadata-cache}
 
 Clears the in-memory cache of parsed Paimon metadata files (manifest lists and manifests).
@@ -1427,6 +1444,20 @@ SYSTEM CLEAR|DROP VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] [FOR T
 With `FOR TABLE`, only the cache entries of the given `MergeTree` table are removed.
 
 Requires the `SYSTEM DROP VECTOR SIMILARITY INDEX CACHE` privilege for all or a single table.
+
+## SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE {#prewarm-vector-similarity-index-cache}
+
+Loads HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache) before the first search.
+Use `INDEX` to preload a single index.
+
+Prewarming stops when the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its capacity or its entry limit.
+Loads already in progress can exceed the threshold and evict cached granules.
+
+Requires the `SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE` privilege on the table.
+
+```sql
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
+```
 
 ## SYSTEM CLEAR|DROP CONNECTIONS CACHE {#drop-connections-cache}
 
@@ -1474,7 +1505,7 @@ Requires the `SYSTEM RESTART DISK` privilege.
 
 ## SYSTEM CLEAR|DROP TIME SERIES CACHES {#drop-time-series-caches}
 
-Clears the caches of a `TimeSeries` table which let inserts skip the rows already present in its target tables. There are two such caches: the deduplication cache of the metric families table and the deduplication cache of the tags table, see the `metric_families_deduplication_cache_expiration_seconds` and `tags_deduplication_cache_expiration_seconds` settings of the table. The caches are local to the server and they don't notice changes made to the target tables directly. Such a difference disappears by itself when the entries expire; use the statement to make the next insert write all its rows without waiting (for example, after truncating the metric families table). `TRUNCATE TABLE` of a `TimeSeries` table clears the caches of the executing server only, so if the target tables are replicated, run the statement `ON CLUSTER` afterwards to clear the caches of the other replicas.
+Clears the caches of a `TimeSeries` table which let inserts skip the rows already present in its target tables. There are two such caches: the deduplication cache of the metric families table and the deduplication cache of the tags table, see the `metric_families_deduplication_cache_expiration_seconds` and `tags_deduplication_cache_expiration_seconds` settings of the table. The caches are local to the server. `TRUNCATE` of a `TimeSeries` table or of any of its target tables clears them, but they don't notice other changes made to the target tables directly (for example, rows removed by `ALTER TABLE ... DELETE` or `ALTER TABLE ... DROP PARTITION`). Such a difference disappears by itself when the entries expire; use the statement to make the next insert write all its rows without waiting. `TRUNCATE` clears the caches of the executing server only, so if the target tables are replicated, run the statement `ON CLUSTER` afterwards to clear the caches of the other replicas.
 
 ```sql
 SYSTEM DROP TIME SERIES CACHES [ON CLUSTER cluster_name] [db.]table
@@ -1520,15 +1551,26 @@ The fourth one is useful to remove metadata of dead replica when all other repli
 
 ## SYSTEM DROP DATABASE REPLICA {#drop-database-replica}
 
-Dead replicas of `Replicated` databases can be dropped using following syntax:
+Removes an inactive replica of a `Replicated` database from Keeper.
 
 ```sql
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM DATABASE database;
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'];
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPATH '/path/to/table/in/zk';
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name']
+    [FROM DATABASE database | FROM ZKPATH '/path/to/database/in/zk'] [WITH TABLES];
 ```
 
-Similar to `SYSTEM DROP REPLICA`, but removes the `Replicated` database replica path from ZooKeeper when there's no database to run `DROP DATABASE`. Please note that it does not remove `ReplicatedMergeTree` replicas (so you may need `SYSTEM DROP REPLICA` as well). Shard and replica names are the names that were specified in `Replicated` engine arguments when creating the database. Also, these names can be obtained from `database_shard_name` and `database_replica_name` columns in `system.clusters`. If the `FROM SHARD` clause is missing, then `replica_name` must be a full replica name in `shard_name|replica_name` format.
+Use `FROM DATABASE` to name a local database or `FROM ZKPATH` to specify its Keeper path when the database is no longer available locally.
+If you omit both clauses, the command applies to all `Replicated` databases on the server.
+
+Use the shard and replica names from the `Replicated` engine arguments or the `database_shard_name` and `database_replica_name` columns of `system.clusters`.
+If you omit `FROM SHARD`, specify the full replica name as `shard_name|replica_name`.
+
+By default, the command leaves `ReplicatedMergeTree` table replicas in Keeper.
+Add `WITH TABLES` to remove table replicas whose name matches the replica name as written in the query.
+For example, the following command removes table replicas named `r1` from `db` and then removes the database replica `s1|r1`.
+
+```sql
+SYSTEM DROP DATABASE REPLICA 'r1' FROM SHARD 's1' FROM DATABASE db WITH TABLES;
+```
 
 ## SYSTEM CLEAR|DROP UNCOMPRESSED CACHE {#drop-uncompressed-cache}
 
@@ -1576,10 +1618,10 @@ If a tag is specified, only query cache entries with the specified tag are delet
 
 Introduced in: v22.8.0
 
-Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs` and `azureBlobStorage` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
+Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs`, `azureBlobStorage`, `gcs` and `sftp` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
 
 ```sql
-SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 ```
 
 Requires the `SYSTEM DROP SCHEMA CACHE` privilege.
@@ -2664,10 +2706,11 @@ SYSTEM RELOAD DELTA KERNEL TRACING level
 SYSTEM RELOAD [EMBEDDED] DICTIONARIES | DICTIONARY [db.]name
 SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
-SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...] [WITH TABLES]
 SYSTEM FLUSH LOGS [table [, ...]]
 SYSTEM FLUSH ASYNC INSERT QUEUE [[db.]table [, ...]]
 SYSTEM FLUSH DISTRIBUTED [db.]name
