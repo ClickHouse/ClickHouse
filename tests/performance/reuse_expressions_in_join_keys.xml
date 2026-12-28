@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <create_query>CREATE TABLE reuse_join_keys_events (c1 LowCardinality(String), c2 Int64, c3 JSON, c4 DateTime64(3)) ENGINE = MergeTree ORDER BY (c1, c2, c4)</create_query>
     <create_query>CREATE TABLE reuse_join_keys_dim (c5 Int64, c4 DateTime64(3), c6 Int64, c7 Int64) ENGINE = MergeTree ORDER BY (c6, c4)</create_query>
 
