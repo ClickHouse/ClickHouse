@@ -377,6 +377,13 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
         node1.stop_clickhouse()
         node1.start_clickhouse()
         wait_nodes()
+        # Stopping node1 moves the leadership. Give it back, because `test_session_close_shutdown` restarts node2,
+        # and a leader can stop before it replicates the Close requests of its sessions.
+        start = time.monotonic()
+        while not keeper_utils.is_leader(cluster, node1):
+            assert time.monotonic() - start < 60, "node1 did not become leader"
+            keeper_utils.send_4lw_cmd(cluster, node1, "rqld")
+            time.sleep(2)
 
 
 def test_session_close_shutdown(started_cluster):
