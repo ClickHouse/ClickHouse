@@ -1,0 +1,5 @@
+1
+server exit code: 0
+retry warnings about the timeout in the server log: 1
+warnings about the spans dropped at the stop: 1
+requests given up at the deadline, before the headers were complete: 2 or more

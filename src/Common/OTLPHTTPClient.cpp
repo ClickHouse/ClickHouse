@@ -58,6 +58,32 @@ std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & val
     return std::nullopt;
 }
 
+/// Throws when the deadline is past; limits the socket operations of the session by the time left to it.
+void checkDeadline(Poco::Net::HTTPClientSession & http, std::chrono::steady_clock::time_point deadline)
+{
+    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0)
+        throw Poco::TimeoutException("The request is not done within the timeout");
+    http.setTimeout(Poco::Timespan(left.count()));
+}
+
+/// The session sends a request and receives the response in an unknown number of socket operations, each limited by
+/// its inactivity only: a peer that sends a byte at a time never hits it, so the time left is checked before every one.
+struct DeadlineHooks final : public Poco::Net::IHTTPSessionDataHooks
+{
+    DeadlineHooks(Poco::Net::HTTPClientSession & http_, std::chrono::steady_clock::time_point deadline_)
+        : http(http_), deadline(deadline_)
+    {
+    }
+
+    void atStart(int) override { checkDeadline(http, deadline); }
+    void atFinish(int) override {}
+    void atFail() override {}
+
+    Poco::Net::HTTPClientSession & http;
+    const std::chrono::steady_clock::time_point deadline;
+};
+
 }
 
 OTLPHTTPClient::OTLPHTTPClient(Settings settings_)
@@ -139,7 +165,8 @@ OTLPHTTPClient::Response OTLPHTTPClient::post(std::string_view body)
     return result;
 }
 
-/// Every operation is limited by the time left to the deadline; a failure to read the body only closes the connection.
+/// Every socket operation is limited by the time left to the deadline; a failure to read the body only closes the
+/// connection.
 std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::string_view body, Poco::Net::HTTPResponse & response, bool & received, std::chrono::steady_clock::time_point deadline)
 {
     std::string result;
@@ -148,25 +175,17 @@ std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::stri
         auto & http = getSession();
         /// Without a response the body may be half-sent: the session is not reused.
         SCOPE_EXIT({ if (!received) session = nullptr; });
-        auto check_deadline = [&]
-        {
-            const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
-            if (left.count() <= 0)
-                throw Poco::TimeoutException("The request is not done within the timeout");
-            http.setTimeout(Poco::Timespan(left.count()));
-        };
+        const auto hooks = std::make_shared<DeadlineHooks>(http, deadline);
+        http.setSendDataHooks(hooks);
+        http.setReceiveDataHooks(hooks);
+        SCOPE_EXIT({ http.setSendDataHooks(); http.setReceiveDataHooks(); });
 
-        check_deadline();
+        /// The connection is made on this step, before the first operation of the hooks.
+        checkDeadline(http, deadline);
         Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
-        static constexpr size_t part_size = 64 << 10;
-        for (size_t pos = 0; pos < body.size(); pos += part_size)
-        {
-            check_deadline();
-            request_body.write(body.data() + pos, std::min(part_size, body.size() - pos));
-        }
+        request_body.write(body.data(), body.size());
         request_body.finish();
 
-        check_deadline();
         const auto body_info = http.receiveResponseHeaders(response);
         Poco::Net::HTTPResponseBodyReader response_body(http, body_info);
         received = true;
@@ -178,7 +197,6 @@ std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::stri
             char buffer[8192];
             while (!incomplete && !response_body.complete())
             {
-                check_deadline();
                 const size_t size = response_body.read(buffer, sizeof(buffer));
                 if (!size)
                     break;
