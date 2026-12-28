@@ -396,8 +396,8 @@ void OpenTelemetrySpanExporter::run()
     Spans pending;
     std::optional<std::chrono::steady_clock::time_point> retry_at;
     unsigned failures = 0;
-    /// On stop, one more batch is tried after the one in flight.
-    bool tried_one_more = false;
+    /// Whether the one request more of the stop has been sent.
+    bool one_more_sent = false;
 
     while (true)
     {
@@ -425,9 +425,8 @@ void OpenTelemetrySpanExporter::run()
                     }
                     stopping = stopped;
 
-                    if (!queue.empty() && (!stopping || !tried_one_more))
+                    if (!queue.empty() && (!stopping || !one_more_sent))
                     {
-                        tried_one_more = tried_one_more || stopping;
                         const size_t size = std::min(queue.size(), settings.max_batch_size);
                         if (size == queue.size())
                         {
@@ -458,9 +457,16 @@ void OpenTelemetrySpanExporter::run()
                     continue;
             }
 
-            const auto failure = sendPending(pending, stopped);
+            /// At the stop, the request in flight is completed and one request more is sent; the rest is dropped.
+            const bool one_more = stopped;
+            one_more_sent = one_more_sent || one_more;
+            const auto failure = sendPending(pending);
             if (stopped)
             {
+                /// The request in flight is done: one request more is sent on the next turn.
+                if (!one_more_sent)
+                    continue;
+
                 size_t left = 0;
                 {
                     std::lock_guard lock(mutex);
@@ -468,7 +474,7 @@ void OpenTelemetrySpanExporter::run()
                 }
                 const size_t dropped = pending.size() + left;
                 if (failure)
-                    LOG_WARNING(log, "Dropped {} spans: the server is stopping and the OTLP endpoint does not accept them", dropped);
+                    LOG_WARNING(log, "Dropped {} spans: the server is stopping and the OTLP endpoint does not accept them: {}", dropped, failure->description);
                 else if (dropped != 0)
                     LOG_WARNING(log, "Dropped {} spans: the server is stopping", dropped);
                 return;
@@ -490,13 +496,24 @@ void OpenTelemetrySpanExporter::run()
         catch (...)
         {
             tryLogCurrentException(log);
+            /// An exception at the stop ends the attempts: the rest is dropped.
+            if (stopped)
+            {
+                size_t left = 0;
+                {
+                    std::lock_guard lock(mutex);
+                    left = queue.size() + std::exchange(ignored_spans, 0);
+                }
+                LOG_WARNING(log, "Dropped {} spans: the server is stopping", pending.size() + left);
+                return;
+            }
             pending.clear();
             retry_at = std::chrono::steady_clock::now() + min_retry_delay;
         }
     }
 }
 
-std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sendPending(Spans & pending, bool one_request)
+std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sendPending(Spans & pending)
 {
     while (!pending.empty())
     {
@@ -521,7 +538,7 @@ std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sen
             logPartialSuccess(log, response.body);
             last_rejection_status = 0;
             pending.erase(pending.begin(), pending.begin() + size);
-            if (one_request)
+            if (stopped)
                 return std::nullopt;
             continue;
         }
@@ -535,7 +552,7 @@ std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sen
                 LOG_DEBUG(log, "Dropped {} spans: the OTLP endpoint answered {}: {}", size, response.status, excerpt(response.body));
             last_rejection_status = response.status;
             pending.erase(pending.begin(), pending.begin() + size);
-            if (one_request)
+            if (stopped)
                 return std::nullopt;
             continue;
         }

@@ -53,7 +53,7 @@ public:
 
     void startup();
 
-    /// Joins the thread: the batch in flight and one more are tried, the rest is dropped.
+    /// Joins the thread: the request in flight is completed and one more is sent, the rest is dropped.
     void shutdown();
 
 private:
@@ -67,9 +67,9 @@ private:
     };
 
     void run();
-    /// Removes the spans that are sent or rejected for good; returns the failure to send again, if any.
-    /// With `one_request`, at most one request is sent, whatever its outcome.
-    std::optional<Failure> sendPending(Spans & pending, bool one_request);
+    /// Removes the spans that are sent or rejected for good; returns the failure to send again, if any. Once the server
+    /// is stopping, returns after the request in flight.
+    std::optional<Failure> sendPending(Spans & pending);
     /// Writes a request with as many spans as fit (at least one); returns their count.
     size_t writeRequest(WriteBuffer & out, const Spans & spans) const;
     void writeSpan(WriteBuffer & out, const OpenTelemetry::Span & span) const;

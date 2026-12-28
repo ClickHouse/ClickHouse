@@ -1,0 +1,4 @@
+1
+2
+server exit code: 0
+requests: 2; the trace queued during the request in flight is in the second
