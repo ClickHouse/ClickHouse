@@ -46,18 +46,6 @@ const Node * skipAliases(const Node * node)
     return node;
 }
 
-bool isAndFunction(const Node * node)
-{
-    return node->type == ActionType::FUNCTION && node->function_base && node->function_base->getName() == "and";
-}
-
-/// An AND atom that `FilterStep` never splits off into its own filter.
-bool isTrivialAtom(const Node * node)
-{
-    node = skipAliases(node);
-    return node->type != ActionType::FUNCTION && node->type != ActionType::ARRAY_JOIN;
-}
-
 /// What a value is computed by: a node of one of the DAGs, or a column of the stream under the chain.
 struct Origin
 {
@@ -381,36 +369,11 @@ private:
             std::erase_if(stack, [&](const Node * output) { return output == filter_output || output == filter_node; });
             excluded.insert(filter_node);
 
-            VectorWithMemoryTracking<const Node *> atoms;
-            VectorWithMemoryTracking<const Node *> and_stack{filter_node};
-            while (!and_stack.empty())
+            for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
             {
-                const auto * node = and_stack.back();
-                and_stack.pop_back();
-                if (isAndFunction(node))
-                    and_stack.insert(and_stack.end(), node->children.rbegin(), node->children.rend());
-                else
-                    atoms.push_back(node);
-            }
-            for (const auto * atom : atoms)
                 excluded.insert(skipAliases(atom));
-
-            /// Eager atoms: those FilterStep splits off, if each atom runs as its own filter.
-            if (atoms_run_as_own_filters && !dag.hasStatefulFunctions())
-            {
-                size_t last = atoms.size();
-                for (size_t i = 0; i < atoms.size(); ++i)
-                    if (!isTrivialAtom(atoms[i]))
-                        last = i;
-
-                bool trivial_before = false;
-                for (size_t i = 0; i < atoms.size(); ++i)
-                {
-                    if (isTrivialAtom(atoms[i]))
-                        trivial_before = true;
-                    else if (i != last || !trivial_before)
-                        stack.push_back(atoms[i]);
-                }
+                if (atoms_run_as_own_filters)
+                    stack.push_back(atom);
             }
         }
 
@@ -438,6 +401,9 @@ private:
             /// A lazy argument never counts, whatever the setting: a read runs its PREWHERE with its own context.
             if (node->function_base->isShortCircuit(short_circuit_settings, node->children.size()))
             {
+                /// `and` and `or` can execute any of their arguments first.
+                if (short_circuit_settings.arguments_are_commutative)
+                    continue;
                 for (size_t argument : short_circuit_settings.arguments_with_disabled_lazy_execution)
                     if (argument < node->children.size())
                         stack.push_back(node->children[argument]);

@@ -402,13 +402,31 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
     });
 }
 
+/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
+/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
+static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
+{
+    ActionsDAG::NodeRawConstPtrs other_outputs;
+    for (const auto * output : dag.getOutputs())
+        if (output != &filter_output)
+            other_outputs.push_back(output);
+    return findReachableNodes(other_outputs);
+}
+
+/// Is the node computed by an expression, rather than being an input or a constant?
+static bool isComputedNode(const ActionsDAG::Node * node)
+{
+    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
+}
+
 /// Try to split the left most AND atom to a separate DAG.
 /// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
 /// A column of the chain that is not split yet (not in `split_names`) is split in its place, like an atom.
 static std::optional<ActionsAndName> trySplitSingleAndFilter(
     ActionsDAG & dag, const std::string & filter_name, bool reorder, const UnorderedSetWithMemoryTracking<String> & split_names)
 {
-    const auto * filter = &dag.findInOutputs(filter_name);
+    const auto & output = dag.findInOutputs(filter_name);
+    const auto * filter = &output;
     while (filter->type == ActionsDAG::ActionType::ALIAS)
         filter = filter->children.at(0);
 
@@ -434,14 +452,26 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
             break;
     }
 
+    const auto unsplit_column = std::ranges::find_if(atoms, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
+    const auto * any_column = unsplit_column == atoms.end() ? nullptr : *unsplit_column;
+
     std::erase_if(atoms, isTrivialSubtree);
 
     /// Do not split subtree if it's the last non-trivial one.
     /// A nullable column before it is split: `and` evaluates the atom where the column is NULL, which the filter rejects.
+    /// Any column is split if another output needs a part of the atom: the final filter computes that part for every row it receives.
     if (atoms.size() < 2)
     {
-        if (atoms.size() == 1 && nullable_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
-            return splitSingleAndFilter(dag, nullable_column);
+        if (atoms.size() == 1 && any_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
+        {
+            if (nullable_column)
+                return splitSingleAndFilter(dag, nullable_column);
+
+            const auto used_by_other_outputs = findNodesUsedByOtherOutputs(dag, output);
+            if (!hasOrderSensitiveFunctions(atoms.front())
+                && anyReachableNode(atoms, [&](const auto * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); }))
+                return splitSingleAndFilter(dag, any_column);
+        }
         return {};
     }
 
@@ -552,23 +582,6 @@ static ActionsAndName splitAndFilterGroup(
     /// `split` visits even unreachable nodes. Drop the obsolete conjunction before splitting.
     dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
     return splitSingleAndFilter(dag, same_type ? &group : atoms.front());
-}
-
-/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
-/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
-static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
-{
-    ActionsDAG::NodeRawConstPtrs other_outputs;
-    for (const auto * output : dag.getOutputs())
-        if (output != &filter_output)
-            other_outputs.push_back(output);
-    return findReachableNodes(other_outputs);
-}
-
-/// Is the node computed by an expression, rather than being an input or a constant?
-static bool isComputedNode(const ActionsDAG::Node * node)
-{
-    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
 }
 
 /// For every computed node, the index of the last atom that needs it, or `SIZE_MAX` if another output of the step needs it.

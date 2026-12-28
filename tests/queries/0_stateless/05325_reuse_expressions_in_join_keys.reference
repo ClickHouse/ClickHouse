@@ -67,8 +67,8 @@
 857	6164250910400155273
 857	6164250910400155273
 1
-14. not reused: a column in WHERE guards the expression
-2
+14. reused: a column in WHERE filters the rows before the expression
+1
 2	10463181535871660128
 2	10463181535871660128
 15. not reused: single-step PREWHERE guards the expression
@@ -146,3 +146,18 @@
 3	1.5	1.5
 31. not reused: a function that does not hash a setting it captured, computed with a different setting
 2
+32. reused: the column still filters first when a cheap condition moves in front of the expression
+1
+2	10463181535871660128
+2	10463181535871660128
+33. reused: a column of a WHERE above the JOIN filters the rows before the expression of the subquery
+1
+2	10463181535871660128
+34. reused: in PREWHERE, a cheap condition on the same column filters the rows before the expression
+1
+2	10463181535871660128
+2	10463181535871660128
+35. not reused: `and` can execute its other argument first
+2
+2	10463181535871660128
+2	10463181535871660128

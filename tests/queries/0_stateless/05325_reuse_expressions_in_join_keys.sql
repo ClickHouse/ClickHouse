@@ -198,7 +198,7 @@ SELECT count(), sum(cityHash64(*)) FROM (SELECT a FROM (SELECT toString(k) AS a,
 SELECT countIf(explain ILIKE '%FUNCTION plus(%') FROM (EXPLAIN actions = 1, compact = 0
     SELECT a FROM (SELECT plus(k, 1) AS a, k AS y FROM l) AS t WHERE plus(t.y, 1) != 3);
 
-SELECT '14. not reused: a column in WHERE guards the expression';
+SELECT '14. reused: a column in WHERE filters the rows before the expression';
 SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
     SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.ok AND toUInt64(lg.s) > 0 ORDER BY lg.id
     SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
@@ -432,6 +432,54 @@ SELECT a.id, a.y, r.v FROM (SELECT 1 AS id, IPv4StringToNum(materialize('bad')) 
 SELECT a.id, a.y, r.v FROM (SELECT 1 AS id, IPv4StringToNum(materialize('bad')) AS y SETTINGS cast_ipv4_ipv6_default_on_conversion_error = 1) AS a
     JOIN (SELECT '1_0' AS v) AS r ON concat(toString(a.id), '_', toString(IPv4StringToNum(materialize('bad')))) = r.v
     SETTINGS query_plan_merge_expressions = 0; -- { serverError CANNOT_PARSE_IPV4 }
+
+SELECT '32. reused: the column still filters first when a cheap condition moves in front of the expression';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.ok AND toUInt64(lg.s) > 0 AND lg.id < 10 ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.ok AND toUInt64(lg.s) > 0 AND lg.id < 10 ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE lg.ok AND toUInt64(lg.s) > 0 AND lg.id < 10 ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 0, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+
+SELECT '33. reused: a column of a WHERE above the JOIN filters the rows before the expression of the subquery';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT a.id, rg.id FROM (SELECT * FROM lg WHERE toUInt64(s) > 0) AS a JOIN rg ON toUInt64(a.s) = rg.id WHERE a.ok ORDER BY a.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT a.id, rg.id FROM (SELECT * FROM lg WHERE toUInt64(s) > 0) AS a JOIN rg ON toUInt64(a.s) = rg.id WHERE a.ok ORDER BY a.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+
+SELECT '34. reused: in PREWHERE, a cheap condition on the same column filters the rows before the expression';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.s != 'abc' ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.s != 'abc' ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.s != 'abc' ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 0,
+    short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+
+SELECT '35. not reused: `and` can execute its other argument first';
+SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0
+    SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE (toUInt64(lg.s) > 0 AND lg.ok) != 0 ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1);
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE (toUInt64(lg.s) > 0 AND lg.ok) != 0 ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
+SELECT count(), sum(cityHash64(*)) FROM (SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE (toUInt64(lg.s) > 0 AND lg.ok) != 0 ORDER BY lg.id)
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 0, short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
 
 DROP TABLE l;
 DROP TABLE r;

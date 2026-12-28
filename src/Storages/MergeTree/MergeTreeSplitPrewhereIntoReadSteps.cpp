@@ -359,6 +359,44 @@ private:
     }
 };
 
+/// The `and` of a step runs a cheap condition before the first one, which may throw, so the first one runs only on the rows
+/// the cheap one passes. But a part of the first one that another output needs runs on every row of the step.
+/// Such a condition gets a step of its own after the others.
+void separateSharedConditions(std::vector<ConditionGroup> & groups, const ActionsDAG & dag, const ActionsDAG::Node & condition_root)
+{
+    if (std::ranges::none_of(groups, [](const auto & group) { return group.needs_filtered_input && group.nodes.size() > 1; }))
+        return;
+
+    auto other_outputs = dag.getOutputs();
+    std::erase(other_outputs, &condition_root);
+    const auto used_by_other_outputs = findReachableNodes(other_outputs);
+
+    auto is_shared = [&](const ActionsDAG::Node * node)
+    { return node->type == ActionsDAG::ActionType::FUNCTION && !node->column && used_by_other_outputs.contains(node); };
+    auto can_run_on_fewer_rows = [](const ActionsDAG::Node * node)
+    {
+        return node->type != ActionsDAG::ActionType::FUNCTION
+            || (node->function_base->isDeterministicInScopeOfQuery() && !node->function_base->isStateful()
+                && !node->function_base->hasObservableSideEffects());
+    };
+
+    std::vector<ConditionGroup> result;
+    for (auto & group : groups)
+    {
+        const auto * first = group.nodes.front();
+        if (group.needs_filtered_input && group.nodes.size() > 1 && anyReachableNode({first}, is_shared)
+            && allReachableNodes({first}, can_run_on_fewer_rows))
+        {
+            group.nodes.erase(group.nodes.begin());
+            result.push_back({std::move(group.nodes), false});
+            result.push_back({{first}, true});
+        }
+        else
+            result.push_back(std::move(group));
+    }
+    groups.swap(result);
+}
+
 /// Appends the INPUT nodes of the sub-DAG rooted at `node` to `inputs`, each at most once.
 void collectInputNodes(
     const ActionsDAG::Node * node,
@@ -606,6 +644,7 @@ bool tryBuildPrewhereSteps(
     std::vector<ConditionGroup> condition_groups;
     appendGroups(condition_groups, condition_nodes, nodes_info, step_starts);
     splitter.splitAliases(condition_groups, nodes_info);
+    separateSharedConditions(condition_groups, prewhere_info->prewhere_actions, condition_root);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
     /// from the previous one only because it may throw reads the same columns, so with
