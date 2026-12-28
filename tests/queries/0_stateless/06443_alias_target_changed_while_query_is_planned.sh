@@ -191,16 +191,16 @@ rm -f "$FIFO" && mkfifo "$FIFO"
 $CLICKHOUSE_CLIENT --send_logs_level error --async_insert 0 --input_format_parallel_parsing 0 \
     --max_insert_block_size 1 --min_insert_block_size_rows 1 \
     -q "INSERT INTO buffer_inserted FORMAT TSV" < "$FIFO" 2>&1 &
-exec 3> "$FIFO"
-echo "first" >&3
+exec {fifo_fd}> "$FIFO"
+echo "first" >&"$fifo_fd"
 for _ in {1..600}
 do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM inserted")" = 1 ] && break
     sleep 0.1
 done
 $CLICKHOUSE_CLIENT -q "EXCHANGE TABLES inserted AND other_inserted"
-echo "second" >&3
-exec 3>&-
+echo "second" >&"$fifo_fd"
+exec {fifo_fd}>&-
 wait
 rm -f "$FIFO"
 $CLICKHOUSE_CLIENT -q "EXCHANGE TABLES inserted AND other_inserted"
