@@ -33,6 +33,7 @@
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <IO/BufferWithOwnMemory.h>
 
+#include <array>
 #include <bit>
 #include <bitset>
 #include <cmath>
@@ -261,7 +262,8 @@ template <typename T, typename ContainerLeft, typename ContainerRight>
                 result = ::testing::AssertionFailure();
             }
 
-            if (++mismatching_items <= MAX_MISMATCHING_ITEMS)
+            ++mismatching_items;
+            if (mismatching_items <= MAX_MISMATCHING_ITEMS)
             {
                 result << "\nmismatching " << sizeof(T) << "-byte item #" << i
                    << "\nexpected: " << bin(left_value) << " (0x" << std::hex << size_t(left_value) << ")"
@@ -323,8 +325,8 @@ struct CodecTestSequence
     DataTypePtr data_type;
 
     CodecTestSequence(std::string name_, std::vector<char> serialized_data_, DataTypePtr data_type_)
-        : name(name_),
-          serialized_data(serialized_data_),
+        : name(std::move(name_)),
+          serialized_data(std::move(serialized_data_)),
           data_type(data_type_)
     {}
 
@@ -476,7 +478,7 @@ private:
     std::vector<std::tuple<const char*, UInt64>> results;
 };
 
-CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr data_type)
+CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr & data_type)
 {
     const std::string codec_statement = "(" + codec_string + ")";
     Tokens tokens(codec_statement.data(), codec_statement.data() + codec_statement.size());
@@ -788,7 +790,9 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        if (step++ % 2 == 0)
+        const int old_step = step;
+        ++step;
+        if (old_step % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }
@@ -1463,10 +1467,6 @@ TEST(T64Test, TranscodeRawInput)
 
 TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
 {
-    /// The payloads below are little-endian, and so are the transposes they pin.
-    if constexpr (std::endian::native == std::endian::big)
-        return;
-
     /// These payloads are the `T64` on-disk format, produced by the scalar transposes. Every
     /// implementation of either transpose has to keep reproducing them byte for byte, including
     /// one that changes encode and decode together.
@@ -1619,18 +1619,19 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
         ASSERT_EQ(memcmp(decoded.data(), values, values_size), 0) << label;
     };
 
-    std::vector<UInt64> u64_nb16;
-    std::vector<UInt64> u64_nb20;
-    std::vector<UInt64> u64_nb64;
-    std::vector<Int64> i64_sign;
-    std::vector<UInt32> u32_nb16;
+    /// The input to the codec is the serialized little-endian stream on all hosts.
+    std::array<UInt64, 64> u64_nb16{};
+    std::array<UInt64, 64> u64_nb20{};
+    std::array<UInt64, 64> u64_nb64{};
+    std::array<Int64, 64> i64_sign{};
+    std::array<UInt32, 64> u32_nb16{};
     for (size_t i = 0; i < 64; ++i)
     {
-        u64_nb16.push_back(i * 613 + 7);
-        u64_nb20.push_back(i * 16000 + 5);
-        u64_nb64.push_back(i * 0x0123456789ABCDEFULL);
-        i64_sign.push_back(static_cast<Int64>(i) * 613 - 19000);
-        u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
+        unalignedStoreLittleEndian<UInt64>(&u64_nb16[i], i * 613 + 7);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb20[i], i * 16000 + 5);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb64[i], i * 0x0123456789ABCDEFULL);
+        unalignedStoreLittleEndian<Int64>(&i64_sign[i], static_cast<Int64>(i) * 613 - 19000);
+        unalignedStoreLittleEndian<UInt32>(&u32_nb16[i], static_cast<UInt32>(i * 613 + 7));
     }
 
     const auto u64 = make_intrusive<DataTypeUInt64>();

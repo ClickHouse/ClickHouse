@@ -37,7 +37,8 @@ namespace
                                       const ConverterContext & context)
     {
         /// SELECT timeSeriesIdToTags(id) AS tags, timestamp, value
-        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
         SelectQueryBuilder shard_builder;
 
         shard_builder.select_list.push_back(makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
@@ -60,10 +61,12 @@ namespace
             selector_function->arguments->children.push_back(make_intrusive<ASTIdentifier>(remote_storage_id.getTableName()));
         }
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
-        /// One sample per row whatever a shard's table stores, see fromRangeSelector().
-        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)));
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)));
+        /// One sample per row whatever a shard's table stores, see fromRangeSelector(). The shard query reads the tags
+        /// with `timeSeriesIdToTags`, so the selector registers them.
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value"})));
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
         shard_builder.from_table_function = std::move(selector_function);
 
         /// Filtered on each shard, as on the local path, see fromRangeSelector().
@@ -145,10 +148,12 @@ namespace
         }
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
-        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'samples', store_tags_in_context = true)
         /// or
         /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
-        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'samples' too: the table function doesn't read its histograms. For a
@@ -191,14 +196,17 @@ namespace
                 builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
         }
 
+        /// The query reads the tags of the time series with `timeSeriesIdToGroup`, so the selector registers them
+        /// (`store_tags_in_context = true`).
         builder.from_table_function = makeASTFunction(
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
             make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
-            timeSeriesTimestampToAST(min_time, context.result_timestamp_type),
-            timeSeriesTimestampToAST(max_time, context.result_timestamp_type),
-            make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"}));
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"})),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
         res.select_query = builder.getSelectQuery();
         return res;

@@ -62,7 +62,7 @@ from docker.models.containers import Container
 from kazoo.exceptions import KazooException
 from minio import Minio
 
-from . import ci_logs_export, pytest_xdist_logging_to_separate_files
+from . import ci_logs_export, docker_memory_admission, pytest_xdist_logging_to_separate_files
 from .redact import is_secret_env_name, redact_docker_inspect, redact_env
 from .client import Client, QueryRuntimeException, set_transport_error_describer
 from .hdfs_api import HDFSApi
@@ -480,6 +480,24 @@ def subprocess_check_call(
     # Uncomment for debugging
     # logging.info('run:' + ' '.join(args))
     return run_and_check(args, detach=detach, nothrow=nothrow, **kwargs)
+
+
+# dockerd fails a `stop` or `kill` with one of these when the container has not exited 10 s after
+# its SIGKILL; the signal was delivered.
+DOCKER_EXIT_TIMEOUT_ERRORS = (
+    "is zombie and can not be killed",
+    "tried to kill container, but did not receive an exit event",
+)
+
+
+def run_compose_stop_or_kill(args) -> None:
+    # The caller waits with `wait_integration_nodes_stopped`, which decides whether such a container stopped.
+    try:
+        subprocess_check_call(args)
+    except Exception as e:
+        if not any(error in str(e) for error in DOCKER_EXIT_TIMEOUT_ERRORS):
+            raise
+        logging.warning("A container has not exited yet, waiting for it: %s", e)
 
 
 def get_docker_compose_path():
@@ -4431,6 +4449,10 @@ class ClickHouseCluster:
                 instance.env_variables.update(coverage_env)
 
         try:
+            docker_memory_admission.reserve(
+                self.project_name,
+                len(self.instances) + (3 if self.with_zookeeper or self.with_zookeeper_secure else 0),
+            )
             for instance in list(self.instances.values()):
                 logging.debug(f"Setup directory for instance: {instance.name}")
                 instance.create_dir()
@@ -5134,10 +5156,12 @@ class ClickHouseCluster:
                     ci_logs_export.setup_for_instance(self, instance)
 
             self.is_up = True
+            docker_memory_admission.settle(self.project_name)
             started_clusters.append(self)
             self.save_logs()
 
         except BaseException as e:
+            docker_memory_admission.release(self.project_name)
             logging.debug("Failed to start cluster: ")
             logging.debug(str(e))
             logging.debug(traceback.format_exc())
@@ -5315,6 +5339,7 @@ class ClickHouseCluster:
             )
 
         self.cleanup()
+        docker_memory_admission.release(self.project_name)
 
         if self.with_net_trics:
             try:
@@ -5678,7 +5703,7 @@ class ClickHouseCluster:
     def stop_zookeeper_nodes(self, zk_nodes):
         for n in zk_nodes:
             logging.info("Stopping zookeeper node: %s", n)
-            subprocess_check_call(self.base_zookeeper_cmd + ["stop", n])
+            run_compose_stop_or_kill(self.base_zookeeper_cmd + ["stop", n])
         self.wait_integration_nodes_stopped(zk_nodes)
 
     def process_integration_nodes(self, integration: str, nodes: list, action: str):
@@ -5687,9 +5712,11 @@ class ClickHouseCluster:
         # the same project race on shared project state and can silently drop a node's
         # action. compose parallelizes the services internally.
         logging.info("%sing %s nodes: %s", action.capitalize(), integration, nodes)
-        subprocess_check_call(base_cmd + [action] + list(nodes))
         if action in ("stop", "kill"):
+            run_compose_stop_or_kill(base_cmd + [action] + list(nodes))
             self.wait_integration_nodes_stopped(nodes)
+        else:
+            subprocess_check_call(base_cmd + [action] + list(nodes))
         logging.info("%sed %s nodes: %s", action.capitalize(), integration, nodes)
 
     # Faster than waiting for clean stop
