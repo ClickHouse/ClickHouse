@@ -1,0 +1,15 @@
+--- the user has no grant on the tables behind the alias
+(ACCESS_DENIED)
+data	1
+tags	1
+victim	2
+--- the user has the grant on the first of the tables behind the alias only
+(ACCESS_DENIED)
+data	1
+tags	1
+victim	2
+--- the user has the grants on all the tables behind the alias
+OK
+data	0
+tags	0
+victim	0

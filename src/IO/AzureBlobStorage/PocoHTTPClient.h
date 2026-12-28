@@ -47,11 +47,6 @@ struct PocoAzureHTTPClientConfiguration
     UInt64 http_max_fields = 1000000;
     UInt64 http_max_field_name_size = 128 * 1024;
     UInt64 http_max_field_value_size = 128 * 1024;
-
-    /// Whether the requests sent by this client are the ones `system.blob_storage_log` logs, so they
-    /// may publish their connection to it. False for the transport that only carries the token
-    /// requests of the SDK's credentials, see `HTTPConnectionInfoHelperRequests`.
-    bool publish_connection_info = true;
 };
 
 /// ClickHouse "native" HTTP client for Azure Blob Storage, based on Poco HTTP client.
@@ -110,11 +105,11 @@ private:
         const Azure::Core::Context & context,
         size_t redirects_left);
 
-    ConnectionTimeouts getTimeouts(const std::string & method, bool first_attempt, bool first_byte) const;
+    ConnectionTimeouts getTimeouts(const std::string & method, bool first_attempt, bool first_byte, bool server_side_copy) const;
 
     AzureLatencyType getByteLatencyType(size_t sdk_attempt, size_t ch_attempt) const;
     void addMetric(const std::string & method, AzureMetricType type, ProfileEvents::Count amount = 1) const;
-    void observeLatency(const std::string & method, AzureLatencyType type, HistogramMetrics::Value latency) const;
+    void observeLatency(const std::string & method, AzureLatencyType type, HistogramMetrics::Value latency = 1) const;
 
     ConnectionTimeouts timeouts;
     const RemoteHostFilter & remote_host_filter;
@@ -124,7 +119,6 @@ private:
     const UInt64 http_max_field_name_size;
     const UInt64 http_max_field_value_size;
     bool for_disk_azure = false;
-    bool publish_connection_info = true;
 
     HTTPRequestThrottler request_throttler;
 

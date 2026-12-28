@@ -1,0 +1,11 @@
+-- nested array indexes --
+brackets TOO_DEEP
+index TOO_DEEP
+-- nested subqueries --
+subqueries TOO_DEEP
+-- the stack is checked when the depth is unlimited --
+function calls TOO_DEEP
+subqueries TOO_DEEP
+-- moderate nesting still works --
+abc
+abc
