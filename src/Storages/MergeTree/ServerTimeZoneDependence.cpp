@@ -7,9 +7,13 @@
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/DateLUT.h>
@@ -117,10 +121,23 @@ bool isIntervalLiteral(const ASTPtr & ast)
 }
 
 /// The name as the function is registered: `MOD` and `mod` are `modulo`.
-String getCanonicalName(const ASTFunction & function)
+String getCanonicalName(const String & name)
 {
     const auto & functions = FunctionFactory::instance();
-    return functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name));
+    return functions.getCanonicalNameIfAny(functions.getAliasToOrName(name));
+}
+
+String getCanonicalName(const ASTFunction & function)
+{
+    return getCanonicalName(function.name);
+}
+
+/// `*`, `COLUMNS('^time$')`, `t.COLUMNS(time, x)`: the columns that they stand for are not known here,
+/// and they can be dates and times.
+bool isMatcherOfColumns(const ASTPtr & ast)
+{
+    return ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>() || ast->as<ASTColumnsRegexpMatcher>()
+        || ast->as<ASTColumnsListMatcher>() || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>();
 }
 
 /** What a type has of dates and times. It is told by the name of the type, so that a date or a time is found inside
@@ -211,6 +228,10 @@ bool isFreeOfDatesAndTimes(const ASTPtr & ast, const ColumnsDescription & column
 
         if (!functions_of_numbers_and_strings.contains(name) && !functions_that_keep_values.contains(name))
             return false;
+    }
+    else if (isMatcherOfColumns(ast))
+    {
+        return false;
     }
     else if (const auto * identifier = ast->as<ASTIdentifier>())
     {
@@ -323,6 +344,16 @@ public:
             {
                 return describeFunction(*function);
             }
+        }
+        else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+        {
+            /// `COLUMNS('^time$') APPLY toDate` applies a function that is not a node of the tree to the columns
+            /// that the matcher stands for. Their types are not known here, so only a function that does not look
+            /// at a calendar whatever it is given is accepted. A lambda, `APPLY(x -> toDate(x))`, is a child.
+            const String name = getCanonicalName(apply->func_name);
+            if (!functions_that_keep_values.contains(name) && !hash_functions.contains(name)
+                && !isAggregateFunctionThatKeepsValues(apply->func_name))
+                return fmt::format("the function {} of APPLY", backQuote(apply->func_name));
         }
         else if (const auto * identifier = ast->as<ASTIdentifier>())
         {

@@ -184,6 +184,11 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
         ),
         # The function is in the expression of an `ALIAS` column.
         ("projection_of_alias", "SELECT day, sum(x) GROUP BY day"),
+        # The function of `APPLY` is not a node of the query.
+        (
+            "projection_with_apply",
+            "SELECT COLUMNS('^time$') APPLY toDate APPLY groupArray, sum(x)",
+        ),
         ("projection_of_columns", "SELECT x, max(time) GROUP BY x"),
     ):
         for node in (source, destination):
@@ -197,7 +202,7 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
 
     attach = "ALTER TABLE {table} ATTACH PARTITION ALL FROM remote('source', default.{table})"
 
-    for table in ("projection_with_filter", "projection_of_alias"):
+    for table in ("projection_with_filter", "projection_of_alias", "projection_with_apply"):
         error = destination.query_and_get_error(attach.format(table=table))
         assert "The projection `p` has the function" in error, table
         assert "which can depend on the time zone of the server" in error, table
@@ -242,6 +247,37 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
     assert destination.query(
         query + " SETTINGS force_optimize_projection = 1"
     ) == destination.query(query + " SETTINGS optimize_use_projections = 0")
+
+
+def test_implicit_index_in_the_time_zone_of_the_server(start_cluster):
+    """
+    The definition of a table does not show the min-max indexes that `add_minmax_index_for_temporal_columns` adds.
+    The data part has the files of such an index of `day Date ALIAS toDate(time)`, calculated with the dates
+    of the other time zone, and it is refused. The index of the column `time` itself is accepted.
+    """
+    for table, columns in (
+        ("implicit_index_of_alias", "time DateTime, day Date ALIAS toDate(time), x UInt64"),
+        ("implicit_index_of_column", "time DateTime, x UInt64"),
+    ):
+        for node in (source, destination):
+            node.query(
+                f"CREATE TABLE {table} ({columns}) ENGINE = MergeTree ORDER BY x "
+                "SETTINGS add_minmax_index_for_temporal_columns = 1"
+            )
+        source.query(f"INSERT INTO {table} (time, x) VALUES ('2026-11-30 21:00:00', 1)")
+
+    attach = "ALTER TABLE {table} ATTACH PARTITION ALL FROM remote('source', default.{table})"
+
+    error = destination.query_and_get_error(attach.format(table="implicit_index_of_alias"))
+    assert "has the index `auto_minmax_index_day`, which has the function `toDate`" in error
+    assert destination.query("SELECT count() FROM implicit_index_of_alias") == "0\n"
+
+    destination.query(attach.format(table="implicit_index_of_column"))
+    query = (
+        "SELECT x FROM implicit_index_of_column "
+        "WHERE time = (SELECT any(time) FROM implicit_index_of_column) SETTINGS use_skip_indexes = 1"
+    )
+    assert destination.query(query) == "1\n"
 
 
 def test_missing_column_in_the_time_zone_of_the_server(start_cluster):

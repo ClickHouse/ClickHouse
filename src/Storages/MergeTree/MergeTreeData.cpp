@@ -13157,6 +13157,24 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
                     "and the time zone is {} for the source table and {} for table {}",
                     part->name, backQuote(missing->column), missing->dependence,
                     another_time_zone, DateLUT::serverTimezoneInstance().getTimeZone(), getStorageID().getNameForLogs());
+
+            /// This table reads the files of an index of the part by the name of the index. The definition of the source
+            /// table does not show the implicit indexes that the settings `add_minmax_index_for_*` add, and these settings
+            /// can come from the configuration of the other server, so the files of the part are looked at.
+            for (const auto & index : my_metadata->getSecondaryIndices())
+            {
+                const auto dependence = findDependenceOnServerTimeZone(index.expression_list_ast, my_metadata->getColumns());
+                if (!dependence)
+                    continue;
+                const auto index_helper = MergeTreeIndexFactory::instance().get(my_metadata, index, *getSettings());
+                if (index_helper->getDeserializedFormat(*part, index_helper->getFileName()))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Data part {} of the source table has the index {}, which has {}, which can depend on the time zone "
+                        "of the server, and the time zone is {} for the source table and {} for table {}: "
+                        "the index cannot be read with another time zone",
+                        part->name, backQuote(index.name), *dependence,
+                        another_time_zone, DateLUT::serverTimezoneInstance().getTimeZone(), getStorageID().getNameForLogs());
+            }
         }
 
         restored_parts_holder->addPart(part);
