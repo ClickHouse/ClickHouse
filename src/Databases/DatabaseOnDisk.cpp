@@ -160,9 +160,11 @@ std::pair<String, StoragePtr> createTableFromAST(
         {
             /// A view never has a storage engine (`StorageFactory` forbids one for ordinary views), so the
             /// check below would turn every columnless view into a `LOGICAL_ERROR`. Only parameterized views
-            /// are stored without a column list by design; for any other view this means corrupted or
-            /// externally modified metadata, which `StorageView` rejects with `EMPTY_LIST_OF_COLUMNS_PASSED`
-            /// when it sets its (empty) columns.
+            /// are stored without a column list by design. Any other columnless view is invalid, but it does
+            /// not require manual intervention: older versions stored one when a SQL UDF discarded the only
+            /// query parameter of the view (fixed in https://github.com/ClickHouse/ClickHouse/pull/137477),
+            /// and such metadata can still be found on disk. `StorageView` rejects it with
+            /// `EMPTY_LIST_OF_COLUMNS_PASSED` when it sets its (empty) columns.
             /// That is a catchable exception, so it does not abort a server where logical errors are fatal.
             if (!ast_create_query.isView())
             {
