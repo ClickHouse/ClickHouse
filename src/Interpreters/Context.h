@@ -87,7 +87,6 @@ struct ContextSharedPart;
 class ContextAccess;
 class ContextAccessWrapper;
 class Field;
-struct Map;
 struct User;
 struct TLSConnectionParameters;
 struct IAccessEntity;
@@ -662,8 +661,8 @@ protected:
 
     /// TODO: maybe replace with temporary tables?
     StoragePtr view_source;                 /// Temporary StorageValues used to generate alias columns for materialized views
-    /// If set, only these `additional_table_filters` apply to `view_source`: the ones from the `SETTINGS` of the view's query.
-    std::shared_ptr<const Map> view_source_additional_table_filters;
+    /// The `additional_table_filters` in the settings are the caller's, not the view's own, so they do not apply to `view_source`.
+    bool view_source_ignores_additional_table_filters = false;
     /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
     struct TableFunctionResults
     {
@@ -1436,10 +1435,9 @@ public:
     void addViewSource(const StoragePtr & storage);
     StoragePtr getViewSource() const;
     void clearViewSource();
-    /// The caller's `additional_table_filters` do not apply to the view source.
-    void ignoreCallerFiltersForViewSource();
-    /// The `additional_table_filters` that apply to a read of `storage`.
-    const Map & getAdditionalTableFilters(const IStorage & storage) const;
+    void ignoreCallerFiltersForViewSource() { view_source_ignores_additional_table_filters = true; }
+    /// Whether `additional_table_filters` do not apply to a read of `storage`.
+    bool ignoresAdditionalTableFilters(const IStorage & storage) const;
 
     String getCurrentDatabase() const;
     String getCurrentQueryId() const { return client_info.current_query_id; }

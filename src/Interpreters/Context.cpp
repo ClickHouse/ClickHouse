@@ -4185,17 +4185,9 @@ void Context::clearViewSource()
 }
 
 
-void Context::ignoreCallerFiltersForViewSource()
+bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
 {
-    view_source_additional_table_filters = std::make_shared<const Map>();
-}
-
-
-const Map & Context::getAdditionalTableFilters(const IStorage & storage) const
-{
-    if (view_source_additional_table_filters && &storage == view_source.get())
-        return *view_source_additional_table_filters;
-    return getSettingsRef()[Setting::additional_table_filters].value;
+    return view_source_ignores_additional_table_filters && &storage == view_source.get();
 }
 
 bool Context::displaySecretsInShowAndSelect() const
@@ -4603,10 +4595,6 @@ void Context::clampToSettingsConstraints(SettingsChanges & changes, SettingSourc
 
 NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
 {
-    std::optional<Map> outer_filters;
-    if (view_source_additional_table_filters)
-        outer_filters = getSettingsRef()[Setting::additional_table_filters].value;
-
     /// Clamping the whole clause as a batch would check every change against the settings as they were
     /// before the clause - so `SETTINGS use_query_cache = 1, use_query_cache = 0` could resolve differently
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
@@ -4639,10 +4627,20 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
         effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
-    /// A clause can set the filters that the outer query already has.
-    if (const auto & filters = getSettingsRef()[Setting::additional_table_filters].value;
-        outer_filters && (filters != *outer_filters || effective.changes.tryGet("additional_table_filters")))
-        view_source_additional_table_filters = std::make_shared<const Map>(filters);
+    /// Once a clause of the view's query sets the filters, even to the value the caller has, they are the view's own.
+    if (view_source_ignores_additional_table_filters)
+    {
+        auto sets_filters = [this](const SettingChange & change) -> bool
+        {
+            if (!isProfileChange(change))
+                return change.name == "additional_table_filters";
+            auto profile_id = getAccessControl().find<SettingsProfile>(change.value.safeGet<String>());
+            return profile_id && getAccessControl().getSettingsProfileInfo(*profile_id)->settings.tryGet("additional_table_filters");
+        };
+        if (std::ranges::any_of(effective.changes, sets_filters)
+            || std::ranges::contains(effective.default_settings, "additional_table_filters"))
+            view_source_ignores_additional_table_filters = false;
+    }
 
     return effective;
 }

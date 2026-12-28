@@ -10,6 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 user="user_06505_${CLICKHOUSE_DATABASE}"
+profile="profile_06505_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -q "
     -- The flush context of an asynchronous insert has no current database, so short table names do not match in it.
@@ -68,6 +69,23 @@ $CLICKHOUSE_CLIENT -q "
     GRANT SELECT, INSERT ON a_const TO $user;
     EXECUTE AS $user INSERT INTO a_const SELECT number + 1 FROM numbers(3);
 
+    -- The view's own filter comes from a settings profile and equals the filter of the insert. A profile without filters sets none.
+    DROP SETTINGS PROFILE IF EXISTS ${profile}, ${profile}_other;
+    CREATE SETTINGS PROFILE ${profile} SETTINGS additional_table_filters = '{''a_profile'': ''n != 2''}';
+    CREATE SETTINGS PROFILE ${profile}_other SETTINGS max_block_size = 1000;
+    CREATE TABLE a_profile (n UInt64) ENGINE = MergeTree ORDER BY n;
+"
+
+# Over HTTP, because the client applies the settings of the view's query itself and does not know the profiles.
+$CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "CREATE MATERIALIZED VIEW mv_profile TO dst
+    AS SELECT 'profile, the same filter as in the insert' AS name, n FROM a_profile SETTINGS profile = '${profile}'"
+$CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "CREATE MATERIALIZED VIEW mv_profile_other TO dst
+    AS SELECT 'profile without filters' AS name, n FROM a_profile SETTINGS profile = '${profile}_other'"
+
+$CLICKHOUSE_CLIENT -q "
+    SET async_insert = 0;
+    INSERT INTO a_profile SETTINGS additional_table_filters = {'a_profile': 'n != 2'} VALUES (1), (2), (3);
+
     -- A refreshable view that appends to the source of a materialized view, and one that reads its target.
     CREATE TABLE a_refresh (n UInt64) ENGINE = MergeTree ORDER BY n;
     CREATE MATERIALIZED VIEW mv_refresh TO dst AS SELECT 'refreshable' AS name, n FROM a_refresh;
@@ -85,7 +103,8 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE rmv_read;
     DROP TABLE rmv_append;
     DROP TABLE mv_plain, mv_own, mv_own_same, mv_own_subquery, mv_own_reset, mv_other, mv_view, mv_none, mv_definer, mv_chain, mv_chain_plain,
-        mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_refresh, v;
-    DROP TABLE a, b, o, a_select, a_full_name, a_session, a_const, a_refresh, dst;
+        mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_profile, mv_profile_other, mv_refresh, v;
+    DROP TABLE a, b, o, a_select, a_full_name, a_session, a_const, a_profile, a_refresh, dst;
     DROP USER $user;
+    DROP SETTINGS PROFILE ${profile}, ${profile}_other;
 "
