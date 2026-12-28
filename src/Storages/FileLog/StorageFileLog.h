@@ -211,13 +211,11 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
-    /// Set by a successful `loadPath`, under `file_infos_mutex`. The background task, its only writer after the constructor,
-    /// also reads it without the mutex.
+    /// Written under `file_infos_mutex`. The background task, its only writer after the constructor, reads it without the mutex.
     bool path_loaded = false;
 
     /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
     void loadPath();
-    /// Calls `loadPath` for a table that was loaded while its path was missing. Returns false if it has to be retried.
     bool tryLoadPath();
 
     void loadFiles();

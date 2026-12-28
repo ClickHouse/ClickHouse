@@ -243,7 +243,7 @@ StorageFileLog::StorageFileLog(
 
         loadMetaFiles(expectsExistingState(mode));
 
-        /// Before `loadPath`: if it throws while the server starts, the task retries it.
+        /// Must exist before `loadPath`, which it retries if it throws at the server start.
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
 
