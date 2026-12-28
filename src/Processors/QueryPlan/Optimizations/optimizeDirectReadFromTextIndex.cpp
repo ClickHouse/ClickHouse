@@ -592,12 +592,13 @@ public:
         return result;
     }
 
-    /// Gates on the local `needApply*` helpers below (not `MergeTreeIndexConditionText::needApply*`):
-    /// the local tokenizer helper also covers the per-token pattern functions, so both the
-    /// direct-read path and `applyTextIndexTransforms` see them.
+    /// Gate for `applyTextIndexTransforms` (mutation predicates/assignments): uses the
+    /// `MergeTreeIndexConditionText` helpers, which do not cover the per-token pattern functions,
+    /// so mutations keep evaluating them on the raw rows (no index preprocessor).
+    /// The direct-read path gates separately on the local `needApply*` helpers below.
     static bool needTransformFunction(const String & function_name)
     {
-        return needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+        return MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
     }
 
 private:
@@ -788,7 +789,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function = needTransformFunction(function_name);
+        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
