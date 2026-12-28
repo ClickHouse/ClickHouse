@@ -1,5 +1,6 @@
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/DiskRoot.h>
@@ -206,6 +207,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -7423,12 +7425,30 @@ bool changesValuesWithTimeZone(
         [&](size_t i) { return changesTimeZone(from_arguments[i]->getResultType(), to_arguments[i]->getResultType()); });
 }
 
-/// Finds a column of the table with another time zone in `other_columns` whose time zone changes the values of the partition,
+/// A `DateTime` without a time zone has the one of the query that created the type. Returns the columns as the server loads them:
+/// with the time zone of background merges in such types. Called under `SessionTimezoneBlockerInThread`.
+ColumnsDescription withTimeZoneOfMerges(const ColumnsDescription & columns)
+{
+    ColumnsDescription result = columns;
+    for (const auto & column : columns)
+    {
+        if (getTimeZonesInType(column.type).empty())
+            continue;
+        const auto type = DataTypeFactory::instance().get(column.type->getName());
+        result.modify(column.name, [&](ColumnDescription & description) { description.type = type; });
+    }
+    return result;
+}
+
+/// Finds a column of the table with another time zone in `new_columns` whose time zone changes the values of the partition,
 /// sorting or unique key. A key that uses the column as is, such as `ORDER BY dt`, keeps its values, its order and its partition IDs.
 std::optional<String> findColumnWhoseTimeZoneChangesKey(
-    const StorageInMemoryMetadata & metadata, const ColumnsDescription & other_columns, const ContextPtr & context)
+    const StorageInMemoryMetadata & metadata, const ColumnsDescription & new_columns, const ContextPtr & context)
 {
-    const auto & columns = metadata.getColumns();
+    /// INSERTs and merges compute the key in the time zone of background merges, whatever the `session_timezone` of this query is.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
+    const auto columns = withTimeZoneOfMerges(metadata.getColumns());
+    const auto other_columns = withTimeZoneOfMerges(new_columns);
 
     VectorWithMemoryTracking<NameAndTypePair> changes;
     for (const auto & column : columns.getAllPhysical())
