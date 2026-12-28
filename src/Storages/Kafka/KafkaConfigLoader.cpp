@@ -1002,6 +1002,14 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
             /// Do not load consumer/producer properties, since they should be separated by different configuration objects.
             continue;
 
+        /// Skip both legacy per-topic sections and the new kafka_topic sections here.
+        if (!tag.starts_with(KafkaConfigLoader::CONFIG_KAFKA_TAG))
+            loadConfigProperty(properties, params.config, config_prefix, tag);
+    }
+
+    /// As for named collections, apply topic overrides after all direct properties, regardless of XML order.
+    for (const auto & tag : tags)
+    {
         if (tag.starts_with(
                 KafkaConfigLoader::CONFIG_KAFKA_TOPIC_TAG)) /// multiple occurrences given as "kafka_topic", "kafka_topic[1]", etc.
         {
@@ -1031,18 +1039,7 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
                     continue;
                 loadTopicConfig(properties, params.config, kafka_topic_path);
             }
-            continue;
         }
-        if (tag.starts_with(KafkaConfigLoader::CONFIG_KAFKA_TAG))
-            /// skip legacy configuration per topic e.g. <kafka_TOPIC_NAME>.
-            /// it will be processed is a separate function
-            continue;
-        // Update configuration from the configuration. Example:
-        //     <kafka>
-        //         <retry_backoff_ms>250</retry_backoff_ms>
-        //         <fetch_min_bytes>100000</fetch_min_bytes>
-        //     </kafka>
-        loadConfigProperty(properties, params.config, config_prefix, tag);
     }
 }
 
