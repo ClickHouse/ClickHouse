@@ -29,11 +29,10 @@ SELECT count(), sum(id) FROM tab WHERE hasToken(n, 'foo') SETTINGS query_plan_di
 SELECT count(), sum(id) FROM tab WHERE hasToken(n, 'foo') SETTINGS use_skip_indexes_on_data_read = 0;
 SELECT count(), sum(id) FROM tab WHERE hasToken(n, 'foo') SETTINGS use_skip_indexes_on_data_read = 1;
 
--- `NOT hasToken` over the index returns the NULL rows, see https://github.com/ClickHouse/ClickHouse/issues/106922, so exclude them.
 SELECT 'NOT hasToken, a part has no index';
-SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') AND n IS NOT NULL SETTINGS query_plan_direct_read_from_text_index = 0;
-SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') AND n IS NOT NULL SETTINGS use_skip_indexes_on_data_read = 0;
-SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') AND n IS NOT NULL SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT count(), sum(id) FROM tab WHERE NOT hasToken(n, 'foo') SETTINGS use_skip_indexes_on_data_read = 1;
 
 SELECT 'LIKE, the scan of the dictionary is abandoned';
 SELECT count(), sum(id) FROM tab WHERE id >= 30 AND n LIKE '%oo%' SETTINGS query_plan_direct_read_from_text_index = 0;
