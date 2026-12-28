@@ -1118,6 +1118,7 @@ FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::get(const Str
         wasm_func = it->second.function;
     }
 
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
     auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
@@ -1133,6 +1134,7 @@ FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::tryGet(const 
         wasm_func = it->second.function;
     }
 
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
     auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
