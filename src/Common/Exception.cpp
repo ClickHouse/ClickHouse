@@ -20,7 +20,14 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
+
+#include "config.h"
+
+#if USE_FUZZING_MODE
+#include <base/getThreadId.h>
+#include <Common/IO.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -60,6 +67,11 @@ namespace ErrorCodes
 
 void abortOnFailedAssertion(const String & description, std::string_view format_string, void * const * trace, size_t trace_offset, size_t trace_size)
 {
+#if USE_FUZZING_MODE
+    /// The CI report of the fuzzers reads this line: the log has no channel there.
+    String line = fmt::format("=={}== Logical error in thread {}: {:?}\n", getpid(), static_cast<UInt32>(getThreadId()), description);
+    writeRetry(STDERR_FILENO, line.data(), line.size());
+#endif
     auto & logger = Poco::Logger::root();
     LOG_FATAL(&logger, "Logical error: '{}'.", description);
     if (!format_string.empty())
@@ -105,14 +117,15 @@ false
 ;
 
 
-/// - Aborts the process if error code is LOGICAL_ERROR.
+/// - Aborts the process if error code is LOGICAL_ERROR and the exception is not remote.
 /// - Increments error codes statistics.
 size_t Exception::handleErrorCode(
     const std::string & msg, std::string_view format_string, int code, bool remote, const Exception::Trace & trace)
 {
     // In debug builds and builds with sanitizers, treat LOGICAL_ERROR as an assertion failure.
+    // A LOGICAL_ERROR received from another server is a failed assertion of that server, not of this one.
     // Log the message before we fail.
-    if (code == ErrorCodes::LOGICAL_ERROR)
+    if (code == ErrorCodes::LOGICAL_ERROR && !remote)
     {
         if (debug_or_sanitizer_build || abort_on_logical_error.load(std::memory_order_relaxed))
             abortOnFailedAssertion(msg, format_string, trace.data(), 0, trace.size());
@@ -138,20 +151,14 @@ Exception::MessageMasked::MessageMasked(const std::string & msg_, std::string fo
     : msg(msg_)
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 Exception::MessageMasked::MessageMasked(std::string && msg_, std::string format_string_)
     : msg(std::move(msg_))
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 const Exception::ThreadFramePointersBase Exception::dummy_frame_pointers = {};
@@ -187,9 +194,7 @@ void Exception::recordToSystemErrors()
 /// A message that did not come through `MessageMasked`, masked the same way.
 static String maskedForeignMessage(String message)
 {
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(message);
-    maskSecretsInText(message);
+    maskMessageText(message);
     return message;
 }
 
@@ -267,7 +272,7 @@ std::string getExceptionStackTraceString(std::exception_ptr e)
 {
     try
     {
-        std::rethrow_exception(e);
+        std::rethrow_exception(std::move(e));
     }
     catch (const std::exception & exception)
     {
@@ -648,7 +653,7 @@ int getExceptionErrorCode(std::exception_ptr e)
 {
     try
     {
-        std::rethrow_exception(e);
+        std::rethrow_exception(std::move(e));
     }
     catch (const Exception & exception)
     {
@@ -695,7 +700,7 @@ void tryLogException(std::exception_ptr e, LoggerPtr logger, const std::string &
 
 void tryLogException(std::exception_ptr e, const AtomicLogger & logger, const std::string & start_of_message)
 {
-    tryLogException(e, logger.load(), start_of_message);
+    tryLogException(std::move(e), logger.load(), start_of_message);
 }
 
 std::string getExceptionMessage(const Exception & e, bool with_stacktrace, bool check_embedded_stacktrace)
@@ -806,7 +811,7 @@ std::exception_ptr copyMutableException(std::exception_ptr ptr)
 {
     try
     {
-        std::rethrow_exception(ptr);
+        std::rethrow_exception(std::move(ptr));
     }
     catch (Poco::Exception & e)
     {

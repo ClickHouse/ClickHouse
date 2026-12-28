@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# - no-fasttest: require SSL
+# - no-fasttest: needs the secure TCP port, and the fast test removes `secure_ports.xml`
 
 # A set port adds `--port` to `$CLICKHOUSE_CLIENT` and `$CLICKHOUSE_BENCHMARK`, but the test checks the default port.
 unset CLICKHOUSE_PORT_TCP

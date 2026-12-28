@@ -37,3 +37,35 @@ OPTIMIZE TABLE ttl_03519_4 FINAL;
 SELECT * FROM ttl_03519_4 ORDER BY date FORMAT CSV;
 DROP TABLE ttl_03519_4 SYNC;
 
+-- TTL times before 1970 survive a reload of the part
+
+DROP TABLE IF EXISTS ttl_03519_5 SYNC;
+CREATE TABLE ttl_03519_5 (key UInt64, date Date32, value UInt64 TTL date) ENGINE=MergeTree ORDER BY key SETTINGS min_bytes_for_wide_part = 0;
+SYSTEM STOP MERGES ttl_03519_5;
+INSERT INTO ttl_03519_5 VALUES (1, '1960-01-01', 42);
+DETACH TABLE ttl_03519_5;
+ATTACH TABLE ttl_03519_5;
+SYSTEM START MERGES ttl_03519_5;
+OPTIMIZE TABLE ttl_03519_5 FINAL;
+SELECT * FROM ttl_03519_5 FORMAT CSV;
+DROP TABLE ttl_03519_5 SYNC;
+
+DROP TABLE IF EXISTS ttl_03519_6 SYNC;
+CREATE TABLE ttl_03519_6 (key UInt8, date DateTime64(0, 'UTC'), value UInt64) ENGINE=MergeTree ORDER BY (key, date) TTL date + INTERVAL 1 DAY GROUP BY key SET value = sum(value);
+SYSTEM STOP MERGES ttl_03519_6;
+INSERT INTO ttl_03519_6 VALUES (1, '1960-01-01 00:00:00', 1), (1, '1960-01-02 00:00:00', 2), (1, '1960-01-03 00:00:00', 4);
+DETACH TABLE ttl_03519_6;
+ATTACH TABLE ttl_03519_6;
+SYSTEM START MERGES ttl_03519_6;
+OPTIMIZE TABLE ttl_03519_6 FINAL;
+SELECT count(), sum(value) FROM ttl_03519_6 FORMAT CSV;
+DROP TABLE ttl_03519_6 SYNC;
+
+DROP TABLE IF EXISTS ttl_03519_7 SYNC;
+CREATE TABLE ttl_03519_7 (key UInt64, date Date32) ENGINE=MergeTree ORDER BY key TTL date SETTINGS ttl_only_drop_parts = 1;
+INSERT INTO ttl_03519_7 VALUES (1, '1960-01-01'), (2, '2100-01-01');
+SELECT toUnixTimestamp(delete_ttl_info_min) != 0, toUnixTimestamp(delete_ttl_info_max) != 0 FROM system.parts WHERE database = currentDatabase() AND table = 'ttl_03519_7' AND active FORMAT CSV;
+DETACH TABLE ttl_03519_7;
+ATTACH TABLE ttl_03519_7;
+SELECT toUnixTimestamp(delete_ttl_info_min) != 0, toUnixTimestamp(delete_ttl_info_max) != 0 FROM system.parts WHERE database = currentDatabase() AND table = 'ttl_03519_7' AND active FORMAT CSV;
+DROP TABLE ttl_03519_7 SYNC;
