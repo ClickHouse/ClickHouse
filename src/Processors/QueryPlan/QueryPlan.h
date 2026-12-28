@@ -57,6 +57,7 @@ using QueryPlanPtrs = VectorWithMemoryTracking<QueryPlanPtr>;
 
 class Pipe;
 
+struct JoinRuntimeFilterPlaces;
 struct QueryPlanOptimizationSettings;
 struct BuildQueryPipelineSettings;
 
@@ -208,8 +209,9 @@ public:
     /// find the constants again on their own, so the headers of the inputs could otherwise differ.
     void materializeConstantsOfSetOperations();
 
-    /// Adds runtime filters to the joins whose left input comes through an exchange that is in the plan already.
-    void addJoinRuntimeFiltersBelowExchanges(const QueryPlanOptimizationSettings & optimization_settings);
+    /// Adds runtime filters to the joins of a plan whose other steps have their final places already. Removes the joins of
+    /// this plan from `places`.
+    void addJoinRuntimeFilters(const QueryPlanOptimizationSettings & optimization_settings, JoinRuntimeFilterPlaces & places);
 
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.

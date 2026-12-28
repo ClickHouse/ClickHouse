@@ -15,6 +15,7 @@
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
@@ -63,6 +64,7 @@
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
+#include <Processors/QueryPlan/Optimizations/JoinRuntimeFilterPlaces.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -336,6 +338,7 @@ public:
         , uses_as_input(document_.nodes.size(), 0)
         , consumer_of_node(document_.nodes.size())
         , tasks_of_node(document_.nodes.size(), 1)
+        , root_of_node(document_.nodes.size(), nullptr)
     {
         for (size_t index = 0; index < document.nodes.size(); ++index)
         {
@@ -354,6 +357,8 @@ public:
         if (!result_filter.empty())
             plan = addResultFilter(std::move(plan), result_filter);
         completePlan(plan, std::move(sets_of_current_plan));
+        if (!joins_with_stated_filters.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A plan document states the places of a runtime filter of a join that no plan has");
         return plan;
     }
 
@@ -622,7 +627,7 @@ private:
 
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Plan document: the planner made a plan for the join node '{}' with a join step that cannot make a runtime "
-            "filter and cannot be set to read its right input to the end first", node.id);
+            "filter or cannot be set to read its right input to the end first", node.id);
     }
 
     QueryPlan importNodeOnce(size_t index)
@@ -630,6 +635,7 @@ private:
         nodes_of_walk.push_back(index);
         auto plan = importNodeOfKind(index);
         nodes_of_walk.pop_back();
+        root_of_node[index] = plan.getRootNode();
         return plan;
     }
 
@@ -976,7 +982,23 @@ private:
         auto plan = planSelect(index, select, makeInputs(std::move(left), std::move(right)), node_context);
         if (joins_that_wait_for_saved_rows.contains(index))
             readRightInputToTheEndFirst(plan, node);
+        if (!node.join_algorithm.empty())
+            keepStatedAlgorithm(findJoinStep(plan, node));
+        if (node.runtime_filters_at)
+            joins_with_stated_filters.emplace(&findJoinStep(plan, node), index);
         return plan;
+    }
+
+    /// A runtime filter removes the algorithms that do not read the right input to the end first. Without this the join could
+    /// run with another algorithm than the document states, and find other matches for `NaN`.
+    static void keepStatedAlgorithm(JoinStepLogical & join)
+    {
+        const bool can_have_runtime_filter = std::ranges::all_of(join.getJoinSettings().join_algorithms, [](JoinAlgorithm algorithm)
+        {
+            return algorithm == JoinAlgorithm::HASH || algorithm == JoinAlgorithm::GRACE_HASH || algorithm == JoinAlgorithm::DIRECT;
+        });
+        if (!can_have_runtime_filter)
+            join.setRuntimeFilterDeclinedForSmallProbe();
     }
 
     /// The exchanges that split the rows of the tasks of `plan_node` by keys. When another join is below, both of its
@@ -2004,16 +2026,41 @@ private:
 
     /// Completes the plan of the result or the plan of a set. After this the plan can run: the analysis of the index of a
     /// read can fill a set while the rest of the document is imported.
-    void completePlan(QueryPlan & plan, PreparedSets::Subqueries sets) const
+    void completePlan(QueryPlan & plan, PreparedSets::Subqueries sets)
     {
         /// In a distributed plan the sets are filled before the plan runs, so the step that fills them cannot be in the
         /// middle of the plan, where the planner puts it.
         if (!sets.empty())
             addDelayedCreatingSetsStep(plan, std::move(sets), context);
-        /// The document says where the joins are, and the server adds the filters that the joins give to the reads below
-        /// the exchanges. After the plan is cut, no server sees both.
-        if (is_distributed)
-            plan.addJoinRuntimeFiltersBelowExchanges(QueryPlanOptimizationSettings(context));
+
+        /// In a document with exchanges, a filter for the nodes below an exchange is added here, because after the plan is
+        /// cut no server sees both the join and these nodes.
+        JoinRuntimeFilterPlaces places;
+        places.only_below_exchanges = is_distributed;
+        for (const auto & [join, index] : joins_with_stated_filters)
+            places.places_of_joins.emplace(join, placesOfRuntimeFilter(document.nodes[index]));
+        plan.addJoinRuntimeFilters(QueryPlanOptimizationSettings(context), places);
+        std::erase_if(joins_with_stated_filters, [&](const auto & join) { return !places.places_of_joins.contains(join.first); });
+    }
+
+    [[nodiscard]] JoinRuntimeFilterPlaces::PlacesOfJoin placesOfRuntimeFilter(const Node & join) const
+    {
+        JoinRuntimeFilterPlaces::PlacesOfJoin result;
+        result.join_name = join.id;
+        for (const size_t index : *join.runtime_filters_at)
+        {
+            auto & place = result.places.emplace_back();
+            place.name = document.nodes[index].id;
+            place.root = root_of_node[index];
+            if (document.nodes[index].kind == NodeKind::Read)
+            {
+                const auto * source = place.root;
+                while (source->children.size() == 1)
+                    source = source->children.front();
+                place.source = source->step.get();
+            }
+        }
+        return result;
     }
 
     static void collectPlanNodes(QueryPlan::Node * plan_node, VectorWithMemoryTracking<QueryPlan::Node *> & plan_nodes)
@@ -2063,8 +2110,12 @@ private:
     void followMovedRoot(QueryPlan::Node * old_root, QueryPlan::Node * new_root)
     {
         const bool is_moved = old_root->step == nullptr;
+        if (!is_moved)
+            return;
+
+        std::ranges::replace(root_of_node, old_root, new_root);
         const auto reference = reference_of_shared_root.find(old_root);
-        if (!is_moved || reference == reference_of_shared_root.end())
+        if (reference == reference_of_shared_root.end())
             return;
 
         auto * reference_step = reference->second;
@@ -2102,6 +2153,10 @@ private:
     /// The nodes from the root of that plan down to the node that the walk is at.
     VectorWithMemoryTracking<size_t> nodes_of_walk;
     SetWithMemoryTracking<size_t> joins_that_wait_for_saved_rows;
+    /// For each imported node, the plan node that returns its rows.
+    VectorWithMemoryTracking<QueryPlan::Node *> root_of_node;
+    /// The joins with the field `runtime_filters_at` that are not in a complete plan yet, by their steps.
+    UnorderedMapWithMemoryTracking<const IQueryPlanStep *, size_t> joins_with_stated_filters;
     /// The step that reads the saved rows of a shared node, by the plan node of the step that saves them.
     MapWithMemoryTracking<const QueryPlan::Node *, CommonSubplanReferenceStep *> reference_of_shared_root;
 };

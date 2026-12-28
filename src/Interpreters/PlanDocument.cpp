@@ -25,6 +25,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -166,7 +167,8 @@ private:
         value = json_value.convert<UInt64>();
     }
 
-    void read(const char * name, std::optional<UInt64> & value)
+    template <typename T>
+    void read(const char * name, std::optional<T> & value)
     {
         read(name, value.emplace());
     }
@@ -280,7 +282,12 @@ private:
     void write(const String & value) { writeJSONString(value, out, format_settings); }
     void write(bool value) { writeString(value ? "true" : "false", out); }
     void write(UInt64 value) { writeIntText(value, out); }
-    void write(const std::optional<UInt64> & value) { write(value.value()); }
+
+    template <typename T>
+    void write(const std::optional<T> & value)
+    {
+        write(value.value());
+    }
 
     template <typename Enum>
     requires std::is_enum_v<Enum>
@@ -419,6 +426,7 @@ struct NodeReferences
 {
     Names inputs;
     Names sets;
+    std::optional<Names> runtime_filters_at;
 };
 
 /// Reads a node. The ids of other nodes go to `references`.
@@ -440,6 +448,8 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
         reader.optional("sets", references.sets);
         reader.optional("scalars", node.scalars);
     }
+    if (node.kind == NodeKind::Join)
+        reader.optional("runtime_filters_at", references.runtime_filters_at);
 
     visitFieldsOfKind(reader, node);
 
@@ -565,6 +575,61 @@ void checkIdOfPlanInExpressions(const String & id, std::string_view prefix, cons
             node.id, what, id, what, prefix);
 }
 
+/// A filter removes rows of the first input of the join, so each place is that input or a node below it.
+void checkPlacesOfRuntimeFilter(const PlanDocument & document, const PlanDocument::Node & join)
+{
+    using NodeKind = PlanDocument::NodeKind;
+
+    const bool is_distributed = document.hasExchange();
+    if (is_distributed && join.runtime_filters_at->empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Plan document: the join node '{}' has an empty list in `runtime_filters_at`. In a document with exchanges the server "
+            "that runs the join adds a filter on its own", join.id);
+    /// Such a filter keeps the rows without a match, so a filter of a part of the keys would drop correct rows.
+    if (is_distributed && join.join_kind == "left" && join.join_strictness == "anti")
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Plan document: the join node '{}' has the field `runtime_filters_at`, but the filter of a left anti join cannot be "
+            "sent to another server", join.id);
+
+    enum class Position : uint8_t
+    {
+        NotBelowInput,
+        InTaskOfJoin,
+        BelowExchange,
+    };
+    VectorWithMemoryTracking<Position> positions(document.nodes.size(), Position::NotBelowInput);
+    VectorWithMemoryTracking<size_t> nodes_to_visit{join.inputs.front()};
+    positions[join.inputs.front()] = Position::InTaskOfJoin;
+    while (!nodes_to_visit.empty())
+    {
+        const size_t index = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        const auto & node = document.nodes[index];
+        for (const size_t input : node.inputs)
+        {
+            if (positions[input] != Position::NotBelowInput)
+                continue;
+            positions[input] = node.kind == NodeKind::Exchange ? Position::BelowExchange : positions[index];
+            nodes_to_visit.push_back(input);
+        }
+    }
+
+    for (const size_t place : *join.runtime_filters_at)
+    {
+        const auto & node = document.nodes[place];
+        if (positions[place] == Position::NotBelowInput)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the node '{}' in `runtime_filters_at` of the join node '{}' is not the first input of the join and "
+                "not below it", node.id, join.id);
+        const bool can_move_in_task
+            = positions[place] != Position::BelowExchange || (node.kind != NodeKind::Read && node.kind != NodeKind::Exchange);
+        if (is_distributed && can_move_in_task)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the node '{}' in `runtime_filters_at` of the join node '{}' must be a `read` or an `exchange` node "
+                "below an exchange. The server that runs a task moves the filters in the task on its own", node.id, join.id);
+    }
+}
+
 /// The nodes that `node` takes rows from: its inputs, then the root nodes of the plans of its sets.
 VectorWithMemoryTracking<size_t> sourcesOf(const PlanDocument::Node & node)
 {
@@ -684,6 +749,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
 
     visitFieldsOfKind(writer, node);
 
+    if (node.runtime_filters_at)
+        writer.required("runtime_filters_at", idsOf(document, *node.runtime_filters_at));
     writer.optional("sets", idsOf(document, node.sets));
     writer.optional("scalars", node.scalars);
     writeChar('}', out);
@@ -756,6 +823,9 @@ PlanDocument PlanDocument::planOf(const String & root_id) const
             input = position_in_plan[input];
         for (auto & set : node.sets)
             set = position_in_plan[set];
+        if (node.runtime_filters_at)
+            for (auto & place : *node.runtime_filters_at)
+                place = position_in_plan[place];
     }
     plan.result = position_in_plan[root];
 
@@ -837,6 +907,12 @@ PlanDocument PlanDocument::parse(const String & json)
             scalars_of_nodes[i].push_back(position_of(scalar_id, node, "scalar"));
             checkIdOfPlanInExpressions(scalar_id, PLAN_DOCUMENT_SCALAR_PREFIX, node, "scalar");
         }
+        if (const auto & places = references_of_node[i].runtime_filters_at)
+        {
+            node.runtime_filters_at.emplace();
+            for (const auto & place : *places)
+                node.runtime_filters_at->push_back(position_of(place, node, "place of its runtime filter"));
+        }
         checkNodeFields(node);
     }
 
@@ -846,6 +922,9 @@ PlanDocument PlanDocument::parse(const String & json)
     document.result = result_it->second;
 
     checkTree(document, scalars_of_nodes);
+    for (const auto & node : document.nodes)
+        if (node.runtime_filters_at)
+            checkPlacesOfRuntimeFilter(document, node);
     return document;
 }
 

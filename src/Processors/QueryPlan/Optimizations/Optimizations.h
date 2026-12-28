@@ -20,6 +20,7 @@ class AggregatingStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+struct JoinRuntimeFilterPlaces;
 struct MergeTreeSettings;
 
 struct StorageInMemoryMetadata;
@@ -280,14 +281,16 @@ size_t tryRemoveUnusedColumns(QueryPlan::Node * node, QueryPlan::Nodes & nodes, 
 /// This condition can potentially be pushed down all the way to the storage and filter unmatched rows very early.
 bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 
-/// Adds runtime filters to the joins whose left input comes through an exchange, and moves these filters below the
-/// exchange. The other steps keep their places. A join with its left input in the same task is left as it is: the server
-/// that runs the task adds the filter when it optimizes the task.
-void addJoinRuntimeFiltersBelowExchanges(
+Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan);
+
+/// Adds runtime filters to the joins of the plan and moves them down to their places. The other steps keep their places.
+/// Removes the joins of this plan from `places`.
+void addJoinRuntimeFilters(
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Node & root,
     QueryPlan::Nodes & nodes,
-    const QueryPlan & query_plan);
+    const QueryPlan & query_plan,
+    JoinRuntimeFilterPlaces & places);
 
 /// For an equi-join, copy filter conjuncts from one side onto the other via equi-key substitution
 /// so that index pruning (MergeTree primary key) on the other side picks them up

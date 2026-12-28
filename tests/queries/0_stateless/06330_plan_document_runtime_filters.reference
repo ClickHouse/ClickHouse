@@ -61,8 +61,7 @@ Expression (Project names)
                             Expression
                               ShuffleExchange (xo)
                                 Filter
-                                  Filter
-                                    ReadFromMergeTree (default.t_doc_orders)
+                                  ReadFromMergeTree (default.t_doc_orders)
                             BuildRuntimeFilter (Build runtime join filter on __table2.c_id)
                               Expression (Change column names to column identifiers)
                                 ShuffleExchange (xc)

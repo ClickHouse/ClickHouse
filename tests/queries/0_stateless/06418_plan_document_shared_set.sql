@@ -83,7 +83,7 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
     AND log_comment = '06418_shared_set_made_one_time' AND query LIKE 'RUN PLAN%';
 
 -- With a condition in `PREWHERE`, the optimization of the plan fills the set, and the plan does not show how.
-SET optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+SET optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, enable_join_runtime_filters = 1;
 
 SELECT '-- the plan has the plan of the set one time';
 EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "j", "nodes": [

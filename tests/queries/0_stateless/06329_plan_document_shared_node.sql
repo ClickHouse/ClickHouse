@@ -39,7 +39,7 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
 SELECT count(), sum(o_total) FROM t_doc_orders WHERE o_total > 990;
 
 -- The plans below show where the filter of a `read` node runs, and that follows these settings.
-SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, enable_join_runtime_filters = 1;
 
 SELECT '-- the plan saves the rows below the right input of the join `j` and reads them below its left input';
 EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "j", "nodes": [

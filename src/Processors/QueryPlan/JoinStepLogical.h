@@ -150,7 +150,8 @@ public:
 
     /// The runtime filter pass records its small-probe decision here instead of re-deciding per plan
     /// build, because the estimate it compares against is absent from a deserialized step. See
-    /// `tryAddJoinRuntimeFilter`.
+    /// `tryAddJoinRuntimeFilter`. The import of a plan document also sets it, for a join with a stated algorithm that the
+    /// filter would remove.
     [[nodiscard]] bool isRuntimeFilterDeclinedForSmallProbe() const { return runtime_filter_declined_small_probe; }
     void setRuntimeFilterDeclinedForSmallProbe() { runtime_filter_declined_small_probe = true; }
     void setRuntimeFilterKeepsMatchingRows() { runtime_filter_keeps_matching_rows = true; }

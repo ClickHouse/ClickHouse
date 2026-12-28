@@ -19,15 +19,15 @@ CreatingSets (Create sets before main query execution)
 │     └──Expression (Post Join Actions)
 │        └──Join (JOIN FillRightFirst)
 │           ├──Expression (Left Pre Join Actions)
-│           │  └──Expression (Change column names to column identifiers)
-│           │     └──Expression
-│           │        └──Filter
-│           │           └──ReadFromMergeTree (default.t_set_orders)
+│           │  └──Filter
+│           │     └──Filter
+│           │        └──ReadFromMergeTree (default.t_set_orders)
 │           └──Expression (Right Pre Join Actions)
-│              └──Expression (Change column names to column identifiers)
-│                 └──Expression
-│                    └──Filter
-│                       └──ReadFromMergeTree (default.t_set_lines)
+│              └──BuildRuntimeFilter (Build runtime join filter on l_order)
+│                 └──Expression (Change column names to column identifiers)
+│                    └──Expression
+│                       └──Filter
+│                          └──ReadFromMergeTree (default.t_set_lines)
 └──CreatingSet (Create set for subquery)
    └──Expression (Project names)
       └──Expression (Projection)

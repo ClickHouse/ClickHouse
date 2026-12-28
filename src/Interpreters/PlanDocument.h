@@ -66,10 +66,20 @@ inline constexpr std::string_view PLAN_DOCUMENT_SCALAR_PREFIX = "__plan_scalar_"
 /// such as `a column with space` needs backquotes, as in SQL.
 ///
 /// A document has only decisions: what the result is, and how the plan runs. A field that is not there has its usual
-/// value. What the server finds by itself is not in a document: types, settings, the parts of a table, the order of the
-/// rows of a node, and the runtime filters of the joins.
+/// value. What the server finds by itself is not in a document: types, settings, the parts of a table, and the order of
+/// the rows of a node.
 ///
 /// `filter` and `join` nodes return all columns of their inputs, or only the ones in `columns` when it is there.
+///
+/// The server adds runtime filters to the joins and moves each filter down as far as it can. A `join` node can state the
+/// places of its filter: `runtime_filters_at` has the nodes on whose rows the filter works, below the first input of the
+/// join or that input itself. With an empty list the join gets no filter. The server makes the filter from the keys of
+/// the join, so a place can change only the speed:
+///
+///   {"id": "j", "op": "join", "inputs": ["f", "d"], "on": "f_key = d_key", "runtime_filters_at": ["f"]}
+///
+/// In a document with exchanges the list cannot be empty, and a place is a `read` or an `exchange` node below an
+/// exchange. The server that runs a task moves the filters in the task on its own.
 ///
 /// An aggregation or a sort with a limit can have two phases, with the exchange between them. The `partial` node says
 /// what the operator does, and its `final` node has only the phase:
@@ -229,6 +239,8 @@ struct PlanDocument
         String join_kind;
         String join_strictness;
         String join_algorithm;
+        /// `join`: positions in `nodes`. Not set: the server chooses the places of the runtime filter.
+        std::optional<VectorWithMemoryTracking<size_t>> runtime_filters_at;
 
         /// `aggregate`: expressions of the keys. `exchange`: names of the key columns. `window`: names of the columns
         /// of `PARTITION BY`. `limit_by`: names of the columns of `BY`. `sort`: names of the columns by which the node

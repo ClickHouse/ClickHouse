@@ -1090,9 +1090,9 @@ void QueryPlan::materializeConstantsOfSetOperations()
     QueryPlanOptimizations::materializeConstantsForSetOperationBranches(*root, nodes);
 }
 
-void QueryPlan::addJoinRuntimeFiltersBelowExchanges(const QueryPlanOptimizationSettings & optimization_settings)
+void QueryPlan::addJoinRuntimeFilters(const QueryPlanOptimizationSettings & optimization_settings, JoinRuntimeFilterPlaces & places)
 {
-    QueryPlanOptimizations::addJoinRuntimeFiltersBelowExchanges(optimization_settings, *root, nodes, *this);
+    QueryPlanOptimizations::addJoinRuntimeFilters(optimization_settings, *root, nodes, *this, places);
 }
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)

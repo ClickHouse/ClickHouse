@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InterpreterRunPlanQuery.h>
+#include <Interpreters/PlanDocument.h>
 #include <Interpreters/PlanDocumentExporter.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
@@ -1365,6 +1366,12 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 auto document_context = Context::createCopy(query_context);
                 if (settings.plan_document)
                 {
+                    /// The plan is made without runtime filters, so the new document would lose their places.
+                    const auto document = PlanDocument::parse(run_plan_query->getPlanDocument());
+                    if (std::ranges::any_of(document.nodes, [](const auto & node) { return node.runtime_filters_at.has_value(); }))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                            "EXPLAIN plan_document cannot return a document whose joins have the field `runtime_filters_at`");
+
                     disablePlanningWithoutPlanDocumentForm(document_context);
                     /// Otherwise a read could fill the set of an `IN` for its index or its `PREWHERE`, and the plan of the
                     /// set would be missing in the new document.

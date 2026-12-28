@@ -73,7 +73,7 @@ namespace QueryPlanOptimizations
 /// `ExtraSettings` reads every field as zero, which silently turns the gated behaviour off - a filter that
 /// stops short of a read, or a step description truncated to nothing - and the two passes had already
 /// drifted apart by three fields. Build it here instead of at each call site, where one is easy to forget.
-static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan)
+Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan)
 {
     return {
         optimization_settings.max_step_description_length,
@@ -111,52 +111,6 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
-}
-
-namespace
-{
-
-bool isRuntimeFilterOnly(const QueryPlan::Node & node)
-{
-    const auto * filter = typeid_cast<const FilterStep *>(node.step.get());
-    if (!filter)
-        return false;
-
-    const auto & dag = filter->getExpression();
-    const auto conjuncts = ActionsDAG::extractConjunctionAtoms(&dag.findInOutputs(filter->getFilterColumnName()));
-    return std::ranges::all_of(conjuncts, [](const auto * conjunct) { return !findAppliedRuntimeFilters(conjunct).empty(); });
-}
-
-}
-
-void addJoinRuntimeFiltersBelowExchanges(
-    const QueryPlanOptimizationSettings & optimization_settings,
-    QueryPlan::Node & root,
-    QueryPlan::Nodes & nodes,
-    const QueryPlan & query_plan)
-{
-    /// Without the second setting no exchange carries the filter to the tasks that would apply it.
-    if (!optimization_settings.enable_join_runtime_filters || !optimization_settings.distributed_plan_join_runtime_filters)
-        return;
-
-    const auto extra_settings = makeExtraSettings(optimization_settings, query_plan);
-    Stack stack;
-    traverseQueryPlan(stack, root, [](auto &) {}, [&](auto & node)
-    {
-        if (!typeid_cast<const JoinStepLogical *>(node.step.get()) || !hasExchange(*node.children.front())
-            || !tryAddJoinRuntimeFilter(node, nodes, optimization_settings))
-            return;
-
-        Stack stack_of_input;
-        traverseQueryPlan(stack_of_input, *node.children.front(), [&](auto & input_node)
-        {
-            while (isRuntimeFilterOnly(input_node)
-                && tryMergeExpressions(&input_node, nodes, extra_settings) + tryPushDownFilter(&input_node, nodes, extra_settings))
-            {
-            }
-        });
-        markRuntimeFiltersCheckingProbedRows(node);
-    });
 }
 
 static String describeProjectionRejections(const UnorderedMapWithMemoryTracking<String, String> & reject_reasons)

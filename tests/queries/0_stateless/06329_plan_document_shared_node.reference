@@ -20,33 +20,27 @@ Expression (Project names)
    └──Expression (Post Join Actions)
       └──Join (JOIN FillRightFirst)
          ├──Expression (Left Pre Join Actions)
-         │  └──Expression (Change column names to column identifiers)
-         │     └──Expression (Project names)
-         │        └──Expression (Projection)
-         │           └──Expression (Change column names to column identifiers)
+         │  └──Expression
+         │     └──Expression (Post Join Actions)
+         │        └──Join (JOIN FillRightFirst)
+         │           ├──Expression (Left Pre Join Actions)
+         │           │  └──Expression
+         │           │     └──ReadFromMergeTree (default.t_doc_customers)
+         │           └──Expression (Right Pre Join Actions)
          │              └──Expression
-         │                 └──Expression (Project names)
-         │                    └──Expression (Projection)
-         │                       └──Expression (Post Join Actions)
-         │                          └──Join (JOIN FillRightFirst)
-         │                             ├──Expression (Left Pre Join Actions)
-         │                             │  └──Expression (Change column names to column identifiers)
-         │                             │     └──Expression
-         │                             │        └──ReadFromMergeTree (default.t_doc_customers)
-         │                             └──Expression (Right Pre Join Actions)
-         │                                └──Expression (Change column names to column identifiers)
-         │                                   └──Distinct (DISTINCT)
-         │                                      └──Distinct (Preliminary DISTINCT)
-         │                                         └──Expression (Project names)
-         │                                            └──Expression (Projection)
-         │                                               └──Expression (Change column names to column identifiers)
-         │                                                  └──Expression
-         │                                                     └──ReadFromCommonBuffer
+         │                 └──BuildRuntimeFilter (Build runtime join filter on big_cust)
+         │                    └──Expression
+         │                       └──Distinct (DISTINCT)
+         │                          └──Expression
+         │                             └──Distinct (Preliminary DISTINCT)
+         │                                └──Filter
+         │                                   └──ReadFromCommonBuffer
          └──Expression (Right Pre Join Actions)
-            └──Expression (Change column names to column identifiers)
-               └──SaveSubqueryResultToBuffer
-                  └──Expression
-                     └──ReadFromMergeTree (default.t_doc_orders)
+            └──BuildRuntimeFilter (Build runtime join filter on o_cust)
+               └──Expression (Change column names to column identifiers)
+                  └──SaveSubqueryResultToBuffer
+                     └──Expression
+                        └──ReadFromMergeTree (default.t_doc_orders)
 -- the document of that plan
 {"version": 1, "result": "project_9", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
