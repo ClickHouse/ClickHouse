@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -167,7 +168,9 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
 
         /// The merged filter is not always split back into its AND chain, so the upper filter could be evaluated on the rows
         /// the lower one rejects. Keep apart the filters that can tell how many times and on which rows they are evaluated.
-        if (isSensitiveToEvaluationCount(child_filter->getExpression()) || isSensitiveToEvaluationCount(parent_filter->getExpression()))
+        /// Only a filter with a join runtime filter is merged into such a lower filter: above it, it would not reach PREWHERE.
+        if (isSensitiveToEvaluationCount(parent_filter->getExpression())
+            || (isSensitiveToEvaluationCount(child_filter->getExpression()) && findApplyFilterCalls(parent_filter->getExpression()).empty()))
             return 0;
 
         if (child_filter->isRowLevelFilterAfterRead() && parent_filter->isRowLevelFilterAfterRead())
