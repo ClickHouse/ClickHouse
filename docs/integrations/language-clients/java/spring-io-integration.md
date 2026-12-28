@@ -2,7 +2,6 @@
 sidebarTitle: 'Spring integration'
 keywords: ['java', 'jdbc', 'spring', 'spring boot', 'JdbcTemplate', 'RowSet', 'ZonedDateTime']
 description: 'Integrating Spring applications with ClickHouse'
-slug: /integrations/language-clients/java/spring-jdbc-template
 title: 'Integrating Spring with ClickHouse'
 doc_type: 'guide'
 integration:
