@@ -317,7 +317,6 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const Strin
     /// A probe is not a use: the factories must not record the function for `query_log` or `make_distributed_plan`.
     Context::SuppressQueryFactoriesInfoScope suppress_factories_info;
 
-    /// Before `tryGetOrdinaryFunction`, which throws for a stored WebAssembly UDF on a server without the engine.
     if (ASTPtr stored_udf_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
     {
         /// A `CREATE FUNCTION ... LANGUAGE WASM` definition is kept in the same storage and
@@ -350,9 +349,7 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const Strin
         }
     }
 
-    /// `tryGetOrdinaryFunction` instantiates an executable UDF with empty parameters, and that throws
-    /// `BAD_ARGUMENTS` when the UDF declares command parameters. Such UDFs cannot be turned into a lambda
-    /// anyway (we have no parameters to supply), so let identifier resolution proceed.
+    /// An executable UDF with command parameters throws `BAD_ARGUMENTS` without them. It cannot be turned into a lambda anyway.
     try
     {
         if (auto resolver = tryGetOrdinaryFunction(function_name, context))
