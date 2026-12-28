@@ -2052,8 +2052,8 @@ SYSTEM CLEAR FILESYSTEM CACHE;
 
 
 def test_add_disk_with_same_cache_path_after_dynamic_resize(cluster):
-    """A resize must not mark the implicit default of `max_elements` as explicitly set,
-    otherwise a new disk with the same cache path and the same settings is rejected."""
+    """A resize marks the implicit default of `max_elements` as explicitly set. A new disk with
+    the same cache path must be accepted if its values are the same, explicit or not."""
     node = cluster.instances["cache_dynamic_resize_slru"]
     config_path = "/etc/clickhouse-server/config.d/cache_dynamic_resize_slru.xml"
     new_disk_config_path = "/etc/clickhouse-server/config.d/new_cache_disk.xml"
@@ -2091,13 +2091,21 @@ def test_add_disk_with_same_cache_path_after_dynamic_resize(cluster):
                 in node.query_and_get_error("SYSTEM RELOAD CONFIG")
             )
 
-        node.replace_config(new_disk_config_path, config(200, new_disk))
-        node.query("SYSTEM RELOAD CONFIG")
-        assert (
-            node.query(f"SELECT count() FROM system.disks WHERE name = '{new_disk}'")
-            == "1\n"
-        )
-        assert get_limits(new_disk) == "200\t10000000"
+        for disk_name, max_elements in (
+            (new_disk, ""),
+            (f"{new_disk}_explicit", "<max_elements>10000000</max_elements>"),
+        ):
+            node.replace_config(
+                new_disk_config_path, config(200, disk_name, max_elements)
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+            assert (
+                node.query(
+                    f"SELECT count() FROM system.disks WHERE name = '{disk_name}'"
+                )
+                == "1\n"
+            )
+            assert get_limits(disk_name) == "200\t10000000"
     finally:
         node.exec_in_container(["rm", "-f", new_disk_config_path])
         node.replace_config(config_path, slru_config())

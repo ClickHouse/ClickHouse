@@ -3066,15 +3066,8 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
             {
                 auto result_limits = doDynamicResize(current_limits, desired_limits);
 
-                /// The limits are either applied completely or left as they were.
-                /// Copy the settings rather than their values: assigning a value marks a setting as changed,
-                /// and then an implicit default is no longer equal to the same default in the config.
-                if (result_limits.max_size == desired_limits.max_size
-                    && result_limits.max_elements == desired_limits.max_elements)
-                {
-                    actual_settings[FileCacheSetting::max_size] = new_settings[FileCacheSetting::max_size];
-                    actual_settings[FileCacheSetting::max_elements] = new_settings[FileCacheSetting::max_elements];
-                }
+                actual_settings[FileCacheSetting::max_size] = result_limits.max_size;
+                actual_settings[FileCacheSetting::max_elements] = result_limits.max_elements;
             }
         }
         else
