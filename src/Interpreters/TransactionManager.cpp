@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
 #include <numeric>
 #include <unordered_set>
 #include <Core/ServerUUID.h>
@@ -64,8 +63,6 @@ namespace CurrentMetrics
 {
     extern const Metric TransactionsRunning;
 }
-
-namespace fs = std::filesystem;
 
 namespace DB
 {

@@ -49,8 +49,6 @@ namespace ProfileEvents
     extern const Event TransactionWaitWatermarkMicroseconds;
 }
 
-namespace fs = std::filesystem;
-
 namespace DB
 {
 
