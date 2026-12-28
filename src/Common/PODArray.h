@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/getPageSize.h>
+#include <base/unaligned.h>
 #include <boost/noncopyable.hpp>
 #include <Common/Allocator.h>
 #include <Common/BitHelpers.h>
@@ -135,7 +136,7 @@ public:
     static constexpr size_t left_guard_size = pad_left >= ELEMENT_SIZE + sizeof(UInt64) ? sizeof(UInt64) : 0;
     /// The right guard is a word after the right padding, in bytes of its own, because writing to the right
     /// padding is allowed by design. It is rounded up to a whole number of elements, like the padding.
-    static constexpr size_t right_guard_size = pad_right_ ? integerRoundUp(sizeof(UInt64), ELEMENT_SIZE) : 0;
+    static constexpr size_t right_guard_size = pad_right ? integerRoundUp(sizeof(UInt64), ELEMENT_SIZE) : 0;
 
 protected:
     static_assert(pad_left <= empty_pod_array_size && "Left Padding exceeds empty_pod_array_size. Is the element size too large?");
@@ -174,32 +175,24 @@ protected:
     static void writeGuardWords(char * start, const char * end_of_storage)
     {
         if constexpr (left_guard_size > 0)
-        {
-            const UInt64 guard = PODArrayDetails::leftGuard();
-            memcpy(start - left_zero_size - left_guard_size, &guard, sizeof(guard));
-        }
+            unalignedStore<UInt64>(start - left_zero_size - left_guard_size, PODArrayDetails::leftGuard());
 
-        if constexpr (right_guard_size > 0)
-        {
-            const UInt64 guard = PODArrayDetails::rightGuard();
-            memcpy(rightGuardPosition(start, end_of_storage), &guard, sizeof(guard));
-        }
+        writeRightGuard(start, end_of_storage);
     }
 
-    void writeRightGuard() const
+    static void writeRightGuard(char * start, const char * end_of_storage)
     {
         if constexpr (right_guard_size > 0)
-        {
-            const UInt64 guard = PODArrayDetails::rightGuard();
-            memcpy(rightGuardPosition(), &guard, sizeof(guard));
-        }
+            unalignedStore<UInt64>(rightGuardPosition(start, end_of_storage), PODArrayDetails::rightGuard());
     }
+
+    void writeRightGuard() const { writeRightGuard(c_start, c_end_of_storage); }
 
     /// Before the capacity grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
     void clearRightGuard() const
     {
         if constexpr (right_guard_size > 0)
-            memset(rightGuardPosition(), 0, sizeof(UInt64));
+            unalignedStore<UInt64>(rightGuardPosition(), 0);
     }
 
     /// For storage that is accessible as a whole.
@@ -215,17 +208,13 @@ protected:
 
         if constexpr (left_guard_size > 0)
         {
-            UInt64 guard = 0;
-            memcpy(&guard, c_start - left_zero_size - left_guard_size, sizeof(guard));
-            if (unlikely(guard != PODArrayDetails::leftGuard()))
+            if (unlikely(unalignedLoad<UInt64>(c_start - left_zero_size - left_guard_size) != PODArrayDetails::leftGuard()))
                 PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
         }
 
         if constexpr (right_guard_size > 0)
         {
-            UInt64 guard = 0;
-            memcpy(&guard, rightGuardPosition(), sizeof(guard));
-            if (unlikely(guard != PODArrayDetails::rightGuard()))
+            if (unlikely(unalignedLoad<UInt64>(rightGuardPosition()) != PODArrayDetails::rightGuard()))
                 PODArrayDetails::guardFailed(false, allocated_bytes(), ELEMENT_SIZE);
         }
     }
@@ -262,13 +251,7 @@ protected:
             throw;
         }
 
-        /// Only the word of the element -1 next to the elements is checked, so the element is zeroed again: a damaged
-        /// byte before that word would be copied otherwise.
-        char * start = allocated + pad_left;
-        if constexpr (left_zero_size > 0)
-            memset(start - left_zero_size, 0, left_zero_size);
-
-        writeGuardWords(start, allocated + new_size - right_reserved_size);
+        writeGuardWords(allocated + pad_left, allocated + new_size - right_reserved_size);
         return allocated;
     }
 
