@@ -9236,8 +9236,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
 /// Equal expressions hold equal values only if each column reads the same table expression: the same column of
 /// two identical table expressions on the two sides of an outer JOIN holds different values.
-/// `isEqual` also ignores custom type names, so it does not tell the constant `true` (`Bool`) from `1` (`UInt8`).
-static bool holdSameValues(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
+static bool readSameColumnSources(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
 {
     std::vector<std::pair<const IQueryTreeNode *, const IQueryTreeNode *>> nodes{{&lhs, &rhs}};
     while (!nodes.empty())
@@ -9250,12 +9249,6 @@ static bool holdSameValues(const IQueryTreeNode & lhs, const IQueryTreeNode & rh
             auto lhs_source = lhs_column->getColumnSourceOrNull();
             if (lhs_source && lhs_source->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS
                 && lhs_source != rhs_node->as<ColumnNode>()->getColumnSourceOrNull())
-                return false;
-        }
-
-        if (const auto * lhs_constant = lhs_node->as<ConstantNode>())
-        {
-            if (!isSameType(*lhs_constant->getResultType(), *rhs_node->getResultType()))
                 return false;
         }
 
@@ -9305,7 +9298,7 @@ Names QueryAnalyzer::disambiguateDuplicateProjectionColumnNames(
             continue;
 
         if (projection_nodes[i]->isEqual(*projection_nodes[it->second])
-            && holdSameValues(*projection_nodes[i], *projection_nodes[it->second]))
+            && readSameColumnSources(*projection_nodes[i], *projection_nodes[it->second]))
             continue;
 
         /// A later `expr AS name` shadowing a same-named column from `*` (e.g. `SELECT *, 'x' AS c`) keeps
