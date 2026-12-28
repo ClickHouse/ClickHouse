@@ -58,7 +58,8 @@ ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & co
     {
         auto allowed_resets = set_query.default_settings;
         SettingsChanges clamped_resets;
-        subquery_context->clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, SettingSource::QUERY);
+        std::vector<String> unchanged_resets;
+        subquery_context->clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, unchanged_resets, SettingSource::QUERY);
         subquery_context->resetSettingsToDefaultValue(allowed_resets);
         subquery_context->applySettingsChanges(clamped_resets);
     }

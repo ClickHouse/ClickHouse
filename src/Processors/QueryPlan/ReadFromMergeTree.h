@@ -586,13 +586,14 @@ public:
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
 
-    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// What `optimizePrewhere` ordered the conditions of this read by: the sizes of the columns and the
     /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
     /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
     /// stands for, and both plans put them in the same order.
     struct PrewhereSizing
     {
         std::unordered_map<String, UInt64> column_compressed_sizes;
+        std::unordered_map<String, UInt64> column_uncompressed_sizes;
         ConditionSelectivityEstimatorPtr selectivity_estimator;
     };
     void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
@@ -716,6 +717,9 @@ public:
     /// `getLazilyReadablePositions` returns for `unneeded_output_positions`. Without them, it is `removeUnusedColumns`.
     std::pair<RemoveUnusedColumnsResult, std::unique_ptr<LazilyReadFromMergeTree>> removeUnusedColumnsAndCreateLazyReadStep(
         const std::vector<size_t> & unneeded_output_positions, const std::vector<size_t> & lazy_output_positions);
+
+    /// Whether the read fills the column of storage from its default in some of its parts.
+    bool fillsColumnFromDefaultInSomePart(const String & column_name) const;
 
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.

@@ -1,6 +1,7 @@
 #include <Interpreters/applyColumnsTransformer.h>
 #include <Analyzer/QueryTreeBuilder.h>
 
+#include <algorithm>
 #include <unordered_set>
 
 #include <Common/FieldVisitorToString.h>
@@ -283,21 +284,25 @@ void applyQueryLevelSettings(
     /// handled by `InterpreterSetQuery`.
     if (!set_query.default_settings.empty())
     {
-        default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
-
         /// A reset is an assignment of the declared default, so it can violate the reader's constraints
         /// exactly like an explicit assignment - without this, an inner `SETTINGS max_threads = DEFAULT`
         /// or `additional_table_filters = DEFAULT` would escape a `readonly`, `CONST` or `MIN` / `MAX`
         /// constraint that the same clause could not escape by writing the value out. The top-level path
         /// throws (`checkSettingsConstraintsForSettingsReset` in `InterpreterSetQuery`); here, as for the
         /// `changes` above, clamp instead: a forbidden reset is dropped, a reset past a bound becomes an
-        /// assignment of the clamped value. The node keeps the clause as written, so the tree's AST and
-        /// hash are unchanged.
+        /// assignment of the clamped value. The node records the resets that are not refused, and a clamped one as the
+        /// assignment it became.
         auto allowed_resets = set_query.default_settings;
         SettingsChanges clamped_resets;
-        updated_context->clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, SettingSource::QUERY);
+        std::vector<String> unchanged_resets;
+        updated_context->clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, unchanged_resets, SettingSource::QUERY);
         updated_context->resetSettingsToDefaultValue(allowed_resets);
         updated_context->applySettingsChanges(clamped_resets);
+
+        for (const auto & name : set_query.default_settings)
+            if (std::ranges::contains(allowed_resets, name) || std::ranges::contains(unchanged_resets, name))
+                default_settings.push_back(name);
+        settings_changes.insert(settings_changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
     if (!set_query.query_parameters.empty())

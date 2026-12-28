@@ -452,7 +452,10 @@ void StorageMergeTreeIndex::readImpl(
     }
 
     auto source_storage_id = source_table->getStorageID();
-    context->checkAccess(AccessType::SELECT, source_storage_id, columns_from_storage);
+    context->checkAccess(
+        AccessType::SELECT,
+        source_storage_id,
+        storage_columns.getColumnNamesForSelectAccessCheck(columns_from_storage, context, source_storage_id));
 
     /// We cannot apply a row policy to granules, but the index leaks keys of the rows it hides
     if (getEffectiveRowPolicyFilter(*source_table, context))

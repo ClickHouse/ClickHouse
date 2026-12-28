@@ -604,10 +604,15 @@ NameSet checkAccessRights(
                 all_columns.push_back(column.name);
             chain_granted = alias->filterColumnsGrantedThroughChain(query_context, AccessType::SELECT, all_columns);
         }
-        for (const auto & column : storage_snapshot->metadata->getColumns())
+        const auto & columns = storage_snapshot->metadata->getColumns();
+        for (const auto & column : columns)
         {
             /// An `Alias` also requires access to the selected column of its target table.
-            if (access->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, column.name)
+            if (access->isGranted(
+                    AccessType::SELECT,
+                    storage_id.database_name,
+                    storage_id.table_name,
+                    columns.getColumnNamesForSelectAccessCheck({column.name}, query_context, storage_id).front())
                 && (!alias || chain_granted.contains(column.name)))
                 accessible_columns.insert(column.name);
         }
@@ -626,7 +631,10 @@ NameSet checkAccessRights(
     // `storage_id.hasDatabase()` can return false only on the initiator node.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
     if (storage_id.hasDatabase())
-        query_context->checkAccess(AccessType::SELECT, storage_id, column_names);
+        query_context->checkAccess(
+            AccessType::SELECT,
+            storage_id,
+            storage_snapshot->metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, query_context, storage_id));
 
     return {};
 }

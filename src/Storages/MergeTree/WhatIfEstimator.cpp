@@ -274,7 +274,11 @@ WhatIfCandidateResult evaluateIndex(
 
     /// CREATE checked these columns, but the scan reads them now, so re-check SELECT against
     /// current grants, a grant revoked since CREATE should deny the estimate
-    context->checkAccess(AccessType::SELECT, data.getStorageID(), index_helper->getColumnsRequiredForIndexCalc());
+    context->checkAccess(
+        AccessType::SELECT,
+        data.getStorageID(),
+        read_step->getStorageMetadata()->getColumns().getColumnNamesForSelectAccessCheck(
+            index_helper->getColumnsRequiredForIndexCalc(), context, data.getStorageID()));
 
     const auto & filter_dag = read_step->getFilterActionsDAG();
     if (!filter_dag)
