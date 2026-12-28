@@ -1404,6 +1404,10 @@ bool StorageFileLog::updateFileInfos()
     chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
     chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
 
+    /// `path` leads to another directory now, and the events are about the files of the old one.
+    if (isDirectoryReplaced())
+        return false;
+
     auto events = directory_watch->getEventsAndReset();
 
     /// Walk events in the order the kernel emitted them. Rename pairs

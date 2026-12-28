@@ -11,7 +11,7 @@ rm -rf "${dir:?}"
 mkdir -p "$dir"
 
 # `retry`: the new directory cannot be loaded at first. `select`: the table has no materialized view.
-cases="deleted glob renamed retry select symlink"
+cases="deleted glob renamed retry retry_select select symlink"
 settings="SETTINGS poll_directory_watch_events_backoff_init = 100, poll_directory_watch_events_backoff_max = 500"
 
 for t in $cases; do
@@ -26,15 +26,23 @@ for t in $cases; do
     path="$dir/$t/"
     [[ $t == glob ]] && path+="*.log"
     echo "CREATE TABLE fl_$t (a UInt64) ENGINE = FileLog('$path', 'JSONEachRow') $settings;"
-    [[ $t == select ]] || echo "CREATE MATERIALIZED VIEW mv_$t TO dst AS SELECT '$t' AS t, a FROM fl_$t;"
+    [[ $t == *select ]] || echo "CREATE MATERIALIZED VIEW mv_$t TO dst AS SELECT '$t' AS t, a FROM fl_$t;"
 done | $CLICKHOUSE_CLIENT
+
+# Reads the tables that have no materialized view.
+function select_directly()
+{
+    local name
+    for name in "$@"; do
+        echo "INSERT INTO dst SELECT '$name', a FROM fl_$name SETTINGS stream_like_engine_allow_direct_select = 1;"
+    done | $CLICKHOUSE_CLIENT --send_logs_level=fatal
+}
 
 # Waits until $1 tables have delivered the row $2.
 function wait_for()
 {
     for _ in {1..200}; do
-        $CLICKHOUSE_CLIENT --send_logs_level=fatal -q "
-            INSERT INTO dst SELECT 'select', a FROM fl_select SETTINGS stream_like_engine_allow_direct_select = 1"
+        select_directly select retry_select
         [[ $($CLICKHOUSE_CLIENT -q "SELECT uniqExactIf(t, a = $2) FROM dst") -ge $1 ]] && return
         sleep 0.2
     done
@@ -49,11 +57,11 @@ function replace()
     # macOS: there the table compares listings of the path and takes it for the same file.
     [[ -e "$dir/$1.held" ]] && mv "$dir/$1.held" "$dir/$1.new/f.log"
     echo '{"a":2}' > "$dir/$1.new/f.log"
-    [[ $1 == retry ]] && ln -s loop "$dir/$1.new/loop"
+    [[ $1 == retry* ]] && ln -s loop "$dir/$1.new/loop"
     mv "$dir/$1.new" "$dir/$1"
 }
 
-wait_for 6 1
+wait_for 7 1
 
 if [[ $(uname -s) == Linux ]]; then
     ln "$dir/deleted/f.log" "$dir/deleted.held"
@@ -64,7 +72,7 @@ for t in deleted glob select; do
     rm -rf "${dir:?}/$t"
     replace "$t"
 done
-for t in renamed retry; do
+for t in renamed retry retry_select; do
     mv "$dir/$t" "$dir/$t.old"
     replace "$t"
 done
@@ -73,22 +81,26 @@ echo '{"a":2}' > "$dir/symlink.2/f.log"
 ln -sfn symlink.2 "$dir/symlink"
 
 wait_for 5 2
+# An event of the old directory must not make a SELECT read the file of that name in the new one.
+rm "$dir/retry_select.old/f.log"
+echo '{"a":9}' > "$dir/retry_select.old/f.log"
 # Longer than the interval between two tries to load the directory.
 sleep 1.5
-$CLICKHOUSE_CLIENT -q "SELECT 'cannot be loaded yet', groupArray(a) FROM dst WHERE t = 'retry'"
-rm "$dir/retry/loop"
-wait_for 6 2
+select_directly retry_select
+$CLICKHOUSE_CLIENT -q "SELECT 'cannot be loaded yet', t, groupArray(a) FROM dst WHERE t LIKE 'retry%' GROUP BY t ORDER BY t"
+rm "$dir/retry/loop" "$dir/retry_select/loop"
+wait_for 7 2
 
 # The new directory is watched.
 for t in $cases; do
     echo '{"a":3}' >> "$dir/$t/f.log"
 done
-wait_for 6 3
+wait_for 7 3
 
 $CLICKHOUSE_CLIENT -q "SELECT t, arraySort(groupArray(a)) FROM dst GROUP BY t ORDER BY t"
 
 for t in $cases; do
-    [[ $t == select ]] || echo "DROP TABLE mv_$t;"
+    [[ $t == *select ]] || echo "DROP TABLE mv_$t;"
     echo "DROP TABLE fl_$t;"
 done | $CLICKHOUSE_CLIENT
 $CLICKHOUSE_CLIENT -q "DROP TABLE dst"
