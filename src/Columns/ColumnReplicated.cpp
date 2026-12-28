@@ -802,12 +802,25 @@ struct ColumnReplicated::ComparatorCollationBase
     }
 };
 
+namespace
+{
+
+/// Selecting a short prefix saves comparisons. For larger prefixes, the extra selection
+/// pass can cost more than it saves. A zero limit requests the full order.
+bool worthPartialSort(size_t limit, size_t rows)
+{
+    constexpr size_t prefix_divisor = 16;
+    return limit && limit < (rows + prefix_divisor - 1) / prefix_divisor;
+}
+
+}
+
 bool ColumnReplicated::sortsByNestedRanks(size_t limit) const
 {
     /// A small `limit` costs less to satisfy with a partial sort than by ranking all referenced values.
     const size_t nested_size = nested_column->size();
     return nested_size <= size() && nested_size <= std::numeric_limits<UInt32>::max()
-        && (limit == 0 || limit >= (nested_size + 15) / 16);
+        && !worthPartialSort(limit, nested_size);
 }
 
 ColumnReplicated::NestedRanks ColumnReplicated::getNestedRanks(
@@ -915,23 +928,38 @@ void ColumnReplicated::getPartialPermutation(
 {
     const size_t nested_size = nested_column->size();
 
-    /// Each referenced position supplies at least one row, so the first `limit` positions
-    /// suffice. Unreferenced positions could displace a candidate and must be left out.
     PaddedPODArray<UInt32> counts(nested_size, 0);
     indexes.countRowsInIndexedData(counts);
 
+    /// If each referenced position supplies at least four rows, the first 250 positions
+    /// in sort order suffice for `LIMIT 1000`. Unused positions could displace a candidate,
+    /// so exclude them from both the minimum and the sort.
     Permutation positions;
-    constexpr auto stability = PermutationSortStability::Unstable;
-    if (!std::ranges::contains(counts, 0))
-        nested_column->getPermutation(direction, stability, limit, nan_direction_hint, positions);
-    else
+    UInt32 min_count = std::ranges::min(counts);
+    const bool all_referenced = min_count != 0;
+    if (!all_referenced)
     {
+        min_count = std::numeric_limits<UInt32>::max();
         positions.reserve(nested_size);
         for (size_t i = 0; i < nested_size; ++i)
-            if (counts[i])
-                positions.push_back(i);
+        {
+            if (!counts[i])
+                continue;
+
+            positions.push_back(i);
+            min_count = std::min(min_count, counts[i]);
+        }
+    }
+
+    constexpr auto stability = PermutationSortStability::Unstable;
+    const size_t max_positions = 1 + (limit - 1) / min_count;
+    const size_t used_positions = all_referenced ? nested_size : positions.size();
+    const size_t nested_limit = worthPartialSort(max_positions, used_positions) ? max_positions : 0;
+    if (all_referenced)
+        nested_column->getPermutation(direction, stability, nested_limit, nan_direction_hint, positions);
+    else
+    {
         EqualRanges ranges{{0, positions.size()}};
-        const size_t nested_limit = limit < positions.size() ? limit : 0;
         nested_column->updatePermutation(direction, stability, nested_limit, nan_direction_hint, positions, ranges);
     }
 
@@ -1017,18 +1045,18 @@ bool rangesWorthRanking(const EqualRanges & equal_ranges, size_t nested_size)
 void ColumnReplicated::getPermutation(PermutationSortDirection direction, PermutationSortStability stability,
                                 size_t limit, int nan_direction_hint, Permutation & res) const
 {
+    if (stability == PermutationSortStability::Unstable && size() <= std::numeric_limits<UInt32>::max()
+        && worthPartialSort(limit, size()) && nested_column->size() <= size() / 2)
+    {
+        getPartialPermutation(direction, limit, nan_direction_hint, res);
+        return;
+    }
+
     /// A full sort of the rows satisfies any `limit`.
     if (sortsByNestedRanks(limit))
     {
         const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr, stability == PermutationSortStability::Stable);
         getPermutationByRanks(ranks, res);
-        return;
-    }
-
-    if (limit && stability == PermutationSortStability::Unstable
-        && nested_column->size() <= size() / 2 && size() <= std::numeric_limits<UInt32>::max())
-    {
-        getPartialPermutation(direction, limit, nan_direction_hint, res);
         return;
     }
 
