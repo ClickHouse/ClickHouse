@@ -283,7 +283,6 @@ struct PageDecoderInfo
 
 
 /// Little-endian numbers: INT32, INT64, FLOAT, DOUBLE, or a wide integer in a FIXED_LEN_BYTE_ARRAY.
-/// Copying them as they are is right only if the platform is little-endian too.
 struct NumberConverter : public FixedSizeConverter
 {
     [[nodiscard]] bool isTrivial() const override { return std::endian::native == std::endian::little || input_size == 1; }
