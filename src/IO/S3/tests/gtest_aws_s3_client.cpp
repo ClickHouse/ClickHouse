@@ -987,7 +987,8 @@ private:
             size_t request_number = 0;
             {
                 std::lock_guard lock(stub.mutex);
-                request_number = stub.request_count++;
+                request_number = stub.request_count;
+                ++stub.request_count;
             }
 
             if (request_number < stub.failures)
