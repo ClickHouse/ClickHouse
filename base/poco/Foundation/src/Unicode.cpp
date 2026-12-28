@@ -46,10 +46,15 @@ int Unicode::toLower(int ch)
 
 int Unicode::toUpper(int ch)
 {
-	if (isLower(ch))
-		return static_cast<int>(UCD_OTHERCASE(static_cast<unsigned>(ch)));
-	else
+	if (!isLower(ch))
 		return ch;
+
+	/// The other case of a letter with more than two case variants can be a letter that is not uppercase.
+	for (const pcre_uint32 * variant = PRIV(ucd_caseless_sets) + UCD_CASESET(ch); *variant != NOTACHAR; ++variant)
+		if (isUpper(static_cast<int>(*variant)))
+			return static_cast<int>(*variant);
+
+	return static_cast<int>(UCD_OTHERCASE(static_cast<unsigned>(ch)));
 }
 
 

@@ -168,3 +168,35 @@ ALTER TABLE t_lwu_type_j MODIFY COLUMN c Int64 DEFAULT toInt64(a) SETTINGS alter
 SELECT 'J types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_j' AND active AND column = 'a' ORDER BY startsWith(name, 'patch-'));
 SELECT 'J read', groupArray(a), groupArray(b), groupArray(c) FROM (SELECT a, b, c FROM t_lwu_type_j ORDER BY id);
 DROP TABLE t_lwu_type_j;
+
+-- Part Tuple(a UInt8, b UInt8), patch String, which has no subcolumns, and a pending MODIFY to Tuple(a UInt8, b UInt32):
+-- the patch updates `t.a` and `t.b` through `t`.
+DROP TABLE IF EXISTS t_lwu_type_k;
+CREATE TABLE t_lwu_type_k (id UInt64, t Tuple(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_type_k SELECT number, (number, number) FROM numbers(4);
+SYSTEM STOP MERGES t_lwu_type_k;
+ALTER TABLE t_lwu_type_k MODIFY COLUMN t String SETTINGS alter_sync = 0, mutations_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_type_k' SYNC FORMAT Null;
+UPDATE t_lwu_type_k SET t = '(7,1000)' WHERE id < 2;
+ALTER TABLE t_lwu_type_k MODIFY COLUMN t Tuple(a UInt8, b UInt32) SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'K types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_k' AND active AND column = 't' ORDER BY startsWith(name, 'patch-'));
+SELECT 'K read subcolumn', groupArray(b) FROM (SELECT t.b AS b FROM t_lwu_type_k ORDER BY id);
+SELECT 'K read both', groupArray(t), groupArray(a) FROM (SELECT t, t.a AS a FROM t_lwu_type_k ORDER BY id);
+DROP TABLE t_lwu_type_k;
+
+-- Part and patch with the states of different aggregate functions, which have the same column class, and a pending MODIFY to String.
+DROP TABLE IF EXISTS t_lwu_type_l;
+CREATE TABLE t_lwu_type_l (id UInt64, a AggregateFunction(sumIf, UInt256, UInt8), b UInt8) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_type_l SELECT number, sumIfState(toUInt256(number), 1), 0 FROM numbers(3) GROUP BY number;
+ALTER TABLE t_lwu_type_l DETACH PARTITION tuple();
+ALTER TABLE t_lwu_type_l DROP COLUMN a;
+ALTER TABLE t_lwu_type_l ADD COLUMN a AggregateFunction(groupArrayIf, UInt64, UInt8);
+ALTER TABLE t_lwu_type_l ATTACH PARTITION tuple();
+SYSTEM STOP MERGES t_lwu_type_l;
+UPDATE t_lwu_type_l SET a = arrayReduce('groupArrayIfState', [1, 2, 3]::Array(UInt64), [1, 1, 1]) WHERE id = 1;
+ALTER TABLE t_lwu_type_l MODIFY COLUMN a String SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'L types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_l' AND active AND column = 'a' ORDER BY startsWith(name, 'patch-'));
+SELECT 'L read', finalizeAggregation(CAST(a, 'AggregateFunction(groupArrayIf, UInt64, UInt8)')) FROM t_lwu_type_l WHERE id = 1;
+DROP TABLE t_lwu_type_l;

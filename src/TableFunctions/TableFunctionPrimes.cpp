@@ -106,9 +106,10 @@ void TableFunctionPrimes::parseArguments(const ASTPtr & ast_function, ContextPtr
     if (arguments.empty())
         return;
 
-    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
-    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
-    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
+    const auto arguments_context = getContextToEvaluateArguments(context);
+    offset = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[1]) : evaluateArgument(arguments_context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(arguments_context, arguments[2]) : 1;
 
     if (!step)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
