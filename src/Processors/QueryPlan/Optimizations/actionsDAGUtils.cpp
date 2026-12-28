@@ -386,8 +386,12 @@ static MatchedTrees::Matches matchTreesImpl(
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
                             /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// The same structure gives the same value for a function that reads the names of its arguments only
+                            /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
-                                && parent->result_type->equals(*frame.node->result_type))
+                                && parent->result_type->equals(*frame.node->result_type)
+                                && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
+                                    || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)
@@ -722,7 +726,8 @@ void applyActionsToSortDescription(
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes)
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions)
 {
     struct Frame
     {
@@ -758,6 +763,14 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
                         stack.pop();
                         continue;
                     }
+                }
+
+                /// The caller computes the node another way, so its children are not needed.
+                if (substitutions && substitutions->contains(frame.node))
+                {
+                    visited.insert(frame.node);
+                    stack.pop();
+                    continue;
                 }
             }
 
