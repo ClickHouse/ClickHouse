@@ -241,12 +241,12 @@ struct AlterCommand
     /// `CLEAR COLUMN` of the virtual column `_block_number` or `_block_offset` stored in parts, see `DB::isClearOfBlockColumns`.
     [[nodiscard]] bool isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const;
 
-    /// If possible, convert alter command to mutation commands. In other case
-    /// return an empty list. Some storages may execute mutations after
-    /// metadata changes. `DROP COLUMN n` of the Nested group `n.a`, `n.b` converts to a drop of each member.
+    /// If possible, convert alter command to mutation command. In other case
+    /// return empty optional. Some storages may execute mutations after
+    /// metadata changes.
     /// share_nested_offsets is forwarded to the internal apply() so mutation-planning replay
     /// treats IF NOT EXISTS nested existence the same way as the real commands.apply().
-    MutationCommands tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets = true) const;
+    std::optional<MutationCommand> tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets = true) const;
 };
 
 class Context;
