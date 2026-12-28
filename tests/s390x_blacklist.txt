@@ -206,6 +206,7 @@
 06186_regexp_bitstream_case_fold
 06322_group_by_overflow_any_unseen_constant_key
 06373_adaptive_aggregator_frozen_compiled_functions
+06373_adaptive_aggregator_top_k_pruning_sum
 06492_expression_step_header_after_constant_folding
 
     Limits of QEMU user-mode emulation: 32 POSIX timers per process (the query profiler; 01473 fails in some runs only),
@@ -225,27 +226,6 @@
     The tools of the run are the native ones from the packages: no debug info, no `lexer_test`.
 02420_stracktrace_debug_symbols
 03533_lexer_c_library
-
-    The `T64` codec, https://github.com/ClickHouse/ClickHouse/issues/142295
-04278_codec_t64_estimate_compression_ratio
-04305_adaptive_codec_default_merge
-05047_adaptive_codec_size_substreams
-05229_adaptive_codec_chain
-05556_adaptive_codec_reprice_past_raw
-06017_estimate_compression_ratio_codec_enable_settings
-06046_t64_mask_codec_compressed_size
-
-    The MySQL wire protocol, https://github.com/ClickHouse/ClickHouse/issues/144715
-04328_mysql_handshake_auth_response_length
-05100_mysql_handshake_underflow
-05447_mysql_prepared_statement_metadata
-06069_mysql_session_init_error_closes_connection
-06070_mysql_authentication_error_does_not_reveal_user
-06071_mysql_unsafe_client_charsets
-
-    Hashes of values that depend on the byte order, https://github.com/ClickHouse/ClickHouse/issues/140450,
-    https://github.com/ClickHouse/ClickHouse/issues/140451
-05565_uniq_exact_variadic_chunked_keys
 
     `reinterpret` between an array and a string is in the byte order of the host by design; the test expects the
     little-endian result.
