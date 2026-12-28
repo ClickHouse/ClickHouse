@@ -44,6 +44,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -309,16 +310,16 @@ void StorageFileLog::loadFiles()
 
     std::unique_ptr<FileLogDirectoryWatcher> watch;
     /// Files to read, with their inodes.
-    std::vector<std::pair<String, UInt64>> found_files;
+    std::map<String, UInt64> found_files;
     /// Files that the glob excludes but whose inode has a stored meta, with that inode.
-    std::vector<std::pair<String, UInt64>> rotated_files;
+    std::map<String, UInt64> rotated_files;
 
     if (std::filesystem::is_regular_file(absolute_path))
     {
         path_is_directory = false;
         root_data_path = absolute_path.parent_path();
 
-        found_files.emplace_back(absolute_path.filename(), getInode(absolute_path));
+        found_files.emplace(absolute_path.filename(), getInode(absolute_path));
     }
     else
     {
@@ -360,19 +361,18 @@ void StorageFileLog::loadFiles()
                     continue;
                 String file_name = dir_entry.path().filename();
                 struct stat file_stat{};
+                /// A name that is created again during the listing can be returned twice: the events tell about the second file.
                 if (fileNameMatches(file_name))
                 {
                     /// If it was renamed or removed after its name was read, the second listing or the events cover it.
-                    if (const auto inode = tryGetInode(dir_entry.path()))
-                    {
-                        found_files.emplace_back(std::move(file_name), *inode);
+                    const auto inode = tryGetInode(dir_entry.path());
+                    if (inode && found_files.emplace(std::move(file_name), *inode).second)
                         listed_inodes.insert(*inode);
-                    }
                 }
                 else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
                 {
-                    rotated_files.emplace_back(std::move(file_name), file_stat.st_ino);
-                    listed_inodes.insert(file_stat.st_ino);
+                    if (rotated_files.emplace(std::move(file_name), file_stat.st_ino).second)
+                        listed_inodes.insert(file_stat.st_ino);
                 }
             }
         };
@@ -386,25 +386,22 @@ void StorageFileLog::loadFiles()
     /// A file with several names (hard links) is read under one of them: the name it was read under, if that name
     /// still has it (whether or not it matches the glob), otherwise a matching name, otherwise a non-matching one.
     /// A file renamed to a non-matching name while it was read (log rotation) keeps being read.
-    std::ranges::sort(found_files);
-    std::ranges::sort(rotated_files);
-    auto has_stored_name = [this](const std::pair<String, UInt64> & file)
+    auto has_stored_name = [this](const String & file_name, UInt64 inode)
     {
-        auto meta = file_infos.meta_by_inode.find(file.second);
-        return meta != file_infos.meta_by_inode.end() && meta->second.file_name == file.first;
+        auto meta = file_infos.meta_by_inode.find(inode);
+        return meta != file_infos.meta_by_inode.end() && meta->second.file_name == file_name;
     };
     std::unordered_set<UInt64> inodes_with_name;
-    auto add_files = [&](std::vector<std::pair<String, UInt64>> & files, bool only_stored_names)
+    auto add_files = [&](const std::map<String, UInt64> & files, bool only_stored_names)
     {
-        for (auto & file : files)
+        for (const auto & [file_name, inode] : files)
         {
-            if (only_stored_names && !has_stored_name(file))
+            if (only_stored_names && !has_stored_name(file_name, inode))
                 continue;
-            /// A name added in the first pass has its inode in the set, so it is not visited again after the move.
-            if (!inodes_with_name.insert(file.second).second)
+            if (!inodes_with_name.insert(inode).second)
                 continue;
-            file_infos.context_by_name.emplace(file.first, FileContext{.inode = file.second});
-            file_infos.file_names.push_back(std::move(file.first));
+            file_infos.context_by_name.emplace(file_name, FileContext{.inode = inode});
+            file_infos.file_names.push_back(file_name);
         }
     };
     add_files(found_files, true);
