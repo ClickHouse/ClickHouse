@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/KeyCondition.h>
+#include <base/scope_guard.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -18,6 +19,7 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TreeRewriter.h>
@@ -45,6 +47,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/transformTypesRecursively.h>
@@ -57,12 +60,16 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsCommon.h>
 #include <Core/Settings.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -72,7 +79,7 @@
 #include <span>
 #include <stack>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 #include <Common/Geometry/BoxPredicates.h>
 #include <Common/Geometry/Envelope.h>
@@ -87,8 +94,10 @@ namespace Setting
 {
     extern const SettingsBool allow_key_condition_coalesce_rewrite;
     extern const SettingsBool analyze_index_with_multiple_key_columns_per_condition;
+    extern const SettingsBool analyze_index_match_key_by_structure;
     extern const SettingsBool analyze_index_with_space_filling_curves;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsTimezone session_timezone;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
@@ -756,6 +765,38 @@ static std::string_view reverseComparisonOperator(std::string_view op)
 }
 
 
+static std::optional<KeyCondition::RPNElement::DirectComparison::Operator> directComparisonOperator(
+    std::string_view comparison)
+{
+    using Operator = KeyCondition::RPNElement::DirectComparison::Operator;
+    if (comparison == "equals" || comparison == "isNotDistinctFrom") return Operator::Equals;
+    if (comparison == "notEquals") return Operator::NotEquals;
+    if (comparison == "less") return Operator::Less;
+    if (comparison == "lessOrEquals") return Operator::LessOrEquals;
+    if (comparison == "greater") return Operator::Greater;
+    if (comparison == "greaterOrEquals") return Operator::GreaterOrEquals;
+    return std::nullopt;
+}
+
+static void setDirectComparison(
+    KeyCondition::RPNElement & element,
+    std::string_view comparison,
+    const Field & value,
+    const DataTypePtr & type)
+{
+    const auto op = directComparisonOperator(comparison);
+    if (!op || !type)
+        return;
+
+    /// `tryBuildComparisonAtom` does not build an atom from a NULL constant, so the constant needs
+    /// neither Nullable nor LowCardinality wrappers.
+    chassert(!value.isNull());
+    element.direct_comparison = KeyCondition::RPNElement::DirectComparison{
+        *op,
+        std::make_shared<ConstantValue>(value, removeLowCardinalityAndNullable(type)),
+    };
+}
+
 static bool isLogicalOperator(const String & func_name)
 {
     return (func_name == "and" || func_name == "or" || func_name == "not" || func_name == "indexHint");
@@ -766,7 +807,7 @@ static bool isLogicalOperator(const String & func_name)
 ///   - An "atom" (relational operator, constant, expression)
 ///   - A logical constant expression
 ///   - Any other function
-static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_inversion = false)
+static ASTPtr cloneASTWithInversionPushDown(const ASTPtr & node, const bool need_inversion = false)
 {
     const ASTFunction * func = node->as<ASTFunction>();
 
@@ -900,6 +941,13 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
     const ContextPtr & context);
 
+static const ActionsDAG::Node * rewriteClonedCondition(
+    const ActionsDAG::Node * condition,
+    const String & condition_name,
+    ActionsDAG & inverted_dag,
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    const ContextPtr & context);
+
 /// Rewrite `<op>(coalesce(a_1, ..., a_N), const)` (or with `ifNull`, or with the constant on the
 /// left) into
 ///     `(y_1 <op> const)`
@@ -1023,9 +1071,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     {
         const auto & cmp_node = inverted_dag.addFunction(op_func, {lhs, &const_cloned}, "");
         /// The built comparison goes through the whole rewrite chain too, so a later pass keeps the template's RPN layout.
-        if (const auto * rewritten = tryRewriteBooleanCondition(cmp_node, canonical_op_str, inverted_dag, inputs_mapping, context))
-            return *rewritten;
-        return cmp_node;
+        return *rewriteClonedCondition(&cmp_node, canonical_op_str, inverted_dag, inputs_mapping, context);
     };
 
     const size_t total = cloned_args.size();
@@ -1393,14 +1439,11 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
 
     ActionsDAG::NodeRawConstPtrs args = {&cloned_col, &cloned_const};
     const auto & cmp_node = inverted_dag.addFunction(function_builder, args, "");
-    /// Normalize the generated comparison through tryRewriteBooleanCondition so that
+    /// Normalize the generated comparison through rewriteClonedCondition so that
     /// the template KeyCondition and each skip-index KeyCondition produce the same RPN atoms.
     /// Without this, nullIf(coalesce(a, b), sentinel) = const can expand coalesce differently
     /// across passes, causing filterMarksUsingIndex to misalign atom positions and drop granules.
-    const String cmp_name(canonical_op);
-    if (const auto * rewritten = tryRewriteBooleanCondition(cmp_node, cmp_name, inverted_dag, inputs_mapping, context))
-        return rewritten;
-    return &cmp_node;
+    return rewriteClonedCondition(&cmp_node, String(canonical_op), inverted_dag, inputs_mapping, context);
 }
 
 /// Rewrites that are valid only for a non-inverted condition in a boolean context.
@@ -1428,6 +1471,208 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
         return rewritten;
 
     return nullptr;
+}
+
+static bool castColumnWithoutNulls(
+    ColumnPtr & column, DataTypePtr & type, const DataTypePtr & target_type, bool & out_is_exact);
+static bool columnHoldsNull(const IColumn & column, const IDataType & type);
+
+/// Uses the properties of `f` for a comparison of `f(x, ...)` with constants, if the result has the type of `x`:
+///   - an involution: `f(x) = c` is `x = f(c)`. Both are returned, joined with `and`, because an index can be on `f(x)` or on `x`;
+///   - an idempotent function: `f(x) = c` is false for every `x` if `f(c)` is not `c`.
+/// `node` is a non-inverted condition of `inverted_dag` in a boolean context.
+static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
+    const ActionsDAG::Node & node,
+    const String & name,
+    ActionsDAG & inverted_dag,
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    const ContextPtr & context)
+{
+    /// The rewrite runs before it is known which indexes exist, so it has to be cheap compared to the index analysis.
+    static constexpr size_t max_constants_bytes = 1024 * 1024;
+    static constexpr size_t max_set_rows = 1000;
+
+    const bool is_set = name == "in" || name == "notIn";
+    const bool is_negative = name == "notEquals" || name == "notIn";
+    if ((!is_set && !is_negative && name != "equals") || node.children.size() != 2)
+        return nullptr;
+
+    const auto * call = node.children[0];
+    const auto * constant = node.children[1];
+    if (!is_set && call->column)
+        std::swap(call, constant);
+
+    if (call->type != ActionsDAG::ActionType::FUNCTION || call->column || call->children.empty() || !constant->column)
+        return nullptr;
+
+    const auto & x = *call->children.front();
+    if (!isSameTypeWithTimeZones(*x.result_type, *call->result_type))
+        return nullptr;
+
+    ColumnsWithTypeAndName arguments;
+    for (const auto * child : call->children)
+        arguments.emplace_back(child->column, child->result_type, child->result_name);
+
+    const bool is_involution = call->function_base->isInvolution(arguments);
+    if (!is_involution && (is_negative || !call->function_base->isIdempotent(arguments)))
+        return nullptr;
+
+    if (!context->getSettingsRef()[Setting::optimize_idempotent_and_involutive_functions])
+        return nullptr;
+
+    ColumnPtr constants;
+    DataTypePtr constants_type;
+    FutureSet::Hash set_hash{};
+    if (is_set)
+    {
+        const auto * column_set = checkAndGetColumn<const ColumnSet>(&constant->column->getDataColumn());
+        const auto future_set = column_set ? column_set->getData() : nullptr;
+        const auto * literal_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+        if (!literal_set || literal_set->getTypes().size() != 1 || literal_set->getInputRowCount() > max_set_rows)
+            return nullptr;
+
+        const auto set = future_set->buildOrderedSetInplace(context);
+        if (!set || !set->hasExplicitSetElements())
+            return nullptr;
+
+        constants = set->getSetElements().front();
+        constants_type = set->getElementsTypes().front();
+        set_hash = literal_set->getHash();
+    }
+    else
+    {
+        constants = constant->column->getDataColumnPtr();
+        constants_type = constant->result_type;
+    }
+
+    const size_t rows = constants->size();
+    if (rows == 0 || constants->byteSize() > max_constants_bytes)
+        return nullptr;
+
+    /// Numbers are compared by value. For other types, a constant can be equal to several values of the type of `x`,
+    /// e.g. a `FixedString` to a `String` with or without the trailing zero bytes.
+    const auto type = removeLowCardinalityAndNullable(x.result_type);
+    const auto type_of_constants = removeLowCardinalityAndNullable(constants_type);
+    const auto is_number = [](const DataTypePtr & number_type) { return isInteger(number_type) || isFloat(number_type); };
+    if (!type->equals(*type_of_constants) && (is_set || !is_number(type) || !is_number(type_of_constants)))
+        return nullptr;
+
+    bool is_exact = false;
+    if (!castColumnWithoutNulls(constants, constants_type, x.result_type, is_exact) || !is_exact
+        || columnHoldsNull(*constants, *constants_type))
+        return nullptr;
+
+    /// `0.` and `-0.` are equal, but `f` and the hash functions of the indexes distinguish them. NaN is not equal to itself, but a set finds it.
+    if (hasTypeThatCanContainFloat(type))
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const Field value = (*constants)[i];
+            if (anyFieldSatisfies(value, isFloatZeroField) || anyFieldSatisfies(value, isNaNField))
+                return nullptr;
+        }
+    }
+
+    arguments.front().column = constants;
+    for (size_t i = 1; i < arguments.size(); ++i)
+        arguments[i].column = arguments[i].column->cloneResized(rows);
+
+    const auto calculate = [&]
+    {
+        return call->function_base->execute(arguments, call->result_type, rows, /* dry_run = */ false)->convertToFullColumnIfConst();
+    };
+
+    const auto add_comparison = [&](const ActionsDAG::Node & argument, const ColumnPtr & values) -> const ActionsDAG::Node &
+    {
+        const ColumnPtr column = castColumn({values, x.result_type, ""}, type);
+        const ActionsDAG::Node * values_node = nullptr;
+        if (is_set)
+        {
+            /// A set is identified by its hash and its name, so they must differ from those of the original set.
+            const auto hash = CityHash_v1_0_2::CityHash128WithSeed(call->result_name.data(), call->result_name.size(), set_hash);
+            auto set = std::make_shared<FutureSetFromTuple>(
+                hash, ASTPtr{}, ColumnsWithTypeAndName{{column, type, ""}}, /* transform_null_in = */ false, SizeLimits{});
+            values_node = &inverted_dag.addColumn(
+                ColumnConst::create(ColumnSet::create(1, std::move(set)), 0),
+                make_intrusive<DataTypeSet>(),
+                fmt::format("{}_{}", constant->result_name, call->result_name));
+        }
+        else
+        {
+            values_node = &inverted_dag.addColumn(
+                ColumnConst::create(column, 0),
+                type,
+                getConstantNameForIndexAnalysis(*column, type, /*remove_nullable_and_low_cardinality=*/ false));
+        }
+        return inverted_dag.addFunction(FunctionFactory::instance().get(name, context), {&argument, values_node}, "");
+    };
+
+    if (is_involution)
+    {
+        const auto * comparison = rewriteClonedCondition(&add_comparison(x, calculate()), name, inverted_dag, inputs_mapping, context);
+        if (comparison->type == ActionsDAG::ActionType::COLUMN)
+            return comparison;
+        return &inverted_dag.addFunction(FunctionFactory::instance().get("and", context), {&node, comparison}, "");
+    }
+
+    IColumn::Filter possible(rows);
+    if (const auto possible_results = call->function_base->getPossibleResults(arguments, rows))
+    {
+        for (size_t i = 0; i < rows; ++i)
+            possible[i] = possible_results->getBool(i);
+    }
+    else
+    {
+        const auto results = calculate();
+        for (size_t i = 0; i < rows; ++i)
+            possible[i] = results->compareAt(i, i, *constants, /* nan_direction_hint = */ 1) == 0;
+    }
+
+    const size_t num_possible = countBytesInFilter(possible);
+    if (num_possible == rows)
+        return nullptr;
+
+    if (num_possible == 0)
+    {
+        const DataTypePtr uint8_type = make_intrusive<DataTypeUInt8>();
+        const ColumnConstPtr column = uint8_type->createColumnConst(0, 0);
+        return &inverted_dag.addColumn(
+            column, uint8_type, getConstantNameForIndexAnalysis(*column, uint8_type, /*remove_nullable_and_low_cardinality=*/ false));
+    }
+
+    return &add_comparison(*call, constants->filter(possible, num_possible));
+}
+
+/// The rewrites of a non-inverted condition in a boolean context that is already a node of `inverted_dag`.
+static const ActionsDAG::Node * rewriteClonedCondition(
+    const ActionsDAG::Node * condition,
+    const String & condition_name,
+    ActionsDAG & inverted_dag,
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    const ContextPtr & context)
+{
+    if (const auto * rewritten = tryRewriteBooleanCondition(*condition, condition_name, inverted_dag, inputs_mapping, context))
+        return rewritten;
+    if (const auto * rewritten
+        = tryRewriteIdempotentOrInvolutiveComparison(*condition, condition_name, inverted_dag, inputs_mapping, context))
+        return rewritten;
+    return condition;
+}
+
+/// Returns `and(a, b)` for the arguments of `and(and(a, b), b)`, otherwise nullptr.
+/// `tryRewriteIdempotentOrInvolutiveComparison` adds `b` to `a` in every pass, and all passes have to give the same RPN layout.
+static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::NodeRawConstPtrs & conjuncts)
+{
+    if (conjuncts.size() != 2 || conjuncts[0]->type != ActionsDAG::ActionType::FUNCTION
+        || conjuncts[1]->type != ActionsDAG::ActionType::FUNCTION)
+        return nullptr;
+
+    const auto & nested = *conjuncts[0];
+    if (nested.function_base->getName() != "and" || nested.children.size() != 2
+        || nested.children[1]->result_name != conjuncts[1]->result_name)
+        return nullptr;
+
+    return &nested;
 }
 
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
@@ -1463,13 +1708,17 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::COLUMN:
         {
             String name;
-            if (node.column && node.column->getDataType() != TypeIndex::Function)
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            if (node.column && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set)
             {
                 /// Re-generate column name for constant.
                 /// DAG from the query (with enabled analyzer) uses suffixes for constants, like 1_UInt8.
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
-                name = ASTLiteral(node.column->getField()).getColumnName();
+                /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
+                /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
+                /// The types of `Nullable` and `LowCardinality` constants are removed later where it is correct, see `RPNBuilderTreeNode::getColumnName`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
             }
             else
                 name = node.result_name;
@@ -1584,9 +1833,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
 
                 chassert(function_builder);
 
+                if (boolean_context && name == "or")
+                    res = tryRemoveRepeatedConjunct(children);
+
                 /// We match columns by name, so it is important to fill name correctly.
                 /// So, use empty string to make it automatically.
-                res = &inverted_dag.addFunction(function_builder, children, "");
+                if (!res)
+                    res = &inverted_dag.addFunction(function_builder, children, "");
                 handled_inversion = true;
             }
             else if (const auto * rewritten = !need_inversion && boolean_context
@@ -1607,6 +1860,15 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 for (auto & arg : children)
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
+                if (boolean_context && name == "and")
+                {
+                    if (const auto * nested = tryRemoveRepeatedConjunct(children))
+                    {
+                        res = nested;
+                        break;
+                    }
+                }
+
                 auto it = inverse_relations.find(name);
                 /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
                 if (need_inversion
@@ -1619,9 +1881,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
-                        if (const auto * rewritten_inverse
-                            = tryRewriteBooleanCondition(*res, func_name, inverted_dag, inputs_mapping, context))
-                            res = rewritten_inverse;
+                        res = rewriteClonedCondition(res, func_name, inverted_dag, inputs_mapping, context);
                     handled_inversion = true;
                 }
                 else
@@ -1652,8 +1912,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     }
 
                     if (!need_inversion && boolean_context)
-                        if (const auto * rewritten_clone = tryRewriteBooleanCondition(*res, name, inverted_dag, inputs_mapping, context))
-                            res = rewritten_clone;
+                        res = rewriteClonedCondition(res, name, inverted_dag, inputs_mapping, context);
                 }
             }
             break;
@@ -1749,6 +2008,31 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
     return names;
 }
 
+std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+{
+    auto result = std::make_shared<KeyStructure>();
+    /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
+    result->classes = std::make_unique<ActionsDAGStructuralClasses>(
+        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
+
+    const auto & key_dag = key_expr.getActionsDAG();
+    result->classes->addNodes(key_dag);
+    /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
+    /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
+    for (const auto & node : key_dag.getNodes())
+    {
+        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+        if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
+            nodes.push_back(&node);
+    }
+
+    for (const auto * output : key_dag.getOutputs())
+        if (key_columns.contains(output->result_name))
+            result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
+
+    return result;
+}
+
 /// A filter names a column by its raw name and a key node by its expression, so a column
 /// named `f(x)` and the key node computing `f(x)` look the same.
 static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPushDown & filter_dag, const ExpressionActions & key_expr)
@@ -1820,7 +2104,10 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 /// All arguments should be regular input columns.
                 if (child->type == ActionsDAG::ActionType::INPUT)
                 {
-                    curve.arguments.push_back({child->result_name, child->result_type});
+                    std::optional<size_t> structural_class;
+                    if (info.key_structure)
+                        structural_class = info.key_structure->classes->tryGetClass(child);
+                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
                 }
                 else
                 {
@@ -1864,9 +2151,11 @@ KeyCondition::KeyCondition(
     bool single_point_,
     bool skip_analysis_,
     bool require_ready_sets_,
-    bool require_ready_sets_for_not_in_)
+    bool require_ready_sets_for_not_in_,
+    bool preserve_direct_comparisons_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
+    , preserve_direct_comparisons(preserve_direct_comparisons_)
     , date_time_overflow_behavior_ignore(
           context->getSettingsRef()[Setting::date_time_overflow_behavior] == FormatSettings::DateTimeOverflowBehavior::Ignore)
     , validate_enum_literals_in_operators(context->getSettingsRef()[Setting::validate_enum_literals_in_operators])
@@ -1891,10 +2180,22 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    /// The same name of such a key expression does not give the same value, so no condition can use it.
+    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
+    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
+    {
+        key_columns.erase(name);
+        key_subexpr_names.erase(name);
+    }
+
+    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
+        || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
-        .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .key_subexpr_names = std::move(key_subexpr_names),
+        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        /// A filter column matches only a key column with its name when the nodes match by structure.
+        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
@@ -2125,6 +2426,89 @@ bool KeyCondition::hasOnlyConjunctions() const
     return std::ranges::none_of(rpn, [](const RPNElement & element) { return element.function == RPNElement::FUNCTION_OR; });
 }
 
+namespace
+{
+
+/// Whether the scalar evaluator may report `false` for this leaf into the partial-disjunction bitset.
+/// `FUNCTION_UNKNOWN` is reported as unknown and `ALWAYS_TRUE` reports the default, so neither is owned.
+/// `ALWAYS_FALSE` is owned: an atom of the filter folded to a constant for this index (e.g. `a = 0.5`
+/// with `a UInt8`) is still `FUNCTION_UNKNOWN` in the template RPN, so its reported `false` is what lets
+/// the final merge prune the disjunction.
+bool isOwnedLeaf(const KeyCondition::RPNElement & element)
+{
+    switch (element.function)
+    {
+        case KeyCondition::RPNElement::FUNCTION_UNKNOWN:
+        case KeyCondition::RPNElement::ALWAYS_TRUE:
+        case KeyCondition::RPNElement::FUNCTION_NOT:
+        case KeyCondition::RPNElement::FUNCTION_AND:
+        case KeyCondition::RPNElement::FUNCTION_OR:
+            return false;
+        default:
+            /// An atom leaf (`FUNCTION_IN_RANGE`, `FUNCTION_IN_SET`, polygon, etc.) or `ALWAYS_FALSE`.
+            return true;
+    }
+}
+
+}
+
+bool KeyCondition::everyOwnedLeafIsUnderConjunctionsOnly() const
+{
+    /// Walk the postfix RPN keeping, per pending subexpression, whether it contains a leaf owned by this condition.
+    std::vector<bool> owns_leaf;
+    owns_leaf.reserve(rpn.size());
+
+    for (const auto & element : rpn)
+    {
+        switch (element.function)
+        {
+            case RPNElement::FUNCTION_NOT:
+                /// `mergePartialResultsForDisjunctions` evaluates every `NOT` to `true`, so a `false` reported
+                /// for a leaf below it could not exclude the mark.
+                if (owns_leaf.empty() || owns_leaf.back())
+                    return false;
+                break;
+
+            case RPNElement::FUNCTION_AND:
+            {
+                if (owns_leaf.size() < 2)
+                    return false;
+                const bool a = owns_leaf.back();
+                owns_leaf.pop_back();
+                const bool b = owns_leaf.back();
+                owns_leaf.back() = a || b;
+                break;
+            }
+
+            case RPNElement::FUNCTION_OR:
+            {
+                if (owns_leaf.size() < 2)
+                    return false;
+                const bool a = owns_leaf.back();
+                owns_leaf.pop_back();
+                const bool b = owns_leaf.back();
+                if (a || b)
+                    return false; /// A disjunction crosses an owned leaf.
+                owns_leaf.back() = false;
+                break;
+            }
+
+            default:
+                owns_leaf.push_back(isOwnedLeaf(element));
+                break;
+        }
+    }
+
+    return owns_leaf.size() == 1;
+}
+
+void KeyCondition::reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+{
+    for (const auto & element : rpn)
+        if (element.position_in_filter_rpn && isOwnedLeaf(element))
+            update_partial_disjunction_result_fn(*element.position_in_filter_rpn, false, false);
+}
+
 
 DataTypePtr getArgumentTypeOfMonotonicFunction(const IFunctionBase & func);
 
@@ -2160,9 +2544,11 @@ static std::optional<FieldRef> applyFunction(const FunctionBasePtr & func, size_
     /// (and its copies), and the columns the caller put into the block are unnamed.
     char key_buf[2 * (1 + std::numeric_limits<size_t>::digits10 + 1)];
     char * key_end = key_buf;
-    *key_end++ = '_';
+    *key_end = '_';
+    ++key_end;
     key_end = itoa(function_number, key_end);
-    *key_end++ = '_';
+    *key_end = '_';
+    ++key_end;
     key_end = itoa(field.column_idx, key_end);
     const std::string_view result_name(key_buf, key_end - key_buf);
     const auto & columns = field.columns;
@@ -2856,6 +3242,65 @@ static void makeStrictBoundInclusive(
     constant.type = input_type;
 }
 
+std::optional<KeyCondition::KeySubexpression>
+KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildInfo & info, bool allow_modulo_legacy)
+{
+    /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
+    /// Deterministic transforms look up that spelling as well. Monotonic constant transforms
+    /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
+    /// for such a match. For negative values, the substitution can filter more partitions than needed.
+    if (!info.key_structure)
+    {
+        String expr_name = node.getColumnName();
+        if (info.key_subexpr_names.contains(expr_name))
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
+
+        if (!allow_modulo_legacy)
+            return {};
+
+        expr_name = node.getColumnNameWithModuloLegacy();
+        if (info.key_subexpr_names.contains(expr_name))
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
+
+        return {};
+    }
+
+    auto & key_structure = *info.key_structure;
+    auto find_key_nodes = [&](std::optional<size_t> node_class) -> std::optional<KeySubexpression>
+    {
+        if (!node_class)
+            return {};
+
+        auto it = key_structure.key_nodes_by_class.find(*node_class);
+        if (it == key_structure.key_nodes_by_class.end())
+            return {};
+
+        return KeySubexpression{.name = it->second.front()->result_name, .nodes = it->second};
+    };
+
+    const auto * dag_node = node.getDAGNode();
+    if (auto result = find_key_nodes(key_structure.classes->addSubtree(dag_node)))
+        return result;
+
+    if (!allow_modulo_legacy)
+        return {};
+
+    return find_key_nodes(key_structure.classes->tryGetSubstituteClass(dag_node));
+}
+
+String KeyCondition::findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const
+{
+    if (!info.key_structure)
+    {
+        String name = node.getColumnName();
+        return key_columns.contains(name) ? name : String{};
+    }
+
+    auto & key_structure = *info.key_structure;
+    auto it = key_structure.key_column_by_class.find(key_structure.classes->addSubtree(node.getDAGNode()));
+    return it == key_structure.key_column_by_class.end() ? String{} : it->second;
+}
+
 std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantByMonotonicKeyFunctions(
     const RPNBuilderTreeNode & node,
     const BuildInfo & info,
@@ -2863,12 +3308,11 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
-    String expr_name = node.getColumnName();
-
     /// Unlike the deterministic transforms, this does not try the `moduloLegacy`
     /// replacement: the case `f(modulo(...))` for totally monotonic `f` is considered
     /// to be rare.
-    if (!info.key_subexpr_names.contains(expr_name))
+    auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ false);
+    if (!key_subexpression)
         return {};
 
     /// With the multiple-key-columns analysis disabled, only the first key-wrapping chain is even
@@ -2876,7 +3320,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const bool first_match_only = !multiple_key_columns_per_condition;
 
     auto chains = collectKeyWrappingChains(
-        node.getContext(), expr_name, info, first_match_only, std::move(allow_key_function));
+        node.getContext(), *key_subexpression, info, first_match_only, std::move(allow_key_function));
 
     if (chains.empty())
         return {};
@@ -2935,18 +3379,17 @@ static bool typeHasValueCarriers(const IDataType & type)
 }
 
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns
-/// from a single key subexpression (`expr_name`), without depending on any other inputs.
-/// Assumes `expr_name` matches a key subexpression name (checked by the caller).
+/// from a single key subexpression (`key_subexpression`), without depending on any other inputs.
 /// This is used to "push" a constant/IN-set through deterministic key functions so that index
 /// analysis can be done in key space.
 /// For example, for `ORDER BY cityHash64(p)` and predicate `p = 'abc'`, we can extract a DAG
 /// `p -> cityHash64(p)` and apply it to the constant `'abc'` to get `cityHash64('abc')` for key analysis.
 /// Then all key marks can be compared against the computed and stored `cityHash64('abc')` directly.
 /// This is not limited to a linear function chain; the extracted sub-DAG can represent any
-/// deterministic expression over `expr_name` (e.g. nested functions or tuples), as long as it does
+/// deterministic expression over the key subexpression (e.g. nested functions or tuples), as long as it does
 /// not depend on other inputs. For example, for `ORDER BY left(key, length(key) - length(substringIndex(key, '-', -1)) - 1)`
 std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingDags(
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     const BuildInfo & info,
     bool first_match_only) const
 {
@@ -2955,13 +3398,14 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
     std::vector<const ActionsDAG::Node *> expr_nodes;
     for (const auto & node : dag.getNodes())
-        if (node.result_name == expr_name)
+        if (key_subexpression.contains(node))
             expr_nodes.push_back(&node);
 
     if (expr_nodes.empty())
         return {};
 
     const ActionsDAG::Node * rename_node = expr_nodes.front();
+    const String & expr_name = rename_node->result_name;
 
     /// A comparison with a `Dynamic`, `Variant` or `JSON` value runs per stored type and converts the
     /// other operand to it, so `d = '2024-1-5'` matches a stored `Date` `2024-01-05`, and
@@ -3595,24 +4039,6 @@ static bool isDeterministicTransformInjective(const ActionsDAG & dag, const Stri
 namespace
 {
 
-/// Returns the name under which `node` appears among the key subexpressions (its own name, or
-/// its `moduloLegacy` spelling), or an empty string when it does not appear at all.
-String findKeySubexpressionName(const RPNBuilderTreeNode & node, const NameSet & key_subexpr_names)
-{
-    String expr_name = node.getColumnName();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
-    /// Look up that spelling as well for deterministic transforms. Monotonic constant transforms
-    /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
-    /// for such a match. For negative values, the substitution can filter more partitions than needed.
-    expr_name = node.getColumnNameWithModuloLegacy();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    return {};
-}
 
 /// Whether `normalized`, the conversion of `constant` into `column_type`, is the value that a comparison of
 /// such a column with a `String` constant compares with. A `String` constant does not name a value in its own
@@ -3690,17 +4116,20 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     bool nested_null_is_ordinary_value) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-    if (expr_name.empty())
+    const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+    if (!key_subexpression)
         return {};
 
     /// With the multiple-key-columns analysis disabled, only the first key-wrapping sub-DAG is
     /// even extracted; if pushing the constant through it fails, no candidate is produced.
     const bool first_match_only = !multiple_key_columns_per_condition;
 
-    auto dags = collectKeyWrappingDags(expr_name, info, first_match_only);
+    auto dags = collectKeyWrappingDags(*key_subexpression, info, first_match_only);
     if (dags.empty())
         return {};
+
+    /// The input of every sub-DAG.
+    const String & expr_name = key_subexpression->name;
 
     std::vector<TransformedConstant> result;
     result.reserve(dags.size());
@@ -3800,11 +4229,11 @@ std::vector<KeyCondition::SetTransformSource> KeyCondition::collectSetTransformS
     /// it alone: with `ORDER BY tuple(x, y)`, `x` is a subexpression, but the key column also reads `y`.
     auto add_source = [&](const RPNBuilderTreeNode & node, size_t component, bool is_whole_tuple)
     {
-        const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-        if (expr_name.empty())
+        const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+        if (!key_subexpression)
             return;
 
-        auto key_dags = collectKeyWrappingDags(expr_name, info, /*first_match_only*/ false);
+        auto key_dags = collectKeyWrappingDags(*key_subexpression, info, /*first_match_only*/ false);
         if (!key_dags.empty())
             result.push_back({.component = component, .is_whole_tuple = is_whole_tuple, .key_dags = std::move(key_dags)});
     };
@@ -5074,10 +5503,9 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     const auto & sample_block = info.key_expr->getSampleBlock();
 
-    /// Key columns should use canonical names for the index analysis.
-    String name = node.getColumnName();
+    String name = findKeyColumnName(node, info);
 
-    auto it = key_columns.find(name);
+    auto it = name.empty() ? key_columns.end() : key_columns.find(name);
     if (key_columns.end() != it)
     {
         out_key_column_num = it->second;
@@ -5095,13 +5523,22 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       * We currently don't support such columns being wrapped in monotonic function chain,
       * e.g. WHERE x+1 = 101.
       */
-    if (out_functions_chain.empty())
+    if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
+        /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
+        auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
+        {
+            if (!info.key_structure)
+                return argument.name == node.getColumnName();
+            return argument.structural_class
+                && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
+        };
+
         for (const auto & curve : key_space_filling_curves)
         {
             for (size_t i = 0, size = curve.arguments.size(); i < size; ++i)
             {
-                if (curve.arguments[i].name == name)
+                if (is_curve_argument(curve.arguments[i]))
                 {
                     out_key_column_num = curve.key_column_pos;
                     out_argument_num_of_space_filling_curve = i;
@@ -5126,7 +5563,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
 
         /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
         /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
-        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+        if (isCastDroppingLowCardinality(function_node) && !findKeyColumnName(function_node.getArgumentAt(0), info).empty())
             return tryMatchKeyColumnThroughMonotonicChainImpl(
                 function_node.getArgumentAt(0),
                 info,
@@ -5216,7 +5653,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
   */
 std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChains(
     ContextPtr context,
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     const BuildInfo & info,
     bool first_match_only,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
@@ -5237,7 +5674,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
             while (is_valid_chain)
             {
-                if (cur_node->result_name == expr_name)
+                if (key_subexpression.contains(*cur_node))
                     break;
 
                 chain.push(cur_node);
@@ -5272,7 +5709,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
                     is_valid_chain = false;
             }
 
-            if (is_valid_chain && cur_node->result_name == expr_name)
+            if (is_valid_chain && key_subexpression.contains(*cur_node))
             {
                 KeyWrappingChain candidate;
                 candidate.key_column_num = it->second;
@@ -5387,13 +5824,13 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterministicKeyTransform(
     const RPNBuilderTreeNode & node, const BuildInfo & info) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-    if (expr_name.empty())
+    const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+    if (!key_subexpression)
         return std::nullopt;
 
     /// The set-tuple mapping needs exactly one key column per tuple component, so only
     /// the first match is collected.
-    auto dags = collectKeyWrappingDags(expr_name, info, /*first_match_only*/ true);
+    auto dags = collectKeyWrappingDags(*key_subexpression, info, /*first_match_only*/ true);
     if (dags.empty())
         return std::nullopt;
     return std::move(dags.front());
@@ -5715,7 +6152,7 @@ bool isRealNullOrNaN(const Field & field)
 /// depth of the value off the native stack.
 bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const Field &))
 {
-    absl::InlinedVector<const Field *, 16> pending{&field};
+    InlinedVectorWithMemoryTracking<const Field *, 16> pending{&field};
 
     while (!pending.empty())
     {
@@ -5832,6 +6269,12 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
 
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
+    /// The structural classes of the nodes of the leaf are not kept, because the leaf can be in a temporary DAG (see below).
+    SCOPE_EXIT({
+        if (info.key_structure)
+            info.key_structure->classes->clearTemporaryNodes();
+    });
+
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
 
@@ -5908,7 +6351,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && findKeySubexpression(node, info, /*allow_modulo_legacy=*/ false)
             && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
@@ -6157,8 +6600,8 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         auto first_argument = point_argument.toFunctionNode();
         for (size_t i = 0; i < 2; ++i)
         {
-            auto name = first_argument.getArgumentAt(i).getColumnName();
-            auto it = key_columns.find(name);
+            auto name = findKeyColumnName(first_argument.getArgumentAt(i), info);
+            auto it = name.empty() ? key_columns.end() : key_columns.find(name);
             if (it == key_columns.end())
             {
                 element.key_columns.clear();
@@ -6174,8 +6617,8 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         /// e.g. a `Point` column. Tuple values are ordered lexicographically, so the range
         /// of such key column constrains the coordinates of the point - see the evaluation
         /// in `checkInHyperrectangle`.
-        auto name = point_argument.getColumnName();
-        auto it = key_columns.find(name);
+        auto name = findKeyColumnName(point_argument, info);
+        auto it = name.empty() ? key_columns.end() : key_columns.find(name);
         if (it == key_columns.end())
             return;
 
@@ -6844,11 +7287,16 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
         = (isNativeInteger(key_expr_type_not_null) || isDateTimeOrDateTime64(key_expr_type_not_null))
         && (isNativeInteger(const_type) || isDateTimeOrDateTime64(const_type));
 
+    /// The constant for the direct comparison, which must match `const_type`. The rewrite below changes
+    /// only the `Range` bound, so the SQL comparison of the bulk minmax filtering keeps the original constant.
+    Field direct_comparison_value;
+
     /// `Range` closes the open integer bound of a strict comparison by stepping it by 1, a whole second here;
     /// a scale-0 decimal compares the same and is not stepped.
     if (cast_not_needed && (func_name == "less" || func_name == "greater") && isDateTime64(key_expr_type_not_null)
         && assert_cast<const DataTypeDateTime64 &>(*key_expr_type_not_null).getScale() > 0)
     {
+        direct_comparison_value = const_value;
         if (const_value.getType() == Field::Types::Int64)
             const_value = DecimalField<Decimal256>(Decimal256(const_value.safeGet<Int64>()), 0);
         else if (const_value.getType() == Field::Types::UInt64 || const_value.getType() == Field::Types::Bool)
@@ -6943,6 +7391,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 const_value = tryConvertFieldToType(const_value, *key_expr_type_not_null);
                 if (const_value.isNull())
                     return std::nullopt;
+                const_type = key_expr_type_not_null;
+                /// `tryConvertFieldToType` keeps a string longer than `FixedString(N)` as is (its tail is
+                /// not all zero bytes, see above). Such a bound is not a value of the key type, so label it
+                /// as `String`: the comparison of `FixedString` with `String` zero-pads the shorter operand.
+                if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get());
+                    fixed_key && const_value.safeGet<String>().size() > fixed_key->getN())
+                    const_type = make_intrusive<DataTypeString>();
                 /// This exact conversion preserves the candidate's relaxation state.
             }
         }
@@ -6985,6 +7440,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
 
                     const_value = converted;
+                    const_type = common_type;
 
                     /// Only an exact conversion preserves the candidate's precision. An `Enum` is compared with
                     /// a number by its value, which an integer supertype holds exactly.
@@ -7001,7 +7457,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
 
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(common_type, chain_result_type)))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped
@@ -7056,6 +7512,12 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
 
     if (!atom_it->second(element, const_value))
         return std::nullopt;
+
+    /// Only preserve exact comparisons. `relaxAtomsOverNaNHidingColumns` can later mark even an
+    /// exact comparison as relaxed, which the bulk minmax expression handles separately.
+    if (preserve_direct_comparisons && !element.relaxed)
+        setDirectComparison(
+            element, func_name, direct_comparison_value.isNull() ? const_value : direct_comparison_value, const_type);
 
     return element;
 }
@@ -8384,10 +8846,18 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
                 }
             }
 
+            const bool range_may_hold_null = key_range.right.isPositiveInfinity() && isNullableOrLowCardinalityNullable(*current_type);
             current_type = &result_type;
 
             if (!monotonicity.is_positive)
-                key_range.invert();
+            {
+                /// NULL (`+inf`) stays NULL while the values flip, so a range holding both has no one-interval image:
+                /// take the whole universe. A range of only NULL is kept as is.
+                if (!range_may_hold_null)
+                    key_range.invert();
+                else if (!key_range.left.isPositiveInfinity())
+                    key_range = Range::createWholeUniverse();
+            }
         }
     }
     catch (const Exception & e)
@@ -8423,6 +8893,10 @@ bool KeyCondition::matchesExactContinuousRange() const
                 return {false, false};
 
             const auto monotonicity = func->getMonotonicityForRange(*arg_type, field, field);
+            /// A decreasing step maps a range holding NULL to more than one interval.
+            if (!monotonicity.is_positive && isNullableOrLowCardinalityNullable(arg_type))
+                return {false, false};
+
             all_always_monotonic &= monotonicity.is_always_monotonic;
             all_strict &= monotonicity.is_strict;
 
@@ -8452,8 +8926,16 @@ bool KeyCondition::matchesExactContinuousRange() const
 
         if (element.function == RPNElement::Function::FUNCTION_IN_SET && element.set_index && element.set_index->size() == 1)
         {
-            for (const auto & mapping : element.set_index->getIndexesMapping())
+            const auto & indexes_mapping = element.set_index->getIndexesMapping();
+            const auto & ordered_set = element.set_index->getOrderedSet();
+            for (size_t i = 0; i < indexes_mapping.size(); ++i)
             {
+                /// The NULL granules a NULL element matches may still be reported as not wholly matching (`mayReadNullKeyValue`).
+                if (ordered_set[i]->isNullAt(0))
+                    return false;
+
+                const auto & mapping = indexes_mapping[i];
+
                 auto [is_chain_always_monotonic, is_chain_strict] = check_monotonicity_of_chain(mapping.functions);
                 if (!is_chain_always_monotonic)
                     return false;
@@ -8979,6 +9461,44 @@ bool KeyCondition::mayReadNullKeyValue(
     return false;
 }
 
+/// Whether a set can contain an element equal to NaN, for a column whose bounds hide one.
+/// `ordered_set` is sorted, NaN sorts after every finite value and NULL sorts after NaN,
+/// so for a single-column set this is the last non-NULL element.
+static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan)
+{
+    const auto & mapping = set_index.getIndexesMapping();
+    const auto & columns = set_index.getOrderedSet();
+    for (size_t i = 0; i < mapping.size(); ++i)
+    {
+        const size_t key_column = mapping[i].key_index;
+        if (key_column >= bounds_may_hide_nan.size() || !bounds_may_hide_nan[key_column])
+            continue;
+
+        /// The last-element test below is valid only for a lone column storing the set's own values:
+        /// lexicographic tuple order can place a NaN anywhere, and a chain can map any element to NaN.
+        if (mapping.size() != 1 || !mapping[i].functions.empty())
+            return true;
+
+        const IColumn & column = *columns[i];
+        size_t size = column.size();
+        while (size > 0 && column.isNullAt(size - 1))
+            --size;
+        if (size > 0 && column[size - 1].isNaN())
+            return true;
+    }
+    return false;
+}
+
+static bool anyBoundsMayHideNaN(const std::vector<size_t> & key_columns, const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan)
+{
+    if (!bounds_may_hide_nan)
+        return false;
+    return std::any_of(
+        key_columns.begin(),
+        key_columns.end(),
+        [&](size_t c) { return c < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[c]; });
+}
+
 bool KeyCondition::fieldHasNullInside(const Field & field)
 {
     switch (field.getType())
@@ -9015,9 +9535,10 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const Hyperrectangle & hyperrectangle,
     const DataTypes & data_types,
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
-    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
+    const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9110,6 +9631,9 @@ BoolMask KeyCondition::checkInHyperrectangle(
             ///   invisible to `Field::isNaN` and `Field::isNull`, and key order does not reproduce the
             ///   row-level comparison for it either, so the containment claim is dropped.
             ///   `intersects` is left alone: keeping the granule is the safe direction.
+            /// - If the bounds were computed from non-NaN values only, a NaN row may sit outside them,
+            ///   so containing them is not containing every row, and a monotonic chain can map that
+            ///   row to a value outside the image of the bounds, so the atom can also be true.
             if (unlikely(key_range.left.isNaN()))
             {
                 intersects = false;
@@ -9122,6 +9646,13 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else if (unlikely(hasNullOrNaNInside(key_range.left) || hasNullOrNaNInside(key_range.right)))
             {
                 contains = false;
+            }
+
+            if (bounds_may_hide_nan && key_column < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[key_column])
+            {
+                contains = false;
+                if (!element.monotonic_functions_chain.empty())
+                    intersects = true;
             }
 
             rpn_stack.emplace_back(intersects, !contains);
@@ -9435,6 +9966,16 @@ BoolMask KeyCondition::checkInHyperrectangle(
             if (element.relaxed)
                 rpn_stack.back().can_be_false = true;
 
+            /// A row outside bounds computed from non-NaN values only is not covered by the lookup above:
+            /// it does not have to satisfy the set, and set membership treats NaN as equal to NaN, so it
+            /// may also match a set holding a NaN.
+            if (anyBoundsMayHideNaN(element.key_columns, bounds_may_hide_nan))
+            {
+                rpn_stack.back().can_be_false = true;
+                if (setMayMatchHiddenNaN(*element.set_index, *bounds_may_hide_nan))
+                    rpn_stack.back().can_be_true = true;
+            }
+
             if (element.function == RPNElement::FUNCTION_NOT_IN_SET)
                 rpn_stack.back() = !rpn_stack.back();
         }
@@ -9516,7 +10057,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const DataTypes & sparse_data_types,
     const DataTypes & key_types) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto get_sparse_info = [&](size_t key_column) -> std::pair<bool, size_t>
     {

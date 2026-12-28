@@ -10,6 +10,7 @@ SET explain_query_plan_default = 'legacy';
 
 DROP TABLE IF EXISTS events;
 DROP TABLE IF EXISTS payloads;
+DROP TABLE IF EXISTS times;
 
 CREATE TABLE events (Time DateTime, Id String) ENGINE = MergeTree ORDER BY Time;
 INSERT INTO events SELECT toDateTime('2024-01-01 00:00:00') + INTERVAL number SECOND AS Time, toString(number) AS Id FROM numbers(10000);
@@ -19,6 +20,9 @@ INSERT INTO events SELECT toDateTime('2024-01-01 00:00:00') + INTERVAL number SE
 -- remote replica chooses `Default`.
 CREATE TABLE payloads (Payload String, Id String) ENGINE = Join(ANY, LEFT, Id);
 INSERT INTO payloads SELECT concat('Payload ', toString(number)) AS Payload, toString(number) AS Id FROM numbers(100);
+
+CREATE TABLE times (Time DateTime, Label String) ENGINE = MergeTree ORDER BY Time;
+INSERT INTO times SELECT toDateTime('2024-01-01 00:00:00') + INTERVAL (number * 7) SECOND, toString(number) FROM numbers(1000);
 
 SET optimize_read_in_order = 1;
 SET query_plan_read_in_order_through_join = 1;
@@ -39,6 +43,27 @@ SELECT arraySort(groupArray(trim(explain))) FROM (
     FROM events ANY LEFT JOIN payloads ON events.Id = payloads.Id
     ORDER BY events.Time
     LIMIT 3
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'Without parallel replicas, full_sorting_merge join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'Without parallel replicas, inequality join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time < times.Time AND events.Time > times.Time - 10
+    SETTINGS join_algorithm = 'inequality', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'Without parallel replicas, parallel_full_sorting_merge join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0
 ) WHERE explain LIKE '%ReadType%';
 
 -- With parallel replicas: read_in_order_through_join must NOT apply (Default for events table)
@@ -75,6 +100,41 @@ SELECT arraySort(groupArray(trim(explain))) FROM (
     LIMIT 3
 ) WHERE explain LIKE '%ReadType%';
 
+SELECT 'With parallel replicas, full_sorting_merge join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 0
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'With parallel replicas, inequality join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time < times.Time AND events.Time > times.Time - 10
+    SETTINGS join_algorithm = 'inequality', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 0
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'With parallel replicas, parallel_full_sorting_merge join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 0
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'With plan-based parallel replicas, full_sorting_merge join:';
+SELECT arraySort(groupArray(trim(explain))) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 1
+) WHERE explain LIKE '%ReadType%';
+
+SELECT 'With plan-based parallel replicas, the coordinated read is distributed:';
+SELECT countIf(trim(explain) LIKE 'ReadFromParallelReplicas%') > 0 FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 1
+);
+
 -- Also run the actual queries with failpoints to verify no coordination mode mismatch
 SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 
@@ -97,9 +157,14 @@ FROM events ANY LEFT JOIN payloads ON events.Id = payloads.Id
 ORDER BY events.Time LIMIT 3
 FORMAT Null;
 
+SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
+
+SELECT count() FROM events INNER JOIN times ON events.Time = times.Time SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 0;
+
 SYSTEM DISABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 
 DROP TABLE events;
 DROP TABLE payloads;
+DROP TABLE times;
 
 SELECT 'OK';
