@@ -897,7 +897,7 @@ struct JoinPlanningContext
     UnorderedMapWithMemoryTracking<String, ColumnStats> left_column_stats;
     UnorderedMapWithMemoryTracking<String, ColumnStats> right_column_stats;
     bool is_prebuilt_hash_join{};
-    /// The right side cannot be read in full, so only a lookup finds all its keys.
+    /// Reading the right side as a table is not equivalent to looking up its keys.
     bool is_lookup_only_storage{};
 };
 

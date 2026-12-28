@@ -40,10 +40,7 @@ The `direct` algorithm is used when all of the following conditions are met:
 
 If any condition is not met, ClickHouse tries the next algorithm in `join_algorithm`.
 
-The condition about `FixedString` does not apply to the following dictionaries, because reading them as a table does not return every key that a lookup can find. They are still looked up, and a `String` key that ends in a zero byte is not matched:
-
-- The cache layouts and `naive_bayes`.
-- `complex_key_direct` with an `executable`, `executable_pool`, or `http` source.
+The condition about `FixedString` does not apply to dictionaries with a cache layout, `complex_key_direct`, or `naive_bayes`. Reading them as a table can return other rows than a lookup. A JOIN with them compares the exact `String` value, so a key that ends in a zero byte is not matched. For `complex_key_direct`, set `join_algorithm = 'hash'` to match such keys if the source can be read in full.
 
 **Memory and spilling.** The query does not build a data structure for the right-hand side. The memory that holds a dictionary is accounted to the dictionary, not to the query, and is reported in the `bytes_allocated` column of [`system.dictionaries`](/reference/system-tables/dictionaries). The algorithm does not spill to disk.
 

@@ -7,9 +7,11 @@ SET join_algorithm = 'direct,hash';
 DROP TABLE IF EXISTS l;
 DROP DICTIONARY IF EXISTS r_dict;
 DROP DICTIONARY IF EXISTS r_cache;
+DROP DICTIONARY IF EXISTS r_direct;
 DROP DICTIONARY IF EXISTS r_bayes;
 DROP TABLE IF EXISTS r_mt;
 DROP TABLE IF EXISTS r_src;
+DROP TABLE IF EXISTS r_dup;
 DROP TABLE IF EXISTS r_ngrams;
 DROP TABLE IF EXISTS r_rdb;
 DROP TABLE IF EXISTS r_rdb_lc;
@@ -88,6 +90,14 @@ SELECT id, v FROM (SELECT id, (k, 1::UInt8) AS k FROM l) AS l INNER JOIN r_rdb_t
 SELECT '-- a cache dictionary is still looked up: read as a table it has only the cached keys';
 SELECT v FROM (SELECT toFixedString('w', 4) AS k) AS l INNER JOIN r_cache AS r ON l.k = r.k;
 
+CREATE TABLE r_dup (k String, v Int32) ENGINE = MergeTree ORDER BY k;
+INSERT INTO r_dup VALUES ('w', 60), ('w', 60);
+CREATE DICTIONARY r_direct (k String, v Int32) PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'r_dup' DB currentDatabase())) LAYOUT(COMPLEX_KEY_DIRECT());
+
+SELECT '-- a direct dictionary is still looked up: read as a table it repeats a key that its source repeats';
+SELECT v FROM (SELECT toFixedString('w', 4) AS k) AS l INNER JOIN r_direct AS r ON l.k = r.k;
+
 CREATE TABLE r_ngrams (ngram String, class_id UInt32, count UInt64) ENGINE = MergeTree ORDER BY ngram;
 INSERT INTO r_ngrams VALUES ('good', 0, 10), ('bad', 1, 10);
 CREATE DICTIONARY r_bayes (ngram String, class_id UInt32 DEFAULT 0, count UInt64 DEFAULT 0) PRIMARY KEY ngram
@@ -106,5 +116,6 @@ SELECT v FROM (SELECT toFixedString('a', 1) AS k) AS l INNER JOIN r_mt AS r ON C
 
 DROP DICTIONARY r_dict;
 DROP DICTIONARY r_cache;
+DROP DICTIONARY r_direct;
 DROP DICTIONARY r_bayes;
-DROP TABLE l, r_mt, r_src, r_ngrams, r_rdb, r_rdb_lc, r_rdb_tuple;
+DROP TABLE l, r_mt, r_src, r_dup, r_ngrams, r_rdb, r_rdb_lc, r_rdb_tuple;

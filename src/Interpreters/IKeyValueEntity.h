@@ -47,7 +47,7 @@ public:
     /// Header for getByKeys result
     [[nodiscard]] virtual Block getSampleBlock(const Names & required_columns) const = 0;
 
-    /// Whether reading the storage as a table returns every key that `getByKeys` can find.
+    /// Whether reading the storage as a table gives the same rows as looking up all its keys with `getByKeys`.
     [[nodiscard]] virtual bool supportsFullRead() const { return true; }
 
 protected:
