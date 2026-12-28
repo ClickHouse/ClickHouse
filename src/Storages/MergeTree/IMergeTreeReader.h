@@ -5,9 +5,13 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
+
+class ExpressionActions;
+using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 using VirtualFields = std::unordered_map<String, Field>;
 using ValueSizeMap = std::map<std::string, double>;
@@ -83,7 +87,7 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const;
+    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
@@ -171,6 +175,10 @@ protected:
     /// resolve default expressions for virtual columns.
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
+    /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
+    /// They are analyzed once for all blocks of the same structure.
+    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
+
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
@@ -231,6 +239,11 @@ protected:
 
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
+
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
+    /// There are two if patch parts are applied by sorting key columns missing in the part: these columns
+    /// are computed first, and then are in the block for which the other missing columns are computed.
+    mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
 
     /// Column, serialization and level (of nesting) of column
     /// which is used for reading offsets for missing nested column.

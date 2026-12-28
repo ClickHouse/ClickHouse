@@ -42,7 +42,7 @@ private:
     UInt64 limit_rows = 0;
 
     bool with_ties;
-    const SortDescription limit_with_ties_sort_description;
+    SortDescription limit_with_ties_sort_description;
 
     Chunk ties_last_row; /// for WITH TIES, contains only sort columns
     VectorWithMemoryTracking<size_t> sort_key_positions;

@@ -1283,7 +1283,7 @@ void SingleValueDataString::changeImpl(std::string_view value, Arena * arena)
     }
 }
 
-void SingleValueDataString::insertResultInto(IColumn & to, const DataTypePtr &) const
+ALWAYS_INLINE void SingleValueDataString::insertResultInto(IColumn & to, const DataTypePtr &) const
 {
     if (has())
         assert_cast<ColumnString &>(to).insertData(getData(), size - 1);
