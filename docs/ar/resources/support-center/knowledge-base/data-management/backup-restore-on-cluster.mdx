@@ -1,0 +1,99 @@
+---
+title: 'استخدام ON CLUSTER مع BACKUP وRESTORE'
+sidebarTitle: 'BACKUP وRESTORE مع ON CLUSTER'
+slug: /resources/support-center/knowledge-base/data-management/backup-restore-on-cluster
+description: 'ما الذي تفعله BACKUP وRESTORE مع ON CLUSTER على عنقود مُدار ذاتيًا، ولماذا يجب أن تكون وجهة النسخ الاحتياطي واحدة لجميع المضيفين، وكيف تُستعاد الجداول المنسوخة نسخًا متماثلًا والجداول غير المكررة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Deployments and Scaling', 'Errors and Exceptions']
+keywords: ['BACKUP', 'RESTORE', 'ON CLUSTER', 'ReplicatedMergeTree', 'backup destination', 'archive']
+---
+
+على عنقود مُدار ذاتيًا، يجعل `BACKUP ... ON CLUSTER` كل مضيف في العنقود يكتب جداوله في نسخة احتياطية واحدة، بينما يعيد `RESTORE ... ON CLUSTER` إنشاء الجداول على كل مضيف. وتسري هنا قاعدتان: يجب أن تكون الوجهة وحدة تخزين مشتركة بين جميع المضيفين، ولا يجوز أن تكون ملف أرشيف.
+
+```sql
+BACKUP TABLE db.events ON CLUSTER 'my_cluster'
+TO Disk('backups', 'events_2026_12_01');
+
+RESTORE TABLE db.events AS db.events_restored ON CLUSTER 'my_cluster'
+FROM Disk('backups', 'events_2026_12_01');
+```
+
+<Note>
+  تتناول هذه المقالة ClickHouse المُدار ذاتيًا. أما في ClickHouse Cloud، فتتولى الخدمة إنشاء النسخ الاحتياطية تلقائيًا. للمزيد، راجع [النسخ الاحتياطية](/ar/products/cloud/features/backups/overview).
+</Note>
+
+## ما الذي يفعله ON CLUSTER {#what-on-cluster-does}
+
+يرسل المضيف الذي يستقبل العبارة هذه العبارة إلى بقية مضيفي العنقود على هيئة [استعلام DDL موزّع](/ar/reference/statements/distributed-ddl). وينسّق المضيفون عملهم عبر ClickHouse Keeper، ضمن المسار الذي يحدده `zookeeper_path` في إعدادات الخادم [`backups`](/ar/reference/settings/server-settings/settings/backups#backups)، ويكتبون جميعًا في الوجهة نفسها:
+
+* في الجداول المنسوخة نسخًا متماثلًا (عائلة `ReplicatedMergeTree`)، تتفق النسخ المتماثلة على أيٍّ منها يخزّن كل جزء بيانات، أما الملف الموجود لدى عدة نسخ متماثلة فيُخزَّن مرة واحدة فقط. وتتضمن النسخة الاحتياطية أيضًا أجزاء البيانات التي لم تصل بعد إلى جميع النسخ المتماثلة.
+* في الجداول غير المكررة (`MergeTree`)، يخزّن كل مضيف بياناته على حدة، تحت رقم المقطع ورقم النسخة المتماثلة الخاصين به في العنقود (`shard_num` و`replica_num` في [`system.clusters`](/ar/reference/system-tables/clusters)).
+* يجب أن يكون الجدول الذي تحدده في `BACKUP TABLE` موجودًا على كل مضيف في العنقود، وإلا فستفشل العبارة مُعيدةً error المضيف الذي لا يوجد عليه الجدول.
+
+من دون `ON CLUSTER`، لا يخزّن `BACKUP` سوى ما يملكه المضيف الذي يشغّل العبارة. فبالنسبة إلى جدول منسوخ نسخًا متماثلًا في عنقود يضم مقطعًا واحدًا، تكون النتيجة نسخة كاملة ما دامت النسخة المتماثلة متزامنة. أما في عنقود يضم عدة مقاطع، أو في حالة الجداول غير المكررة، فلا تتضمن إلا بيانات ذلك المضيف.
+
+## يجب أن تكون الوجهة مشتركة بين جميع المضيفين {#the-destination-must-be-shared-by-all-hosts}
+
+يُحدِّد كل مضيف المسار النهائي لكلٍّ من `Disk('backups', ...)` و`File(...)` بشكل مستقل. فإذا كانا يشيران إلى دليل محلي، فسيبحث كل مضيف في موقع مختلف. إذ يُنشئ المضيف الذي استقبل العبارة ملف قفل في الوجهة، ولا يعثر عليه المضيفون الآخرون، فتفشل عملية النسخ الاحتياطي:
+
+```text
+Lock file .lock suddenly disappeared while writing backup Disk('backups', 'events_2026_12_01'). (FAILED_TO_SYNC_BACKUP_OR_RESTORE)
+```
+
+استخدم وجهةً تمثّل التخزين نفسه لجميع المضيفين:
+
+* تخزين كائني، باستخدام [`S3(...)`](/ar/concepts/features/backup-restore/s3-endpoint) أو [`AzureBlobStorage(...)`](/ar/concepts/features/backup-restore/azure-blob-storage) أو [قرص على تخزين كائني](/ar/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk)؛
+* نظام ملفات مشترك مربوط على المسار نفسه في كل مضيف، مع استخدام القرص نفسه وتهيئة `backups` نفسها في كل مضيف.
+
+## الأرشيفات غير مدعومة {#archives-are-not-supported}
+
+تُرفض الوجهة التي تحمل امتداد ملف أرشيف، مثل `.zip` أو `.tar`:
+
+```text
+Using archives with backups on clusters is disabled. (SUPPORT_IS_DISABLED)
+```
+
+استخدم اسمًا دون امتداد، وعندئذٍ تُخزَّن النسخة الاحتياطية على هيئة دليل من الملفات. يُجرى هذا الفحص على كل مضيف يشارك في `BACKUP ... ON CLUSTER` أو `RESTORE ... ON CLUSTER`. أما المضيف الواحد فيمكنه كتابة أرشيف وقراءته دون `ON CLUSTER`.
+
+## الاستعادة باستخدام ON CLUSTER {#restoring-with-on-cluster}
+
+ينشئ `RESTORE ... ON CLUSTER` الجداول على كل مضيف في العنقود، ثم يستعيد البيانات:
+
+* **الجداول المنسوخة.** تُرفق إحدى النسخ المتماثلة أجزاء البيانات من النسخة الاحتياطية، ثم تتلقاها النسخ المتماثلة الأخرى عبر replication. انتظر اكتمال replication قبل مقارنة المضيفين، على سبيل المثال باستخدام `SYSTEM SYNC REPLICA ON CLUSTER 'my_cluster' db.events_restored`.
+* **الجداول غير المكررة.** يستعيد كل مضيف البيانات المخزَّنة لرقم المقطع ورقم النسخة المتماثلة الخاصين به. فإذا كان جدول أحد المضيفين فارغًا عند أخذ النسخة الاحتياطية، فسيبقى جدوله فارغًا بعد الاستعادة. ولا ينسخ `ON CLUSTER` صفوف أحد المضيفين إلى المضيفين الآخرين.
+
+## الاستعادة بدون ON CLUSTER {#restoring-without-on-cluster}
+
+بدون `ON CLUSTER`، تُنشئ `RESTORE` الجدول وتملؤه على المضيف الذي يُنفّذ العبارة فقط:
+
+* **الجدول المنسوخ نسخًا متماثلًا الذي يتضمّن مسار Keeper الخاص به `{uuid}`**، كما في المسار الافتراضي `/clickhouse/tables/{uuid}/{shard}`، يحصل على معرّف UUID جديد، ومن ثَمّ على مسار جديد. والنتيجة جدول منفصل بنسخة متماثلة واحدة على ذلك المضيف.
+
+* **الجدول المنسوخ نسخًا متماثلًا ذو مسار Keeper الثابت** يُستعاد بمسار الجدول الأصلي. وتفشل استعادته باسم آخر على مضيف لا يزال يحتوي على الجدول الأصلي مع الخطأ `REPLICA_ALREADY_EXISTS`. أما إذا كنت قد حذفت الجدول على هذا المضيف وحده، فإن الجدول المُستعاد ينضم إلى النسخ المتماثلة المتبقية ويتلقى بياناتها عبر replication. وإذا كانت تحتوي على أي بيانات، تفشل `RESTORE` حينئذٍ مع `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`). ويبقى الجدول موجودًا بعد هذا الخطأ، لكنه يحتوي على البيانات الحالية للنسخ المتماثلة الأخرى لا على بيانات النسخة الاحتياطية، أي أن الصفوف التي حُذفت أو عُدّلت بعد أخذ النسخة الاحتياطية لا تُستعاد. وإذا كان هدفك الحصول على نسخة متماثلة جديدة بالبيانات الحالية، فاستعد التعريف فقط، فتحصل على الجدول نفسه دون هذا الخطأ:
+
+  ```sql
+  RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS structure_only = true;
+  ```
+
+  وللحصول على صفوف النسخة الاحتياطية، أنشئ جدولًا فارغًا لا يختلف عن الجدول الأصلي إلا في مسار Keeper الخاص به (أو في محركه: `MergeTree` بدلًا من `ReplicatedMergeTree`)، ثم استعد البيانات إليه:
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS allow_different_table_def = true;
+  ```
+
+  لا تستخدم `allow_non_empty_tables = true` على النسخة المتماثلة المُعاد إنشاؤها لهذا الغرض، إذ يضيف هذا الإعداد أجزاء بيانات النسخة الاحتياطية إلى البيانات المستلمة من النسخ المتماثلة الأخرى، فتُخزَّن الصفوف الموجودة في كلتيهما مرتين.
+
+* **الجدول غير المكرر المأخوذ من نسخة احتياطية أُنشئت بـ `ON CLUSTER`** يُملأ بالبيانات المخزّنة للنسخة المتماثلة الأولى من المقطع الأول. ولأخذ بيانات مضيف آخر، حدّده باستخدام إعدادَي `RESTORE`‏ `shard_num_in_backup` و`replica_num_in_backup`:
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_copy FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS replica_num_in_backup = 2;
+  ```
+
+## صفحات ذات صلة {#related-pages}
+
+* [النسخ الاحتياطي والاستعادة في ClickHouse](/ar/concepts/features/backup-restore/overview) للاطلاع على صيغة كلتا العبارتين وإعداداتهما.
+* [`BACKUP` / `RESTORE` إلى قرص](/ar/concepts/features/backup-restore/local-disk) للاطلاع على تهيئة قرص النسخ الاحتياطي.
+* [`system.backups`](/ar/reference/system-tables/backups) للاطلاع على حالة العملية والخطأ الناتج عنها.

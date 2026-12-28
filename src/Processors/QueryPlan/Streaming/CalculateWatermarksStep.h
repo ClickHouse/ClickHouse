@@ -16,15 +16,15 @@ class CalculateWatermarksStep : public ITransformingStep
     void updateOutputHeader() override;
 
 public:
-    CalculateWatermarksStep(SharedHeader input_header_, WatermarkSettingsPtr watermark_settings_, Field initial_watermark_, ContextPtr context_);
+    CalculateWatermarksStep(SharedHeader input_header_, TimeSettingsPtr time_settings_, Field initial_watermark_, ContextPtr context_);
 
-    String getName() const override { return "CalculateWatermarks"; }
+    [[nodiscard]] String getName() const override { return "CalculateWatermarks"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
-    QueryPlanStepPtr clone() const override;
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
 
 private:
-    const WatermarkSettingsPtr watermark_settings;
+    const TimeSettingsPtr time_settings;
     const Field initial_watermark;
     const ContextPtr context;
 };

@@ -1,0 +1,33 @@
+---
+title: 'Tableau Cloud no puede conectarse a ClickHouse Cloud: agregue las direcciones IP de Tableau Cloud a la lista de acceso IP'
+sidebarTitle: 'Tableau Cloud y la lista de acceso IP'
+slug: /resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list
+description: 'Un origen de datos publicado en Tableau Cloud se conecta desde los servidores de Tableau Cloud, no desde su equipo. Agregue las direcciones IP de esos servidores a la lista de acceso IP de su servicio de ClickHouse Cloud.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Troubleshooting']
+keywords: ['Tableau Cloud', 'Tableau Online', 'lista de acceso IP', 'fuente de datos publicada', 'interfaz de MySQL', 'ClickHouse Cloud']
+---
+
+Un origen de datos que funciona en Tableau Desktop puede fallar al publicarlo en Tableau Cloud, ya que Tableau Cloud abre sus propias conexiones a ClickHouse Cloud desde las direcciones IP de Tableau. Si la lista de acceso IP del servicio solo contiene las direcciones de su oficina o VPN, estas conexiones se cierran. Agregue a la lista las direcciones IP de su sitio de Tableau Cloud.
+
+## Por qué falla el origen de datos publicado {#why-the-published-data-source-fails}
+
+La [guía de Tableau Online](/es/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse) configura la conexión a ClickHouse Cloud en Tableau Desktop desde su equipo y, a continuación, publica el origen de datos con la contraseña integrada. A partir de ese momento, es Tableau Cloud quien ejecuta las consultas.
+
+La [lista de acceso IP](/es/products/cloud/guides/security/connectivity/setting-ip-filters) de un servicio de ClickHouse Cloud filtra las conexiones según su dirección de origen. La dirección de su equipo figura en la lista, por lo que Tableau Desktop puede conectarse. Las direcciones de Tableau Cloud, en cambio, no figuran en ella, por lo que la prueba del origen de datos publicado falla.
+
+Esto no afecta a los servicios cuya lista de acceso permite conexiones desde cualquier lugar.
+
+## Agregar las direcciones IP de Tableau Cloud {#add-the-tableau-cloud-ip-addresses}
+
+1. Identifique el pod que aloja su sitio de Tableau Cloud. El nombre del pod, como `prod-useast-a`, forma parte de la URL que muestra el navegador después de iniciar sesión en Tableau Cloud.
+2. Abra la página de ayuda de Tableau [Authorize Access to Data Published to Tableau Cloud](https://help.tableau.com/current/pro/desktop/en-us/publish_tableau_online_ip_authorization.htm) y anote los rangos de direcciones IP indicados para ese pod.
+3. En la consola de ClickHouse Cloud, seleccione el servicio y abra **Configuración**. En la sección **Seguridad**, busque la lista de acceso IP y agregue cada dirección o rango con una descripción como `Tableau Cloud`. La lista admite direcciones IPv4 individuales y notación CIDR. Haga clic en **Guardar** para aplicar el cambio.
+4. En Tableau Cloud, vuelva a probar la conexión de la fuente de datos publicada.
+
+## Aspectos a tener en cuenta {#things-to-know}
+
+* En un [almacén](/es/products/cloud/features/infrastructure/warehouses#network-access-control), cada servicio tiene su propia lista de acceso IP. Modifique la lista del servicio cuyo nombre del host utiliza el origen de datos.
+* Tableau añade nuevos rangos de direcciones IP de vez en cuando y los anuncia en esa misma página de ayuda antes de habilitarlos. Si la conexión vuelve a fallar más adelante, compare los rangos de la página de Tableau con su lista.
+* Tableau Cloud se conecta a través de la interfaz de MySQL. Para conocer otras causas de un error de conexión, como un nombre de usuario sin el prefijo `mysql4`, consulte [Resolución de problemas de &quot;Lost connection to MySQL server&quot; con la interfaz de MySQL de ClickHouse Cloud](/es/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud).

@@ -101,7 +101,10 @@ void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & sele
             && !ref_select->as<ASTColumnsRegexpMatcher>() && !ref_select->as<ASTIdentifier>())
         {
             if (const auto & alias = ref_select->tryGetAlias(); alias.empty())
-                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index++));
+            {
+                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index));
+                ++alias_index;
+            }
         }
     }
 
@@ -172,6 +175,8 @@ bool PredicateRewriteVisitorData::rewriteSubquery(ASTSelectQuery & subquery, con
         || subquery.limitBy() || subquery.limitLength() || subquery.limitByLength() || subquery.limitByOffset()
         || subquery.limitAfter() || subquery.limitUntil()
         || hasNonRewritableFunction(subquery.select(), getContext())
+        /// The predicate goes into `HAVING`, which is evaluated before the window functions `QUALIFY` filters by.
+        || subquery.qualify()
         || (subquery.orderBy() && subquery.limitOffset()))
         return false;
 

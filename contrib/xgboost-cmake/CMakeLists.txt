@@ -150,16 +150,17 @@ else()
     set(DMLC_CMAKE_LITTLE_ENDIAN 1)
 endif()
 
-# Generate config with constants into binary directory
+# Generate config with constants into binary directory. The template is a local copy
+# of `${DMLC_CORE_LIB}/cmake/build_config.h.in` without the absolute source path, so
+# that the generated header is the same in every checkout (see the template).
 configure_file(
-    ${DMLC_CORE_LIB}/cmake/build_config.h.in
+    ${CMAKE_CURRENT_SOURCE_DIR}/build_config.h.in
     ${DMLC_CORE_BINARY_DIR}/dmlc/build_config.h
 )
 
 set(DMLC_CORE_COMPILE_OPTIONS
     -Wall
     -Wno-unknown-pragmas
-    -fPIC
 )
 
 # `-msse2` is only meaningful on x86.
@@ -291,7 +292,7 @@ set(XGBOOST_SOURCES
 
 add_library(_xgboost ${XGBOOST_SOURCES})
 target_include_directories(_xgboost SYSTEM PUBLIC ${XGBOOST_INCLUDE_DIR} ${DMLC_CORE_INCLUDE_DIR})
-target_compile_options(_xgboost PRIVATE -fPIC -std=c++17 -include exception)
+target_compile_options(_xgboost PRIVATE -std=c++17 -include exception)
 target_link_libraries(_xgboost PRIVATE
     _dmlc_core
     Threads::Threads ${CMAKE_THREAD_LIBS_INIT}

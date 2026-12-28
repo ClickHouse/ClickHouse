@@ -157,8 +157,9 @@ Chunk FinishAggregatingInOrderAlgorithm::prepareToMerge()
     accumulated_bytes = 0;
 
     auto info = std::make_shared<ChunksToMerge>();
-    info->chunks = std::make_unique<Chunks>(std::move(chunks));
-    info->chunk_num = chunk_num++;
+    info->chunks = std::make_shared<Chunks>(std::move(chunks));
+    info->chunk_num = chunk_num;
+    ++chunk_num;
 
     Chunk chunk;
     chunk.getChunkInfos().add(std::move(info));

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
 # Test that a soft cancellation - a `max_execution_time` timeout with the `break` overflow mode,
 # after which the query must succeed with what it has already read - is honored the same way when
 # the data is read by the background tasks of the native `Parquet` reader. Those tasks read the
@@ -36,7 +35,8 @@ $CLICKHOUSE_LOCAL --query "SELECT number AS x, toString(number) AS s FROM number
 # it has held while the query is running.
 python3 -u -c "
 import threading
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 with open('$DATA_FILE', 'rb') as f:
     DATA = f.read()
@@ -120,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+# Not ThreadingHTTPServer: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
+server = ThreadingTCPServer(('127.0.0.1', 0), Handler)
 with open('$PORT_FILE', 'w') as f:
     f.write(str(server.server_address[1]))
 server.serve_forever()
@@ -175,7 +176,7 @@ else
 fi
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
-if [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE query_id = '$QUERY_ID' AND logger_name = 'StorageURLSource' AND message LIKE 'The read was interrupted by a cancellation after which the query returns its partial result%'") != 0 ]]; then
+if [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$QUERY_ID' AND logger_name = 'StorageURLSource' AND message LIKE 'The read was interrupted by a cancellation after which the query returns its partial result%'") != 0 ]]; then
     echo "the interrupted background read was discarded"
 else
     echo "FAIL: the interrupted background read was not discarded"

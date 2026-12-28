@@ -6,8 +6,8 @@
 #include <Access/Role.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <Common/quoteString.h>
+#include <algorithm>
 #include <base/sort.h>
 
 
@@ -16,6 +16,16 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+    [[noreturn]] void throwAmbiguousName(const String & name)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Name {} is ambiguous because both a user and a role with this name exist", backQuote(name));
+    }
 }
 
 
@@ -76,7 +86,11 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
         {
             auto id = access_control->find<User>(name);
             if (id)
+            {
+                if (access_control->shouldThrowOnAmbiguousUserOrRoleNames() && access_control->find<Role>(name))
+                    throwAmbiguousName(name);
                 return *id;
+            }
             return access_control->getID<Role>(name);
         }
         if (ast.allow_users)
@@ -264,12 +278,61 @@ bool RolesOrUsersSet::match(const UUID & user_id, const boost::container::flat_s
 }
 
 
+void RolesOrUsersSet::throwIfTargetingUsersFromUsersConfig(const AccessControl & access_control) const
+{
+    /// `TO ALL` is handled at match time by the access-entity caches. Only explicit IDs are checked here.
+    if (all)
+        return;
+
+    for (const auto & id : ids)
+    {
+        /// Only User IDs are checked here. Roles may be defined in users.xml and granted to SQL users,
+        /// in which case a SQL policy targeting such a role is legitimate.
+        auto name_and_type = access_control.tryReadNameWithType(id);
+        if (!name_and_type || name_and_type->second != AccessEntityType::USER)
+            continue;
+
+        if (access_control.isEntityFromUsersConfig(id))
+        {
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot target user {} which is defined in the users.xml configuration. "
+                "Quotas, row policies, masking policies, and settings profiles for users "
+                "defined in configuration files must also be defined in configuration files",
+                backQuote(name_and_type->first));
+        }
+    }
+}
+
+
+void RolesOrUsersSet::throwIfAmbiguousNames(const ASTRolesOrUsersSet & ast, const AccessControl & access_control, const Strings & new_user_names)
+{
+    if (ast.id_mode || !ast.allow_users || !ast.allow_roles || !access_control.shouldThrowOnAmbiguousUserOrRoleNames())
+        return;
+
+    auto check = [&](const String & name)
+    {
+        bool is_user = access_control.find<User>(name) || std::ranges::find(new_user_names, name) != new_user_names.end();
+        if (is_user && access_control.find<Role>(name))
+            throwAmbiguousName(name);
+    };
+
+    if (ast.names)
+        for (const String & name : ast.names->toStrings())
+            check(name);
+
+    if (ast.except_names)
+        for (const String & name : ast.except_names->toStrings())
+            check(name);
+}
+
+
 std::vector<UUID> RolesOrUsersSet::getMatchingIDs() const
 {
     if (all)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "getAllMatchingIDs() can't get ALL ids without access_control");
     std::vector<UUID> res;
-    boost::range::set_difference(ids, except_ids, std::back_inserter(res));
+    std::ranges::set_difference(ids, except_ids, std::back_inserter(res), std::less{});
     return res;
 }
 
@@ -303,8 +366,8 @@ bool operator ==(const RolesOrUsersSet & lhs, const RolesOrUsersSet & rhs)
 std::vector<UUID> RolesOrUsersSet::findDependencies() const
 {
     std::vector<UUID> res;
-    boost::range::copy(ids, std::back_inserter(res));
-    boost::range::copy(except_ids, std::back_inserter(res));
+    std::ranges::copy(ids, std::back_inserter(res));
+    std::ranges::copy(except_ids, std::back_inserter(res));
     return res;
 }
 
@@ -345,7 +408,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    boost::range::copy(new_ids, std::inserter(ids, ids.end()));
+    std::ranges::copy(new_ids, std::inserter(ids, ids.end()));
     new_ids.clear();
 
     for (auto it = except_ids.begin(); it != except_ids.end();)
@@ -364,7 +427,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    boost::range::copy(new_ids, std::inserter(except_ids, except_ids.end()));
+    std::ranges::copy(new_ids, std::inserter(except_ids, except_ids.end()));
 }
 
 void RolesOrUsersSet::copyDependenciesFrom(const RolesOrUsersSet & src, const std::unordered_set<UUID> & dependencies_ids)

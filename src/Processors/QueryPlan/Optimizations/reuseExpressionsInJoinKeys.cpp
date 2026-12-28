@@ -2,6 +2,10 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -13,11 +17,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
-#include <map>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -34,6 +34,10 @@ using Node = ActionsDAG::Node;
 using ActionType = ActionsDAG::ActionType;
 
 constexpr size_t max_chain_length = 4;
+
+/// The node behind a name added to the output of a chain step.
+using PlannedNames = MapWithMemoryTracking<std::pair<size_t, String>, const Node *>;
+using NodeReplacements = UnorderedMapWithMemoryTracking<const Node *, const Node *>;
 
 const Node * skipAliases(const Node * node)
 {
@@ -65,7 +69,7 @@ struct Origin
     static Origin ofNode(const Node * node, size_t level) { return {node, level, {}}; }
     static Origin ofBottomColumn(std::string_view name) { return {nullptr, 0, name}; }
 
-    bool isSame(const Origin & other) const
+    [[nodiscard]] bool isSame(const Origin & other) const
     {
         return node ? node == other.node : (!other.node && bottom_column == other.bottom_column);
     }
@@ -76,7 +80,7 @@ struct ChainStep
     QueryPlan::Node * plan_node;
     ActionsDAG * dag;
     const FilterStep * filter;
-    std::unordered_map<std::string_view, size_t> output_name_count;
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> output_name_count;
 };
 
 /// A column of the output of a chain step that the key of the join can be computed from.
@@ -90,7 +94,7 @@ struct ProvidedColumn
     String name;
     DataTypePtr type;
 
-    bool isInJoinInput() const { return !export_step && forward_steps == 0; }
+    [[nodiscard]] bool isInJoinInput() const { return !export_step && forward_steps == 0; }
 };
 
 struct Match
@@ -130,14 +134,14 @@ public:
             collectEagerNodes(i);
     }
 
-    bool empty() const { return chain.empty(); }
+    [[nodiscard]] bool empty() const { return chain.empty(); }
 
-    bool hasUniqueOutputNames() const
+    [[nodiscard]] bool hasUniqueOutputNames() const
     {
         return std::ranges::all_of(chain.front().output_name_count, [](const auto & entry) { return entry.second == 1; });
     }
 
-    bool hasOutput(size_t step, const String & name) const { return chain[step].output_name_count.contains(name); }
+    [[nodiscard]] bool hasOutput(size_t step, const String & name) const { return chain[step].output_name_count.contains(name); }
 
     /// What computes the column `name` read by the DAG at `level`.
     std::optional<Origin> inputOrigin(size_t level, const String & name)
@@ -221,7 +225,7 @@ public:
 
     /// The column of the output of the join's child that holds `match`, exporting and forwarding it if needed.
     /// `planned` holds the names already planned for each step, so that two columns never get one name.
-    std::optional<ProvidedColumn> provideColumn(const Match & match, std::map<std::pair<size_t, String>, const Node *> & planned)
+    std::optional<ProvidedColumn> provideColumn(const Match & match, PlannedNames & planned)
     {
         size_t provider_step = match.level - 1;
         auto provider = Origin::ofNode(match.provider, match.level);
@@ -320,7 +324,7 @@ public:
     }
 
 private:
-    bool canAddName(size_t step, const String & name, const Node * provider, const std::map<std::pair<size_t, String>, const Node *> & planned) const
+    [[nodiscard]] bool canAddName(size_t step, const String & name, const Node * provider, const PlannedNames & planned) const
     {
         if (auto it = planned.find({step, name}); it != planned.end())
             return it->second == provider;
@@ -367,8 +371,8 @@ private:
     void collectEagerNodes(size_t step)
     {
         const auto & dag = *chain[step].dag;
-        std::vector<const Node *> stack(dag.getOutputs().begin(), dag.getOutputs().end());
-        std::unordered_set<const Node *> excluded;
+        VectorWithMemoryTracking<const Node *> stack(dag.getOutputs().begin(), dag.getOutputs().end());
+        UnorderedSetWithMemoryTracking<const Node *> excluded;
 
         if (const auto * filter = chain[step].filter)
         {
@@ -377,8 +381,8 @@ private:
             std::erase_if(stack, [&](const Node * output) { return output == filter_output || output == filter_node; });
             excluded.insert(filter_node);
 
-            std::vector<const Node *> atoms;
-            std::vector<const Node *> and_stack{filter_node};
+            VectorWithMemoryTracking<const Node *> atoms;
+            VectorWithMemoryTracking<const Node *> and_stack{filter_node};
             while (!and_stack.empty())
             {
                 const auto * node = and_stack.back();
@@ -411,7 +415,7 @@ private:
         }
 
         auto & result = eager_nodes.emplace_back();
-        std::unordered_set<const Node *> visited;
+        UnorderedSetWithMemoryTracking<const Node *> visited;
         while (!stack.empty())
         {
             const auto * node = stack.back();
@@ -445,9 +449,9 @@ private:
 
     const Optimization::ExtraSettings & settings;
     bool atoms_run_as_own_filters = false;
-    std::vector<ChainStep> chain;
-    std::vector<std::vector<const Node *>> eager_nodes;
-    std::map<std::pair<const Node *, const Node *>, bool> same_computation_cache;
+    VectorWithMemoryTracking<ChainStep> chain;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<const Node *>> eager_nodes;
+    MapWithMemoryTracking<std::pair<const Node *, const Node *>, bool> same_computation_cache;
 };
 
 struct KeyOperand
@@ -455,11 +459,11 @@ struct KeyOperand
     size_t predicate;
     bool is_lhs;
     const Node * node;
-    std::vector<Match> matches;
-    std::vector<ProvidedColumn> columns;
+    VectorWithMemoryTracking<Match> matches;
+    VectorWithMemoryTracking<ProvidedColumn> columns;
 };
 
-void collectMatches(JoinSide & side, const Node * node, std::vector<Match> & matches, std::unordered_set<const Node *> & visited)
+void collectMatches(JoinSide & side, const Node * node, VectorWithMemoryTracking<Match> & matches, UnorderedSetWithMemoryTracking<const Node *> & visited)
 {
     node = skipAliases(node);
     if (node->type != ActionType::FUNCTION || node->column || !visited.insert(node).second)
@@ -476,8 +480,8 @@ void collectMatches(JoinSide & side, const Node * node, std::vector<Match> & mat
 
 /// Whether `copyWithReplacements` rebuilds `node` for these matches. Sets `sensitive` when it rebuilds a function sensitive
 /// to how often it runs: another consumer of the original node, such as an ASOF inequality, would evaluate it once more.
-bool isRebuilt(const Node * node, const std::unordered_set<const Node *> & matches,
-    std::unordered_map<const Node *, bool> & rebuilt, bool & sensitive)
+bool isRebuilt(const Node * node, const UnorderedSetWithMemoryTracking<const Node *> & matches,
+    UnorderedMapWithMemoryTracking<const Node *, bool> & rebuilt, bool & sensitive)
 {
     if (matches.contains(node))
         return true;
@@ -509,10 +513,10 @@ bool isRebuilt(const Node * node, const std::unordered_set<const Node *> & match
 }
 
 /// The operands of the equi-join keys of one side that can be computed from columns of the chain under it.
-std::vector<KeyOperand> planKeyOperands(JoinSide & side, const JoinOperator & join_operator, bool is_left, const Block & other_header)
+VectorWithMemoryTracking<KeyOperand> planKeyOperands(JoinSide & side, const JoinOperator & join_operator, bool is_left, const Block & other_header)
 {
-    std::vector<KeyOperand> operands;
-    std::map<std::pair<size_t, String>, const Node *> planned;
+    VectorWithMemoryTracking<KeyOperand> operands;
+    PlannedNames planned;
 
     for (size_t predicate = 0; predicate < join_operator.expression.size(); ++predicate)
     {
@@ -528,15 +532,15 @@ std::vector<KeyOperand> planKeyOperands(JoinSide & side, const JoinOperator & jo
             continue;
 
         KeyOperand operand{predicate, is_lhs, operand_node, {}, {}};
-        std::unordered_set<const Node *> visited;
+        UnorderedSetWithMemoryTracking<const Node *> visited;
         collectMatches(side, operand_node, operand.matches, visited);
         if (operand.matches.empty())
             continue;
 
-        std::unordered_set<const Node *> match_nodes;
+        UnorderedSetWithMemoryTracking<const Node *> match_nodes;
         for (const auto & match : operand.matches)
             match_nodes.insert(match.node);
-        std::unordered_map<const Node *, bool> rebuilt;
+        UnorderedMapWithMemoryTracking<const Node *, bool> rebuilt;
         bool sensitive = false;
         isRebuilt(operand_node, match_nodes, rebuilt, sensitive);
         if (sensitive)
@@ -562,7 +566,7 @@ std::vector<KeyOperand> planKeyOperands(JoinSide & side, const JoinOperator & jo
 
 /// `node` rebuilt in `dag` to read `replacements` instead of the nodes they map; unchanged subtrees are shared
 const Node * copyWithReplacements(ActionsDAG & dag, const Node * node,
-    const std::unordered_map<const Node *, const Node *> & replacements, std::unordered_map<const Node *, const Node *> & copies)
+    const NodeReplacements & replacements, NodeReplacements & copies)
 {
     if (auto it = replacements.find(node); it != replacements.end())
         return it->second;
@@ -596,10 +600,10 @@ const Node * copyWithReplacements(ActionsDAG & dag, const Node * node,
 }
 
 /// The operand computed in the join's actions from the inputs that hold its matches.
-JoinActionRef rewriteOperand(const KeyOperand & operand, const std::unordered_map<String, JoinActionRef> & provided_inputs,
-    std::unordered_map<const Node *, const Node *> & replacements, std::unordered_map<const Node *, const Node *> & copies)
+JoinActionRef rewriteOperand(const KeyOperand & operand, const UnorderedMapWithMemoryTracking<String, JoinActionRef> & provided_inputs,
+    NodeReplacements & replacements, NodeReplacements & copies)
 {
-    std::vector<JoinActionRef> inputs;
+    VectorWithMemoryTracking<JoinActionRef> inputs;
     for (const auto & column : operand.columns)
         inputs.push_back(provided_inputs.at(column.name));
 
@@ -631,15 +635,15 @@ size_t tryReuseExpressionsInJoinKeys(QueryPlan::Node * parent_node, QueryPlan::N
     auto & expression_actions = join_step->getExpressionActions();
 
     /// The new operands of the changed predicates, by the position of the predicate
-    std::unordered_map<size_t, std::pair<JoinActionRef, JoinActionRef>> new_operands;
+    UnorderedMapWithMemoryTracking<size_t, std::pair<JoinActionRef, JoinActionRef>> new_operands;
     auto set_new_operand = [&](const KeyOperand & operand, JoinActionRef key)
     {
         auto & [new_lhs, new_rhs] = new_operands.try_emplace(operand.predicate, nullptr, nullptr).first->second;
         (operand.is_lhs ? new_lhs : new_rhs) = key;
     };
 
-    std::unordered_map<const Node *, const Node *> replacements;
-    std::unordered_map<const Node *, const Node *> copies;
+    NodeReplacements replacements;
+    NodeReplacements copies;
 
     size_t update_depth = 0;
     for (size_t side_index = 0; side_index < 2; ++side_index)
@@ -663,7 +667,7 @@ size_t tryReuseExpressionsInJoinKeys(QueryPlan::Node * parent_node, QueryPlan::N
                 changed_steps = std::max(changed_steps, side.applyProvidedColumn(column));
         side.updateHeaders(changed_steps);
 
-        std::unordered_map<String, JoinActionRef> provided_inputs;
+        UnorderedMapWithMemoryTracking<String, JoinActionRef> provided_inputs;
         if (changed_steps > 0)
         {
             const size_t old_columns = join_step->getInputHeaders()[side_index]->columns();

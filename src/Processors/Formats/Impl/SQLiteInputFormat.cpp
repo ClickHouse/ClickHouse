@@ -103,6 +103,19 @@ public:
         return chunk;
     }
 
+    void resetParser() override
+    {
+        IInputFormat::resetParser();
+        /// The statement must be finalized before its database is closed, and the database closed before the copy of
+        /// the input that it reads from is freed.
+        statement.reset();
+        sqlite_db.db.reset();
+        sqlite_db = {};
+        statement_reader = SQLiteStatementReader(*header, settings, SQLiteStatementReader::ValueReadMode::Text);
+        initialized = false;
+        sqlite_finished = false;
+    }
+
 private:
     void initialize()
     {
@@ -213,14 +226,14 @@ When ClickHouse writes data in the `SQLite` format, it creates a SQLite table wi
 
 | ClickHouse data type | SQLite declared type |
 |----------------------|----------------------|
-| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256` | `TEXT` |
+| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, `UInt512` | `TEXT` |
 | `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32` | `INTEGER` |
 | Floating-point types | `REAL` |
 | Other types | `TEXT` |
 
 For `Float32` and `Float64` columns, non-`NaN` values are written using SQLite native storage classes, while `NaN` values are written using ClickHouse text serialization. `Bool` and ordinary integer values are also written using SQLite native storage classes. Wide integers and complex types are written using ClickHouse text serialization. `NULL` values are written as SQLite `NULL`.
 
-When ClickHouse infers a schema from SQLite input, it uses the same mapping as the [SQLite database engine](/engines/database-engines/sqlite#data_types-support):
+When ClickHouse infers a schema from SQLite input, it uses the same mapping as the [SQLite database engine](/reference/engines/database-engines/sqlite#data_types-support):
 
 | SQLite declared type | ClickHouse inferred type |
 |----------------------|--------------------------|

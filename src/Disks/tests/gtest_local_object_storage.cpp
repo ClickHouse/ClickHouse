@@ -345,7 +345,8 @@ TEST(LocalObjectStorage, ListObjectsToleratesConcurrentAtomicRename)
         size_t gen = 0;
         while (!stop.load(std::memory_order_relaxed))
         {
-            const fs::path tmp_path = root / ("churn_" + std::to_string(w) + ".json.tmp." + std::to_string(gen++));
+            const fs::path tmp_path = root / ("churn_" + std::to_string(w) + ".json.tmp." + std::to_string(gen));
+            ++gen;
             { std::ofstream(tmp_path) << "{\"v\":" << gen << "}"; }
             std::error_code ec;
             fs::rename(tmp_path, final_path, ec);
@@ -464,7 +465,7 @@ TEST(LocalObjectStorage, TryGetObjectMetadataToleratesNonDirectoryPathComponent)
         ASSERT_FALSE(ec) << "Failed to chmod 000 the subdirectory: " << ec.message();
 
         EXPECT_THROW(
-            storage->tryGetObjectMetadata((no_access / "hidden.txt").string(), /*with_tags=*/ false),
+            (void)storage->tryGetObjectMetadata((no_access / "hidden.txt").string(), /*with_tags=*/ false),
             fs::filesystem_error);
 
         fs::permissions(no_access, fs::perms::owner_all, fs::perm_options::replace, ec);

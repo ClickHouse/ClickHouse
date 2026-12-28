@@ -25,7 +25,7 @@ namespace DB
 
 ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
 {
-    auto span_kind_type = std::make_shared<DataTypeEnum8>(
+    auto span_kind_type = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"INTERNAL",    static_cast<Int8>(OpenTelemetry::SpanKind::INTERNAL)},
@@ -36,7 +36,7 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         }
     );
 
-    auto status_code_type = std::make_shared<DataTypeEnum8>(
+    auto status_code_type = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"UNSET",   static_cast<Int8>(OpenTelemetry::SpanStatus::UNSET)},
@@ -45,16 +45,16 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         }
     );
 
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     return ColumnsDescription
     {
         {"hostname", low_cardinality_string, "The hostname where this span was captured."},
         {"clickhouse_version", low_cardinality_string, "Version of the ClickHouse server that produced the row."},
         {"system_processor", low_cardinality_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"trace_id", std::make_shared<DataTypeUUID>(), "ID of the trace for executed query."},
-        {"span_id", std::make_shared<DataTypeUInt64>(), "ID of the trace span."},
-        {"parent_span_id", std::make_shared<DataTypeUInt64>(), "ID of the parent trace span."},
+        {"trace_id", make_intrusive<DataTypeUUID>(), "ID of the trace for executed query."},
+        {"span_id", make_intrusive<DataTypeUInt64>(), "ID of the trace span."},
+        {"parent_span_id", make_intrusive<DataTypeUInt64>(), "ID of the parent trace span."},
         {"operation_name", low_cardinality_string, "The name of the operation."},
         {"kind", std::move(span_kind_type), "The SpanKind of the span. "
             "INTERNAL — Indicates that the span represents an internal operation within an application. "
@@ -72,23 +72,24 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         // Also subtraction of two DateTime64 points doesn't work, so you can't
         // get duration.
         // It is much less hassle to just use UInt64 of microseconds.
-        {"start_time_us", std::make_shared<DataTypeUInt64>(), "The start time of the trace span (in microseconds)."},
-        {"finish_time_us", std::make_shared<DataTypeUInt64>(), "The finish time of the trace span (in microseconds)."},
-        {"finish_date", std::make_shared<DataTypeDate>(), "The finish date of the trace span."},
+        {"start_time_us", make_intrusive<DataTypeUInt64>(), "The start time of the trace span (in microseconds)."},
+        {"finish_time_us", make_intrusive<DataTypeUInt64>(), "The finish time of the trace span (in microseconds)."},
+        {"event_date", make_intrusive<DataTypeDate>(), "The finish date of the trace span."},
         {"status_code", std::move(status_code_type), "The status code of the span."},
         {"status_message", low_cardinality_string, "Error message."},
-        {"attribute", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeString>()), "Attribute depending on the trace span. They are filled in according to the recommendations in the OpenTelemetry standard."},
+        {"attribute", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeString>()), "Attribute depending on the trace span. They are filled in according to the recommendations in the OpenTelemetry standard."},
     };
 }
 
 NamesAndAliases OpenTelemetrySpanLogElement::getNamesAndAliases()
 {
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     return
     {
-        {"attribute.names", std::make_shared<DataTypeArray>(low_cardinality_string), "mapKeys(attribute)"},
-        {"attribute.values", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "mapValues(attribute)"}
+        {"attribute.names", make_intrusive<DataTypeArray>(low_cardinality_string), "mapKeys(attribute)"},
+        {"attribute.values", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "mapValues(attribute)"},
+        {"finish_date", make_intrusive<DataTypeDate>(), "event_date"},
     };
 }
 
@@ -106,25 +107,39 @@ void OpenTelemetrySpanLogElement::appendToBlock(MutableColumns & columns) const
     /// a flush is slower than the rate at which spans are produced the queue keeps growing, and
     /// `SYSTEM FLUSH LOGS opentelemetry_span_log` starts to exceed its 180 s timeout.
     const auto & hostname = getFQDNOrHostName();
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(hostname.data(), hostname.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(hostname.data(), hostname.size());
+    ++i;
     const std::string_view clickhouse_version = VERSION_STRING;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    ++i;
     const std::string_view system_processor = SYSTEM_PROCESSOR;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(system_processor.data(), system_processor.size());
-    typeid_cast<ColumnUUID &>(*columns[i++]).getData().push_back(span.trace_id);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.span_id);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.parent_span_id);
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(span.operation_name.data(), span.operation_name.size());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(span.kind));
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.start_time_us);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.finish_time_us);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(system_processor.data(), system_processor.size());
+    ++i;
+    typeid_cast<ColumnUUID &>(*columns[i]).getData().push_back(span.trace_id);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.span_id);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.parent_span_id);
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(span.operation_name.data(), span.operation_name.size());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(span.kind));
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.start_time_us);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.finish_time_us);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(
         DateLUT::instance().toDayNum(span.finish_time_us / 1000000).toUnderType());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(span.status_code));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(span.status_message.data(), span.status_message.size());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(span.status_code));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(span.status_message.data(), span.status_message.size());
+    ++i;
 
     {
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
+        auto & column_map = typeid_cast<ColumnMap &>(*columns[i]);
+        ++i;
         auto & offsets = column_map.getNestedColumn().getOffsets();
         auto & tuple_column = column_map.getNestedData();
         auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));

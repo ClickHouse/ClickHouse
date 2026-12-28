@@ -1,6 +1,4 @@
--- Tags: no-fasttest
--- no-fasttest: the Parquet format is not built in the fast-test image.
-
+-- Random settings limits: input_format_parquet_bloom_filter_push_down=(1, 1); input_format_parquet_memory_high_watermark=(67108864, None); output_format_parquet_bloom_filter_bits_per_value=(10.5, None); output_format_parquet_max_dictionary_size=(1048576, None); output_format_parquet_write_bloom_filter=(1, 1)
 -- The Parquet bloom-filter and dictionary-filter row-group legs hash the stored side in physical space
 -- (the dictionary is materialized as the decoded type and cast to the physical type, and the file's own
 -- bloom filter holds digests of the physical values) but hash query constants of the requested type.
@@ -13,6 +11,9 @@ set max_threads = 1;
 set max_insert_threads = 1;
 set max_block_size = 1000000;
 set output_format_parquet_row_group_size = 1000000;
+-- Several queries repeat a condition on the same file. Once the file is a few seconds old (in a slow build),
+-- the query condition cache would drop the row groups instead, and count them in `ParquetPrunedRowGroups`.
+set use_query_condition_cache = 0;
 
 insert into function file(currentDatabase() || '_05241_u32.parquet', Parquet, 'x UInt32')
     select toUInt32(70000) as x;
@@ -75,12 +76,15 @@ select count() from file(currentDatabase() || '_05241_u8.parquet', Parquet, 'x I
     settings input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0;
 
 -- Enum hints: narrowing into the enum's Int16, and a signedness flip through an Enum8.
+-- 3000000000 and 200 are not elements, so the number to Enum check is turned off.
 select count() from file(currentDatabase() || '_05241_u32big.parquet', Parquet, 'x Enum16(\'a\' = 24064)')
     where x = 'a'
-    settings input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0;
+    settings input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0,
+             check_conversion_from_numbers_to_enum = 0;
 select count() from file(currentDatabase() || '_05241_u8.parquet', Parquet, 'x Enum8(\'a\' = -56)')
     where x = 'a'
-    settings input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0;
+    settings input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0,
+             check_conversion_from_numbers_to_enum = 0;
 
 -- A unit change, which no width comparison can detect: the integer -> Date32 cast reads a value wider
 -- than 16 bits as a Unix timestamp, so 3000000000 seconds becomes a day number. Which day that is
