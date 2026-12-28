@@ -893,7 +893,8 @@ public:
             /*taken_block=*/nullptr,
             RightBlockSource::ParallelBucketFile);
 
-        if (--stream.blocks_left == 0)
+        --stream.blocks_left;
+        if (stream.blocks_left == 0)
         {
             stream.reader.reset();
             num_loaded_parts.fetch_add(1, std::memory_order_relaxed);
