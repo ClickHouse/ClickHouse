@@ -1666,6 +1666,10 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
+    DECLARE(Bool, allow_default_expressions_that_always_fail, false, R"(
+Allow a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression of a column that fails every time it is computed, for example an expression of type `Array(Float32)` for a column of type `Float32`, or a lambda function whose body fails for every array element. Otherwise `CREATE TABLE`, `ATTACH TABLE` with a full definition and `ALTER TABLE` reject such an expression, which would fail later at `INSERT` or `SELECT`. An expression that fails only for some values, such as converting a `String` to `UInt32`, is allowed. Tables that already have such an expression are loaded regardless of this setting.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "Reject column default expressions that fail every time they are computed"}) \
     DECLARE(Bool, allow_nondeterministic_engine_arguments, false, R"(
 Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, and
 subqueries in the arguments of the engine of a new table or database, and of the table function of
@@ -10054,8 +10058,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
 In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
-This includes the query that such a materialized view runs on an `INSERT` into its source.
 A `DEFINER` view uses the value from the settings of its definer.
+The query that any materialized view runs on an `INSERT` into its source does not use the value of the `INSERT` or of the session.
+A filter in the `SETTINGS` of the view's own query still applies.
 
 **Example**
 
