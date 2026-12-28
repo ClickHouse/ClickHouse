@@ -445,6 +445,11 @@ std::optional<CSN> TransactionLog::processCSNLogs(const Strings & names, const S
     const CSN last_csn = Tx::deserializeCSN(last_entry);
     LOG_TRACE(log, "Loading {} entries from {}: {}..{}", entries_count, zookeeper_path_log, names.front(), last_entry);
 
+    if (last_csn < TSA_READ_ONE_THREAD(last_loaded_csn))
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The newest entry in {} is {}, below the loaded CSN {}",
+            zookeeper_path_log, last_entry, TSA_READ_ONE_THREAD(last_loaded_csn));
+
     std::vector<std::pair<TIDHash, CSNEntry>> loaded;
     loaded.reserve(entries_count);
     for (size_t i = 0; i < entries_count; ++i)
