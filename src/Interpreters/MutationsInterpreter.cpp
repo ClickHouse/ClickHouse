@@ -2608,27 +2608,36 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         stage.new_actions_chain = std::make_unique<ActionsChain>(ExpressionActionsSettings(context));
         auto & actions_chain = *stage.new_actions_chain;
 
-        /// A subcolumn of a column an earlier stage wrote is computed from that column, not read from the part.
         auto make_step_dag = [&]() -> ActionsDAG
         {
             if (actions_chain.getStepsSize() > 0)
                 return ActionsDAG(actions_chain.getLastStepAvailableOutputColumns());
-            ActionsDAG dag(input_columns);
+            auto step_columns = input_columns;
             for (const auto & subcolumn : subcolumns_of_written_columns)
+                step_columns.emplace_back(subcolumn.type, subcolumn.name);
+            return ActionsDAG(step_columns);
+        };
+
+        auto add_step = [&](ActionsAndProjectInputsFlagPtr actions)
+        {
+            /// A subcolumn of a column an earlier stage wrote is computed from that column, not read from the part.
+            /// It is an input until here: a text index on a subcolumn is matched by the name of the input.
+            if (actions_chain.getStepsSize() == 0 && !subcolumns_of_written_columns.empty())
             {
-                auto name_type = make_intrusive<DataTypeString>();
-                String name = subcolumn.getSubcolumnName();
-                /// The actions visitor resolves a name to the last node that has it,
-                /// so the literal must not take the name of a column the stage reads.
-                String name_node_name = calculateConstantActionNodeName(Field(name));
-                while (table_expression_data->hasColumn(name_node_name))
-                    name_node_name = "_" + name_node_name;
-                const auto & name_node = dag.addColumn(name_type->createColumnConst(1, name), name_type, name_node_name);
-                const auto & value = dag.addFunction(FunctionFactory::instance().get("getSubcolumn", execution_context),
-                    {&dag.findInOutputs(subcolumn.getNameInStorage()), &name_node}, subcolumn.name);
-                dag.getOutputs().push_back(&value);
+                ActionsDAG dag(input_columns);
+                for (const auto & subcolumn : subcolumns_of_written_columns)
+                {
+                    auto name_type = make_intrusive<DataTypeString>();
+                    Field name(subcolumn.getSubcolumnName());
+                    const auto & name_node = dag.addColumn(name_type->createColumnConst(1, name), name_type, calculateConstantActionNodeName(name));
+                    const auto & value = dag.addFunction(FunctionFactory::instance().get("getSubcolumn", execution_context),
+                        {&dag.findInOutputs(subcolumn.getNameInStorage()), &name_node}, subcolumn.name);
+                    dag.getOutputs().push_back(&value);
+                }
+                dag.mergeInplace(std::move(actions->dag));
+                actions->dag = std::move(dag);
             }
-            return dag;
+            actions_chain.addStep(std::make_unique<ActionsChainStep>(std::move(actions)));
         };
 
         /// 4. Build filter step (combine all filter expressions with AND).
@@ -2748,8 +2757,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
             if (text_index_table)
                 QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(filter_actions)));
+            add_step(std::move(filter_actions));
         }
 
         /// 5. Build update step.
@@ -2849,8 +2857,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
             if (text_index_table && stage.has_command_assignments)
                 QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(update_actions)));
+            add_step(std::move(update_actions));
         }
 
         /// 6. Build initial step if chain is empty (needed for first stage).
@@ -2896,8 +2903,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto proj_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             proj_actions->dag = std::move(proj_dag);
             proj_actions->project_input = true;
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(proj_actions)));
+            add_step(std::move(proj_actions));
         }
 
         actions_chain.finalize();

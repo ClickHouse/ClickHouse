@@ -114,6 +114,22 @@ ALTER TABLE t_names2 UPDATE a = [7, 8, 9] WHERE id = 1, UPDATE b = `getSubcolumn
     SETTINGS mutations_sync = 2;
 SELECT id, a, b FROM t_names2 ORDER BY id;
 
+SELECT 'text index on a subcolumn';
+DROP TABLE IF EXISTS t_text;
+CREATE TABLE t_text
+(
+    id UInt8, tu Tuple(s String, n UInt32), b UInt8, c UInt8,
+    INDEX idx (tu.s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(tu.s))
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_text VALUES (1, ('Hello world', 1), 0, 0), (2, ('foo', 2), 0, 0), (3, ('bar', 3), 0, 0), (4, ('baz', 4), 0, 0);
+-- The index makes both functions case-insensitive, for the rows the first command rewrites and for the others.
+ALTER TABLE t_text UPDATE tu = ('HELLO you', 20) WHERE id = 2, UPDATE b = hasToken(tu.s, 'hello'), c = hasAnyTokens(tu.s, 'hello') WHERE 1
+    SETTINGS mutations_sync = 2;
+SELECT id, tu, b, c FROM t_text ORDER BY id;
+ALTER TABLE t_text UPDATE tu = ('HELLO again', 30) WHERE id = 3, DELETE WHERE hasAnyTokens(tu.s, 'hello') SETTINGS mutations_sync = 2;
+SELECT id, tu, b, c FROM t_text ORDER BY id;
+
 SELECT 'memory engine';
 DROP TABLE IF EXISTS t_memory;
 CREATE TABLE t_memory (id UInt8, a Array(UInt32), b UInt64) ENGINE = Memory;
@@ -131,4 +147,5 @@ DROP TABLE t_two;
 DROP TABLE t_alias;
 DROP TABLE t_names;
 DROP TABLE t_names2;
+DROP TABLE t_text;
 DROP TABLE t_memory;
