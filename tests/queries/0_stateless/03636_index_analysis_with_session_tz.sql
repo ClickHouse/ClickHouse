@@ -2,6 +2,8 @@
 SET allow_unstable_functions_in_keys = 1;
 
 SET explain_query_plan_default = 'legacy';
+-- INSERTs and merges compute the key in the time zone of merges, the server one here, whatever the `session_timezone`,
+-- so the bounds of the key condition are the start of the day in the server time zone.
 SET session_timezone = 'UTC';
 -- For explain with indexes and key condition values verification
 SET parallel_replicas_local_plan = 1;
@@ -16,7 +18,7 @@ SELECT '-- PK UTC timezone';
 
 SELECT count() FROM 03636_data_pk WHERE ts = 1756882680;
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime(1756882680, serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_pk WHERE ts = 1756882680
 )
@@ -29,7 +31,7 @@ SELECT '-- PK EST timezone';
 
 SELECT count() FROM 03636_data_pk WHERE ts = 1756882680 SETTINGS session_timezone = 'EST';
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime(1756882680, serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_pk WHERE ts = 1756882680
 )
@@ -49,7 +51,7 @@ SELECT '-- Partitions UTC timezone';
 
 SELECT count() FROM 03636_data_partitions WHERE ts = 1756882680;
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime(1756882680, serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_partitions WHERE ts = 1756882680
 )
@@ -62,7 +64,7 @@ SELECT '-- Partitions EST timezone';
 
 SELECT count() FROM 03636_data_partitions WHERE ts = 1756882680 SETTINGS session_timezone = 'EST';
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime(1756882680, serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_partitions WHERE ts = 1756882680
 )
@@ -82,7 +84,7 @@ SELECT '-- Partitions UTC timezone';
 
 SELECT count() FROM 03636_data_parsed WHERE ts = '2025-09-02 19:00:00';
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime('2025-09-02 19:00:00', serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_parsed WHERE ts = '2025-09-02 19:00:00'
 )
@@ -95,7 +97,7 @@ SELECT '-- Partitions EST timezone';
 
 SELECT count() FROM 03636_data_parsed WHERE ts = '2025-09-02 19:00:00' SETTINGS session_timezone = 'EST';
 
-SELECT trim(explain)
+SELECT replaceAll(trim(explain), toString(toUnixTimestamp(toStartOfDay(toDateTime('2025-09-02 19:00:00', serverTimezone())))), 'start_of_day')
 FROM (
     EXPLAIN indexes = 1 SELECT count() FROM 03636_data_parsed WHERE ts = '2025-09-02 19:00:00'
 )
