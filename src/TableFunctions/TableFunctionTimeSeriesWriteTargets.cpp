@@ -34,10 +34,10 @@ namespace
 ColumnsDescription targetStructure()
 {
     return ColumnsDescription{
-        {"target_database", std::make_shared<DataTypeString>()},
-        {"target_table", std::make_shared<DataTypeString>()},
-        {"target_columns", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())},
-        {"granted", std::make_shared<DataTypeUInt8>()},
+        {"target_database", make_intrusive<DataTypeString>()},
+        {"target_table", make_intrusive<DataTypeString>()},
+        {"target_columns", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())},
+        {"granted", make_intrusive<DataTypeUInt8>()},
     };
 }
 
@@ -120,14 +120,14 @@ StoragePtr TableFunctionTimeSeriesWriteTargets::executeImpl(
 
     Block res;
     res.insert(ColumnWithTypeAndName{
-        std::move(target_databases), std::make_shared<DataTypeString>(), "target_database"});
+        std::move(target_databases), make_intrusive<DataTypeString>(), "target_database"});
     res.insert(ColumnWithTypeAndName{
-        std::move(target_tables), std::make_shared<DataTypeString>(), "target_table"});
+        std::move(target_tables), make_intrusive<DataTypeString>(), "target_table"});
     res.insert(ColumnWithTypeAndName{
         std::move(target_columns),
-        std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
         "target_columns"});
-    res.insert(ColumnWithTypeAndName{std::move(granted), std::make_shared<DataTypeUInt8>(), "granted"});
+    res.insert(ColumnWithTypeAndName{std::move(granted), make_intrusive<DataTypeUInt8>(), "granted"});
 
     return std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), targetStructure(), res);
 }

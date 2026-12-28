@@ -109,7 +109,7 @@ namespace
     }
 
     SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
-    SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
+                                    const PrometheusQueryTree::InstantSelector * instant_selector_node,
                                     const Node * node,
                                     bool filter_stale_markers,
                                     ConverterContext & context)
@@ -285,7 +285,7 @@ namespace
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
     auto range_selector = fromRangeSelector(
-        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
+        instant_selector_node->toString(*context.promql_tree), instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
     auto vector_grid = applyFunctionOverRange(
         instant_selector_node, "last_over_time", {std::move(range_selector)}, context);
     return replaceStaleMarkersWithNulls(std::move(vector_grid), context);
@@ -295,7 +295,7 @@ SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_
 SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
     auto range_selector = fromRangeSelector(
-        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
+        instant_selector_node->toString(*context.promql_tree), instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
 
     /// Replaces the value of every sample with its timestamp. Stale markers are kept so that last_over_time() can still
     /// select them and they are turned into absence below, exactly as for a plain instant selector.
@@ -387,7 +387,7 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
     return fromRangeSelector(
-        range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
+        range_selector_node->getInstantSelector()->toString(*context.promql_tree), range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
 }
 
 }

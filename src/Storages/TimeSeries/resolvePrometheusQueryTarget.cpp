@@ -195,12 +195,12 @@ namespace
         const String qualified_name = remote_id.database_name.empty()
             ? backQuoteIfNeed(remote_id.table_name)
             : backQuoteIfNeed(remote_id.database_name) + "." + backQuoteIfNeed(remote_id.table_name);
-        const auto string_type = std::make_shared<DataTypeString>();
-        const auto create_header = std::make_shared<const Block>(Block{{string_type, "statement"}});
-        const auto describe_header = std::make_shared<const Block>(Block{{string_type, "name"}, {string_type, "type"}});
-        const auto setting_header = std::make_shared<const Block>(Block{{string_type, "s"}});
+        const auto string_type = make_intrusive<DataTypeString>();
+        const auto create_header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{string_type, "statement"}});
+        const auto describe_header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{string_type, "name"}, ColumnWithTypeAndName{string_type, "type"}});
+        const auto setting_header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{string_type, "s"}});
         const auto targets_header = std::make_shared<const Block>(
-            Block{{string_type, "target_database"}, {string_type, "target_table"}, {std::make_shared<DataTypeUInt8>(), "granted"}});
+            Block{ColumnWithTypeAndName{string_type, "target_database"}, ColumnWithTypeAndName{string_type, "target_table"}, ColumnWithTypeAndName{make_intrusive<DataTypeUInt8>(), "granted"}});
 
         /// On the server's own context, and only ever after the caller's own grants are checked: a read
         /// requires READ ON REMOTE above, so the probe reports nothing the caller's own cluster() could not.
@@ -309,7 +309,7 @@ namespace
         for (size_t i = 0; i != columns_to_send.size(); ++i)
             check_insert_grant += (i ? ", " : "") + backQuoteIfNeed(columns_to_send[i]);
         check_insert_grant += ") ON " + qualified_name;
-        const auto grant_header = std::make_shared<const Block>(Block{{std::make_shared<DataTypeUInt8>(), "result"}});
+        const auto grant_header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{make_intrusive<DataTypeUInt8>(), "result"}});
         /// Why the sink's insert would be refused on the replica, empty when it would not.
         auto insert_refusal = [&](const auto & pool, const String & replica_table) -> String
         {
