@@ -32,6 +32,7 @@
             rightPad(toString(number % 1000000), 16 + intHash32(number % 1000000) % 49, 'x')
         FROM numbers_mt(1e7)
     </fill_query>
+    <fill_query>OPTIMIZE TABLE t_variadic FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>SELECT count(distinct a) FROM t_{uniq_keys} GROUP BY a FORMAT Null</query>
     <query>SELECT uniqExact(a) FROM t_{uniq_keys} GROUP BY a FORMAT Null</query>
