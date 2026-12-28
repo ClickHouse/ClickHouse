@@ -1,17 +1,17 @@
 -- before
-db_a	common	['db_c.mv_common']
+db_a	common	['db_c.mv_common','db_a.v_inside','db_c.v']
 db_a	only_a	['db_c.mv_only_a']
 db_a	src	['db_a.mv']
 db_b	common	[]
 db_b	src	['db_b.mv']
 -- one-sided table with a dependent view
-db_a	common	['db_c.mv_common']
+db_a	common	['db_c.mv_common','db_a.v_inside','db_c.v']
 db_a	only_a	['db_c.mv_only_a']
 db_a	src	['db_a.mv']
 db_b	common	[]
 db_b	src	['db_b.mv']
 -- exchanged
-db_a	common	['db_c.mv_common']
+db_a	common	['db_c.mv_common','db_b.v_inside','db_c.v']
 db_a	src	['db_b.mv']
 db_b	common	[]
 db_b	only_a	[]
@@ -25,7 +25,7 @@ c.src	['db_b']	['mv_outside']
 a.dst	mv created in a	to a.src
 b.dst	mv created in b	to b.src
 -- exchanged back
-db_a	common	['db_c.mv_common']
+db_a	common	['db_c.mv_common','db_a.v_inside','db_c.v']
 db_a	only_a	['db_c.mv_only_a']
 db_a	src	['db_a.mv']
 db_b	common	[]
