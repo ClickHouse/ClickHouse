@@ -12790,6 +12790,8 @@ private:
             }
         }
 
+        /// A restored part keeps its naming scheme, as an attached one. On a rejection the temporary directories are removed.
+        storage->checkColumnFilenamesForCollisionInPartsToAttach(parts);
         storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
         parts.clear();
         temp_part_dirs.clear();
