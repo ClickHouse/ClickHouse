@@ -473,6 +473,9 @@ void HTTPHandler::processQuery(
             rejectRequestInput(deferred_unrecognized_params.front().first);
         if (params.has("role"))
             rejectRequestInput("role");
+        /// It sets the revision of all `Native` data that the query writes, for example to a file.
+        if (params.has("client_protocol_version"))
+            rejectRequestInput("client_protocol_version");
         /// The query runs as the definer or as the user of the rule: these would choose its running query to replace and its quota key.
         for (const auto * name : {"query_id", "quota_key"})
             if (params.has(name))

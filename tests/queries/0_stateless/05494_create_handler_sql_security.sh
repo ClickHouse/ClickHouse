@@ -134,7 +134,7 @@ done
 
 echo "--- 6. a request to it can choose only the output format and the query parameters"
 as_default "CREATE HANDLER h6_${DB} URL '/${DB}/h6' METHODS (POST) DEFINER = ${U_DEF} SQL SECURITY DEFINER AS INSERT INTO ${DB}.t3 SELECT 6"
-for param in "role=r_${DB}" "max_threads=1" "filter=1" "select=1" "profile=default" "database=${DB}" "session_id=s_${DB}" "query_id=q6_${DB}" "quota_key=k_${DB}" "foo=1"; do
+for param in "role=r_${DB}" "max_threads=1" "filter=1" "select=1" "profile=default" "database=${DB}" "session_id=s_${DB}" "query_id=q6_${DB}" "quota_key=k_${DB}" "client_protocol_version=54492" "foo=1"; do
     echo "${param%%=*}: $(request -X POST "${BASE}/${DB}/h6?${param}")"
 done
 echo "X-ClickHouse-Database: $(request -X POST -H "X-ClickHouse-Database: ${DB}" "${BASE}/${DB}/h6")"

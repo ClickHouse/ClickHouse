@@ -1204,10 +1204,12 @@ Since version 27.1, a request can affect such a query only in these ways:
 The following is rejected with an exception:
 
 - all other settings, including `select`, `filter`, `order`, `sort`, `database` and `profile`;
-- `role`, `session_id`, `query_id` and `quota_key`;
+- `role`, `session_id`, `query_id`, `quota_key`, `client_protocol_version`, `wait_end_of_query` and `buffer_size`;
 - the `X-ClickHouse-Database`, `X-ClickHouse-Query-Id` and `X-ClickHouse-Quota` headers;
 - external tables;
 - unknown URL parameters.
+
+A `param_<name>` that the query does not declare is ignored.
 
 To change the settings of the query, set them in the profile of the user or in the `SETTINGS` clause of the query.
 A value in the `SETTINGS` clause can be a query parameter, so a request can choose it:

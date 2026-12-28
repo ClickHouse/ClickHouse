@@ -529,6 +529,7 @@ def test_predefined_query_handler_fixed_user():
             ("X-ClickHouse-Query-Id", {"headers": {"X-ClickHouse-Query-Id": "fixed_user_query_2"}}, "stored\n"),
             ("quota_key", {"params": {"quota_key": "key"}}, "stored\n"),
             ("X-ClickHouse-Quota", {"headers": {"X-ClickHouse-Quota": "key"}}, "stored\n"),
+            ("client_protocol_version", {"params": {"client_protocol_version": "54492"}}, "stored\n"),
             ("role", {"params": {"role": "some_role"}}, None),
             ("foo", {"params": {"foo": "1"}}, None),
             # A file part is an external table, which hides the table of the stored query.
