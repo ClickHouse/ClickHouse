@@ -211,6 +211,8 @@ SETTINGS use_constant_folding_in_index_analysis = 1, use_query_condition_cache =
 SET to_start_of_interval_preserves_argument_type = 1;
 
 SELECT '-- equal values are in different partitions and key ranges when the session computes the key differently';
+-- A limit on `GROUP BY` or on sorting (`tests/config/users.d/limits.yaml` sets both) turns off the independent aggregation and windows.
+SET max_rows_to_group_by = 0, max_rows_to_sort = 0, max_bytes_to_sort = 0;
 SET max_threads = 4, enable_parallel_replicas = 0, optimize_use_implicit_projections = 0,
     allow_aggregate_partitions_independently = 1, allow_distinct_partitions_independently = 1,
     allow_limit_by_partitions_independently = 1, allow_window_partitions_independently = 1,
