@@ -22,6 +22,8 @@
 #include <Storages/StorageView.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/SelectQueryDescription.h>
+#include <TableFunctions/ITableFunction.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <Common/typeid_cast.h>
 #include <base/sort.h>
@@ -49,6 +51,8 @@ namespace Setting
     extern const SettingsBool extremes;
     extern const SettingsUInt64 max_result_rows;
     extern const SettingsUInt64 max_result_bytes;
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsString parallel_replicas_custom_key;
     extern const SettingsUInt64 query_plan_max_step_description_length;
 }
 
@@ -109,6 +113,44 @@ bool hasJoin(const ASTSelectWithUnionQuery & ast)
     return false;
 }
 
+bool readsTableFunctionWithSecrets(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
+    {
+        const auto * function = table_expression->table_function->as<ASTFunction>();
+        /// A call of a parameterized view looks like a table function whose arguments are all masked.
+        if (function && TableFunctionFactory::instance().isTableFunctionName(function->name)
+            && function->hasSecretParts())
+            return true;
+    }
+    for (const auto & child : ast.children)
+        if (child && readsTableFunctionWithSecrets(*child))
+            return true;
+    return false;
+}
+
+/// Like a `DEFINER` body, such a body reads with an identity the invoker does not have.
+void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, const StorageInMemoryMetadata & metadata)
+{
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+    const auto & settings = view_context.getSettingsRef();
+    const bool has_filters = !settings[Setting::additional_table_filters].value.empty();
+    const bool has_custom_key = view_context.canUseParallelReplicasCustomKey()
+        || !settings[Setting::parallel_replicas_custom_key].value.empty();
+    if (!has_filters && !has_custom_key)
+        return;
+    if (!StorageView::readsTableFunctionWithStoredCredentials(metadata))
+        return;
+    if (has_filters)
+        view_context.resetSettingsToDefaultValue({"additional_table_filters"});
+    if (has_custom_key)
+    {
+        view_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        view_context.setSetting("parallel_replicas_custom_key", String{});
+    }
+}
+
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
   */
@@ -120,6 +162,8 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
+    if (storage_snapshot->storage.getStorageID().database_name != ITableFunction::getDatabaseName())
+        dropInvokerFiltersIfBodyReadsWithStoredCredentials(*view_context, *storage_snapshot->metadata);
     /// The view query is the inner query of the view:
     /// e.g. it must read the table itself, not the inserted block of a materialized view.
     view_context->setIsViewInnerQuery(true);
@@ -246,8 +290,10 @@ StorageView::StorageView(
     const ASTCreateQuery & query,
     const ColumnsDescription & columns_,
     const String & comment,
-    bool is_parameterized_view_)
+    bool is_parameterized_view_,
+    bool converts_query_result_to_columns_)
     : IStorage(table_id_)
+    , converts_query_result_to_columns(converts_query_result_to_columns_)
 {
     StorageInMemoryMetadata storage_metadata;
     if (!is_parameterized_view_)
@@ -353,7 +399,8 @@ void StorageView::read(
     const auto & header = query_plan.getCurrentHeader();
 
     const auto * select_with_union = current_inner_query->as<ASTSelectWithUnionQuery>();
-    if (select_with_union && hasJoin(*select_with_union) && changedNullabilityOneWay(*header, expected_header))
+    if (!converts_query_result_to_columns && select_with_union && hasJoin(*select_with_union)
+        && changedNullabilityOneWay(*header, expected_header))
     {
         throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                             "Query from view {} returned Nullable column having not Nullable type in structure. "
@@ -507,6 +554,12 @@ void StorageView::checkAlterIsPossible(const AlterCommands & commands, ContextPt
         if (!command.isCommentAlter() && command.type != AlterCommand::MODIFY_SQL_SECURITY)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, getName());
     }
+}
+
+bool StorageView::readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata)
+{
+    const auto & query = metadata.getSelectQuery().inner_query;
+    return query && readsTableFunctionWithSecrets(*query);
 }
 
 void registerStorageView(StorageFactory & factory)

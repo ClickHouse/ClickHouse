@@ -36,6 +36,7 @@
 #include <Encoder.hh>
 #include <Node.hh>
 #include <Schema.hh>
+#include <Common/checkStackSize.h>
 
 #include <boost/algorithm/string.hpp>
 
@@ -116,6 +117,8 @@ AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(cons
 }
 AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name)
 {
+    checkStackSize();
+
     ++type_name_increment;
 
     switch (data_type->getTypeId())

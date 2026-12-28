@@ -82,6 +82,11 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
+    /// Whether the function cannot appear anywhere in a persisted table definition, not even nested in an argument of
+    /// another table function such as `remote`: the persisted definition is later resolved with no user or under the
+    /// connection's credentials, and not with the access rights of the user who reads the table.
+    virtual bool dependsOnCurrentUserGrants() const { return false; }
+
     // INSERT INTO TABLE FUNCTION ... PARTITION BY
     // Set partition by expression so `ITableFunctionObjectStorage` can construct a proper representation
     virtual void setPartitionBy(const ASTPtr &) {}
@@ -115,6 +120,14 @@ public:
 
 protected:
     virtual std::optional<AccessTypeObjects::Source> getSourceAccessObject() const;
+
+    /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function
+    /// (e.g. the overrides of a named collection) and so must not resolve to a column or alias: the trailing run of
+    /// `key = value` arguments, and the `wrapper_names` arguments, such as `headers(...)`, at any position. A
+    /// wrapper is removed by the storage parser, so it does not end the run. An `identifier = value` followed by
+    /// a positional argument is an ordinary comparison and is still analyzed.
+    static void appendNamedArgumentIndexes(
+        const QueryTreeNodePtr & query_node_table_function, std::vector<size_t> & result, const Strings & wrapper_names = {});
 
 private:
     virtual StoragePtr executeImpl(

@@ -253,6 +253,14 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
             sort_order_id = sort_order_id_value.safeGet<Int32>();
     }
 
+    std::optional<Int64> record_count;
+    if (hasPath(c_data_file_record_count))
+    {
+        auto record_count_value = getValueFromRowByName(row_index, c_data_file_record_count);
+        if (!record_count_value.isNull())
+            record_count = record_count_value.safeGet<Int64>();
+    }
+
     switch (content_type)
     {
         case FileContentType::DATA: {
@@ -270,7 +278,8 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                 /*lower_reference_data_file_path_ = */ std::nullopt,
                 /*upper_reference_data_file_path_ = */ std::nullopt,
                 /*equality_ids*/ std::nullopt,
-                sort_order_id);
+                sort_order_id,
+                record_count);
         }
         case FileContentType::POSITION_DELETE: {
             /// reference_file_path can be absent in schema for some reason, though it is present in specification: https://iceberg.apache.org/spec/#manifests

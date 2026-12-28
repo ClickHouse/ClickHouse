@@ -1,0 +1,18 @@
+-- a database name with a dot
+row
+-- a string accepted before keeps its meaning: one dot splits it into a database and a table
+1
+-- a database written as one identifier with a dot is read as db.table
+1
+1
+-- an empty database argument is the current database, which can have a dot
+1
+-- the passwords are masked in the query log
+SELECT * FROM remote('127.0.0.1', '`<db>.sub`.`leaf`', '<user>', '[HIDDEN]')
+SELECT * FROM remote('127.0.0.1', '`<db>.sub`', 'leaf', '[HIDDEN]')
+SELECT * FROM remote('127.0.0.1', `<db>.sub`, 'leaf', '[HIDDEN]', '[HIDDEN]')
+SELECT * FROM remote('127.0.0.1', `<db>.sub`, 'leaf', bare_user, '[HIDDEN]')
+SELECT * FROM remote('127.0.0.1', '', 'leaf', '[HIDDEN]')
+-- a cluster over a database name with a dot depends on the table it reads
+row
+1
