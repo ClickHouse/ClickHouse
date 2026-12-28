@@ -134,7 +134,9 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
 AlterConversions::AlterConversions(
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool is_patch_part_)
+    : is_patch_part(is_patch_part_)
 {
     for (const auto & command : mutation_commands_)
         addMutationCommand(command, context);
@@ -370,6 +372,10 @@ NameSet AlterConversions::getColumnsInvalidatingIndexes() const
 
 bool AlterConversions::isColumnDropped(const std::string & name, bool share_nested_offsets) const
 {
+    /// Exact names only: a Nested column under such a name is a column of the table.
+    if (is_patch_part && isPatchPartSystemColumn(name))
+        return false;
+
     /// Check exact match (e.g. DROP COLUMN `n.s`)
     if (dropped_columns.contains(name))
         return true;
@@ -480,6 +486,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .perform_alter_conversions = perform_alter_conversions,
             .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
+            .is_mutation_step = true,
         };
 
         steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
