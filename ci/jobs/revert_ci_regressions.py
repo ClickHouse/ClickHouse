@@ -1478,9 +1478,10 @@ def removes_it_from_base_branch(pull_request: dict) -> bool:
     ) and pull_request.get("baseRefName") == BASE_BRANCH
 
 
-def already_handled(merge_commit: str, number: int, repo: str) -> str:
+def already_handled(merge_commit: str, number: int, repo: str, dry_run=False) -> str:
     """Why pull request #`number` has already been dealt with, or "" if it has
-    not.
+    not. With `dry_run` nothing is deleted: the orphan branch described below
+    is reported and left on the remote.
 
     Four independent checks, from the most immediate to the most delayed. The
     revert is already on `master`: `git revert` records the reverted sha in the
@@ -1568,9 +1569,11 @@ def already_handled(merge_commit: str, number: int, repo: str) -> str:
             print(
                 f"NOTE: {exact} exists on the remote but no pull request has "
                 f"ever had it as its head -- an orphan of a failed revert "
-                f"attempt, deleting it"
+                f"attempt, {'which a run would delete' if dry_run else 'deleting it'}"
             )
-            if not Git.push(repo, f":refs/heads/{exact}"):
+            # A dry run reads on as if the deletion had worked, which is what
+            # a run does when it works.
+            if not dry_run and not Git.push(repo, f":refs/heads/{exact}"):
                 blocking.append(exact)
         else:
             blocking.append(name)
@@ -2695,8 +2698,10 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
 
     The guards are what decide whether an actionable verdict actually leads to a
     revert, so a dry run that skipped them would only be exercising the agent.
-    They query GitHub and the local history and change nothing, so they run as
-    they normally would; only the revert itself is replaced by a note."""
+    They query GitHub and the local history, so they run as they normally
+    would, with one exception: `already_handled` deletes the orphan branch of a
+    failed revert attempt, and is told not to. Only that and the revert itself
+    are replaced by a note."""
     number = investigation.offending_pull_request_number
     # As in `act`: the guards read GitHub, so the token is minted here and not
     # while the agent was running.
@@ -2723,7 +2728,7 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
             )
         else:
             try:
-                guard = already_handled(merge_commit, number, repo)
+                guard = already_handled(merge_commit, number, repo, dry_run=True)
             except Exception as e:  # noqa: BLE001 -- as in `act`, it stands down
                 guard = (
                     f"whether #{number} has already been reverted could not be "
