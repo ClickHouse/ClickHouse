@@ -75,6 +75,11 @@ namespace DB
   *  {table_path}/lost_part_count    - the number of the parts that were removed from the common set of parts because no replica had them.
   *                                    It is incremented by the transaction that removes such a part, see `removeLostInsertedPart`.
   *                                    It is shown in the `system.replicas` table.
+  *  {table_path}/parts_to_confirm/{part_name}:{replica}
+  *                                  - the parts of the replica that another replica has stored by itself as the data
+  *                                    of a repeated INSERT, while the replica that has inserted the part can still have it
+  *                                    in the temporary directory of the query, see `rememberPartToConfirm`. The value is what
+  *                                    identifies the data of the part. Usually there are no such nodes, and the node does not exist.
   *  {table_path}/parts/{partition_id}/{part_name}
   *                                  - the common set of parts, see `SimpleReplicatedPartEntry`.
   *  {table_path}/blocks/{block_id}  - the identifiers of the recently inserted blocks for deduplication. The value is the name of the part.
@@ -606,6 +611,9 @@ protected:
         std::optional<Int64> block_number;
         /// The number of the parts of the transaction: its block numbers are consecutive.
         size_t num_parts_of_transaction = 0;
+        /// The part was looked for in the common set, and it is not known whether the replica is registered for it:
+        /// not all parts of the common set were looked at. It is kept until the replica has all parts that it is registered for.
+        bool is_scanned = false;
     };
     using InterruptedInsertedParts = VectorWithMemoryTracking<InterruptedInsertedPart>;
     InterruptedInsertedParts interrupted_inserted_parts;
@@ -781,6 +789,8 @@ protected:
     /// and it is moved to its place as soon as the replica can do it:
     /// - if the server is stopped in between, the directories stay on the disks. When the replica starts, before it accepts queries,
     ///   it finds the directory of every such part by the checksums that the entry of the part has, and moves it to its place.
+    ///   The directories that are not found are kept in `interrupted_inserted_parts` until the replica has obtained all parts
+    ///   of the common set: a part that the replica is registered for is looked for among them before it is considered lost.
     /// - if the query fails in between, or the result of its transaction remains unknown, the parts are kept
     ///   in `interrupted_inserted_parts` instead of being removed with the query, and they are moved to their places in background.
     ///   Such a part is removed only when it is known that the replica is not registered for it.
@@ -796,8 +806,33 @@ protected:
     /// that are kept in the temporary directories (they are grouped by the partition), and moves them to their places.
     /// The parts that are found are removed from `candidates`. Returns false if not all parts of the common set were looked at,
     /// so it is not known whether the replica is registered for the remaining parts.
+    /// With `all_candidates_are_known` the candidates are all temporary directories of the replica (it is so when the replica starts):
+    /// a part that is not among them is not on the replica.
     using InterruptedInsertedPartsByPartition = MapWithMemoryTracking<String, InterruptedInsertedParts>;
-    bool restoreInsertedParts(const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored);
+    bool restoreInsertedParts(
+        const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored, bool all_candidates_are_known);
+
+    /// A replica that stores the data of a repeated `INSERT` as the part that another replica has inserted (see `ensureDuplicatesAreNotLost`)
+    /// can merge or mutate the part at once, while the replica that has inserted the part can still have it in the temporary directory
+    /// of the query: then the entry of the part is not in the common set when that replica looks for the part.
+    /// So the replica that stores the data records what identifies the data of the part for the replica that has inserted it,
+    /// in the node `{table_path}/parts_to_confirm/{part_name}:{replica}`. That replica looks at the records
+    /// when it moves its parts to their places, and removes them.
+    struct PartToConfirm
+    {
+        String part_name;
+        /// The replica that has inserted the part.
+        String replica;
+        /// The hash of the columns and the checksums of the part, as in the entry of the part.
+        String header;
+        String path;
+    };
+    using PartsToConfirm = VectorWithMemoryTracking<PartToConfirm>;
+    void rememberPartToConfirm(const zkutil::ZooKeeperPtr & zookeeper, const String & part_name, const PartEntry & entry);
+    /// The records about the parts of this replica, or of all replicas.
+    PartsToConfirm getPartsToConfirm(const zkutil::ZooKeeperPtr & zookeeper, bool of_all_replicas = false) const;
+    /// Removes the records about the parts that this replica has, and the records of the replicas that were removed.
+    void clearPartsToConfirm(const zkutil::ZooKeeperPtr & zookeeper);
 
     /// Moves a part from the temporary directory of an `INSERT` to the place of the part `part_name`.
     /// Returns false if the part is not needed anymore (for example, its range of blocks was removed in the meantime).

@@ -2023,18 +2023,40 @@ void StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart(const zkutil:
         }
     }
 
-    if (candidates.empty())
+    if (num_candidates)
+        LOG_INFO(log, "Found {} temporary directories of the INSERT queries that were interrupted. "
+            "Looking for the parts that this replica is registered for and that are not at their places", num_candidates);
+
+    /// It is called also when there are no directories: what the other replicas have recorded about the parts of this replica
+    /// is not needed anymore, see `rememberPartToConfirm`.
+    size_t num_restored = 0;
+    restoreInsertedParts(zookeeper, candidates, num_restored, /*all_candidates_are_known=*/ true);
+
+    if (!num_candidates)
         return;
 
-    LOG_INFO(log, "Found {} temporary directories of the INSERT queries that were interrupted. "
-        "Looking for the parts that this replica is registered for and that are not at their places", num_candidates);
+    /// The other directories are kept until the replica has obtained the parts of the common set that it does not have:
+    /// a part that the replica is registered for is looked for among them before it is considered lost,
+    /// see `tryRestoreInterruptedInsertedPart`. Not all parts of the common set were looked at here.
+    size_t num_kept = 0;
+    {
+        std::lock_guard lock(state_mutex);
+        for (auto & [_, partition_candidates] : candidates)
+        {
+            for (auto & candidate : partition_candidates)
+            {
+                if (!candidate.part)
+                    continue;
 
-    size_t num_restored = 0;
-    restoreInsertedParts(zookeeper, candidates, num_restored);
+                candidate.is_scanned = true;
+                interrupted_inserted_parts.push_back(std::move(candidate));
+                ++num_kept;
+            }
+        }
+    }
 
-    /// The other directories are not removed here: they are removed as the old temporary directories, see `cleanupTask`.
-    LOG_INFO(log, "Moved {} parts of the interrupted INSERT queries to their places. "
-        "The replica is not registered for the parts of the other {} temporary directories", num_restored, num_candidates - num_restored);
+    LOG_INFO(log, "Moved {} parts of the interrupted INSERT queries to their places. The other {} temporary directories are kept "
+        "until the replica has all parts that it is registered for", num_restored, num_kept);
 }
 
 void StorageSimpleReplicatedMergeTree::keepInterruptedInsertedParts(
@@ -2085,8 +2107,11 @@ void StorageSimpleReplicatedMergeTree::restoreInterruptedInsertedParts(const zku
     /// see `tryRestoreInterruptedInsertedPart`.
     std::lock_guard restore_lock(interrupted_inserted_parts_restore_mutex);
 
+    /// The parts that are not looked for in the common set yet, and the ones that were not found there.
     InterruptedInsertedPartsByPartition candidates;
+    InterruptedInsertedParts scanned_parts;
     bool has_unknown_results = false;
+    bool has_all_parts = false;
     {
         std::lock_guard lock(state_mutex);
         if (interrupted_inserted_parts.empty())
@@ -2094,17 +2119,31 @@ void StorageSimpleReplicatedMergeTree::restoreInterruptedInsertedParts(const zku
 
         for (auto & candidate : interrupted_inserted_parts)
         {
-            has_unknown_results |= candidate.is_result_unknown;
-            candidates[candidate.part->info.getPartitionId()].push_back(std::move(candidate));
+            if (candidate.is_scanned)
+            {
+                scanned_parts.push_back(std::move(candidate));
+            }
+            else
+            {
+                has_unknown_results |= candidate.is_result_unknown;
+                candidates[candidate.part->info.getPartitionId()].push_back(std::move(candidate));
+            }
         }
         interrupted_inserted_parts.clear();
+
+        /// The replica has all parts of the common set that it has to have, so the parts that were not found are not needed.
+        has_all_parts = missing_parts.empty();
     }
 
     /// The parts that are not moved to their places are kept again, also if nothing can be found out now.
     SCOPE_EXIT_MEMORY_SAFE({
-        bool has_parts = false;
+        bool has_parts_to_scan = false;
         {
             std::lock_guard lock(state_mutex);
+            for (auto & candidate : scanned_parts)
+                if (candidate.part)
+                    interrupted_inserted_parts.push_back(std::move(candidate));
+
             for (auto & [_, partition_candidates] : candidates)
             {
                 for (auto & candidate : partition_candidates)
@@ -2112,89 +2151,162 @@ void StorageSimpleReplicatedMergeTree::restoreInterruptedInsertedParts(const zku
                     if (candidate.part)
                     {
                         interrupted_inserted_parts.push_back(std::move(candidate));
-                        has_parts = true;
+                        has_parts_to_scan = true;
                     }
                 }
             }
         }
-        if (has_parts)
+        if (has_parts_to_scan)
             sync_task->scheduleAfter(SYNC_RETRY_PERIOD_MS);
     });
 
-    if (has_unknown_results)
-    {
-        /// A transaction with an unknown result can be committed later, if its request is still on its way. It has checked
-        /// the version of the record of the last transaction of the replica, so after the version is changed here,
-        /// every such transaction is either committed already or it will never be, see `commitWithBlockNumbers`.
-        /// If the transaction is committed in between, the version is not the same: the exception is thrown, and it is tried again.
-        const String last_commit_path = zkutil::joinZooKeeperPath(replica_path, "last_commit");
-
-        std::lock_guard lock(commit_mutex);
-        Coordination::Stat stat;
-        const String record = zookeeper->get(last_commit_path, &stat);
-        cached_last_commit_version.reset();
-        zookeeper->set(last_commit_path, record, stat.version, &stat);
-        cached_last_commit_version = stat.version;
-    }
-
     size_t num_restored = 0;
-    const bool is_complete = restoreInsertedParts(zookeeper, candidates, num_restored);
-
-    /// The replica is not registered for the other parts: their transactions were not committed, or the parts were removed
-    /// from the common set in the meantime. They are removed, as a failed query removes its temporary parts.
-    /// If it is not known, the directories stay on the disks: they are looked at when the replica starts,
-    /// and they are removed as the old temporary directories, see `cleanupTask`.
     size_t num_removed = 0;
-    size_t num_left = 0;
-    for (auto & [_, partition_candidates] : candidates)
+    size_t num_kept = 0;
+
+    if (!candidates.empty())
     {
-        for (auto & candidate : partition_candidates)
+        if (has_unknown_results)
         {
-            if (!candidate.part)
-                continue;
+            /// A transaction with an unknown result can be committed later, if its request is still on its way. It has checked
+            /// the version of the record of the last transaction of the replica, so after the version is changed here,
+            /// every such transaction is either committed already or it will never be, see `commitWithBlockNumbers`.
+            /// If the transaction is committed in between, the version is not the same: the exception is thrown, and it is tried again.
+            const String last_commit_path = zkutil::joinZooKeeperPath(replica_path, "last_commit");
 
-            if (is_complete)
-            {
-                candidate.part->is_temp = true;
-                ++num_removed;
-            }
-            else
-            {
-                ++num_left;
-            }
+            std::lock_guard lock(commit_mutex);
+            Coordination::Stat stat;
+            const String record = zookeeper->get(last_commit_path, &stat);
+            cached_last_commit_version.reset();
+            zookeeper->set(last_commit_path, record, stat.version, &stat);
+            cached_last_commit_version = stat.version;
+        }
 
+        const bool is_complete = restoreInsertedParts(zookeeper, candidates, num_restored, /*all_candidates_are_known=*/ false);
+
+        /// The replica is not registered for a part that is not found when all parts that can be the part were looked at:
+        /// the transaction of its query was not committed, or the part was removed from the common set in the meantime.
+        /// Such a part is removed, as a failed query removes its temporary parts. It is known exactly for a part
+        /// with a known block number. The other parts are kept until the replica has all parts that it is registered for.
+        for (auto & [_, partition_candidates] : candidates)
+        {
+            for (auto & candidate : partition_candidates)
+            {
+                if (!candidate.part)
+                    continue;
+
+                if (candidate.block_number || is_complete)
+                {
+                    candidate.part->is_temp = true;
+                    candidate.part.reset();
+                    candidate.directory_holder = {};
+                    ++num_removed;
+                }
+                else
+                {
+                    candidate.is_scanned = true;
+                    scanned_parts.push_back(std::move(candidate));
+                    ++num_kept;
+                }
+            }
+        }
+    }
+    else if (has_all_parts)
+    {
+        /// The directories stay on the disks: they are removed as the old temporary directories, see `cleanupTask`.
+        for (auto & candidate : scanned_parts)
+        {
             candidate.part.reset();
             candidate.directory_holder = {};
+            ++num_removed;
         }
+
+        LOG_INFO(log, "The replica has all parts that it is registered for: {} temporary directories of the interrupted INSERT queries "
+            "are not needed, they will be removed as old temporary directories", num_removed);
+        return;
+    }
+    else
+    {
+        return;
     }
 
     LOG_INFO(log, "Moved {} parts of the failed INSERT queries to their places. The replica is not registered for {} parts, they are removed{}",
         num_restored, num_removed,
-        num_left ? fmt::format(". It is not known for {} parts, their temporary directories are left on the disks", num_left) : "");
+        num_kept ? fmt::format(". It is not known for {} parts, they are kept", num_kept) : "");
 }
 
 bool StorageSimpleReplicatedMergeTree::restoreInsertedParts(
-    const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored)
+    const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored, bool all_candidates_are_known)
 {
+    /// The parts of this replica that another replica has stored by itself, see `rememberPartToConfirm`: the entry of such a part
+    /// can be replaced already by the result of a merge or of a mutation that the other replica has assigned.
+    for (const auto & part_to_confirm : getPartsToConfirm(zookeeper))
+    {
+        const auto info = MergeTreePartInfo::tryParsePartName(part_to_confirm.part_name, format_version);
+
+        /// The record is not needed if the replica has the part or the part that has replaced it.
+        bool is_resolved = !info || getActiveContainingPart(*info) || getPartIfExists(*info, {DataPartState::PreActive});
+
+        if (!is_resolved)
+        {
+            const String digest = getPartHeaderDigest(part_to_confirm.header);
+            if (auto it = candidates.find(info->getPartitionId()); it != candidates.end())
+            {
+                for (auto & candidate : it->second)
+                {
+                    if (!candidate.part || getPartHeaderDigest(candidate.header) != digest)
+                        continue;
+
+                    if (candidate.block_number && *candidate.block_number != info->min_block)
+                        continue;
+
+                    const String directory = candidate.directory;
+                    if (restoreInsertedPart(candidate, *info, part_to_confirm.part_name))
+                    {
+                        LOG_INFO(log, "The part {} was inserted by a query that was interrupted after its transaction in Keeper, "
+                            "and another replica has stored the same data as this part. The part is moved to its place "
+                            "from the temporary directory {}", part_to_confirm.part_name, directory);
+                        ++num_restored;
+                    }
+
+                    is_resolved = true;
+                    break;
+                }
+            }
+
+            /// The data of the part is not on this replica.
+            is_resolved |= all_candidates_are_known;
+        }
+
+        if (is_resolved)
+            zookeeper->tryRemove(part_to_confirm.path);
+    }
+
+    if (candidates.empty())
+        return true;
+
     /// The block number of a part is known if its query has failed after its transaction: then only the part of the common set
     /// with that block number is looked at. Otherwise (the result of the transaction is unknown, or the server was stopped)
     /// the part is one of the parts of the last transactions of this replica. The record of the last transaction has
     /// its first block number, and the block numbers of a transaction are consecutive, so the parts of the other replicas
     /// that were inserted after it are not looked at: there can be many of them if the replica did not work for a long time.
-    size_t max_parts_of_transaction = 1000;
+    /// The parts of one transaction can be in different partitions, so the parts are counted in all partitions.
+    /// It is only to look at fewer parts here: a part that is not found is not removed if it is not known exactly
+    /// that the replica is not registered for it, see the callers.
+    size_t max_parts_of_transaction = 100;
+    size_t num_parts_with_unknown_names = 0;
     for (const auto & [_, partition_candidates] : candidates)
     {
-        size_t num_parts_with_unknown_names = 0;
         for (const auto & candidate : partition_candidates)
         {
-            if (!candidate.block_number)
-            {
-                ++num_parts_with_unknown_names;
-                max_parts_of_transaction = std::max(max_parts_of_transaction, candidate.num_parts_of_transaction);
-            }
+            if (!candidate.part || candidate.block_number)
+                continue;
+
+            ++num_parts_with_unknown_names;
+            max_parts_of_transaction = std::max(max_parts_of_transaction, candidate.num_parts_of_transaction);
         }
-        max_parts_of_transaction = std::max(max_parts_of_transaction, num_parts_with_unknown_names);
     }
+    max_parts_of_transaction = std::max(max_parts_of_transaction, num_parts_with_unknown_names);
 
     std::optional<Int64> last_commit;
     {
@@ -2215,6 +2327,9 @@ bool StorageSimpleReplicatedMergeTree::restoreInsertedParts(
         bool has_unknown_block_numbers = false;
         for (const auto & candidate : partition_candidates)
         {
+            if (!candidate.part)
+                continue;
+
             if (candidate.block_number)
                 known_block_numbers.insert(*candidate.block_number);
             else
@@ -2272,7 +2387,9 @@ bool StorageSimpleReplicatedMergeTree::restoreInsertedParts(
 
         parts_to_check.insert(parts_to_check.end(), parts_with_unknown_names.begin(), parts_with_unknown_names.end());
 
-        size_t num_remaining_candidates = partition_candidates.size();
+        size_t num_remaining_candidates = 0;
+        for (const auto & candidate : partition_candidates)
+            num_remaining_candidates += candidate.part != nullptr;
 
         /// Looks for the part with these checksums among the parts in the temporary directories.
         auto restore = [&](const MergeTreePartInfo & info, const String & part_name, const String & digest)
@@ -2350,6 +2467,76 @@ bool StorageSimpleReplicatedMergeTree::restoreInsertedParts(
     }
 
     return is_complete;
+}
+
+void StorageSimpleReplicatedMergeTree::rememberPartToConfirm(const zkutil::ZooKeeperPtr & zookeeper, const String & part_name, const PartEntry & entry)
+{
+    const String path = zkutil::joinZooKeeperPath(zookeeper_path, "parts_to_confirm");
+    zookeeper->createIfNotExists(path, "");
+    zookeeper->createIfNotExists(zkutil::joinZooKeeperPath(path, part_name + ":" + entry.creator), entry.part_header);
+}
+
+StorageSimpleReplicatedMergeTree::PartsToConfirm StorageSimpleReplicatedMergeTree::getPartsToConfirm(
+    const zkutil::ZooKeeperPtr & zookeeper, bool of_all_replicas) const
+{
+    const String path = zkutil::joinZooKeeperPath(zookeeper_path, "parts_to_confirm");
+
+    /// Usually the node does not exist: it is created when a replica stores the data of a repeated `INSERT` as the part of another replica.
+    Strings names;
+    const auto code = zookeeper->tryGetChildren(path, names);
+    if (code == Coordination::Error::ZNONODE)
+        return {};
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, path);
+
+    PartsToConfirm res;
+    for (const auto & name : names)
+    {
+        /// The name of a part has no colons, and the name of a replica can have them.
+        const size_t separator = name.find(':');
+        if (separator == String::npos)
+            continue;
+
+        PartToConfirm part_to_confirm;
+        part_to_confirm.part_name = name.substr(0, separator);
+        part_to_confirm.replica = name.substr(separator + 1);
+        part_to_confirm.path = zkutil::joinZooKeeperPath(path, name);
+
+        if (!of_all_replicas && part_to_confirm.replica != replica_name)
+            continue;
+
+        /// The node can be removed in the meantime by the replica that it is about.
+        if (zookeeper->tryGet(part_to_confirm.path, part_to_confirm.header))
+            res.push_back(std::move(part_to_confirm));
+    }
+    return res;
+}
+
+void StorageSimpleReplicatedMergeTree::clearPartsToConfirm(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    std::optional<Strings> existing_replicas;
+
+    for (const auto & part_to_confirm : getPartsToConfirm(zookeeper, /*of_all_replicas=*/ true))
+    {
+        if (part_to_confirm.replica != replica_name)
+        {
+            /// The replica was removed: nobody looks at the record.
+            if (!existing_replicas)
+                existing_replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+
+            if (std::ranges::find(*existing_replicas, part_to_confirm.replica) == existing_replicas->end())
+                zookeeper->tryRemove(part_to_confirm.path);
+
+            continue;
+        }
+
+        const auto info = MergeTreePartInfo::tryParsePartName(part_to_confirm.part_name, format_version);
+
+        /// The replica has the part, or the part that has replaced it: the usual case, when the query of this replica
+        /// was moving the part to its place while the other replica was storing the same data.
+        if (!info || getActiveContainingPart(*info))
+            zookeeper->tryRemove(part_to_confirm.path);
+    }
 }
 
 bool StorageSimpleReplicatedMergeTree::restoreInsertedPart(
@@ -5696,6 +5883,7 @@ void StorageSimpleReplicatedMergeTree::cleanupTask()
             clearProcessedDropMarkers(zookeeper);
             clearOldBlocksInKeeper(zookeeper);
             clearOldMutationsInKeeper(zookeeper);
+            clearPartsToConfirm(zookeeper);
         }
     }
     catch (...)
