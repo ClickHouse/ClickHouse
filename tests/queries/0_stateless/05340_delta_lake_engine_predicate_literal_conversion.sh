@@ -41,7 +41,7 @@ make_table() {
     done
 }
 
-# Writes one commit per table: protocol, metaData, then an add action with min/max stats per file.
+# Writes one commit per table: protocol, metaData, then an add action with min/max stats or partition values per file.
 write_logs() {
     python3 - "${ROOT}" "${MANIFEST}" <<'EOF'
 import json, os, sys
@@ -53,18 +53,22 @@ for line in open(manifest):
     tables.setdefault(table, (column, delta_type, nullable == "1", cdf == "1", []))[4].append((path, json.loads(values)))
 
 for table, (column, delta_type, nullable, cdf, files) in tables.items():
+    # delta-kernel does not use min/max statistics of a `boolean` column, only its partition values.
+    partitioned = delta_type == "boolean"
     schema = {"type": "struct", "fields": [{"name": column, "type": delta_type, "nullable": nullable, "metadata": {}}]}
     actions = [
         {"protocol": {"minReaderVersion": 1, "minWriterVersion": 4 if cdf else 2}},
         {"metaData": {"id": table, "format": {"provider": "parquet", "options": {}},
-                      "schemaString": json.dumps(schema), "partitionColumns": [],
+                      "schemaString": json.dumps(schema), "partitionColumns": [column] if partitioned else [],
                       "configuration": {"delta.enableChangeDataFeed": "true"} if cdf else {},
                       "createdTime": 1700000000000}},
     ]
     for path, values in files:
-        stats = {"numRecords": len(values), "minValues": {column: min(values)},
-                 "maxValues": {column: max(values)}, "nullCount": {column: 0}}
-        actions.append({"add": {"path": path, "partitionValues": {},
+        stats = {"numRecords": len(values)}
+        if not partitioned:
+            stats |= {"minValues": {column: min(values)}, "maxValues": {column: max(values)}, "nullCount": {column: 0}}
+        actions.append({"add": {"path": path,
+                                "partitionValues": {column: json.dumps(values[0])} if partitioned else {},
                                 "size": os.path.getsize(os.path.join(root, table, path)),
                                 "modificationTime": 1700000000000, "dataChange": True,
                                 "stats": json.dumps(stats)}})
