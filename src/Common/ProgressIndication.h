@@ -26,6 +26,9 @@ struct ThreadEventData
     UInt64 waited_us    = 0;
     UInt64 memory_usage = 0;
     UInt64 temp_data_on_disk_usage = 0;
+    /// Of the device memory of a query on the GPU, zeros of one that has taken none.
+    UInt64 gpu_memory_usage = 0;
+    UInt64 gpu_peak_memory_usage = 0;
 
     /// Per-packet IO byte deltas.
     UInt64 io_bytes = 0;
@@ -89,6 +92,9 @@ public:
         UInt64 total = 0;
         UInt64 max   = 0;
         Int64 peak  = -1;
+        /// Of the device memory of the GPU, of all the hosts.
+        UInt64 gpu_total = 0;
+        UInt64 gpu_peak = 0;
     };
 
     MemoryUsage getMemoryUsage() const;

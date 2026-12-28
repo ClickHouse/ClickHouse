@@ -37,7 +37,7 @@ public:
     std::string takeUnhandledInput();
 
 private:
-    void run(CallbackMap);
+    void run(const CallbackMap &);
     void runImpl(const CallbackMap &);
 
     const int fd;
