@@ -25,9 +25,16 @@ CREATE TABLE t_mixed (id UInt64, x UInt8, y UInt8,
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
+-- `x = 1` and `z = 1` alternate between the index granules, `y = 1` is in the first one.
+CREATE TABLE t_bulk (id UInt64, x UInt8, y UInt8, z UInt8,
+    INDEX ix x TYPE minmax GRANULARITY 4, INDEX iy y TYPE minmax GRANULARITY 4, INDEX iz z TYPE minmax GRANULARITY 4)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
 INSERT INTO t_g1 SELECT number, number = 32000, number = 7 FROM numbers(64000) SETTINGS max_insert_threads = 1, max_block_size = 65536;
 INSERT INTO t_g4 SELECT number, number = 32000, number = 7 FROM numbers(64000) SETTINGS max_insert_threads = 1, max_block_size = 65536;
 INSERT INTO t_mixed SELECT number, number = 32000, number = 7 FROM numbers(64000) SETTINGS max_insert_threads = 1, max_block_size = 65536;
+INSERT INTO t_bulk SELECT number, intDiv(number, 256) % 2 = 0, number = 7, intDiv(number, 256) % 2 = 1 FROM numbers(64000) SETTINGS max_insert_threads = 1, max_block_size = 65536;
 
 SELECT 'Index analysis at planning time';
 SET use_skip_indexes_on_data_read = 0;
@@ -44,6 +51,12 @@ SELECT 't_mixed', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_mixed WHERE
 -- The primary key range starts at mark 501, inside the index granule that contains x = 1.
 SELECT 't_g4 pk', marks FROM (EXPLAIN ESTIMATE SELECT max(x) FROM t_g4 WHERE id >= 32065);
 SELECT 't_g4 pk and or', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_g4 WHERE id >= 32065 AND (x = 1 OR y = 1));
+-- `ix` is evaluated in batches or granule by granule. Ranges are merged over short gaps, which restores the marks that
+-- `ix` excludes, so only the recorded results can exclude them in the end.
+SELECT 't_bulk batches', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_bulk WHERE x = 1 AND (y = 1 OR z = 1))
+SETTINGS secondary_indexes_enable_bulk_filtering = 1, use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0, merge_tree_min_rows_for_seek = 1000000;
+SELECT 't_bulk granules', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_bulk WHERE x = 1 AND (y = 1 OR z = 1))
+SETTINGS use_minmax_index_bulk_filtering = 0, merge_tree_min_rows_for_seek = 1000000;
 
 SELECT count() FROM t_g4 WHERE x = 1 OR y = 1;
 SELECT count() FROM t_mixed WHERE x = 1 OR y = 1;
@@ -69,3 +82,4 @@ SELECT count() FROM t_g4 WHERE id >= 32065 AND (x = 1 OR y = 1) SETTINGS use_ski
 DROP TABLE t_g1;
 DROP TABLE t_g4;
 DROP TABLE t_mixed;
+DROP TABLE t_bulk;

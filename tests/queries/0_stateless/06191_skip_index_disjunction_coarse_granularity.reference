@@ -7,6 +7,8 @@ t_g4 or = x + y	1
 t_mixed	5
 t_g4 pk	499
 t_g4 pk and or	3
+t_bulk batches	4
+t_bulk granules	4
 2
 2
 0
