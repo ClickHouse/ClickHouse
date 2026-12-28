@@ -62,7 +62,7 @@ TEST(SecondaryQuerySettings, ForcesClickHouseSQL)
 TEST(SecondaryQuerySettings, ForcesClickHouseSQLForAnUntouchedSession)
 {
     /// Even when the session never touched `dialect`: the shard would otherwise take the parser from the
-    /// effective `dialect` of the authenticated user, which its own profile may default to Kusto or PRQL.
+    /// effective `dialect` of the authenticated user, which its own profile may default to Kusto or PromQL.
     /// The override has to stay `changed`, or `Connection::sendQuery` would not serialize it at all.
     Settings settings;
 
