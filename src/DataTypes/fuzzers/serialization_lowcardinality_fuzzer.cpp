@@ -22,7 +22,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -45,12 +45,15 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 ///   [1]    flags: bit 0 = native_format, bit 1 = use_specialized_prefixes,
 ///          bit 2 = read as a `Wide` part with uniform marks (the single-dictionary path)
 ///   [2..9] number of rows to read (uint64_t little-endian, capped at 65536)
+namespace
+{
 struct AuxiliaryRandomData
 {
     uint8_t type_selector;
     uint8_t native_format;
     uint64_t rows;
 };
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {

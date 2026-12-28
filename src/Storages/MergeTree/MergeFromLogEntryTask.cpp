@@ -258,7 +258,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
     /// Start to make the main work
     /// Size and place the reservation for the moment the merge itself evaluates TTL at (entry.create_time, passed
     /// to mergePartsToTemporaryPart below), not for the local clock, which may lag behind the assigning replica's.
-    size_t estimated_space_for_merge = CompactionStatistics::estimateNeededDiskSpace(parts, true, entry.create_time);
+    size_t estimated_space_for_merge = CompactionStatistics::estimateNeededDiskSpaceForMerge(parts, true, entry.create_time);
 
     /// Can throw an exception while reserving space.
     IMergeTreeDataPart::TTLInfos ttl_infos;
@@ -374,6 +374,9 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
     auto table_id = storage.getStorageID();
 
     /// Add merge to list
+    /// The merge has been listed in `system.merges` since the task was created; from now on the new element lists it.
+    waiting_merge_list_entry.reset();
+
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_merged_part,
