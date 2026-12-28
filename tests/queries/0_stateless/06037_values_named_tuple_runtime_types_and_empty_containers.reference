@@ -1,0 +1,13 @@
+SELECT	[[(2,1)],[]]
+VALUES	[[(2,1)],[]]
+SELECT	[{'k':(2,1)},{}]
+VALUES	[{'k':(2,1)},{}]
+SELECT	[(2,1),NULL]
+VALUES	[(2,1),NULL]
+SELECT Dynamic	(2,1)
+SELECT Variant	(2,1)
+VALUES Dynamic	(2,1)
+VALUES Variant	(2,1)
+VALUES Variant template	(2,1)
+guard
+5
