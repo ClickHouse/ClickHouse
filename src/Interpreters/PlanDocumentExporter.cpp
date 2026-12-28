@@ -698,7 +698,21 @@ private:
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Plan document: the function `{}` has a secret argument, and a plan document would show it. "
                 "Enable `format_display_secrets_in_show_and_select` to get the document", name);
+        checkCallHasOwnText(node, function);
         return function;
+    }
+
+    /// The server computes equal texts in one node of a document one time. Two calls of a function such as `rand` in a
+    /// plan have different values, so they must not get the same text.
+    void checkCallHasOwnText(const ActionsDAG::Node & node, const ASTPtr & function)
+    {
+        if (node.function_base->isDeterministicInScopeOfQuery())
+            return;
+        const auto [call, inserted] = non_deterministic_calls.emplace(formatExpression(function), &node);
+        if (!inserted && call->second != &node)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: one step of the plan calls `{}` two times with different results, which has no form in a plan "
+                "document. Give the calls different arguments", call->first);
     }
 
     /// The planner gives `grouping` the column of the subtotal number, then the keys that the query names, then three
@@ -726,6 +740,7 @@ private:
     Names sets;
     /// The lambdas whose bodies are written now, the outer one first.
     VectorWithMemoryTracking<LambdaScope> lambda_scopes;
+    MapWithMemoryTracking<String, const ActionsDAG::Node *> non_deterministic_calls;
 };
 
 class PlanDocumentExporter
