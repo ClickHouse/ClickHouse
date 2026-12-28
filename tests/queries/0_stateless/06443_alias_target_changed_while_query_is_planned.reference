@@ -28,3 +28,15 @@ Before PREWHERE is planned
 Before the row policy of the target is looked up
 3
 100
+INSERT into the alias, the user has no grant on the other table
+String	1	x100
+FixedString	0	
+view	1
+INSERT into a Buffer table over the alias, the query reads the alias too
+String	2	first copy
+FixedString	0	
+view	2
+INSERT into a Buffer table over the alias, every block looks the target up
+String	1	first
+FixedString	1	second
+view	2

@@ -150,7 +150,7 @@ public:
     /// so the check is repeated here, before the data is queued.
     void checkInsertIsAllowed(ContextPtr local_context) const override
     {
-        getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
+        getTargetTableForInsert(local_context)->checkInsertIsAllowed(local_context);
     }
 
     /// Mutate target table
@@ -380,9 +380,13 @@ protected:
     String target_table;
 
 private:
-    /// The target that each running query uses. The query keeps it alive with the metadata or the snapshot it got from this alias.
+    /// The target the query already uses, with the `INSERT` grant checked on its name in the definition of the alias.
+    StoragePtr getTargetTableForInsert(ContextPtr local_context) const;
+
+    /// The target that each running query uses. An entry lives while the query holds a pointer, metadata, a snapshot or a sink that it
+    /// got through this alias. The value is not a weak pointer to the table: the catalog holds the table too, and that must not count.
     mutable std::mutex targets_of_queries_mutex;
-    mutable MapWithMemoryTracking<ContextWeakPtr, std::weak_ptr<IStorage>, std::owner_less<>> targets_of_queries
+    mutable MapWithMemoryTracking<ContextWeakPtr, std::weak_ptr<const StoragePtr>, std::owner_less<>> targets_of_queries
         TSA_GUARDED_BY(targets_of_queries_mutex);
 };
 

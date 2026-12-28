@@ -118,6 +118,12 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
 }
 
+StoragePtr StorageAlias::getTargetTableForInsert(ContextPtr local_context) const
+{
+    local_context->checkAccess(AccessType::INSERT, target_database, target_table);
+    return getTargetTable();
+}
+
 StoragePtr StorageAlias::getTargetTableOfCurrentQuery(bool throw_if_not_found) const
 {
     /// Aliases can form a cycle.
@@ -128,8 +134,8 @@ StoragePtr StorageAlias::getTargetTableOfCurrentQuery(bool throw_if_not_found) c
     {
         std::lock_guard lock(targets_of_queries_mutex);
         if (auto it = targets_of_queries.find(query_context); it != targets_of_queries.end())
-            if (auto target = it->second.lock())
-                return target;
+            if (auto held_target = it->second.lock())
+                return StoragePtr(held_target, held_target->get());
     }
 
     /// Without the mutex: the lookup can load a table or ask another server.
@@ -142,10 +148,13 @@ StoragePtr StorageAlias::getTargetTableOfCurrentQuery(bool throw_if_not_found) c
     std::lock_guard lock(targets_of_queries_mutex);
     std::erase_if(targets_of_queries, [](const auto & entry) { return entry.first.expired() || entry.second.expired(); });
     auto & target_of_query = targets_of_queries[query_context];
-    if (auto first_target = target_of_query.lock())
-        return first_target;
-    target_of_query = target;
-    return target;
+    auto held_target = target_of_query.lock();
+    if (!held_target)
+    {
+        held_target = std::make_shared<const StoragePtr>(std::move(target));
+        target_of_query = held_target;
+    }
+    return StoragePtr(held_target, held_target->get());
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -280,13 +289,15 @@ class AliasSink final : public SinkToStorage, WithContext
 {
 public:
     AliasSink(
-        StorageAlias & storage_,
+        const StorageID & declared_target_id_,
+        StoragePtr target_,
         ContextPtr context_,
         const StorageMetadataPtr & metadata_snapshot_,
         bool async_insert_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , WithContext(context_)
-        , storage(storage_)
+        , declared_target_id(declared_target_id_)
+        , target(std::move(target_))
         , insert_header(getHeader())
         , async_insert(async_insert_)
     {
@@ -321,10 +332,8 @@ public:
 
     void onStart() override
     {
-        StoragePtr target = storage.getTargetTable(StorageAlias::TargetAccess{getContext(), AccessType::INSERT});
-
         std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
-        insert->table_id = target->getStorageID();
+        insert->table_id = declared_target_id;
 
         auto insert_columns = make_intrusive<ASTExpressionList>();
         for (const auto & column : insert_header)
@@ -365,6 +374,8 @@ public:
             /* no_squash */ already_squashed,
             /* no_destination */ false,
             /* async_insert */ async_insert);
+        /// The declared name can belong to another table by now, and `getHeader` is the structure of this one.
+        interpreter.setDestinationTable(target);
 
         block_io = interpreter.execute();
 
@@ -434,7 +445,8 @@ public:
     }
 
 private:
-    StorageAlias & storage;
+    const StorageID declared_target_id;
+    StoragePtr target;
     Block insert_header;
     bool async_insert;
     bool check_preconditions_on_start = false;
@@ -494,12 +506,13 @@ SinkToStoragePtr StorageAlias::write(
     ContextPtr local_context,
     bool async_insert)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::INSERT});
+    auto target_storage = getTargetTableForInsert(local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
 
     /// Use AliasSink which executes full INSERT pipeline on target
     /// Therefore it will trigger the MV on the target
-    return std::make_shared<AliasSink>(*this, local_context, target_metadata, async_insert);
+    return std::make_shared<AliasSink>(
+        StorageID(target_database, target_table), std::move(target_storage), local_context, target_metadata, async_insert);
 }
 
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
@@ -835,7 +848,7 @@ std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery
         && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
-    return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
+    return getTargetTableForInsert(local_context)->distributedWrite(query, local_context);
 }
 
 StorageMetadataHandle StorageAlias::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const

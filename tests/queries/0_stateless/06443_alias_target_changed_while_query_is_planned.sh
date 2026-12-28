@@ -5,29 +5,33 @@
 
 # A query finds the target of an `Alias` once, when it is analyzed, and reads that table to the end, no matter what
 # happens to the name of the target in the meantime. All results below are the ones of the table before the change.
+# An `INSERT` writes to the table that it was analyzed with in the same way.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
 FAILPOINT=alias_read_pause_before_target_lookup
+user=user_06443_$CLICKHOUSE_DATABASE
 
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "
     SYSTEM DISABLE FAILPOINT $FAILPOINT;
     DROP ROW POLICY IF EXISTS policy_06443 ON a_filtered, numbers_filtered;
+    DROP USER IF EXISTS $user;
+    DROP TABLE IF EXISTS mv_inserted, buffer_inserted, a_inserted, inserted, other_inserted;
     DROP TABLE IF EXISTS mv, mv_source, buffer, a_strings, a_altered, a_recreated, a_sharded, a_numbers, a_filtered, a_target_filtered, a_replacing, a_outer, a_gate;
     DROP TABLE IF EXISTS strings, fixed_strings, other_strings, altered, recreated, local, sharded, merge_tree, numbers, numbers_filtered, log, other_numbers, replacing, gate;
     "
 }
 trap cleanup EXIT
 
-# Runs the query $1, and the statements $2 after the query was planned and before the first `Alias` in it is read.
+# Runs the query $1 (with $CLICKHOUSE_CLIENT_OF_QUERY if it is set), and the statements $2 after the query was planned and before the first `Alias` in it is read.
 function change_during()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT"
-    $CLICKHOUSE_CLIENT -q "$1" 2>&1 &
+    ${CLICKHOUSE_CLIENT_OF_QUERY:-$CLICKHOUSE_CLIENT} -q "$1" 2>&1 &
     timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE" || echo "The query did not reach the failpoint"
     $CLICKHOUSE_CLIENT -q "$2"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
@@ -143,3 +147,61 @@ echo "Before the row policy of the target is looked up"
 exchange_during "
 SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM a_target_filtered) ORDER BY c
 " numbers_filtered other_numbers
+
+# The two tables have different column types, so rows that were prepared for the one do not fit the other.
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE inserted (x String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE other_inserted (x FixedString(16)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE a_inserted ENGINE = Alias('inserted');
+CREATE MATERIALIZED VIEW mv_inserted (x String) ENGINE = MergeTree ORDER BY tuple() AS SELECT toString(x) AS x FROM inserted;
+CREATE TABLE buffer_inserted (x String) ENGINE = Buffer(currentDatabase(), a_inserted, 1, 0, 0, 0, 0, 0, 0);
+CREATE USER $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.a_gate TO $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.gate TO $user;
+GRANT INSERT ON $CLICKHOUSE_DATABASE.a_inserted TO $user;
+GRANT SELECT, INSERT ON $CLICKHOUSE_DATABASE.inserted TO $user;
+"
+
+function show_inserted()
+{
+    $CLICKHOUSE_CLIENT -q "
+    SELECT 'String', count(), max(x) FROM inserted;
+    SELECT 'FixedString', count(), max(toString(x)) FROM other_inserted;
+    SELECT 'view', count() FROM mv_inserted;
+    TRUNCATE TABLE inserted;
+    TRUNCATE TABLE other_inserted;
+    TRUNCATE TABLE mv_inserted;
+    "
+}
+
+echo "INSERT into the alias, the user has no grant on the other table"
+CLICKHOUSE_CLIENT_OF_QUERY="$CLICKHOUSE_CLIENT --user $user" \
+    exchange_during "INSERT INTO a_inserted SELECT 'x' || toString(x) FROM a_gate" inserted other_inserted
+show_inserted
+
+echo "INSERT into a Buffer table over the alias, the query reads the alias too"
+$CLICKHOUSE_CLIENT -q "INSERT INTO inserted VALUES ('first')"
+exchange_during "INSERT INTO buffer_inserted SELECT x || ' copy' FROM a_inserted" inserted other_inserted
+show_inserted
+
+echo "INSERT into a Buffer table over the alias, every block looks the target up"
+FIFO=$CLICKHOUSE_TMP/06443_$CLICKHOUSE_DATABASE.fifo
+rm -f "$FIFO" && mkfifo "$FIFO"
+# `Buffer` logs a warning when it converts the second block.
+$CLICKHOUSE_CLIENT --send_logs_level error --async_insert 0 --input_format_parallel_parsing 0 \
+    --max_insert_block_size 1 --min_insert_block_size_rows 1 \
+    -q "INSERT INTO buffer_inserted FORMAT TSV" < "$FIFO" 2>&1 &
+exec 3> "$FIFO"
+echo "first" >&3
+for _ in {1..600}
+do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM inserted")" = 1 ] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES inserted AND other_inserted"
+echo "second" >&3
+exec 3>&-
+wait
+rm -f "$FIFO"
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES inserted AND other_inserted"
+show_inserted
