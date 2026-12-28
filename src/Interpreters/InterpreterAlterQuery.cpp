@@ -604,6 +604,14 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     if (auto supports = MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, mutation_commands.getAllUpdatedColumns(), context); !supports)
         return throw_if_needed(supports.error().text);
 
+    /// The subqueries of a lightweight update are executed by this query, with the row policies of the user.
+    /// Other replicas of a `Replicated` database may replay the entry without the user and read all rows.
+    /// The initiator checks the subqueries in its own run as the submitting user, as for `UPDATE`. The other
+    /// replicas run only the entries that have succeeded there.
+    if (context->getZooKeeperMetadataTransaction())
+        checkNoRowPolicyForMutationSubqueries(
+            query_ptr->as<const ASTAlterQuery &>().command_list->ptr(), table->getStorageID().database_name, context);
+
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     BlockIO res;

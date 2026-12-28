@@ -54,7 +54,12 @@ echo "--- the subqueries read a restricted table"
 run_as_restricted "UPDATE ${rdb}.target SET value = (SELECT arrayStringConcat(arraySort(groupArray(secret)), '|') FROM ${CLICKHOUSE_DATABASE}.restricted) WHERE id = 1"
 run_as_restricted "UPDATE ${rdb}.target SET value = 'changed' WHERE id IN (SELECT id FROM ${CLICKHOUSE_DATABASE}.restricted WHERE secret = 'hidden')"
 
+# The same as `ALTER TABLE ... UPDATE` executed as a lightweight update.
+run_as_restricted "ALTER TABLE ${rdb}.target UPDATE value = (SELECT arrayStringConcat(arraySort(groupArray(secret)), '|') FROM ${CLICKHOUSE_DATABASE}.restricted) WHERE id = 2 SETTINGS alter_update_mode = 'lightweight_force'"
+run_as_restricted "ALTER TABLE ${rdb}.target UPDATE value = 'changed' WHERE id IN (SELECT id FROM ${CLICKHOUSE_DATABASE}.restricted WHERE secret = 'hidden') SETTINGS alter_update_mode = 'lightweight'"
+
 echo "--- the subqueries do not read a restricted table"
 run_as_restricted "UPDATE ${rdb}.target SET value = (SELECT toString(count()) FROM numbers(3)) WHERE id = 3"
+run_as_restricted "ALTER TABLE ${rdb}.target UPDATE value = (SELECT toString(count()) FROM numbers(2)) WHERE id = 2 SETTINGS alter_update_mode = 'lightweight_force'"
 
 $CLICKHOUSE_CLIENT -q "SELECT * FROM ${rdb}.target ORDER BY id"
