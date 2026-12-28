@@ -1,0 +1,54 @@
+-- The plan with parallel replicas comes from a second analysis of the query, and it takes over the index analysis
+-- of the single-node plan for every read, here also for the other input of the `JOIN`, read by the initiator.
+-- `generateRandomStructure` is not deterministic even within a query, so each analysis chooses the bound of the
+-- `indexHint` on its own. A read must not be given the granules selected for the bound the other analysis chose.
+
+DROP TABLE IF EXISTS t_autopr_hint_inner;
+DROP TABLE IF EXISTS t_autopr_hint_outer;
+
+CREATE TABLE t_autopr_hint_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
+CREATE TABLE t_autopr_hint_outer (k String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
+
+INSERT INTO t_autopr_hint_inner SELECT leftPad(toString(number), 4, '0') FROM numbers(10000);
+INSERT INTO t_autopr_hint_outer SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0') FROM numbers(10000);
+
+SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
+    parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
+    max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    automatic_parallel_replicas_min_bytes_per_replica = 0, parallel_replicas_min_number_of_rows_per_replica = 0,
+    serialize_query_plan = 0, max_threads = 1, max_rows_to_read = 0;
+-- The cost model caps the reading threads at one per `merge_tree_min_bytes_per_task_for_remote_reading` read.
+SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
+-- Every execution builds the plan with parallel replicas, also after one that declined it.
+SET automatic_parallel_replicas_undecided_retry_after_executions = 0;
+-- The two plans are to plan the join alike, or the subtree the replicas execute is not found in the single-node plan.
+SET query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0;
+
+-- The hint filters no rows: the query reads every row with `k < bound`, and of the others only those in the granules
+-- with such rows, at most 128 rows past them. With the granules selected for the other bound, the read either misses
+-- rows or reads further. The first execution collects statistics, the others reach the decision, and the two analyses
+-- of an execution choose different bounds in about half of them. The state of `max` of a string would keep the query
+-- from collecting statistics.
+{% for i in range(16) -%}
+WITH if(cityHash64(generateRandomStructure()) % 2 = 1, '05', '10') AS bound
+SELECT countIf(o.k < bound) = toUInt16(bound) * 100 AND max(toUInt16(o.k)) < toUInt16(bound) * 100 + 128
+FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
+JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
+WHERE indexHint(o.k < bound)
+SETTINGS log_comment = 'index_hint_{{ i }}';
+{% endfor %}
+
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+SYSTEM FLUSH LOGS query_log;
+
+-- The plan is adopted when the two analyses chose the same bound.
+SELECT sum(ProfileEvents['AutoParallelReplicasApplied']) > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
+  AND current_database = currentDatabase() AND type = 'QueryFinish'
+  AND log_comment LIKE 'index\\_hint\\_%'
+  AND query_id = initial_query_id;
+
+DROP TABLE t_autopr_hint_inner;
+DROP TABLE t_autopr_hint_outer;

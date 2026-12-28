@@ -8,6 +8,7 @@
 #include <Common/Stopwatch.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <Functions/indexHint.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Analyzer/Utils.h>
@@ -672,6 +673,40 @@ FindSingleNodeReadByOccurrence makeSingleNodeReadFinder(QueryPlan::Node & single
 
 using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree *, UnorderedSetWithMemoryTracking<UInt128>>;
 
+/// Adds the hashes of the conjuncts of `predicate` to `conditions`, and of the conjuncts inside every `indexHint` it
+/// contains: index analysis reads the predicate of a hint, which is in the hint's own DAG, not among the children of its
+/// node, and which a build-independent hash leaves out (see `ActionsDAG::Node::updateHash`).
+void addConditionHashes(const ActionsDAG::Node & predicate, UnorderedSetWithMemoryTracking<UInt128> & conditions)
+{
+    const auto is_runtime_filter_id = [](const auto * node) { return node->is_runtime_filter_id; };
+    for (const auto * condition : ActionsDAG::extractConjunctionAtoms(&predicate))
+    {
+        if (anyReachableNode({condition}, is_runtime_filter_id))
+            continue;
+        SipHash hash;
+        /// With the values of large constants: each analysis folds a constant on its own, so the columns
+        /// holding them differ even when the values are equal. This runs only once the plan was chosen.
+        condition->updateHash(
+            hash,
+            /*build_independent=*/true,
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/true,
+            /*for_autopr_plan_matching=*/true);
+        conditions.insert(hash.get128());
+
+        visitReachableNodes(
+            {condition},
+            [&](const ActionsDAG::Node * node)
+            {
+                if (node->type == ActionsDAG::ActionType::FUNCTION)
+                    if (const auto * index_hint = FunctionIndexHint::tryGet(node->function_base))
+                        for (const auto * hint_predicate : index_hint->getActions().getOutputs())
+                            addConditionHashes(*hint_predicate, conditions);
+                return VisitResult::Continue;
+            });
+    }
+}
+
 /// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
 /// the filters above the read, as index analysis collects them (see `optimizePrimaryKeyConditionAndLimit`). A
 /// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
@@ -705,25 +740,8 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
             if (!filter)
                 return;
 
-            const auto is_runtime_filter_id = [](const auto * node) { return node->is_runtime_filter_id; };
             for (const auto * output : filter->getOutputs())
-            {
-                for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output))
-                {
-                    if (anyReachableNode({condition}, is_runtime_filter_id))
-                        continue;
-                    SipHash hash;
-                    /// With the values of large constants: each analysis folds a constant on its own, so the columns
-                    /// holding them differ even when the values are equal. This runs only once the plan was chosen.
-                    condition->updateHash(
-                        hash,
-                        /*build_independent=*/true,
-                        /*input_header=*/nullptr,
-                        /*with_variable_size_constant_values=*/true,
-                        /*for_autopr_plan_matching=*/true);
-                    conditions.insert(hash.get128());
-                }
-            }
+                addConditionHashes(*output, conditions);
         });
     return conditions_of_reads;
 }
