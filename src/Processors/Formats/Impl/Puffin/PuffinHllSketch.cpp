@@ -189,10 +189,10 @@ PuffinSerializedSketch unionHllSketches(const VectorWithMemoryTracking<std::stri
     datasketches::hll_union sketch_union(HLL_LG_K);
     for (const auto bytes : sketches)
     {
-        auto sketch = deserializeHllSketch(bytes);
+        const auto sketch = deserializeHllSketch(bytes);
         try
         {
-            sketch_union.update(std::move(sketch));
+            sketch_union.update(sketch);
         }
         catch (const std::logic_error & e)
         {
