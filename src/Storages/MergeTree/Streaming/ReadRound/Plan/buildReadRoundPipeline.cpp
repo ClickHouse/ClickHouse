@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/buildReadRoundPipeline.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/StampProcessingTime.h>
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
@@ -35,6 +36,7 @@
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Core/Streaming/StreamColumns.h>
+#include <Core/Streaming/Time/Clock.h>
 
 #include <algorithm>
 #include <memory>
@@ -117,7 +119,7 @@ ActionsDAG makeOutputActions(const Block & header, const Block & output_header, 
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
 
-    if (stream_settings.time)
+    if (isEventTimeStream(stream_settings))
     {
         const auto & time_attribute = actions.findInOutputs(stream_settings.time->event_time_column);
         actions.getOutputs().push_back(&actions.addAlias(time_attribute, getStreamColumnName(StreamColumn::TimeAttribute)));
@@ -157,9 +159,15 @@ Pipe buildPartitionReadingPipeline(
 
     plan->addStep(std::make_unique<StampPartitionCursorsStep>(plan->getCurrentHeader(), partition_id, stream_settings.unordered));
 
-    /// The watermarks are computed on the unfiltered metadata stream and aligned with data stream.
-    if (stream_settings.time)
+    if (isProcessingTimeStream(stream_settings))
     {
+        const auto & time_attribute_type = output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type;
+        const auto initial_watermark = std::max(state.getPartitionWatermark(partition_id), state.getGlobalWatermark());
+        plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, initial_watermark));
+    }
+    else if (isEventTimeStream(stream_settings))
+    {
+        /// The watermarks are computed on the unfiltered metadata stream and aligned with data stream.
         const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
         auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns);
         metadata_plan->addStep(std::make_unique<StampPartitionCursorsStep>(metadata_plan->getCurrentHeader(), partition_id, stream_settings.unordered));
@@ -233,7 +241,16 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
         }
     }
 
-    if (stream_settings.time)
+    if (isProcessingTimeStream(stream_settings))
+    {
+        /// A round with nothing to read sends the clock, so a source is never idle, also one with no partitions.
+        if (partitions.pending_partitions.empty())
+        {
+            const auto now = getProcessingTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
+            pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
+        }
+    }
+    else if (isEventTimeStream(stream_settings))
     {
         /// Caught-up partitions have nothing to read but are active, so they hold the watermark of the source.
         for (const auto & partition_id : partitions.caught_up_partitions)
