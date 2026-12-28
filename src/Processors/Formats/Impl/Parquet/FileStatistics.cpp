@@ -467,7 +467,8 @@ std::optional<ParquetFileSummary> summarizeParquetFile(
         const auto & [column_name, leaf] = column;
         auto & summary = result.columns[column_name];
         summary.order = leaf->order;
-        auto & chunks = parsed[k++].chunks;
+        auto & chunks = parsed[k].chunks;
+        ++k;
         /// The column chunks without `statistics.distinct_count` with their positions in `summary.row_groups`.
         VectorWithMemoryTracking<std::pair<size_t, const parq::ColumnMetaData *>> chunks_meta;
         for (size_t row_group = 0; row_group < chunks.size() && row_group < metadata.row_groups.size(); ++row_group)
