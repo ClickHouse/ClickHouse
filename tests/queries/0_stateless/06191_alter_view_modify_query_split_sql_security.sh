@@ -81,5 +81,7 @@ DROP TABLE $db.mv SYNC;
 DROP TABLE $db.mv_none SYNC;
 DROP ROW POLICY policy_$db ON $db.secret;
 DROP ROW POLICY policy_definer_$db ON $db.secret;
+DROP TABLE $db.src SYNC;
+DROP TABLE $db.secret SYNC;
 DROP USER $author, $definer;
 "
