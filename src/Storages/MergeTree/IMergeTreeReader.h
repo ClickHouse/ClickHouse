@@ -112,6 +112,9 @@ public:
     [[nodiscard]] bool isPatchedInAnotherType(const String & name_in_storage) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
+    /// The same columns in the same order, but the name in storage of a flattened `Nested` column is its own name (`n.a`)
+    /// for all types of parts, while `getColumns` has it as a subcolumn of `n` for wide parts.
+    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumnsOfTable() const { return original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types

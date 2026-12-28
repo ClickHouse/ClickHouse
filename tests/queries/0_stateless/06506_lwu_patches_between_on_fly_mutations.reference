@@ -52,3 +52,25 @@ overwritten values are not converted
 1	100	UInt64
 2	100	UInt64
 3	200	UInt64
+flattened Nested columns, wide part
+1	[1]
+2	[1]
+1	[1]
+2	[1]
+1	[10]
+2	[10]
+1	[2]	[20]	[1]	[1]	[10]
+2	[1]	[10]	[1]	[1]	[10]
+1	[5]	[7]
+2	[6]	[9]
+flattened Nested columns, compact part
+1	[1]
+2	[1]
+1	[1]
+2	[1]
+1	[10]
+2	[10]
+1	[2]	[20]	[1]	[1]	[10]
+2	[1]	[10]	[1]	[1]	[10]
+1	[5]	[7]
+2	[6]	[9]

@@ -243,7 +243,7 @@ static VectorWithMemoryTracking<ColumnsUsage> collectColumnsUsage(const RangeRea
     UnorderedMapWithMemoryTracking<String, String> names_in_storage;
     for (const auto & reader : range_readers)
     {
-        for (const auto & column : reader.getReader()->getColumns())
+        for (const auto & column : reader.getReader()->getColumnsOfTable())
         {
             names_in_storage.emplace(column.name, column.getNameInStorage());
             all_columns.insert(column.getNameInStorage());
@@ -693,7 +693,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     if (!usage.overwritten.empty())
     {
         size_t pos = 0;
-        for (const auto & column : merge_tree_reader->getColumns())
+        for (const auto & column : merge_tree_reader->getColumnsOfTable())
         {
             if (usage.overwritten.contains(column.getNameInStorage())
                 && (!read_columns[pos] || !column.type->equals(*types_before_conversions[pos])))

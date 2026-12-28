@@ -468,7 +468,7 @@ NameSet IMergeTreeReader::getColumnsReadByDefaults(const NameSet & columns_to_sk
     const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
 
     NameSet result;
-    for (const auto & column : getColumns())
+    for (const auto & column : getColumnsOfTable())
     {
         const auto & name = column.getNameInStorage();
         if (columns_to_skip.contains(name) || !defaults.contains(name))
