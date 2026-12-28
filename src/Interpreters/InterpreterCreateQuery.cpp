@@ -3654,6 +3654,59 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
+/// Such a table can be created over data or a Keeper replica that existed before it, and `drop` would delete that.
+bool canUseExistingData(const IStorage & storage, const ASTCreateQuery & create)
+{
+    if (storage.isDataLake() || storage.isStreamingStorage())
+        return true;
+
+    auto has_setting = [](const ASTStorage * engine)
+    {
+        return engine && engine->settings && std::ranges::any_of(engine->settings->changes, [](const auto & change)
+            { return change.name == "table_disk" || change.name == "table_readonly" || change.name == "kafka_keeper_path"; });
+    };
+    return has_setting(create.storage) || (create.targets && std::ranges::any_of(create.targets->getInnerEngines(), has_setting));
+}
+
+/// Drops what the constructor of `storage` has created, like `DROP TABLE` does.
+void rollbackFailedCreate(
+    IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, const ContextPtr & context, const DatabasePtr & database = nullptr)
+{
+    /// Only a new table owns its data: an attached or restored one and a table from a table function
+    /// may reference existing external data.
+    if (mode != LoadingStrictnessLevel::CREATE || create.as_table_function)
+        return;
+
+    /// After a commit, even a failed one, the metadata of the `Replicated` database can contain the table.
+    if (auto txn = context->getZooKeeperMetadataTransaction(); txn && txn->isExecuted())
+        return;
+
+    try
+    {
+        /// An `Ordinary` database attaches the table before the rename that can fail.
+        if (database && database->isTableExist(create.getTable(), context))
+            return;
+
+        if (canUseExistingData(storage, create))
+        {
+            /// The harmless part of `drop`. The override of a view would also look up its target table.
+            const auto metadata_handle = storage.IStorage::getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            metadata_handle->removeDefinerDependency(storage.getStorageID());
+            return;
+        }
+
+        auto drop_context = Context::createCopy(context);
+        drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+        drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
+        storage.dropInnerTableIfAny(/* sync= */ false, drop_context);
+        storage.drop();
+    }
+    catch (...)
+    {
+        tryLogCurrentException("rollbackFailedCreate");
+    }
+}
+
 void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
 try
 {
@@ -3662,19 +3715,7 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
-    {
-        try
-        {
-            storage.drop();
-        }
-        catch (...)
-        {
-            tryLogCurrentException("validateStorage");
-        }
-    }
+    rollbackFailedCreate(storage, create, mode, context);
     throw;
 }
 
@@ -3975,21 +4016,26 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 mode,
                 is_restore_from_backup);
 
-            /// If schema was inferred while storage creation, add columns description to create query.
-            auto & create_query = query_ptr->as<ASTCreateQuery &>();
-            addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
-            /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
-            if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
-                res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+            try
+            {
+                /// If schema was inferred while storage creation, add columns description to create query.
+                auto & create_query = query_ptr->as<ASTCreateQuery &>();
+                addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
+                /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
+                if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
+                    res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+            }
+            catch (...)
+            {
+                rollbackFailedCreate(*res, create, mode, getContext(), database);
+                throw;
+            }
         }
     }
 
     validateStorage(*res, create, mode, getContext(), create.isTemporary());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
-
-    if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
-        throwUnreplicatedTableDataNotAllowed();
 
     if (from_path && !res->storesDataOnDisk())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -4019,12 +4065,23 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         attach_from_lock
             = res->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-    /// A table created with the UUID of a dropped table gets its data path and part names,
-    /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
-        getContext()->clearCaches();
+    try
+    {
+        if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
+            throwUnreplicatedTableDataNotAllowed();
 
-    database->createTable(getContext(), create.getTable(), res, query_ptr);
+        /// A table created with the UUID of a dropped table gets its data path and part names,
+        /// so the caches keyed by them must not serve the dropped table's data.
+        if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+            getContext()->clearCaches();
+
+        database->createTable(getContext(), create.getTable(), res, query_ptr);
+    }
+    catch (...)
+    {
+        rollbackFailedCreate(*res, create, mode, getContext(), database);
+        throw;
+    }
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.

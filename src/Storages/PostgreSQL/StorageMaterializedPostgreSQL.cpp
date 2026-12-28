@@ -108,7 +108,10 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     replication_handler->addStorage(remote_table_name, this);
     /// CREATE loads the snapshot here, so that its error fails the query. ATTACH starts the replication in `startup`.
     if (!is_attach)
+    {
+        keep_nested_table = tryGetNested() != nullptr;
         replication_handler->startup(/* delayed */ false);
+    }
 }
 
 
@@ -268,6 +271,7 @@ StorageMaterializedPostgreSQL::~StorageMaterializedPostgreSQL()
 void StorageMaterializedPostgreSQL::startup()
 {
     std::lock_guard lock(replication_handler_mutex);
+    keep_nested_table = false;
     if (replication_handler && is_attach)
         replication_handler->startup(/* delayed */ true);
 }
@@ -309,7 +313,7 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         if (replication_handler)
         {
             replication_handler->shutdownFinal();
-            auto nested = tryGetNested();
+            auto nested = keep_nested_table ? nullptr : tryGetNested();
             nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
             replication_handler.reset();
         }

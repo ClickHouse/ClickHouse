@@ -218,6 +218,8 @@ private:
     /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
     /// so that a later attempt does not drop another table that took its name.
     std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
+    /// The nested table existed before this CREATE, so a rollback of the CREATE must keep it.
+    bool keep_nested_table TSA_GUARDED_BY(replication_handler_mutex) = false;
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.

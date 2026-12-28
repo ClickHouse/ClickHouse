@@ -699,7 +699,9 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     replication_handler_initialized = true;
 
     consumer_task->activateAndSchedule();
-    cleanup_task->activateAndSchedule();
+    /// Only `addTableToReplication` of the database engine creates a temporary slot.
+    if (is_materialized_postgresql_database)
+        cleanup_task->activateAndSchedule();
 
     /// Do not rely anymore on saved storage pointers.
     materialized_storages.clear();
@@ -1235,11 +1237,14 @@ void PostgreSQLReplicationHandler::shutdownFinal()
         connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
         String last_committed_lsn;
 
-        connection.execWithRetry([&](pqxx::nontransaction & tx)
+        if (is_materialized_postgresql_database)
         {
-            if (isReplicationSlotExist(tx, last_committed_lsn, /* temporary */true))
-                dropReplicationSlot(tx, /* temporary */true);
-        });
+            connection.execWithRetry([&](pqxx::nontransaction & tx)
+            {
+                if (isReplicationSlotExist(tx, last_committed_lsn, /* temporary */true))
+                    dropReplicationSlot(tx, /* temporary */true);
+            });
+        }
 
         if (user_managed_slot)
             return;
