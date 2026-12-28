@@ -1337,7 +1337,7 @@ static void convertNotEqualsChainToNotIn(
         }
 
         /// `notIn` matches every nonzero value with `true`, while `notEquals` compares the stored byte.
-        if (isSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
+        if (hasSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
@@ -3515,7 +3515,7 @@ private:
             }
 
             /// `in` matches every nonzero value with `true`, while `equals` compares the stored byte.
-            if (isSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
+            if (hasSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;

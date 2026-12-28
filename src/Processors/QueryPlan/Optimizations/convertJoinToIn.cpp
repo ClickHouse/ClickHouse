@@ -289,15 +289,15 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         if (!JoinCommon::isExactJoinKeyEquality(lhs.getType(), rhs.getType()))
             return 0;
 
-        /// `IN` matches every nonzero value with `true`, while the JOIN compares the stored byte.
-        if (isSimpleAggregateFunctionOfBool(*rhs.getType()))
-            return 0;
-
         if (lhs.fromLeft() && rhs.fromRight())
             key_pairs.emplace_back(lhs, rhs);
         else if (lhs.fromRight() && rhs.fromLeft())
             key_pairs.emplace_back(rhs, lhs);
         else
+            return 0;
+
+        /// The set is built from the right side. `IN` matches every nonzero value with its `true`, while the JOIN compares the stored byte.
+        if (hasSimpleAggregateFunctionOfBool(*key_pairs.back().second.getType()))
             return 0;
     }
 
