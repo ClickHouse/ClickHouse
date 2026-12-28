@@ -228,6 +228,11 @@ namespace
 
 constexpr auto OUTPUT_CAN_BE_TRUE = "__minmax_can_be_true";
 
+String atomOutputName(size_t atom)
+{
+    return fmt::format("__minmax_atom_{}_can_be_true", atom);
+}
+
 KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
 {
     const bool preserve_direct_comparisons = context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering];
@@ -393,12 +398,13 @@ buildIntersectsAndContains(
     UNREACHABLE();
 }
 
-/// Lower the RPN into an ActionsDAG producing `can_be_true`, or return nullptr when an
+/// Lower the RPN into an ActionsDAG producing `can_be_true` of the condition and of its atoms, or return nullptr when an
 /// element cannot be represented by direct typed comparisons.
 ExpressionActionsPtr tryBuildMinMaxActions(
     const KeyCondition & key_condition,
     const DataTypes & index_data_types,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    VectorWithMemoryTracking<size_t> & atom_positions)
 {
     const auto & rpn = key_condition.getRPN();
     if (rpn.empty())
@@ -430,6 +436,7 @@ ExpressionActionsPtr tryBuildMinMaxActions(
     using NodePair = std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>;
     std::vector<NodePair> stack;
     stack.reserve(rpn.size());
+    ActionsDAG::NodeRawConstPtrs atom_outputs;
 
     auto push_const = [&](bool v)
     {
@@ -514,13 +521,21 @@ ExpressionActionsPtr tryBuildMinMaxActions(
                 /// FUNCTION_ARGS_IN_HYPERRECTANGLE, FUNCTION_POINT_IN_POLYGON: not expressible here.
                 return nullptr;
         }
+
+        const bool is_atom = element.function == Function::FUNCTION_IN_RANGE || element.function == Function::FUNCTION_NOT_IN_RANGE
+            || element.function == Function::ALWAYS_FALSE;
+        if (is_atom && element.position_in_filter_rpn)
+        {
+            atom_positions.push_back(*element.position_in_filter_rpn);
+            atom_outputs.push_back(&dag.addAlias(*stack.back().first, atomOutputName(atom_positions.size() - 1)));
+        }
     }
 
     if (stack.size() != 1)
         return nullptr;
 
     const auto & output = dag.addAlias(*stack.back().first, OUTPUT_CAN_BE_TRUE);
-    dag.getOutputs().clear();
+    dag.getOutputs() = std::move(atom_outputs);
     dag.getOutputs().push_back(&output);
 
     /// Allow expression compilation when enabled by settings.
@@ -547,7 +562,7 @@ bool MergeTreeIndexConditionMinMax::supportsBulkFiltering() const
     {
         const auto query_context = getContext();
         if (query_context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering] && !alwaysUnknownOrTrue())
-            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context);
+            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context, atom_positions);
     });
     return minmax_actions != nullptr;
 }
@@ -1016,7 +1031,7 @@ MergeTreeIndexBulkGranulesPtr MergeTreeIndexMinMax::createIndexBulkGranules() co
 }
 
 IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPossibleGranules(
-    const MergeTreeIndexBulkGranulesPtr & idx_granules) const
+    const MergeTreeIndexBulkGranulesPtr & idx_granules, AtomResults * atom_results) const
 {
     const auto & bulk = assert_cast<const MergeTreeIndexBulkGranulesMinMaxColumnar &>(*idx_granules);
 
@@ -1048,6 +1063,11 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
     }
     size_t num_rows = bulk.size();
     minmax_actions->execute(block, num_rows);
+
+    if (atom_results)
+        for (size_t i = 0; i < atom_positions.size(); ++i)
+            atom_results->push_back({atom_positions[i], block.getByName(atomOutputName(i)).column->convertToFullColumnIfConst()});
+
     const auto & can_be_true = block.getByName(OUTPUT_CAN_BE_TRUE).column;
     if (const auto * constant = typeid_cast<const ColumnConst *>(can_be_true.get()))
         return constant->getUInt(0) == 0 ? FilteredGranules{} : all_granules();

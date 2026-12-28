@@ -69,7 +69,7 @@ public:
     [[nodiscard]] std::string getDescription() const override;
 
     /// Evaluate a columnar batch and return its surviving granule numbers.
-    [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const override;
+    [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules, AtomResults * atom_results) const override;
 
     [[nodiscard]] bool supportsBulkFiltering() const override;
 
@@ -79,14 +79,7 @@ public:
         return num_index_granules >= min_granules_for_bulk_filtering && supportsBulkFiltering();
     }
 
-    /// Bulk omits per-leaf partial-disjunction bits. A rejected granule is reported with all owned leaves `false`,
-    /// which excludes it in the final merge only when this index owns no leaf below an `OR` or a `NOT`.
-    [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override { return condition.everyOwnedLeafIsUnderConjunctionsOnly(); }
-
-    void reportBulkRejectedGranule(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override
-    {
-        condition.reportOwnedLeavesAsFalse(update_partial_disjunction_result_fn);
-    }
+    [[nodiscard]] bool bulkFilteringReportsAtoms() const override { return true; }
 
     ~MergeTreeIndexConditionMinMax() override = default;
 private:
@@ -95,6 +88,8 @@ private:
     /// Parts share the condition. Build the expression only when a reader requests bulk filtering.
     mutable std::once_flag init_minmax_actions;
     mutable ExpressionActionsPtr minmax_actions;
+    /// The positions of the atoms in the RPN built from the filter. Each has an output in `minmax_actions`.
+    mutable VectorWithMemoryTracking<size_t> atom_positions;
     size_t min_granules_for_bulk_filtering = 0;
     DataTypes index_data_types;
     KeyCondition condition;

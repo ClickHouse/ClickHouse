@@ -213,7 +213,17 @@ public:
     [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
-    [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
+    /// The result of one atom of the condition for every granule of the batch, as `UInt8`.
+    struct AtomResult
+    {
+        /// As in `UpdatePartialDisjunctionResultFn`.
+        size_t position;
+        ColumnPtr can_be_true;
+    };
+    using AtomResults = VectorWithMemoryTracking<AtomResult>;
+
+    /// Adds the results of the atoms to `atom_results` if it is not null, which requires `bulkFilteringReportsAtoms`.
+    [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &, AtomResults * /*atom_results*/) const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support filtering in bulk");
     }
@@ -225,18 +235,8 @@ public:
     /// the part. A condition whose bulk evaluation has a fixed cost may prefer `mayBeTrueOnGranule` for a small part.
     [[nodiscard]] virtual bool useBulkFilteringForPart(size_t /*num_index_granules*/) const { return supportsBulkFiltering(); }
 
-    /// Whether bulk filtering stays as precise as `mayBeTrueOnGranule` with `use_skip_indexes_for_disjunctions`.
-    /// `getPossibleGranules` does not report the partial results of the atoms, so a rejected granule is recorded
-    /// with `reportBulkRejectedGranule` instead.
-    [[nodiscard]] virtual bool bulkFilteringPreservesPartialDisjunctions() const { return false; }
-
-    /// Record into the partial-disjunction bitset that `getPossibleGranules` rejected a granule, so that
-    /// `mergePartialResultsForDisjunctions` excludes its marks even when a later index restores them.
-    /// Called only when `bulkFilteringPreservesPartialDisjunctions`.
-    virtual void reportBulkRejectedGranule(const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support partial disjunction results in bulk filtering");
-    }
+    /// Whether `getPossibleGranules` can report the results of the atoms, which `use_skip_indexes_for_disjunctions` needs.
+    [[nodiscard]] virtual bool bulkFilteringReportsAtoms() const { return false; }
 
     /// Special method for vector similarity indexes:
     /// Returns the N nearest neighbors of a reference vector in the index granule.
