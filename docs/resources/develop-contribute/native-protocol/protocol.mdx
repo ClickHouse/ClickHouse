@@ -844,7 +844,7 @@ Server → Client. Only for a query with `data_encoding = 1` (`Formatted`) — s
 Both directions. Only for a query with `data_encoding = 1` (`Formatted`) — see [Formatted data](#formatted-data). From the server, the next part of the result encoded in the output format announced by [`ResultFormat`](#resultformat). From the client, after a [`FormattedDataRequest`](#formatteddatarequest), the next part of the data of the query encoded in its input format; an empty one ends the data.
 
 ```text
-[VarUInt: 20 or 15]         packet type
+[VarUInt: 20 or 16]         packet type
 [String:  data]             the next bytes; compressed if the query has compression = 1
 ```
 
