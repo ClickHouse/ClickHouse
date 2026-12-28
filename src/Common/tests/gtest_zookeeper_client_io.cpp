@@ -12,6 +12,7 @@
 #include <base/scope_guard.h>
 
 #include <Poco/ByteOrder.h>
+#include <Poco/Event.h>
 #include <Poco/Exception.h>
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/SSLManager.h>
@@ -335,8 +336,9 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
     /// the send thread is stuck in create and the queue is full, so close has to wait
     zookeeper.get("/stall", [](const auto &) {}, {});
     zookeeper.create("/x", std::string(LARGE, 'c'), false, false, {}, [](const auto &) {});
+    auto watch = std::make_shared<Poco::Event>();
     for (size_t i = 0; i < 1024; ++i)
-        zookeeper.get("/x", [](const auto &) {}, {});
+        zookeeper.get("/x", [](const auto &) {}, watch);
 
     std::thread finalizer([&] { zookeeper.finalize("test"); });
     SCOPE_EXIT({
@@ -367,6 +369,7 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
         std::this_thread::sleep_for(1ms);
     EXPECT_TRUE(keeper.closeReceived());
     EXPECT_EQ(keeper.getsOfX(), 0);
+    EXPECT_TRUE(watch->tryWait(0));
 }
 
 /// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
