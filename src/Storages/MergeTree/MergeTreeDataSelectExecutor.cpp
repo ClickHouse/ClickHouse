@@ -1990,7 +1990,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                     static constexpr size_t batch_size = 64;
 
                     uncounted_rows += rows;
-                    if (++uncounted_ranges < batch_size)
+                    ++uncounted_ranges;
+                    if (uncounted_ranges < batch_size)
                         return;
 
                     count_rows(uncounted_rows);
