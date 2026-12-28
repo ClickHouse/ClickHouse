@@ -975,7 +975,7 @@ NameOrderedSet getNamesReadByDefault(const ASTPtr & default_expression, const Co
 
     NameOrderedSet result;
     for (const auto & [name, _] : data.required_names)
-        if (column_names.contains(name) || !columns.hasAlias(name))
+        if (column_names.contains(name) || !columns.has(name) || columns.hasPhysical(name))
             result.insert(name);
     return result;
 }

@@ -529,14 +529,23 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             throw Exception(ErrorCodes::LOGICAL_ERROR, "invalid number of columns passed to MergeTreeReader::fillMissingColumns. "
                             "Expected {}, got {}", num_columns, res_columns.size());
 
-        /// A stored subcolumn that was read under the name of an `ALIAS` column is not the value of that column.
-        const auto & table_columns = storage_snapshot->metadata->getColumns();
-        for (const auto & name : additional_columns.getNames())
-            if (table_columns.hasAlias(name))
-                additional_columns.erase(name);
-
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
+
+        /// `ALIAS` and `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        const auto & combined_columns = storage_snapshot->metadata->getColumns();
+
+        /// A subcolumn with the name of an `ALIAS` or `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`)
+        /// is not that column. In the default expressions the name means the column, as on insert, so the subcolumn
+        /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
+        auto is_named_as_not_stored = [&](const String & name) { return combined_columns.has(name) && !combined_columns.hasPhysical(name); };
+
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `ALIAS` or
+        /// `EPHEMERAL` column is never read, so a column with its name there is such a subcolumn.
+        /// The block may become empty, the number of rows is passed to the expressions separately.
+        for (const auto & name : additional_columns.getNames())
+            if (is_named_as_not_stored(name))
+                additional_columns.erase(name);
 
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
@@ -545,11 +554,14 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (res_columns[pos] && is_named_as_not_stored(it->name))
+            {
+                /// Already read, it is returned as is.
+                continue;
+            }
+
             if (res_columns[pos])
             {
-                if (table_columns.hasAlias(it->name))
-                    continue;
-
                 /// If column is already read, request it as is.
                 if (full_requested_columns_set.emplace(it->name).second)
                     full_requested_columns.emplace_back(it->name, it->type);
@@ -573,10 +585,11 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (res_columns[pos] && table_columns.hasAlias(it->name))
+            bool named_as_not_stored = is_named_as_not_stored(it->name);
+            if (named_as_not_stored && res_columns[pos])
                 continue;
 
-            if (additional_columns.has(it->name))
+            if (!named_as_not_stored && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

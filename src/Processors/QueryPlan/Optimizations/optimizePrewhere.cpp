@@ -296,9 +296,9 @@ static bool hasStatefulDefaultOfMissingColumn(
 {
     checkStackSize();
 
-    /// In a default the name means the `ALIAS` column, not a stored subcolumn that has this name.
-    bool is_alias = is_default_dependency && columns.hasAlias(column_name);
-    auto column = is_alias ? std::nullopt : columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    /// In a default the name means the `ALIAS` or `EPHEMERAL` column, not a stored subcolumn that has this name.
+    bool is_not_stored = is_default_dependency && columns.has(column_name) && !columns.hasPhysical(column_name);
+    auto column = is_not_stored ? std::nullopt : columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     String name_in_storage = column ? column->getNameInStorage() : column_name;
     if (!visited_columns.insert(name_in_storage).second)
         return false;

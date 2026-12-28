@@ -90,6 +90,29 @@ bool injectRequiredColumnsRecursively(
     /// stages.
     checkStackSize();
 
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
+
+    /// In a default expression a name of an `ALIAS` or `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
+    /// of the same name, which `StorageSnapshot` resolves it to. The column is not stored: it is evaluated from its own
+    /// default, so the inputs of that are read instead.
+    if (is_default_dependency)
+    {
+        if (auto not_stored_default = table_columns.getDefault(column_name);
+            not_stored_default && !table_columns.hasPhysical(column_name))
+        {
+            NameOrderedSet identifiers;
+            if (not_stored_default->expression)
+                identifiers = getNamesReadByDefault(not_stored_default->expression, table_columns);
+
+            bool result = false;
+            for (const auto & identifier : identifiers)
+                result |= injectRequiredColumnsRecursively(
+                    identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
+                    options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
+            return result;
+        }
+    }
+
     auto add_column = [&](const String & name)
     {
         /// Ensure each column is added only once
@@ -101,9 +124,7 @@ bool injectRequiredColumnsRecursively(
         }
     };
 
-    /// In a default the name means the `ALIAS` column, not a stored subcolumn that has this name.
-    bool is_alias = is_default_dependency && storage_snapshot->metadata->getColumns().hasAlias(column_name);
-    auto column_in_storage = is_alias ? std::nullopt : storage_snapshot->tryGetColumn(options, column_name);
+    auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
 
     bool share_nested = true;
     if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
@@ -179,7 +200,7 @@ bool injectRequiredColumnsRecursively(
             if (isArray(member.type))
                 result |= injectRequiredColumnsRecursively(
                     member.name, storage_snapshot, alter_conversions, data_part_info_for_reader,
-                    index_read_tasks, options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
+                    index_read_tasks, options, columns, required_columns, injected_columns, is_default_dependency);
         return result;
     }
 
@@ -195,7 +216,7 @@ bool injectRequiredColumnsRecursively(
 
     /// collect identifiers required for evaluation
     bool result = false;
-    for (const auto & identifier : getNamesReadByDefault(default_expression, storage_snapshot->metadata->getColumns()))
+    for (const auto & identifier : getNamesReadByDefault(default_expression, table_columns))
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
             options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
@@ -229,6 +250,27 @@ bool isSubcolumnMissingFromMarkerType(
     const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
     return missing && !missing->type_name.empty()
         && !getStoredDataType(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+}
+
+/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or its marker, in a type
+/// that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
+static bool isSubcolumnExtractedFromColumnInPart(const IMergeTreeDataPartInfoForReader & part, const NameAndTypePair & subcolumn)
+{
+    auto name_in_storage = subcolumn.getNameInStorage();
+    auto name_in_part = name_in_storage;
+    auto alter_conversions = part.isProjectionPart() ? nullptr : part.getAlterConversions();
+    if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+        name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+    bool share_nested = (*part.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
+    if (alter_conversions
+        && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name_in_storage, share_nested)))
+        return false;
+
+    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
+        return !column_in_part->type->tryGetSubcolumnType(subcolumn.getSubcolumnName(), part.getSerialization(*column_in_part));
+
+    return isSubcolumnMissingFromMarkerType(part, name_in_part, subcolumn.getSubcolumnName());
 }
 
 /** If some of the requested columns are not in the part,
@@ -515,6 +557,8 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
+    result.patch_subcolumns_to_extract.resize(patch_parts.size());
+    const bool table_has_part_offset_column = storage_snapshot->metadata->getColumns().has("_part_offset");
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
@@ -534,6 +578,19 @@ void addPatchPartsColumns(
             if (isPatchPartSystemColumn(column_name_in_patch) || !patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
 
+            /// The type of a patch part can lack a subcolumn of the type in storage (the codes of a `Quantized` codec): it is
+            /// computed from the patched column, unless the part extracts it from its own, patched, column.
+            if (column_in_storage.isSubcolumn()
+                && !patch_part_columns.hasColumnOrSubcolumn(
+                    GetColumnsOptions::All, Nested::concatenateName(column_name_in_patch, column_in_storage.getSubcolumnName())))
+            {
+                if (isSubcolumnExtractedFromColumnInPart(data_part_info_for_reader, column_in_storage))
+                    continue;
+                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
+                result.patch_subcolumns_to_extract[i].push_back(column_in_storage);
+                continue;
+            }
+
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
             patch_columns_to_read_set.insert(column_name);
@@ -546,7 +603,13 @@ void addPatchPartsColumns(
 
         auto patch_key_columns = getKeyColumnsRequiredForPatch(patch_parts[i]);
         patch_columns_to_read_set.insert(patch_key_columns.begin(), patch_key_columns.end());
-        required_key_columns.insert(patch_key_columns.begin(), patch_key_columns.end());
+
+        for (const auto & key_column_name : patch_key_columns)
+        {
+            /// The range reader supplies the row offsets when a column of the table hides `_part_offset`.
+            if (patch_parts[i].mode != PatchMode::Merge || key_column_name != "_part_offset" || !table_has_part_offset_column)
+                required_key_columns.insert(key_column_name);
+        }
 
         Names patch_columns_to_read_names(patch_columns_to_read_set.begin(), patch_columns_to_read_set.end());
 

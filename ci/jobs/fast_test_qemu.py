@@ -115,6 +115,11 @@ SERVER_CONFIG = """<clickhouse>
          and the profilers create one per thread. -->
     <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
     <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
+    <!-- The flush of `trace_log` looks up every frame in the debug info. Under emulation it falls behind,
+         and `SYSTEM FLUSH LOGS` times out. -->
+    <trace_log>
+        <symbolize>false</symbolize>
+    </trace_log>
     <!-- The default is the host name, whose address is not in the network namespace of the instance. -->
     <interserver_http_host>localhost</interserver_http_host>
 </clickhouse>
