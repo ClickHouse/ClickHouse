@@ -12,9 +12,8 @@
 # `DistinctTransform` must observe a `KILL QUERY` inside every chunk-processing poll site instead of
 # finishing the chunk first: in the bulk hash loops (with and without a mask), while building the
 # `LowCardinality` mask, while intersecting the mask with the `NULL`-key mask, while marking
-# `LowCardinality` `NULL` rows, and while scanning the `NULL` map. The key preparation is done per
-# polled row batch as well, so a composite fixed-width key cannot delay cancellation by packing the
-# whole chunk first.
+# `LowCardinality` `NULL` rows, and while scanning the `NULL` map. The hashing state is built once
+# per chunk through `withStateForAskedRows`, as on master; the row loops themselves are polled.
 #
 # The failpoint replaces timing: it parks the query inside a poll site, so a `KILL QUERY` issued
 # while it is parked must be observed right there. Every cancellation bail-out logs its own distinct
@@ -168,8 +167,8 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO ${CLICKHOUSE_DATABASE}.distinct_null_keys_lc SELECT CAST(1 AS UInt64);
 "
 
-# (1) A composite fixed-width key uses `HashMethodKeysFixed`: both key packing and insertion are
-# bounded by the 4096-row batch, and the unmasked hash loop observes the cancellation.
+# (1) A composite fixed-width key uses `HashMethodKeysFixed`: the unmasked hash loop observes the
+# cancellation at the 4096-row poll boundary.
 run_case "hash_rows_without_mask" "distinct_transform_pause" "exact" \
 "Cancelled while hashing rows without a mask
 Cancelled after filtering a chunk" \

@@ -280,8 +280,9 @@ namespace
 /// Returns the number of input rows processed: all of them, or the prefix before the observed cancellation.
 /// On cancellation the unprocessed tail of `filter` is left uninitialized: the only caller that passes a
 /// cancellation flag (`filterImpl`) discards the filter together with the rest of the chunk.
-/// The hashing state is built per polled batch, so whole-chunk key preparation (e.g. packing composite
-/// fixed-width keys) is bounded by the same number of rows as the row loop.
+/// The hashing state is built once for the chunk so `withStateForAskedRows` keeps the upstream
+/// key-preparation behavior of the selected state (lazy chunked packing for wide or cache-outgrowing
+/// fixed keys, whole-block packing otherwise).
 template <typename Method, typename State>
 size_t buildDistinctFilter(
     Method & method,
@@ -294,21 +295,33 @@ size_t buildDistinctFilter(
     bool asks_few_rows,
     const std::atomic<bool> * cancellation_flag)
 {
+    /// Poll before constructing the state so a query cancelled before this chunk does not pay for
+    /// key preparation. The failpoint is not fired here: the test oracle expects it inside the loops.
+    if (pollCancellation(
+            cancellation_flag,
+            nullptr,
+            mask ? "Cancelled while hashing rows with a mask"
+                 : "Cancelled while hashing rows without a mask"))
+        return 0;
+
+    State state(
+        key_columns,
+        key_sizes,
+        /*context=*/ nullptr,
+        {.skips_rows = mask != nullptr, .asks_few_rows = asks_few_rows});
+
     if (mask)
     {
         for (size_t begin = 0; begin < rows; begin += CANCELLATION_POLL_ROWS)
         {
-            if (pollCancellation(
+            if (begin
+                && pollCancellation(
                     cancellation_flag,
-                    begin ? FailPoints::distinct_transform_pause : nullptr,
+                    FailPoints::distinct_transform_pause,
                     "Cancelled while hashing rows with a mask"))
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
-            ColumnsHashing::SubRangeState<State> state(
-                key_columns, key_sizes, /*context=*/ nullptr,
-                ColumnsHashing::RowRange{
-                    .begin = begin, .end = end, .skips_rows = true, .asks_few_rows = asks_few_rows});
             for (size_t i = begin; i < end; ++i)
             {
                 if (!(*mask)[i])
@@ -327,17 +340,14 @@ size_t buildDistinctFilter(
     {
         for (size_t begin = 0; begin < rows; begin += CANCELLATION_POLL_ROWS)
         {
-            if (pollCancellation(
+            if (begin
+                && pollCancellation(
                     cancellation_flag,
-                    begin ? FailPoints::distinct_transform_pause : nullptr,
+                    FailPoints::distinct_transform_pause,
                     "Cancelled while hashing rows without a mask"))
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
-            ColumnsHashing::SubRangeState<State> state(
-                key_columns, key_sizes, /*context=*/ nullptr,
-                ColumnsHashing::RowRange{
-                    .begin = begin, .end = end, .asks_few_rows = asks_few_rows});
             for (size_t i = begin; i < end; ++i)
             {
                 auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
