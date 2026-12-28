@@ -35,6 +35,7 @@ from a merge
 from a function
 from an expression
 from a view of a definer with 2 rows
+1	1	2
 1	from a view of a definer with 2 rows
 4	four
 --- a lightweight update is executed by the query of the user, so its subqueries read only the rows of the user

@@ -108,6 +108,10 @@ update_as_restricted "(SELECT 'from a view of a definer with ' || count() || ' r
 # An assignment under a constant condition is not computed, and the mutation is accepted whatever is written in it.
 # The check does not ask more of it.
 run_as "${restricted_user}" "ALTER TABLE plain UPDATE value = toString(now(exists((SELECT 1)))) WHERE NULL"
+# The assignments are analyzed together: one can use an alias that is defined in another one.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE two_columns (id UInt64, x UInt64, y UInt64) ENGINE = MergeTree ORDER BY id; INSERT INTO two_columns VALUES (1, 0, 0);"
+run_as "${restricted_user}" "ALTER TABLE two_columns UPDATE x = (1 AS a), y = a + (SELECT 1) WHERE id = 1 SETTINGS alter_update_mode = 'heavy'"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM two_columns"
 run_as "${restricted_user}" "ALTER TABLE plain DELETE WHERE id = 2"
 run_as "${restricted_user}" "DELETE FROM plain WHERE id = 3"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM plain ORDER BY id"

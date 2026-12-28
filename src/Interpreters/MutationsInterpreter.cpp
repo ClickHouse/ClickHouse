@@ -259,41 +259,39 @@ void checkNoRowPolicyForValidatedMutation(const MutationCommands & commands, con
         if (!alter->update_assignments || !hasSubquery(*alter->update_assignments))
             continue;
 
+        /// The mutation computes `if(condition, expression, column)`, and for a constant condition the analysis
+        /// forgives the branch that is not taken whatever cannot be analyzed in it: the expression of
+        /// `UPDATE x = now(exists((SELECT 1))) WHERE NULL` is never computed, and the validation has accepted it.
+        /// So analyze the expressions in the same place, and ask nothing of their types: only the subqueries
+        /// that the analysis executes are of interest here. All the assignments are analyzed together, as the
+        /// validation does: an assignment can use an alias defined in another one, as in `x = (1 AS a), y = a + 1`.
+        auto ignore_function = makeASTFunction("ignore");
         for (const auto & assignment : alter->update_assignments->children)
-        {
-            ASTPtr expression = assignment->as<const ASTAssignment &>().expression()->clone();
-            if (!hasSubquery(*expression))
-                continue;
+            ignore_function->arguments->children.push_back(assignment->as<const ASTAssignment &>().expression()->clone());
 
-            /// The mutation computes `if(condition, expression, column)`, and for a constant condition the analysis
-            /// forgives the branch that is not taken whatever cannot be analyzed in it: the expression of
-            /// `UPDATE x = now(exists((SELECT 1))) WHERE NULL` is never computed, and the validation has accepted it.
-            /// So analyze the expression in the same place, and ask nothing of its type: only the subqueries
-            /// that the analysis executes are of interest here.
-            expression = makeASTFunction("ignore", std::move(expression));
-            if (alter->predicate)
-                expression = makeASTFunction("if", alter->predicate->clone(), std::move(expression), make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))));
+        ASTPtr expression = std::move(ignore_function);
+        if (alter->predicate)
+            expression = makeASTFunction("if", alter->predicate->clone(), std::move(expression), make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))));
 
-            normalizeSetOperations(expression, context);
+        normalizeSetOperations(expression, context);
 
-            auto select = make_intrusive<ASTSelectQuery>();
-            select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
-            select->select()->children.push_back(std::move(expression));
+        auto select = make_intrusive<ASTSelectQuery>();
+        select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+        select->select()->children.push_back(std::move(expression));
 
-            auto query_tree = buildQueryTree(select, context);
-            query_tree->as<QueryNode &>().getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
+        auto query_tree = buildQueryTree(select, context);
+        query_tree->as<QueryNode &>().getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
 
-            QueryTreePassManager query_tree_pass_manager(context);
-            /// Mutation commands are stored SQL: read table names in them as written.
-            addQueryTreePasses(
-                query_tree_pass_manager,
-                /*only_analyze=*/ false,
-                /*positional_arguments_already_resolved=*/ false,
-                /*replaced_storage=*/ nullptr,
-                /*view_source_in_subqueries=*/ false,
-                /*allow_compound_table_identifier_qualification=*/ false);
-            query_tree_pass_manager.run(query_tree);
-        }
+        QueryTreePassManager query_tree_pass_manager(context);
+        /// Mutation commands are stored SQL: read table names in them as written.
+        addQueryTreePasses(
+            query_tree_pass_manager,
+            /*only_analyze=*/ false,
+            /*positional_arguments_already_resolved=*/ false,
+            /*replaced_storage=*/ nullptr,
+            /*view_source_in_subqueries=*/ false,
+            /*allow_compound_table_identifier_qualification=*/ false);
+        query_tree_pass_manager.run(query_tree);
     }
 
     /// The row policies that were applied for the user are the ones that the query log reports.
