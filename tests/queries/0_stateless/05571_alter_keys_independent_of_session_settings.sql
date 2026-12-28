@@ -111,7 +111,7 @@ SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_cast_aggregate_projection' AND active GROUP BY name;
 DROP TABLE t_cast_aggregate_projection;
 
-SELECT '-- Projection sorting key, another type-affecting setting, INSERT after the ALTER';
+SELECT '-- Projection sorting key, another type-affecting setting, reload after the ALTER';
 DROP TABLE IF EXISTS t_date32_projection;
 -- enable_extended_results_for_datetime_functions makes toStartOfMonth of a Date32 a Date32.
 CREATE TABLE t_date32_projection (d Date32, y UInt64, PROJECTION p (SELECT d, y ORDER BY toStartOfMonth(d)))
@@ -119,38 +119,51 @@ ENGINE = MergeTree ORDER BY y;
 ALTER TABLE t_date32_projection COMMENT COLUMN d 'c' SETTINGS enable_extended_results_for_datetime_functions = 1;
 INSERT INTO t_date32_projection VALUES ('2020-01-15', 10), ('2020-02-15', 20), ('2020-03-15', 30);
 SELECT count() FROM t_date32_projection;
+-- The reload reads the primary index of the projection part with the type that the server settings give.
+DETACH TABLE t_date32_projection;
+ATTACH TABLE t_date32_projection;
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_date32_projection, p) WHERE toStartOfMonth(d) = '2020-02-01';
 SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_date32_projection' AND active GROUP BY name;
 DROP TABLE t_date32_projection;
 
+SELECT '-- Projection sorting key, a setting that changes its values, SELECT after the ALTER';
+DROP TABLE IF EXISTS t_greatest_projection;
+CREATE TABLE t_greatest_projection (a Nullable(UInt32), b Nullable(UInt32), y UInt64, PROJECTION p (SELECT a, b, y ORDER BY greatest(a, b)))
+ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1, allow_nullable_key = 1;
+ALTER TABLE t_greatest_projection COMMENT COLUMN y 'c' SETTINGS least_greatest_legacy_null_behavior = 1;
+INSERT INTO t_greatest_projection VALUES (1, 5, 1), (NULL, 3, 2), (4, NULL, 3), (2, 2, 4), (NULL, 9, 5);
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_greatest_projection, p) WHERE greatest(a, b) = 3;
+DROP TABLE t_greatest_projection;
+
 SELECT '-- Projection sorting key with a folded constant, reload after the ALTER';
 DROP TABLE IF EXISTS t_folded_constant_projection;
-CREATE TABLE t_folded_constant_projection (y UInt64, PROJECTION p (SELECT y ORDER BY toStartOfMonth(toDate32('2020-01-15')) + y))
+CREATE TABLE t_folded_constant_projection (y UInt64, PROJECTION p (SELECT y ORDER BY y % (locate('b', 'abc') + 3)))
 ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1;
-ALTER TABLE t_folded_constant_projection COMMENT COLUMN y 'c' SETTINGS enable_extended_results_for_datetime_functions = 1;
+ALTER TABLE t_folded_constant_projection COMMENT COLUMN y 'c' SETTINGS function_locate_has_mysql_compatible_argument_order = 0;
 INSERT INTO t_folded_constant_projection VALUES (1), (2), (3);
 SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_folded_constant_projection';
 DETACH TABLE t_folded_constant_projection;
 ATTACH TABLE t_folded_constant_projection;
 SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_folded_constant_projection';
 SELECT y FROM mergeTreeProjection(currentDatabase(), t_folded_constant_projection, p)
-ORDER BY toStartOfMonth(toDate32('2020-01-15')) + y LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
+ORDER BY y % (locate('b', 'abc') + 3) LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
 SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_folded_constant_projection' AND active GROUP BY name;
 DROP TABLE t_folded_constant_projection;
 
 SELECT '-- Projection sorting key with a scalar subquery, reload after the ALTER';
 DROP TABLE IF EXISTS t_scalar_subquery_projection;
-CREATE TABLE t_scalar_subquery_projection (y UInt64, PROJECTION p (SELECT y ORDER BY (SELECT toStartOfMonth(toDate32('2020-01-15'))) + y))
+CREATE TABLE t_scalar_subquery_projection (y UInt64, PROJECTION p (SELECT y ORDER BY y % (SELECT locate('b', 'abc') + 3)))
 ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1;
-ALTER TABLE t_scalar_subquery_projection COMMENT COLUMN y 'c' SETTINGS enable_extended_results_for_datetime_functions = 1;
+ALTER TABLE t_scalar_subquery_projection COMMENT COLUMN y 'c' SETTINGS function_locate_has_mysql_compatible_argument_order = 0;
 INSERT INTO t_scalar_subquery_projection VALUES (1), (2), (3);
 SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection';
 DETACH TABLE t_scalar_subquery_projection;
 ATTACH TABLE t_scalar_subquery_projection;
 SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection';
 SELECT y FROM mergeTreeProjection(currentDatabase(), t_scalar_subquery_projection, p)
-ORDER BY (SELECT toStartOfMonth(toDate32('2020-01-15'))) + y LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
+ORDER BY y % (SELECT locate('b', 'abc') + 3) LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
 SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection' AND active GROUP BY name;
 DROP TABLE t_scalar_subquery_projection;

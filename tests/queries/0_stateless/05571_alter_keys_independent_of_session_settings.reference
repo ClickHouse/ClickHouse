@@ -33,17 +33,20 @@ p	3
 1	1
 2	2
 p	2
--- Projection sorting key, another type-affecting setting, INSERT after the ALTER
+-- Projection sorting key, another type-affecting setting, reload after the ALTER
 3
+20
 p	3
+-- Projection sorting key, a setting that changes its values, SELECT after the ALTER
+2
 -- Projection sorting key with a folded constant, reload after the ALTER
-['plus(_CAST(\'2020-01-01\', \'Date\'), y)']
-['plus(_CAST(\'2020-01-01\', \'Date\'), y)']
+['modulo(y, _CAST(5, \'UInt64\'))']
+['modulo(y, _CAST(5, \'UInt64\'))']
 1
 p	3
 -- Projection sorting key with a scalar subquery, reload after the ALTER
-['plus(_CAST(\'2020-01-01\', \'Nullable(Date)\'), y)']
-['plus(_CAST(\'2020-01-01\', \'Nullable(Date)\'), y)']
+['modulo(y, _CAST(5, \'Nullable(UInt64)\'))']
+['modulo(y, _CAST(5, \'Nullable(UInt64)\'))']
 1
 p	3
 -- Projection sorting key on an if with constant strings, merge after the ALTER
