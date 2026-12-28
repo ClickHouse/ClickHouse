@@ -52,6 +52,35 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Keys of the named collection of a dictionary source that choose where its stored credentials are sent.
+    NamedCollectionDestinationKeys getDictionarySourceDestinationKeys(const String & source_type)
+    {
+        /// `secure` chooses the default port when the collection stores no `port`.
+        if (source_type == "clickhouse")
+            return {"host", "port", "secure"};
+        /// A `Host` header chooses the virtual host that receives the stored credentials.
+        if (source_type == "http")
+            return {"url", "endpoint", "headers"};
+        if (source_type == "mongodb")
+            return {"uri", "host", "port"};
+        if (source_type == "mysql" || source_type == "postgresql")
+            return {"host", "port"};
+        if (source_type == "ytsaurus")
+            return {"http_proxy_urls"};
+        return {};
+    }
+
+    /// Keys of the named collection of a dictionary source that choose which data it reads.
+    /// SQL added to the source over a collection that stores one of them requires `SHOW NAMED COLLECTIONS SECRETS`.
+    NamedCollectionDataKeys getDictionarySourceDataKeys(const String & source_type)
+    {
+        if (source_type == "clickhouse" || source_type == "mysql")
+            return {"db", "database", "table", "query", "where"};
+        if (source_type == "postgresql")
+            return {"db", "database", "schema", "table", "query", "where"};
+        return {};
+    }
+
     void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
     {
         auto dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary_structure, false);
@@ -76,14 +105,8 @@ NamesAndTypesList StorageDictionary::getNamesAndTypes(const DictionaryStructure 
 
     if (dictionary_structure.id)
     {
-        if (validate_id_type)
-        {
-            /// A simple key is always materialized as `UInt64`, so a `LowCardinality` wrapper around it is equivalent.
-            const auto & id_type = removeLowCardinality(dictionary_structure.id->type);
-
-            if (id_type->getTypeId() != TypeIndex::UInt64)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", id_type->getFamilyName());
-        }
+        if (validate_id_type && dictionary_structure.id->type->getTypeId() != TypeIndex::UInt64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", dictionary_structure.id->type->getFamilyName());
 
         dictionary_names_and_types.emplace_back(dictionary_structure.id->name, std::make_shared<DataTypeUInt64>());
     }
@@ -342,9 +365,9 @@ void StorageDictionary::checkAlterIsPossible(const AlterCommands & commands, Con
     }
 }
 
-void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder & lock_holder, DDLGuardPtr & ddl_guard)
+void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder & lock_holder)
 {
-    IStorage::alter(params, alter_context, lock_holder, ddl_guard);
+    IStorage::alter(params, alter_context, lock_holder);
 
     if (location == Location::Custom)
         return;
@@ -401,10 +424,15 @@ void registerStorageDictionary(StorageFactory & factory)
             /// The source type is chosen as in `DictionarySourceFactory::create`.
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
-                *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                getDictionarySourceDestinationKeys(source_type),
+                getDictionarySourceDataKeys(source_type),
+                /* applies_dictionary_settings= */ source_type == "clickhouse");
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
-            bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
+            bool lazy_load = external_dictionaries_loader.isObjectLazy(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);
             if (args.mode <= LoadingStrictnessLevel::CREATE && !lazy_load)
             {
@@ -441,7 +469,6 @@ void registerStorageDictionary(StorageFactory & factory)
         return std::make_shared<StorageDictionary>(
             args.table_id, dictionary_name, args.columns, args.comment, StorageDictionary::Location::Custom, local_context);
     },
-    SecretArgumentsSpec{},
     {},
     Documentation{
         .description = R"DOCS_MD(

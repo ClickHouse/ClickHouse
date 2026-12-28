@@ -14,6 +14,8 @@
 #include <Poco/Net/SSLManager.h>
 #include <Poco/Net/SecureServerSocket.h>
 
+#include <openssl/ssl.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -180,7 +182,7 @@ TEST_P(ZooKeeperClientIO, LargeRequestDuringLargeResponse)
     EphemeralCert cert;
     auto server_context = cert.makeContext(Poco::Net::Context::SERVER_USE);
     if (!GetParam())
-        server_context->disableProtocols(Poco::Net::Context::PROTO_TLSV1_3);
+        SSL_CTX_set_options(server_context->sslContext(), SSL_OP_NO_TLSv1_3);
     Poco::Net::SecureServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0), 4, server_context);
     listener.setReceiveBufferSize(SERVER_BUFFER_SIZE);
     listener.setSendBufferSize(SERVER_BUFFER_SIZE);

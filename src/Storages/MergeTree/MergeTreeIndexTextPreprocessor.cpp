@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn_fwd.h>
 #include <Columns/IColumn.h>
+#include <Common/FailPoint.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -28,6 +29,12 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_QUERY;
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char text_index_preprocessor_analysis_throw[];
 }
 
 namespace
@@ -98,6 +105,11 @@ ActionsDAG createActionsDAGForPreprocessor(
     if (expression_ast == nullptr)
         return ActionsDAG();
 
+    fiu_do_on(FailPoints::text_index_preprocessor_analysis_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while analyzing a text index preprocessor");
+    });
+
     auto actions_dag = buildActionsDAGFromAST(expression_ast, source_columns);
     validateTransformActionsDAG(actions_dag, "preprocessor", source_name);
 
@@ -148,19 +160,19 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
 {
     if (expression_ast)
     {
-        /// Only ASCII lower/upper applied directly to the index column maps 1:1 by byte, so a token contains
-        /// the same substrings as the original string and an ILIKE served from the dictionary agrees with
-        /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
-        /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
-        /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
+        /// Detect pure case-folding preprocessors of the exact form lower(expr), lowerUTF8(expr),
+        /// upper(expr), or upperUTF8(expr), where expr is the index expression itself.
+        /// Nested expressions such as lower(trim(col)) are not considered pure case folding
+        /// because the additional transformation would change the dictionary tokens in a way
+        /// that the ILIKE case-insensitive regex can no longer match them correctly.
         const auto * func = expression_ast->as<ASTFunction>();
         if (func && func->arguments && func->arguments->children.size() == 1)
         {
             const auto & name = getFunctionCanonicalNameIfAny(func->name);
-            if (name == "lower" || name == "upper")
+            if (name == "lower" || name == "lowerUTF8" || name == "upper" || name == "upperUTF8")
             {
                 const auto & arg = func->arguments->children.front();
-                is_ascii_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
+                is_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
             }
         }
     }

@@ -5,9 +5,11 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/RowPolicy.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
+#include <Interpreters/replaceLegacyToTime.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
@@ -16,6 +18,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool use_legacy_to_time;
+}
 
 namespace ErrorCodes
 {
@@ -63,6 +70,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     for (const auto & [filter_type, filter] : query.filters)
         checkRowPolicyFilterExpression(filter);
 
+    /// A filter is resolved again for every reader, so the spelling of `toTime` chosen by the settings of this query is written out.
+    if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
+        for (const auto & [filter_type, filter] : query.filters)
+            if (filter)
+                replaceLegacyToTime(*filter);
+
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
@@ -81,11 +94,7 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -108,10 +117,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<RowPolicy>(names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<RowPolicy>(names), update_func);
+            access_control.update(storage->getIDs<RowPolicy>(names), update_func);
     }
     else
     {

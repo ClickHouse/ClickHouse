@@ -12,12 +12,10 @@
 #include <Analyzer/TableNode.h>
 #include <Common/BSONCXXHelper.h>
 #include <Common/ErrorCodes.h>
-#include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
-#include <Common/quoteString.h>
-#include <Common/StringUtils.h>
 #include <Common/parseAddress.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
@@ -27,7 +25,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
@@ -62,46 +59,6 @@ MongoDBInstanceHolder & MongoDBInstanceHolder::instance()
     return instance;
 }
 
-namespace
-{
-
-std::pair<LogsLevel, Poco::Message::Priority> toServerLogLevel(mongocxx::log_level level)
-{
-    switch (level)
-    {
-        case mongocxx::log_level::k_error:
-        case mongocxx::log_level::k_critical:
-            return {LogsLevel::error, Poco::Message::PRIO_ERROR};
-        case mongocxx::log_level::k_warning:
-            return {LogsLevel::warning, Poco::Message::PRIO_WARNING};
-        case mongocxx::log_level::k_message:
-        case mongocxx::log_level::k_info:
-            return {LogsLevel::information, Poco::Message::PRIO_INFORMATION};
-        case mongocxx::log_level::k_debug:
-            return {LogsLevel::debug, Poco::Message::PRIO_DEBUG};
-        case mongocxx::log_level::k_trace:
-            return {LogsLevel::trace, Poco::Message::PRIO_TRACE};
-    }
-}
-
-}
-
-void MongoDBLogger::operator()(
-    mongocxx::log_level level, bsoncxx::v1::stdx::string_view domain, bsoncxx::v1::stdx::string_view message) noexcept
-{
-    try
-    {
-        const auto [logs_level, priority] = toServerLogLevel(level);
-        LOG_IMPL(
-            log, logs_level, priority, "{}: {}",
-            std::string_view(domain.data(), domain.size()), std::string_view(message.data(), message.size()));
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log);
-    }
-}
-
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
@@ -112,6 +69,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool mongodb_throw_on_unsupported_query;
 }
 
@@ -284,7 +242,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
 
 static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /*destination_keys=*/ {"uri", "host", "port"}))
         return StorageMongoDB::getConfigurationFromCollection(named_collection, context);
 
     MongoDBConfiguration configuration;
@@ -635,6 +593,8 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 
@@ -654,6 +614,13 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
     options.projection(projection.extract());
 
     bool throw_on_error = context->getSettingsRef()[Setting::mongodb_throw_on_unsupported_query];
+
+    if (!context->getSettingsRef()[Setting::allow_experimental_analyzer])
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MongoDB storage does not support 'enable_analyzer = 0' setting. You can disable this error with 'SET mongodb_throw_on_unsupported_query=0', but this may cause poor performance, and is highly not recommended");
+        return make_document();
+    }
 
     if (!query.query_tree)
     {
@@ -693,7 +660,7 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
     const ConstantNode * limit = nullptr;
     const ConstantNode * offset = nullptr;
 
-    if (query_tree.hasLimit() && !query_tree.hasLimitAfter() && !query_tree.hasLimitUntil())
+    if (query_tree.hasLimit())
     {
         limit = query_tree.getLimit()->as<ConstantNode>();
         if (!limit)
@@ -715,8 +682,7 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
     if (limit || offset)
     {
         /// Otherwise it was already checked above.
-        /// With `SHUFFLE`, the limit must be applied after shuffling all rows.
-        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle())
+        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy())
         {
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
@@ -790,159 +756,6 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
 }
 
 
-/// The secret options of a MongoDB connection string or option list, after the password and the uri are hidden.
-static void findMongoDBConnectionStringSecretArguments(FunctionSecretArgumentsFinder & finder)
-{
-    auto & result = finder.result;
-    const auto & function = finder.function;
-
-    auto is_masked = [&](size_t index)
-    {
-        return result.replaced_arguments.contains(index) || result.masked_arguments.contains(index)
-            || (result.start <= index && index < result.start + result.count);
-    };
-
-    auto mask_argument = [&](size_t index, bool hide_unreadable)
-    {
-        const auto argument = function->arguments->at(index);
-        String value;
-        if (!FunctionSecretArgumentsFinder::tryGetStringFromArgument(*argument, &value))
-        {
-            if (hide_unreadable)
-                result.replaced_arguments[index] = HIDDEN_SECRET_LITERAL;
-        }
-        else if (maskMongoDBConnectionString(value))
-        {
-            result.replaced_arguments[index] = argument->isIdentifier() ? backQuoteIfNeed(value) : quoteString(value);
-        }
-    };
-
-    const bool is_engine = function->name() == "MongoDB";
-    const bool is_named_collection = finder.isNamedCollectionName(0);
-    const size_t size = function->arguments->size();
-
-    /// The table function appends `options` and `oid_columns` to the positionals before index 5, so a named argument
-    /// there can move them into the user or password slot.
-    bool shifted = false;
-    if (!is_engine && size > 4 && !is_named_collection)
-    {
-        for (size_t i = 0; i < 5; ++i)
-        {
-            const auto equals = function->arguments->at(i)->getFunction();
-            if (equals && equals->name() == "equals" && equals->hasArguments() && equals->arguments->size() == 2)
-                shifted = true;
-        }
-    }
-
-    bool seen_named = false;
-    for (size_t i = 0; i < size; ++i)
-    {
-        const auto equals = function->arguments->at(i)->getFunction();
-        if (equals && equals->name() == "equals" && equals->hasArguments() && equals->arguments->size() == 2)
-        {
-            seen_named = true;
-            if (is_masked(i))
-                continue;
-
-            String key;
-            if (!FunctionSecretArgumentsFinder::tryGetStringFromArgument(*equals->arguments->at(0), &key))
-            {
-                /// The key is evaluated as a constant expression, so it can name `options`.
-                result.replaced_arguments[i] = HIDDEN_SECRET_LITERAL;
-                continue;
-            }
-            if (shifted && (equalsCaseInsensitive(key, "options") || equalsCaseInsensitive(key, "oid_columns")))
-            {
-                result.replaced_arguments[i] = key + " = " + String(HIDDEN_SECRET_LITERAL);
-                continue;
-            }
-            if (!equalsCaseInsensitive(key, "uri") && !equalsCaseInsensitive(key, "options"))
-                continue;
-
-            String value;
-            if (!FunctionSecretArgumentsFinder::tryGetStringFromArgument(*equals->arguments->at(1), &value))
-                result.replaced_arguments[i] = key + " = " + String(HIDDEN_SECRET_LITERAL);
-            else if (maskMongoDBConnectionString(value))
-                result.replaced_arguments[i] = key + " = " + quoteString(value);
-            continue;
-        }
-
-        if (is_masked(i))
-            continue;
-
-        /// A positional after a collection name is rejected or ignored, but only after the statement is logged.
-        if ((shifted && i > 5) || (is_named_collection && i > 0))
-        {
-            result.replaced_arguments[i] = HIDDEN_SECRET_LITERAL;
-            continue;
-        }
-
-        if (seen_named)
-        {
-            /// A positional argument after a named one shifts the others, so its role is unknown.
-            mask_argument(i, /* hide_unreadable= */ true);
-        }
-        else if (i == 0)
-        {
-            /// The URI.
-            mask_argument(i, /* hide_unreadable= */ true);
-        }
-        else if (is_engine ? i == 5 : i >= 6)
-        {
-            /// The positional `options` of the `host:port` forms.
-            mask_argument(i, /* hide_unreadable= */ true);
-        }
-    }
-}
-
-SecretArgumentsSpec mongoDBSecretArguments()
-{
-    /// MongoDB('host:port', 'database', 'collection', 'user', 'password', ...)
-    /// MongoDB(named_collection, ..., password = 'password', ...)
-    return {.positional_secret_slots = {4}, .secret_keys = {"password"}, .custom = [](FunctionSecretArgumentsFinder & finder)
-    {
-        /// Hides the secrets of a uri, or the whole value when it is not a plain string literal.
-        auto mask_uri = [&finder](size_t index, const AbstractFunction::Argument & value, std::string_view prefix, bool argument_is_named)
-        {
-            String uri;
-            if (!value.tryGetString(&uri, /* allow_identifier= */ false))
-                finder.markSecretArgument(index, argument_is_named);
-            else if (maskMongoDBConnectionString(uri))
-                finder.result.replaced_arguments[index] = String(prefix) + quoteString(uri);
-        };
-
-        /// MongoDB('mongodb://username:password@127.0.0.1:27017/database', 'collection'[, ...]). Not gated
-        /// on the argument count, which a rejected named argument changes; a `host:port` has no password.
-        if (finder.function->arguments->size() != 0)
-        {
-            const auto first = finder.function->arguments->at(0);
-            const auto first_function = first->getFunction();
-            if (first->isIdentifier())
-            {
-                String name;
-                /// A collection name has no password; a backquoted uri, rejected as an unknown collection, can.
-                if (first->tryGetString(&name, /* allow_identifier= */ true) && maskMongoDBConnectionString(name))
-                    finder.result.replaced_arguments[0] = backQuoteIfNeed(name);
-            }
-            else if (!first_function || first_function->name() != "equals")
-            {
-                mask_uri(0, *first, "", /* argument_is_named= */ false);
-            }
-        }
-
-        /// MongoDB(named_collection, ..., uri = 'mongodb://username:password@127.0.0.1:27017', ...)
-        /// Every occurrence: a duplicated or conflicting override is logged before validation rejects it.
-        for (ssize_t i = finder.findNamedArgument(nullptr, "uri"); i >= 0;
-             i = finder.findNamedArgument(nullptr, "uri", static_cast<size_t>(i) + 1))
-        {
-            const auto index = static_cast<size_t>(i);
-            mask_uri(index, *finder.function->arguments->at(index)->getFunction()->arguments->at(1), "uri = ", /* argument_is_named= */ true);
-        }
-
-        findMongoDBConnectionStringSecretArguments(finder);
-    }};
-}
-
 void registerStorageMongoDB(StorageFactory & factory);
 void registerStorageMongoDB(StorageFactory & factory)
 {
@@ -959,7 +772,6 @@ void registerStorageMongoDB(StorageFactory & factory)
             args.constraints,
             args.comment);
     },
-    mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
     },
@@ -993,10 +805,10 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name
 | `options`     | Optional. MongoDB connection string [options](https://www.mongodb.com/docs/manual/reference/connection-string-options/#connection-options) as a URL formatted string. e.g. `'authSource=admin&ssl=true'` |
 | `oid_columns` | Comma-separated list of columns that should be treated as `oid` in the WHERE clause. `_id` by default.                                                                                                   |
 
-<Tip>
+:::tip
 If you are using the MongoDB Atlas cloud offering connection url can be obtained from 'Atlas SQL' option.
 Seed list(`mongodb**+srv**`) is not yet supported, but will be added in future releases.
-</Tip>
+:::
 
 Alternatively, you can pass a URI:
 
@@ -1089,7 +901,7 @@ Such expressions are translated to MongoDB query language and executed on the se
 You can disable all these restriction, using [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query).
 In that case ClickHouse tries to convert query on best effort basis, but it can lead to full table scan and processing on ClickHouse side.
 
-<Note>
+:::note
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\
 For example you want to filter by `Date`:
 
@@ -1104,7 +916,8 @@ SELECT * FROM mongo_table WHERE date = '2024-01-01'::Date OR date = toDate('2024
 ```
 
 This applied for `Date`, `Date32`, `DateTime`, `Bool`, `UUID`.
-</Note>
+
+:::
 
 ## Usage example {#usage-example}
 

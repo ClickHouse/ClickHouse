@@ -1,16 +1,17 @@
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
-#include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/formatWithPossiblyHidingSecrets.h>
-#include <Access/ContextAccess.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Parsers/ASTCreateQuery.h>
@@ -24,14 +25,11 @@
 #include <Storages/StorageView.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryDescription.h>
+#include <TableFunctions/ITableFunction.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <Common/CurrentThread.h>
-#include <IO/WriteBufferFromString.h>
-#include <base/sort.h>
-
-#include <ranges>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -39,17 +37,18 @@
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Common/typeid_cast.h>
+#include <base/sort.h>
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 
 #include <QueryPipeline/Pipe.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/IProcessor.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 
@@ -62,15 +61,14 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
-#include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Planner/findQueryForParallelReplicas.h>
-#include <Databases/IDatabase.h>
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsBool extremes;
     extern const SettingsSetOperationMode intersect_default_mode;
@@ -78,9 +76,11 @@ namespace Setting
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
-    extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsString parallel_replicas_custom_key;
+    extern const SettingsUInt64 query_plan_max_step_description_length;
 }
 
 namespace ErrorCodes
@@ -247,9 +247,6 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
     /// limit per shard under the pushdown instead of once globally on the normal path, changing the
     /// result. The WITH TOTALS/ROLLUP/CUBE/GROUPING SETS modifiers are likewise aggregation markers,
     /// and limitByLength()/limitByOffset() carry the N/OFFSET of a LIMIT BY — all rejected fail-close.
-    /// A `LIMIT [n] AFTER/UNTIL` range is applied once on the initiator on the normal path
-    /// (StorageDistributed::getOptimizedQueryProcessingStageAnalyzer keeps the default stage for it), whereas
-    /// the pushdown would apply it on every shard to that shard's rows, so it is rejected as well.
     ///
     /// ORDER BY ALL differs: the parser populates orderBy() with a placeholder `all` element in
     /// addition to setting order_by_all, so the orderBy() check above already rejects it (ORDER BY ALL
@@ -262,9 +259,8 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         || select->group_by_with_totals || select->group_by_with_rollup
         || select->group_by_with_cube || select->group_by_with_grouping_sets
         || select->having() || select->qualify()
-        || select->orderBy() || select->order_by_all || select->shuffle
+        || select->orderBy() || select->order_by_all
         || select->limitLength() || select->limitOffset()
-        || select->limitAfter() || select->limitUntil()
         || select->limitBy() || select->limit_by_all
         || select->limitByLength() || select->limitByOffset()
         || select->distinct
@@ -337,16 +333,55 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
     return DatabaseCatalog::instance().tryGetTable(storage_id, context);
 }
 
+bool readsTableFunctionWithSecrets(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
+    {
+        const auto * function = table_expression->table_function->as<ASTFunction>();
+        /// A call of a parameterized view looks like a table function whose arguments are all masked.
+        if (function && TableFunctionFactory::instance().isTableFunctionName(function->name)
+            && function->hasSecretParts())
+            return true;
+    }
+    for (const auto & child : ast.children)
+        if (child && readsTableFunctionWithSecrets(*child))
+            return true;
+    return false;
+}
+
+/// Like a `DEFINER` body, such a body reads with an identity the invoker does not have.
+void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, const StorageInMemoryMetadata & metadata)
+{
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+    const auto & settings = view_context.getSettingsRef();
+    const bool has_filters = !settings[Setting::additional_table_filters].value.empty();
+    const bool has_custom_key = view_context.canUseParallelReplicasCustomKey()
+        || !settings[Setting::parallel_replicas_custom_key].value.empty();
+    if (!has_filters && !has_custom_key)
+        return;
+    if (!StorageView::readsTableFunctionWithStoredCredentials(metadata))
+        return;
+    if (has_filters)
+        view_context.resetSettingsToDefaultValue({"additional_table_filters"});
+    if (has_custom_key)
+    {
+        view_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        view_context.setSetting("parallel_replicas_custom_key", String{});
+    }
+}
+
 
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
+  *
+  * The context is also marked as a view inner context so that the query analyzer
+  * resolves positional arguments inside the view even on remote/secondary nodes
+  * (views are expanded on remote nodes, unlike the outer query).
   */
-ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query)
+ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
-    if (context->hasQueryContext())
-        context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
-
     Settings view_settings = view_context->getSettingsCopy();
 
     /// With plan-based parallel replicas we always build local, so there is no need to disable parallel replicas
@@ -361,29 +396,25 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
+    if (view->getStorageID().database_name != ITableFunction::getDatabaseName())
+        dropInvokerFiltersIfBodyReadsWithStoredCredentials(*view_context, *storage_snapshot->metadata);
     view_context->setIsViewInnerQuery(true);
     return view_context;
 }
 
-/// Reads a sealed view (see `StorageView::isSealed`). The view's plan is a child plan of this step rather
-/// than its subtree, so the optimizations of the outer query cannot see through it; it is optimized on its own.
-/// The plan runs with the privileges of the view's definer and may hold values folded from data the invoker
-/// cannot read, such as a scalar subquery over a private table, so EXPLAIN shows it only if `show_plan` is set.
+/// Reads a view whose plan is hidden from the user (see `StorageView::isSealedForExplain`). The plan of the view is kept
+/// inside this step rather than as its subtree: it is optimized on its own, and `EXPLAIN` shows this step alone.
 class ReadFromSealedViewStep final : public ISourceStep
 {
 public:
-    ReadFromSealedViewStep(QueryPlan view_plan_, const ContextPtr & view_context, bool show_plan_)
+    ReadFromSealedViewStep(QueryPlan view_plan_, const ContextPtr & view_context)
         : ISourceStep(view_plan_.getCurrentHeader())
         , view_plan(std::move(view_plan_))
         , optimization_settings(view_context)
-        , show_plan(show_plan_)
     {
-        /// The view's plan becomes a part of the outer pipeline, so parallel replicas, which ship the fragment
-        /// of the outer plan around the read, cannot apply. A distributed plan is decided for the view's plan
-        /// on its own, as for a child plan of `ReadFromMerge`: the outer plan cannot be distributed, because
-        /// this step is not serializable, but the view's plan still can.
+        /// The plan of the view becomes a part of the outer pipeline, so parallel replicas, which ship the fragment
+        /// of the outer plan around the read, cannot apply.
         optimization_settings.enable_parallel_replicas = false;
-        view_plan.applyDistributedPlanFallbackToLocal(optimization_settings);
         view_plan.optimize(optimization_settings);
     }
 
@@ -391,7 +422,7 @@ public:
 
     QueryPlanStepPtr clone() const override
     {
-        return std::unique_ptr<ReadFromSealedViewStep>(new ReadFromSealedViewStep(view_plan.clone(), optimization_settings, show_plan));
+        return std::unique_ptr<ReadFromSealedViewStep>(new ReadFromSealedViewStep(view_plan.clone(), optimization_settings));
     }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
@@ -399,69 +430,42 @@ public:
         pipeline = std::move(*view_plan.buildQueryPipeline(optimization_settings, settings, /*do_optimize=*/ false));
 
         /// The processors name the steps they come from and carry their descriptions, which show up in
-        /// `EXPLAIN PIPELINE graph = 1` and in `system.processors_profile_log`. Attribute them to this step instead.
-        if (!show_plan)
+        /// `EXPLAIN PIPELINE graph = 1`. Attribute them to this step instead.
+        for (const auto & processor : pipeline.getProcessors())
         {
-            for (const auto & processor : pipeline.getProcessors())
-            {
-                processor->setQueryPlanStep(this);
-                processor->setDescription({});
-            }
+            processor->setQueryPlanStep(this);
+            processor->setDescription({});
         }
     }
 
-    QueryPlanRawPtrs getChildPlans(bool for_explain) override
-    {
-        if (for_explain && !show_plan)
-            return {};
-        return {&view_plan};
-    }
+    /// `getChildPlans` is deliberately left at the base implementation, which reports no child plans:
+    /// it is what `EXPLAIN` walks.
 
-    /// `getBuiltChildPlans` is deliberately left at the base implementation, which reports no child plans.
-    /// It is what the query plan captured into `system.query_log` walks, and that table is readable beyond
-    /// the user who ran the query, so returning `view_plan` here would write a sealed view's internals into
-    /// the log for readers that `show_plan` is meant to keep them from. The cost is that a sealed view is an
-    /// opaque leaf of the captured plan.
-
-    void describePipeline(FormatSettings & settings) const override
-    {
-        if (!show_plan)
-            return;
-
-        WriteBufferFromOwnString out;
-        view_plan.explainPipeline(out, {.header = settings.write_header, .compact_repeated_processor_chains = settings.compact_repeated_processor_chains});
-
-        const String indent(settings.offset + settings.base_indent, settings.indent_char);
-        for (const auto line : std::views::split(std::string_view(out.str()), '\n'))
-            if (!line.empty())
-                settings.out << indent << std::string_view(line) << '\n';
-    }
+    void describePipeline(FormatSettings &) const override {}
 
 private:
     /// For `clone`: the plan is already optimized.
-    ReadFromSealedViewStep(QueryPlan view_plan_, QueryPlanOptimizationSettings optimization_settings_, bool show_plan_)
+    ReadFromSealedViewStep(QueryPlan view_plan_, QueryPlanOptimizationSettings optimization_settings_)
         : ISourceStep(view_plan_.getCurrentHeader())
         , view_plan(std::move(view_plan_))
         , optimization_settings(std::move(optimization_settings_))
-        , show_plan(show_plan_)
     {
     }
 
     QueryPlan view_plan;
     QueryPlanOptimizationSettings optimization_settings;
-    bool show_plan;
 };
 
-/// Whether the query runs with the identity the query of the view runs with: its definer, with the definer's default roles
-/// and without a limit from the authentication method. Such a query can read whatever the view reads.
+/// Whether the query runs with the identity the query of the view runs with: its definer, with the definer's default roles.
+/// Such a query can read whatever the view reads.
 bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
     if (metadata.sql_security_type != SQLSecurityType::DEFINER || !metadata.definer)
         return false;
 
-    /// A secondary query runs as the user the initiator was authenticated as (or as the cluster user), without the limits of the
-    /// initiator's credential, so only an initial query is known to have the definer's full identity.
-    if (context->getClientInfo().query_kind != ClientInfo::QueryKind::INITIAL_QUERY || context->getAuthenticationGrants())
+    /// A secondary query runs as the user the initiator was authenticated as (or as the cluster user),
+    /// so only an initial query is known to have the definer's full identity.
+    if (context->getClientInfo().query_kind != ClientInfo::QueryKind::INITIAL_QUERY)
         return false;
 
     /// By ID: users of different storages may share a name.
@@ -471,9 +475,10 @@ bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & 
         return false;
 
     auto default_roles = user->granted_roles.findGranted(user->default_roles);
+    auto current_roles = context->getCurrentRoles();
     ::sort(default_roles.begin(), default_roles.end());
-    /// The current and external roles together, sorted.
-    return context->getCurrentRoles() == default_roles;
+    ::sort(current_roles.begin(), current_roles.end());
+    return current_roles == default_roles;
 }
 
 /// Whether the plan of the view, which runs with the view's privileges, holds nothing new to the user.
@@ -510,11 +515,11 @@ bool canSeeViewPlan(const StorageID & view_id, const StorageInMemoryMetadata & m
 
 }
 
-VirtualColumnsDescription StorageView::createVirtuals()
+VirtualColumnsDescription StorageView::createVirtuals(VirtualsMaterializationPlace place)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", place);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", place);
     return desc;
 }
 
@@ -523,8 +528,10 @@ StorageView::StorageView(
     const ASTCreateQuery & query,
     const ColumnsDescription & columns_,
     const String & comment,
-    bool is_parameterized_view_)
+    bool is_parameterized_view_,
+    bool converts_query_result_to_columns_)
     : StorageWithCommonVirtualColumns(table_id_)
+    , converts_query_result_to_columns(converts_query_result_to_columns_)
 {
     StorageInMemoryMetadata storage_metadata;
     if (!is_parameterized_view_)
@@ -541,7 +548,14 @@ StorageView::StorageView(
         storage_metadata.setSQLSecurity(query.sql_security->as<ASTSQLSecurity &>());
 
     if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+    {
+        if (!storage_metadata.definer)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                getName(), table_id_.getNameForLogs());
         DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+    }
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -554,7 +568,8 @@ StorageView::StorageView(
 
     is_parameterized_view = is_parameterized_view_ || query.isParameterizedView();
     storage_metadata.setSelectQuery(description);
-    storage_metadata.setVirtuals(createVirtuals());
+    storage_metadata.setVirtuals(createVirtuals(
+        converts_query_result_to_columns ? VirtualsMaterializationPlace::Reader : VirtualsMaterializationPlace::Plan));
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -573,9 +588,10 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     if (context->hasInsertionTable())
         return nullptr;
 
-    /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context))
+
+    /// Parallel replicas would read the table behind the view in the plan that `EXPLAIN` shows.
+    if (isSealedForExplain(*metadata_snapshot, context))
         return nullptr;
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
@@ -587,9 +603,6 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
         QueryTreePassManager pass_manager(context);
         addQueryTreePasses(pass_manager);
         pass_manager.runOnlyResolve(inner_query_tree);
-        /// Each replica would expand the body itself, and a decorrelated subquery reads the table again.
-        if (containsCorrelatedSubquery(inner_query_tree))
-            return nullptr;
     }
     catch (const Exception &)
     {
@@ -605,12 +618,8 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     /// Recursively walk the resolved query tree to find the underlying MergeTree storage.
     /// For UNION nodes, all branches must be eligible.
     /// Returns nullptr if the view is not suitable for parallel replicas.
-    /// Eligibility is decided with the context of the enclosing (sub)query: a SETTINGS clause
-    /// inside the view body overrides the outer one and is what the replicas execute with.
-    std::function<StoragePtr(const IQueryTreeNode *, const ContextPtr &)> find_storage
-        = [&](const IQueryTreeNode * node, const ContextPtr & node_context) -> StoragePtr
+    std::function<StoragePtr(const IQueryTreeNode *)> find_storage = [&](const IQueryTreeNode * node) -> StoragePtr
     {
-        ContextPtr current_context = node_context;
         while (node)
         {
             switch (node->getNodeType())
@@ -622,15 +631,13 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                     /// result semantics when evaluated per-replica must disqualify the view.
                     if (query_node.hasGroupBy() || query_node.hasHaving()
                         || query_node.hasWindow() || query_node.hasQualify()
-                        || query_node.hasOrderBy() || query_node.isShuffle() || query_node.isDistinct()
+                        || query_node.hasOrderBy() || query_node.isDistinct()
                         || query_node.hasLimitByLimit() || query_node.hasLimitByOffset()
                         || query_node.hasLimitBy()
                         || query_node.hasLimit() || query_node.hasOffset()
-                        || query_node.hasLimitAfter() || query_node.hasLimitUntil()
                         || hasWindowFunctionNodes(query_node.getProjectionNode()))
                         return nullptr;
 
-                    current_context = query_node.getContext();
                     node = query_node.getJoinTreeNode().get();
                     break;
                 }
@@ -652,13 +659,11 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                     /// table appears in multiple branches, reject it —
                     /// we avoid supporting it, since it requires to complicate parallel replicas protocol
                     /// and considered as not very practical case
-                    const auto union_context = union_node.getContext();
-
                     StoragePtr result;
                     std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen_ids;
                     for (const auto & query : queries)
                     {
-                        auto branch_storage = find_storage(query.get(), union_context);
+                        auto branch_storage = find_storage(query.get());
                         if (!branch_storage)
                             return nullptr;
 
@@ -678,17 +683,9 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                     /// If the table is itself a view, recursively check its inner query.
                     const auto * nested_view = typeid_cast<const StorageView *>(storage.get());
                     if (nested_view)
-                    {
-                        /// A view is a parallel-replicas carrier only while the (sub)query reading it
-                        /// allows a view over MergeTree: that same setting decides, per replica, whether
-                        /// the expansion of this view keeps reading a share of the table or all of it.
-                        if (!current_context->getSettingsRef()[Setting::parallel_replicas_allow_view_over_mergetree])
-                            return nullptr;
+                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
 
-                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(current_context);
-                    }
-
-                    if (!isTableNodeEligibleForParallelReplicas(table_node, storage, current_context))
+                    if (!isTableNodeEligibleForParallelReplicas(table_node, storage, context))
                         return nullptr;
 
                     return table_node.getStorage();
@@ -700,58 +697,25 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
         return nullptr;
     };
 
-    return find_storage(inner_query_tree.get(), context);
+    return find_storage(inner_query_tree.get());
 }
 
-bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+bool StorageView::isSealedForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
 {
+    if (!context->isExplain())
+        return false;
+
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
-    /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
-    if (getEffectiveRowPolicyFilter(*this, context))
-        return true;
-
-    const auto & inner_query = metadata.getSelectQuery().inner_query;
-    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, context);
-    if (!storage || !storage->isMergeTree())
-        return true;
-
-    const auto & select = inner_query->as<ASTSelectWithUnionQuery &>().list_of_selects->children.front()->as<ASTSelectQuery &>();
-    if (select.where())
-        return true;
-
-    /// A transparent view is inlined into the invoker's plan, so `EXPLAIN` shows its expressions.
-    /// Only a projection of stored columns reveals nothing beyond what the view returns: any other expression
-    /// (including an `ALIAS` column of the table, which `*` may expand to) can carry constants such as keys.
-    const auto storage_metadata = storage->getInMemoryMetadataPtr(context, false);
-    const auto & columns = storage_metadata->getColumns();
-    for (const auto & expr : select.select()->children)
-    {
-        if (expr->as<ASTAsterisk>() || expr->as<ASTQualifiedAsterisk>())
-        {
-            if (!columns.getAliases().empty())
-                return true;
-            continue;
-        }
-        const auto * identifier = expr->as<ASTIdentifier>();
-        if (!identifier || !columns.tryGetPhysical(identifier->name()))
-            return true;
-    }
-
-    /// A row policy of the view's context on the table is applied inside the read, so the projection still hides rows.
-    return getEffectiveRowPolicyFilter(*storage, metadata.getSQLSecurityOverriddenContext(context)) != nullptr;
-}
-
-bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
-{
-    /// A row policy on the view itself restricts even the definer, so the view stays sealed then.
-    return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, context);
+    return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
 }
 
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
-    if (is_parameterized_view || isSealed(*snapshot->metadata, context))
+    /// The pushed-down read would show the table behind the view in `EXPLAIN` to a user who may not see the plan of the view.
+    if (is_parameterized_view || snapshot->metadata->sql_security_type == SQLSecurityType::DEFINER
+        || isSealedForExplain(*snapshot->metadata, context))
     {
         return nullptr;
     }
@@ -785,25 +749,85 @@ void StorageView::readImpl(
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
-    const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
-    auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
+    const auto & metadata = *storage_snapshot->metadata;
+    const bool sealed = isSealedForExplain(metadata, context);
+
+    /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
+    /// table and of its database, which are added below (see `converts_query_result_to_columns`).
+    Names query_column_names = column_names;
+    if (converts_query_result_to_columns
+        && std::ranges::any_of(column_names, [](const String & name) { return name == "_table" || name == "_database"; }))
     {
-        /// The outer filter is used only to analyze the indexes of the inner tables,
-        /// but for a sealed view it would skip data by the values of the rows the view hides.
+        auto view_context = getViewContext(context, storage_snapshot, this);
+        const auto query_header = context->getSettingsRef()[Setting::allow_experimental_analyzer]
+            ? InterpreterSelectQueryAnalyzer::getSampleBlock(current_inner_query, view_context, options)
+            : InterpreterSelectWithUnionQuery::getSampleBlock(current_inner_query, view_context);
+        std::erase_if(
+            query_column_names,
+            [&](const String & name) { return (name == "_table" || name == "_database") && !query_header->has(name); });
+    }
+
+    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
+    {
+        auto view_context = getViewContext(context, storage_snapshot, this);
+        /// The outer filter is used only to analyze the indexes of the inner tables. The plan of a sealed view is optimized
+        /// on its own, so it does not get the filter.
         InterpreterSelectQueryAnalyzer interpreter(
-            current_inner_query, view_context, options, column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
+            current_inner_query, view_context, options, query_column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
         interpreter.addStorageLimits(*query_info.storage_limits);
         query_plan = std::move(interpreter).extractQueryPlan();
-        /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
-        query_plan.addInterpreterContext(view_context);
+    }
+    else
+    {
+        auto view_context = getViewContext(context, storage_snapshot, this);
+        InterpreterSelectWithUnionQuery interpreter(current_inner_query, view_context, options, query_column_names);
+        interpreter.addStorageLimits(*query_info.storage_limits);
+        interpreter.buildQueryPlan(query_plan);
+
+        /// It's expected that the columns read from storage are not constant.
+        /// Because method 'getSampleBlockForColumns' is used to obtain a structure of result in InterpreterSelectQuery.
+        ActionsDAG materializing_actions(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+        materializing_actions.addMaterializingOutputActions(/*materialize_sparse=*/ true);
+
+        auto materializing = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(materializing_actions));
+        materializing->setStepDescription("Materialize constants after VIEW subquery");
+        query_plan.addStep(std::move(materializing));
     }
 
     /// And also convert to expected structure.
     const auto & expected_header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    /// A virtual column, or a declared column of its name, that the query does not return is the name of the table or of its
+    /// database (see `converts_query_result_to_columns`).
+    if (converts_query_result_to_columns)
+    {
+        const auto & result_header = *query_plan.getCurrentHeader();
+        ActionsDAG add_names(result_header.getColumnsWithTypeAndName());
+        bool added = false;
+        const auto table_id = getStorageID();
+        for (const auto & [column_name, value] : {std::pair<String, String>{"_table", table_id.table_name}, {"_database", table_id.database_name}})
+        {
+            if (!expected_header.has(column_name) || result_header.has(column_name))
+            {
+                continue;
+            }
+            auto type = std::make_shared<DataTypeString>();
+            const auto & node = add_names.addColumn(type->createColumnConst(0, value), type, column_name);
+            add_names.getOutputs().push_back(&node);
+            added = true;
+        }
+        if (added)
+        {
+            auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(add_names));
+            step->setStepDescription("Add the names of the table and of its database that the query of the view does not return");
+            query_plan.addStep(std::move(step));
+        }
+    }
     const auto & header = query_plan.getCurrentHeader();
 
     const auto * select_with_union = current_inner_query->as<ASTSelectWithUnionQuery>();
-    if (select_with_union && hasJoin(*select_with_union) && changedNullabilityOneWay(*header, expected_header))
+    if (!converts_query_result_to_columns && select_with_union && hasJoin(*select_with_union)
+        && changedNullabilityOneWay(*header, expected_header))
     {
         throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                             "Query from view {} returned Nullable column having not Nullable type in structure. "
@@ -824,15 +848,19 @@ void StorageView::readImpl(
 
     if (sealed)
     {
-        const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
+        auto view_context = getViewContext(context, storage_snapshot, this);
+        const size_t max_threads = query_plan.getMaxThreads();
+        const bool concurrency_control = query_plan.getConcurrencyControl();
 
-        auto read_from_sealed_view = std::make_unique<ReadFromSealedViewStep>(std::move(query_plan), view_context, show_plan);
+        auto read_from_sealed_view = std::make_unique<ReadFromSealedViewStep>(std::move(query_plan), view_context);
         read_from_sealed_view->setStepDescription(
-            show_plan ? getStorageID().getFullNameNotQuoted()
-                      : getStorageID().getFullNameNotQuoted() + ", plan hidden without the displaySecretsInShowAndSelect privilege",
+            getStorageID().getFullNameNotQuoted() + ", plan hidden without the displaySecretsInShowAndSelect privilege",
             context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
         query_plan = QueryPlan();
         query_plan.addStep(std::move(read_from_sealed_view));
+        /// The view is read on the threads its plan was built for, as when the view is not sealed.
+        query_plan.setMaxThreads(max_threads);
+        query_plan.setConcurrencyControl(concurrency_control);
     }
 }
 
@@ -848,8 +876,7 @@ void StorageView::drop()
 void StorageView::alter(
     const AlterCommands & params,
     ContextPtr context,
-    AlterLockHolder &,
-    DDLGuardPtr &)
+    AlterLockHolder &)
 {
     auto table_id = getStorageID();
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
@@ -899,7 +926,7 @@ void StorageView::replaceWithSubquery(ASTSelectQuery & outer_query, ASTPtr view_
         if (table_expression->table_function)
         {
             auto table_function_name = table_expression->table_function->as<ASTFunction>()->name;
-            if (table_function_name == "view" || table_function_name == "viewIfPermitted" || table_function_name == "eval")
+            if (table_function_name == "view" || table_function_name == "viewIfPermitted")
                 table_expression->database_and_table_name = make_intrusive<ASTTableIdentifier>("__view");
             else if (table_function_name == "merge")
                 table_expression->database_and_table_name = make_intrusive<ASTTableIdentifier>("__merge");
@@ -985,7 +1012,6 @@ void registerStorageView(StorageFactory & factory)
 
         return std::make_shared<StorageView>(args.table_id, args.query, args.columns, args.comment);
     },
-    SecretArgumentsSpec{},
     {},
     Documentation{
         .description = R"DOCS_MD(
@@ -993,6 +1019,12 @@ Used for implementing views (for more information, see the `CREATE VIEW query`).
 )DOCS_MD",
         .syntax = "CREATE VIEW name AS SELECT ...",
         .related = {"MaterializedView"}});
+}
+
+bool StorageView::readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata)
+{
+    const auto & query = metadata.getSelectQuery().inner_query;
+    return query && readsTableFunctionWithSecrets(*query);
 }
 
 ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr &storage_snapshot)

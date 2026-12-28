@@ -11,6 +11,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -110,6 +111,11 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         // Rebalance is happening now, and now we have a chance to finish the work
         // with topics/partitions we were working with before rebalance
         LOG_TRACE(log, "Rebalance initiated. Revoking partitions: {}", topic_partitions);
+
+        if (!topic_partitions.empty())
+        {
+            CurrentMetrics::sub(CurrentMetrics::KafkaConsumersWithAssignment, 1);
+        }
 
         // we can not flush data to target from that point (it is pulled, not pushed)
         // so the best we can now it to
@@ -229,7 +235,7 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/confluentinc/librdkafka/issues/1470
+                // See https://github.com/edenhill/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
@@ -359,10 +365,6 @@ void KafkaConsumer::cleanUnprocessed()
     offsets_stored = 0;
 }
 
-/// Sole owner of the decrements for `KafkaAssignedPartitions` and `KafkaConsumersWithAssignment`.
-/// Every path that drops an assignment reaches it - the revocation callback, `moveConsumer` and
-/// `KafkaConsumer`'s destructor - so a caller that also decrements on its own makes the gauge drift
-/// by one per rebalance until it passes zero.
 void KafkaConsumer::cleanAssignment()
 {
     if (assignment.has_value())
@@ -604,6 +606,8 @@ void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

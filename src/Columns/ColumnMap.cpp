@@ -38,12 +38,7 @@ std::string ColumnMap::getName() const
 ColumnMap::ColumnMap(MutableColumnPtr && nested_, const StatisticsPtr & statistics_)
     : nested(std::move(nested_)), statistics(statistics_)
 {
-    /// Use the const `ColumnPtr` accessor `getNestedColumnPtr` rather than `nested.get()`. The
-    /// latter goes through `WrappedPtr::get` → `assumeMutableRef`, which now
-    /// `chassert(use_count() == 1)`. When this constructor is reached via
-    /// `ColumnMap::create(const ColumnPtr &, ...)`, the caller still holds an immutable reference
-    /// to the underlying column, so `use_count()` is at least 2 and the assertion would fire.
-    const auto * column_array = typeid_cast<const ColumnArray *>(getNestedColumnPtr().get());
+    const auto * column_array = typeid_cast<const ColumnArray *>(nested.get());
     if (!column_array)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnMap can be created only from array of tuples");
 
@@ -79,8 +74,8 @@ Field ColumnMap::operator[](size_t n) const
 void ColumnMap::get(size_t n, Field & res) const
 {
     const auto & offsets = getNestedColumn().getOffsets();
-    size_t offset = offsets[static_cast<ssize_t>(n) - 1];
-    size_t size = offsets[n] - offsets[static_cast<ssize_t>(n) - 1];
+    size_t offset = offsets[n - 1];
+    size_t size = offsets[n] - offsets[n - 1];
 
     res = Map();
     auto & map = res.safeGet<Map>();
@@ -93,8 +88,8 @@ void ColumnMap::get(size_t n, Field & res) const
 void ColumnMap::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const
 {
     const auto & offsets = getNestedColumn().getOffsets();
-    size_t offset = offsets[static_cast<ssize_t>(n) - 1];
-    size_t size = offsets[n] - offsets[static_cast<ssize_t>(n) - 1];
+    size_t offset = offsets[n - 1];
+    size_t size = offsets[n] - offsets[n - 1];
 
     if (options.notFull(name_buf))
         name_buf << "[";
@@ -122,11 +117,6 @@ UInt64 ColumnMap::getNumberOfDefaultRows() const
     /// One vcall, served by `ColumnArray::getNumberOfDefaultRows`. The IColumnHelper
     /// default would call `isDefaultAt` per row.
     return nested->getNumberOfDefaultRows();
-}
-
-bool ColumnMap::hasOnlyTypeDefaults() const
-{
-    return nested->hasOnlyTypeDefaults();
 }
 
 std::string_view ColumnMap::getDataAt(size_t) const
@@ -181,6 +171,11 @@ std::optional<size_t> ColumnMap::getSerializedValueSize(size_t n, const IColumn:
 void ColumnMap::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings)
 {
     nested->deserializeAndInsertFromArena(in, settings);
+}
+
+void ColumnMap::skipSerializedInArena(ReadBuffer & in) const
+{
+    nested->skipSerializedInArena(in);
 }
 
 void ColumnMap::updateHashWithValue(size_t n, SipHash & hash) const
@@ -448,13 +443,12 @@ ColumnPtr ColumnMap::compress(bool force_compression) const
 {
     auto compressed = nested->compress(force_compression);
     const auto byte_size = compressed->byteSize();
-    Columns parts{compressed};
     /// The order of evaluation of function arguments is unspecified
     /// and could cause interacting with object in moved-from state
     return ColumnCompressed::create(size(), byte_size, [my_compressed = std::move(compressed), my_statistics=statistics]
     {
         return ColumnMap::create(my_compressed->decompress(), my_statistics);
-    }, std::move(parts));
+    });
 }
 
 void ColumnMap::Statistics::merge(const Statistics & other)
@@ -534,10 +528,4 @@ void ColumnMap::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Col
 }
 
 
-ColumnPlanes ColumnMap::getPlanes() const
-{
-    ColumnPlanes planes(ColumnPlanes::Shape::Map);
-    planes.children = {&getNestedColumn()};
-    return planes;
-}
 }
