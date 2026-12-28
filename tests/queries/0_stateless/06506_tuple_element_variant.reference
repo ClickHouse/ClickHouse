@@ -1,0 +1,41 @@
+issue example
+1
+3
+several alternatives and NULL
+0	0	Nullable(UInt64)	0	Variant(String, UInt64)	0	Variant(String, UInt64)
+1	1	Nullable(UInt64)	10	Variant(String, UInt64)	10	Variant(String, UInt64)
+2	\N	Nullable(UInt64)	\N	Variant(String, UInt64)	\N	Variant(String, UInt64)
+3	3	Nullable(UInt64)	3	Variant(String, UInt64)	3	Variant(String, UInt64)
+4	4	Nullable(UInt64)	40	Variant(String, UInt64)	40	Variant(String, UInt64)
+5	\N	Nullable(UInt64)	\N	Variant(String, UInt64)	\N	Variant(String, UInt64)
+one alternative and NULL
+0	0	Variant(String, UInt64)
+1	\N	Variant(String, UInt64)
+2	2	Variant(String, UInt64)
+3	\N	Variant(String, UInt64)
+missing element
+0	x	Nullable(String)
+1		Nullable(String)
+2	\N	Nullable(String)
+array alternative
+0	[1,2]	Variant(Array(UInt8), UInt8)
+1	3	Variant(Array(UInt8), UInt8)
+constant
+1	Nullable(UInt8)
+element type that cannot be NULL
+[]	Array(UInt8)
+index that is not constant, no index
+default value is not unwrapped
+1	UInt8
+1	UInt8
+\N	Dynamic
+Dynamic
+1	Dynamic
+1	Dynamic
+index and name
+1	7	\N
+2	\N	str
+3	\N	\N
+1	7	\N
+2	\N	str
+3	\N	\N
