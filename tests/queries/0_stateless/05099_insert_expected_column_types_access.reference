@@ -10,7 +10,7 @@ narrow distributed, shard-only column: INCOMPATIBLE_SCHEMA
 narrow distributed, declared column: OK
 queued files	0
 alias, hidden target column: ACCESS_DENIED
-alias, granted target column, wrong type: INCOMPATIBLE_SCHEMA
+alias, granted target column, wrong type: ACCESS_DENIED
 table grant, wrong type: INCOMPATIBLE_SCHEMA
 table grant, right type: OK
 alias, table grant, right type: OK
