@@ -298,8 +298,7 @@ static bool canBeDeserializedFromFixed(const DataTypePtr & target_type, size_t f
     }
 }
 
-/// The name of the type inferred from the Avro schema that `AvroSerializer` creates for `type`, e.g. `Int32` for `UInt32`.
-/// Empty if `type` cannot be written to Avro.
+/// E.g. `Int32` for `UInt32`, which Avro stores as `int`. Empty if `type` cannot be written to Avro.
 static String getInferredNameOfWrittenType(const DataTypePtr & type, const FormatSettings & settings)
 {
     try
@@ -741,7 +740,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
 
                 UnorderedSetWithMemoryTracking<ColumnVariant::Discriminator> used_discriminators;
 
-                Names written_names; /// See `getInferredNameOfWrittenType`. Filled on first use.
+                Names written_names;
                 auto find_by_written_type = [&](const avro::NodePtr & branch) -> std::optional<ColumnVariant::Discriminator>
                 {
                     if (written_names.empty())

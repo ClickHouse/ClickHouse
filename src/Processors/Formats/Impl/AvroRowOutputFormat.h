@@ -51,7 +51,7 @@ public:
     [[nodiscard]] const avro::ValidSchema & getSchema() const { return valid_schema; }
     void serializeRow(const Columns & columns, size_t row_num, avro::Encoder & encoder);
 
-    /// The Avro schema for a value of type `type`. Throws if Avro output does not support the type.
+    /// Throws if Avro output does not support the type.
     static avro::NodePtr createSchemaForType(const DataTypePtr & type, const FormatSettings & settings_);
 
     using SerializeFn = std::function<void(const IColumn & column, size_t row_num, avro::Encoder & encoder)>;
