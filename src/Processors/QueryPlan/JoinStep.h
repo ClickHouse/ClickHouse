@@ -13,6 +13,9 @@ namespace DB
 class IJoin;
 using JoinPtr = std::shared_ptr<IJoin>;
 
+struct JoinSpec;
+using JoinSpecPtr = std::shared_ptr<const JoinSpec>;
+
 struct LogicalJoinInfo
 {
     String readable_relation_name;
@@ -43,8 +46,6 @@ public:
         size_t min_block_size_rows_,
         size_t min_block_size_bytes_,
         size_t max_streams_,
-        NameSet required_output_,
-        bool use_new_analyzer_,
         bool use_join_disjunctions_push_down_ = false);
 
     [[nodiscard]] String getName() const override { return "Join"; }
@@ -54,10 +55,8 @@ public:
     /// A JoinStep never reads, so it has no meaningful input-byte stats of its own;
     /// also it is not clear whether a Join is ever the top of a replicas plan,
     /// i.e. not followed by an ExpressionStep.
-    /// Output-byte collection is nevertheless supported here for completeness, but only on the
-    /// analyzer path: `updatePipeline` appends the collector only there, so claiming support
-    /// otherwise would silently report zero output bytes.
-    [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return use_new_analyzer; }
+    /// Output-byte collection is nevertheless supported here for completeness.
+    [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
     void describePipeline(FormatSettings & settings) const override;
 
@@ -67,12 +66,9 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
-    void setJoin(JoinPtr join_, bool swap_streams_ = false);
+    void setJoin(JoinPtr join_);
     void setLogicalJoinInfo(LogicalJoinInfo && logical_join_info);
     [[nodiscard]] bool allowPushDownToRight() const;
-
-    /// Swap automatically if not set, otherwise always or never, depending on the value
-    std::optional<bool> swap_join_tables = false;
 
     struct PrimaryKeyNamesPair
     {
@@ -92,8 +88,6 @@ public:
     /// Names are required for EXPLAIN only.
     void enableJoinByLayers(PrimaryKeySharding sharding) { primary_key_sharding = std::move(sharding); }
     [[nodiscard]] bool isJoinByLayersEnabled() const { return !primary_key_sharding.empty(); }
-    /// Whether the left side of `getJoin()->getTableJoin()` is the second input of this step.
-    [[nodiscard]] bool areInputsSwapped() const { return swap_streams; }
 
     /// Gate the probe-side reads on the build completion seal carrying the given runtime
     /// filter. Set by markSealGatedReading; not serialized (the key is per-plan-build).
@@ -117,9 +111,6 @@ public:
     /// on the join itself. Does not downgrade an already required order.
     void keepLeftPipelineLayout();
 
-    [[nodiscard]] bool isOptimized() const { return optimized; }
-    void setOptimized() { optimized = true; }
-
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
 
@@ -131,8 +122,11 @@ public:
     [[nodiscard]] size_t getMaxStreams() const { return max_streams; }
 
 private:
-    bool optimized = false;
     void updateOutputHeader() override;
+
+    /// The positions in the header of the algorithm of the columns that the step returns. Empty when they are all
+    /// its columns in their order.
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation() const;
 
     /// Header that expected to be returned from IJoin
     SharedHeader join_algorithm_header;
@@ -146,11 +140,9 @@ private:
     size_t min_block_size_bytes;
     size_t max_streams;
 
-    const NameSet required_output;
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;
     LeftPipelineOrder left_pipeline_order = LeftPipelineOrder::None;
-    bool use_new_analyzer = false;
     bool use_join_disjunctions_push_down;
     bool disjunctions_optimization_applied = false;    /// Flag that indicates that disjunction optimization was already applied
     /// to prevent infinite optimization loop
@@ -161,14 +153,20 @@ private:
     /// Runtime filters were installed for this join, see `clone`.
     bool has_runtime_filters = false;
 
+    bool has_private_labels = false;
+
 public:
+    /// Some names of the input headers are labels that the lowering of the logical join made for this step.
+    /// A column below an input can have the spelling of a label, so a proof by names must not cross this step.
+    [[nodiscard]] bool hasPrivateLabels() const { return has_private_labels; }
+    void setHasPrivateLabels(bool value) { has_private_labels = value; }
+
     /// Check if disjunction optimization was already applied to this JoinStep
     [[nodiscard]] bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
 
     /// Mark that disjunction optimization has been applied to this JoinStep
     void setDisjunctionsOptimizationApplied(bool value) { disjunctions_optimization_applied = value; }
 
-    bool swap_streams = false;
     [[nodiscard]] bool useJoinDisjunctionsPushDown() const { return use_join_disjunctions_push_down; }
     PrimaryKeySharding primary_key_sharding;
 };
@@ -198,14 +196,21 @@ public:
     [[nodiscard]] bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
     void setDisjunctionsOptimizationApplied(bool v) { disjunctions_optimization_applied = v; }
 
+    /// See `JoinStep::hasPrivateLabels`.
+    [[nodiscard]] bool hasPrivateLabels() const { return has_private_labels; }
+    void setHasPrivateLabels(bool value) { has_private_labels = value; }
+
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
 private:
     void updateOutputHeader() override;
+    void checkOutputHeader() const;
 
+    /// The step returns the columns of the `outputs` of the join in the order of the algorithm, and it can return more columns.
     JoinPtr join;
     size_t max_block_size;
     bool disjunctions_optimization_applied = false;
+    bool has_private_labels = false;
 };
 
 }
