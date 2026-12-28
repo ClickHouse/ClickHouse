@@ -55,7 +55,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
@@ -86,6 +86,7 @@
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -1125,40 +1126,43 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-static void validateWatermarkSettings(
-    const WatermarkSettings & watermark,
-    const StorageSnapshotPtr & storage_snapshot,
-    IdentifierResolveScope & scope)
+static void validateStreamColumnNamesOfTable(const StorageSnapshotPtr & storage_snapshot)
 {
-    const auto & columns = storage_snapshot->metadata->getColumns();
-
     /// Table should not contain stream columns in schema.
-    for (const auto & table_column : columns)
+    for (const auto & table_column : storage_snapshot->metadata->getColumns())
         if (isStreamColumnName(table_column.name))
             throw Exception(ErrorCodes::ILLEGAL_STREAM,
                 "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
                 storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
                 table_column.name);
+}
+
+static void validateWatermarkClause(
+    const TimeSettings & time_settings,
+    const StorageSnapshotPtr & storage_snapshot,
+    IdentifierResolveScope & scope)
+{
+    const auto & columns = storage_snapshot->metadata->getColumns();
 
     /// Watermark target column must exist in table.
-    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
+    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, time_settings.event_time_column);
     if (!column)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", watermark.time_attribute_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", time_settings.event_time_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
 
     if (!isDateOrDate32OrDateTimeOrDateTime64(column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", time_settings.event_time_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
-    auto expression_node = buildQueryTree(watermark.expression, scope.context);
+    auto expression_node = buildQueryTree(time_settings.watermark_expression, scope.context);
     if (hasTableExpressionNode(expression_node))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), time_settings.event_time_column, column->type->getName());
 
     /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
     if (hasTableExpressionNode(expression_node))
@@ -1175,14 +1179,14 @@ static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
-    if (!stream_settings.watermark)
+    const auto time_attribute_type = tryGetTimeAttributeType(stream_settings, storage_snapshot);
+    if (!time_attribute_type)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
 
     if (!stream_settings.subscribe_for_updates)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
 
-    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
-    PaneGrid::create(*stream_settings.window, *time_attribute.type);
+    PaneGrid::create(*stream_settings.window, *time_attribute_type);
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
@@ -1229,12 +1233,13 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                 const auto & stream_settings = table_expression_modifiers->getStreamSettings();
                 const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-                if (stream_settings->watermark)
+                if (stream_settings->time)
                 {
                     if (stream_settings->unordered)
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
-                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                    validateStreamColumnNamesOfTable(storage_snapshot);
+                    validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
                 }
 
                 if (stream_settings->window)
@@ -1697,9 +1702,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             auto function_resolver = FunctionFactory::instance().tryGet(identifier.getFullName(), scope_to_resolve_alias_expression->context);
             if (function_resolver && function_resolver->allowsOmittingParentheses())
             {
-                auto function_node = std::make_shared<FunctionNode>(identifier.getFullName());
-                function_node->resolveAsFunction(function_resolver->build({}));
-                lookup_result.resolved_identifier = std::move(function_node);
+                lookup_result.resolved_identifier = resolveNiladicFunction(identifier.getFullName(), function_resolver, *scope_to_resolve_alias_expression);
                 lookup_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
             }
         }
@@ -1953,6 +1956,32 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
     column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context, true);
 }
 
+QueryTreeNodePtr QueryAnalyzer::resolveNiladicFunction(
+    const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope)
+{
+    FunctionBasePtr function_base;
+    if (!function_resolver->isDeterministic() && !function_resolver->isStateful() && function_resolver->isDeterministicInScopeOfQuery())
+    {
+        /// The key `resolveFunction` uses for the call `<name>()`, so that `NOW`, `CURRENT_TIMESTAMP` and `now()` share one value.
+        auto hash = std::make_shared<FunctionNode>(function_resolver->getName())->getTreeHash({ .compare_aliases = false });
+        bool distributed = function_resolver->isServerConstant() && scope.context->isDistributed();
+        auto & cached_function = functions_cache[{hash, distributed}];
+        if (!cached_function)
+            cached_function = function_resolver->build({});
+        else
+            function_resolver->checkAccessOnBuild();
+        function_base = cached_function;
+    }
+    else
+        function_base = function_resolver->build({});
+
+    auto function_node = std::make_shared<FunctionNode>(function_name);
+    function_node->resolveAsFunction(std::move(function_base));
+    if (scope.isResolvingAsofJoinExpression())
+        return function_node;
+    return foldConstantCast(function_node);
+}
+
 /** Resolve identifier in scope.
   *
   * If identifier was resolved resolve identified lookup status will be updated.
@@ -2136,9 +2165,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
         if (function_resolver && function_resolver->allowsOmittingParentheses())
         {
-            auto function_node = std::make_shared<FunctionNode>(identifier_name);
-            function_node->resolveAsFunction(function_resolver->build({}));
-            resolve_result.resolved_identifier = std::move(function_node);
+            resolve_result.resolved_identifier = resolveNiladicFunction(identifier_name, function_resolver, scope);
             resolve_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
         }
     }

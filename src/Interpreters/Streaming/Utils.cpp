@@ -14,6 +14,7 @@
 #include <Planner/Utils.h>
 
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageSnapshot.h>
 
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -24,12 +25,12 @@ namespace DB
 bool isIdleExpired(
     const std::chrono::steady_clock::time_point & now,
     const std::chrono::steady_clock::time_point & last_active,
-    const WatermarkSettingsPtr & watermark)
+    const TimeSettingsPtr & time_settings)
 {
-    if (watermark->idle_timeout.count() <= 0)
+    if (time_settings->idle_timeout.count() <= 0)
         return false;
 
-    return now > last_active + watermark->idle_timeout;
+    return now > last_active + time_settings->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
@@ -67,6 +68,15 @@ Names collectWatermarkSourceColumns(
         header.insert({column.type->createColumn(), column.type, column.name});
 
     return buildWatermarkActionsDAG(watermark_expression, header, context).getRequiredColumnsNames();
+}
+
+DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
+{
+    if (stream_settings.time)
+        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, stream_settings.time->event_time_column))
+            return column->type;
+
+    return nullptr;
 }
 
 }
