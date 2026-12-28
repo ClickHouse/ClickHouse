@@ -1208,7 +1208,7 @@ ColumnPtr IFunction::executeImplWithProfile(
     }
 }
 
-void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments [[maybe_unused]]) const
+void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments) const
 {
     checkNumberOfArguments(arguments.size());
     getLambdaArgumentTypesImpl(arguments);
