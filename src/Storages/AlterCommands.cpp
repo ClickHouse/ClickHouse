@@ -2207,7 +2207,6 @@ bool hasNode(const IAST & ast, const Predicate & predicate)
     return predicate(ast) || std::ranges::any_of(ast.children, [&](const auto & child) { return hasNode(*child, predicate); });
 }
 
-/// `*`, `COLUMNS(...)`.
 struct MatcherInExpression
 {
     const IAST * ast;
@@ -2215,7 +2214,6 @@ struct MatcherInExpression
     bool is_select_element = false;
 };
 
-/// In the order of the traversal, like `NamesInExpression`.
 using MatchersInExpression = std::vector<MatcherInExpression>;
 
 void collectMatchers(const IAST & ast, MatchersInExpression & matchers)
@@ -2356,7 +2354,6 @@ bool mayGetColumn(const StoredExpressionID & id, const IAST & expression, const 
 
 /// `a.b` is a field of the alias `a`, or a column of the table if `a` has no such field. In a projection the table has the name `one`,
 /// so `one.*` selects the fields of a column, an alias or a lambda parameter `one`, or the columns of the table if `one` has no fields.
-/// Returns the first name of this kind.
 const ASTIdentifier * findNameThatDependsOnTypes(
     const IAST & expression, const NamesInExpression & names, const std::vector<ColumnsOfName> & columns_of_names, const MatchersInExpression & matchers)
 {
@@ -2526,7 +2523,6 @@ public:
 private:
     struct ColumnsOfMatcher
     {
-        /// In order, like `ColumnsOfNested`.
         Names selected;
         /// The other columns of the table, only for an element of `SELECT`.
         Names not_selected;

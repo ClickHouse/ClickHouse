@@ -5,7 +5,6 @@
 namespace DB
 {
 
-/// Whether the node itself is a column matcher.
 bool isColumnMatcher(const IAST & ast);
 
 /// The first column matcher (`*`, `t.*`, `COLUMNS(...)`, `t.COLUMNS(...)`) in the expression AST, or nullptr.
