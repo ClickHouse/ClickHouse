@@ -83,6 +83,7 @@ SETTINGS(max_execution_time = 'abc');
 "
 
 ${CLICKHOUSE_CLIENT} -m -q "
+SET throw_on_unknown_storage_setting = 0, send_logs_level = 'error';
 CREATE DICTIONARY unknown_name (k UInt64, mem String, met String) PRIMARY KEY k
 SOURCE(CLICKHOUSE(QUERY '${QUERY}' USER '${USER}' PASSWORD 'pw'))
 LAYOUT(FLAT()) LIFETIME(0)

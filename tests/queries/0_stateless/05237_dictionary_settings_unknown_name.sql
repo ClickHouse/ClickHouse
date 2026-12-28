@@ -64,6 +64,22 @@ SETTINGS(not_a_setting_at_all = 1); -- { serverError UNKNOWN_SETTING }
 ATTACH DICTIONARY d_attach (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0) SETTINGS(not_a_setting_at_all = 1); -- { clientError SYNTAX_ERROR }
 ATTACH DICTIONARY d_attach (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0) SETTINGS(max_result_bytes = 1000000); -- { clientError SYNTAX_ERROR }
 
+SET throw_on_unknown_storage_setting = 0;
+CREATE DICTIONARY d_ignored (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)
+SETTINGS(not_a_setting_at_all = 1);
+SELECT 'throw_on_unknown_storage_setting = 0', dictGet('d_ignored', 'v', toUInt64(1));
+SET throw_on_unknown_storage_setting = DEFAULT;
+
+SET compatibility = '26.9';
+CREATE DICTIONARY d_compatibility (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)
+SETTINGS(not_a_setting_at_all = 1);
+SELECT 'compatibility = 26.9', dictGet('d_compatibility', 'v', toUInt64(1));
+SET compatibility = DEFAULT;
+
+DROP DICTIONARY d_ignored;
+DROP DICTIONARY d_compatibility;
 DROP DICTIONARY d_ok;
 DROP DICTIONARY d_accessor;
 DROP DICTIONARY d_custom;

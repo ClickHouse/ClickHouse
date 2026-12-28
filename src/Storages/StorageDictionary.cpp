@@ -17,6 +17,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ExternalLoaderDictionaryStorageConfigRepository.h>
 #include <Common/Config/ConfigHelper.h>
+#include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -41,6 +42,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool dictionary_validate_primary_key_type;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ServerSetting
@@ -59,6 +61,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_SETTING;
 }
 
 namespace
@@ -76,13 +79,24 @@ namespace
         if (isReplayedTableDefinition(args.mode, args.query, local_context))
             return;
 
-        /// These changes reach the source query's context through `applySettingsChanges`, which skips the constraints a `SET` passes.
+        /// Loading the dictionary ignores an unknown name, so nothing after this reports it.
         const auto & access_control = local_context->getAccessControl();
+        const bool throw_on_unknown = local_context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
         for (const auto & change : dict_settings->changes)
         {
-            const std::string_view name = Settings::resolveName(change.name);
-            if (name != "profile")
-                access_control.checkSettingNameIsAllowed(name);
+            if (change.name == "profile" || access_control.isSettingNameAllowed(change.name))
+                continue;
+
+            if (throw_on_unknown)
+                throw Exception(
+                    ErrorCodes::UNKNOWN_SETTING,
+                    "Unknown setting '{}' for dictionary {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                    change.name, args.table_id.getNameForLogs());
+
+            LOG_WARNING(
+                getLogger("StorageDictionary"),
+                "Ignoring unknown setting '{}' for dictionary {}, because `throw_on_unknown_storage_setting` is disabled",
+                change.name, args.table_id.getNameForLogs());
         }
     }
 

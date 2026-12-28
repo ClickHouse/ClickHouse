@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A definition already stored with a name that is not a setting keeps loading and serving, because only a
-# freshly stated definition is judged. Reaching that state needs a file edit: SQL no longer writes it.
+# freshly stated definition is judged, and a RESTORE states the one from the backup.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -8,7 +8,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 WORKING_DIR="$CLICKHOUSE_TMP/05238_dictionary_settings_unknown_name_stored"
 rm -rf "${WORKING_DIR:?}"
-mkdir -p "$WORKING_DIR"
+mkdir -p "$WORKING_DIR/backups"
+
+CONFIG="$WORKING_DIR/config.xml"
+echo "<clickhouse><backups><allowed_path>$WORKING_DIR/backups</allowed_path></backups></clickhouse>" > "$CONFIG"
 
 $CLICKHOUSE_LOCAL --path "$WORKING_DIR" -m -q "
 CREATE TABLE src (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
@@ -42,5 +45,17 @@ CREATE DICTIONARY restated (id UInt64, v UInt64) PRIMARY KEY id
 SOURCE(CLICKHOUSE(TABLE 'src' DB 'default')) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)
 SETTINGS(not_a_setting_at_all = 1000000);
 " < /dev/null 2>&1 | grep -o -m 1 'UNKNOWN_SETTING'
+
+echo 'RESTORE'
+$CLICKHOUSE_LOCAL --config-file "$CONFIG" --path "$WORKING_DIR" -q "
+BACKUP DICTIONARY dict TO File('$WORKING_DIR/backups/b1') FORMAT Null;
+" < /dev/null
+$CLICKHOUSE_LOCAL --config-file "$CONFIG" --path "$WORKING_DIR" -q "
+RESTORE DICTIONARY dict AS restored FROM File('$WORKING_DIR/backups/b1') FORMAT Null;
+" < /dev/null 2>&1 | grep -o -m 1 'UNKNOWN_SETTING'
+$CLICKHOUSE_LOCAL --config-file "$CONFIG" --path "$WORKING_DIR" -q "
+RESTORE DICTIONARY dict AS restored FROM File('$WORKING_DIR/backups/b1') SETTINGS throw_on_unknown_storage_setting = 0 FORMAT Null;
+SELECT 'restores', dictGet('restored', 'v', toUInt64(1));
+" < /dev/null
 
 rm -rf "${WORKING_DIR:?}"
