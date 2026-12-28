@@ -155,7 +155,7 @@ SELECT 'partition prunes', count() = 0 FROM (EXPLAIN indexes = 1, actions = 0 SE
 -- A negative assertion is also satisfied by absence, so the part-level entry is pinned as present too.
 SELECT 'partition minmax entry', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM p WHERE a <= [false]) WHERE explain LIKE '%Min-Max%';
 SELECT 'pk prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM pk WHERE a = [false]) WHERE explain LIKE '%Granules: 1/2%';
-WITH groupArray(trimLeft(explain)) AS lines SELECT 'json does not prune', arraySlice(lines, indexOf(lines, 'Name: idx_j')) FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM oj WHERE j <= '{"a": false}') WHERE explain LIKE '%Name: idx_j%' OR explain LIKE '%Granules:%';
+WITH groupArray(extract(explain, '\\w+: .*')) AS lines SELECT 'json does not prune', arraySlice(lines, indexOf(lines, 'Name: idx_j')) FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM oj WHERE j <= '{"a": false}') WHERE explain LIKE '%Name: idx_j%' OR explain LIKE '%Granules:%';
 -- The two Nullable-element fixtures deliberately carry no pruning arm: inside a container a nested
 -- NULL orders by its Field tag while the data orders it last, so pruning there is not sound to pin.
 
