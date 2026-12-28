@@ -137,6 +137,7 @@ struct MergeTreeSettings
     static bool isReadonlySetting(const String & name);
     static std::optional<bool> getExplicitPre2609ModuloForSortingKey(const ASTStorage & storage_def);
     static bool usePre2609ModuloForSortingKey(const ASTStorage & storage_def, const ContextPtr & context);
+    static bool supportsPre2609ModuloForStoredKey(const ASTStorage & storage_def);
     static bool usePre2609ModuloForStoredKey(const ASTStorage & storage_def, const ContextPtr & context);
     static void checkCanSet(std::string_view name, const Field & value);
     static bool isPartFormatSetting(const String & name);

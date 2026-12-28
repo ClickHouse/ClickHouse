@@ -2457,6 +2457,9 @@ Set this under `merge_tree` before the first startup on the new version if all a
 were written before 26.9. Per-table settings take precedence. To persist the active legacy mode in a migrated table's
 metadata, run `ALTER TABLE ... MODIFY SETTING use_pre_26_9_modulo_for_sorting_key = 1` while the server setting is
 enabled. Persist it for every affected table before removing the server setting or restoring the tables elsewhere.
+For a materialized view with its own MergeTree engine, persist the setting on its hidden inner table.
+Atomic and Ordinary database backups include that mode in the view definition. Replicated database backups
+use the metadata in Keeper and do not copy the inner table's setting to an older view definition.
 Tables with deprecated positional engine syntax need the server setting until they are rebuilt in modern syntax.
 A table that already contains parts written with both behaviors needs to be rebuilt from the original rows.
 This setting applies to sorting, primary and sampling keys. Ordinary query expressions, partition keys, skip indexes,
@@ -4191,15 +4194,19 @@ bool MergeTreeSettings::usePre2609ModuloForSortingKey(const ASTStorage & storage
         context->getMergeTreeSettings()[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key].value);
 }
 
-bool MergeTreeSettings::usePre2609ModuloForStoredKey(const ASTStorage & storage_def, const ContextPtr & context)
+bool MergeTreeSettings::supportsPre2609ModuloForStoredKey(const ASTStorage & storage_def)
 {
     /// Only non-replicated `MergeTree` tables inherit the server's sorting-key compatibility mode.
     if (!storage_def.engine)
         return false;
 
     const auto & name = storage_def.engine->name;
-    return name.ends_with("MergeTree") && !name.starts_with("Replicated") && !name.starts_with("Shared")
-        && usePre2609ModuloForSortingKey(storage_def, context);
+    return name.ends_with("MergeTree") && !name.starts_with("Replicated") && !name.starts_with("Shared");
+}
+
+bool MergeTreeSettings::usePre2609ModuloForStoredKey(const ASTStorage & storage_def, const ContextPtr & context)
+{
+    return supportsPre2609ModuloForStoredKey(storage_def) && usePre2609ModuloForSortingKey(storage_def, context);
 }
 
 bool MergeTreeSettings::isReadonlySetting(const String & name)

@@ -150,6 +150,7 @@ public:
 
     Strings getDataPaths() const override;
 
+    void applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const override;
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void finalizeRestoreFromBackup() override;
@@ -180,6 +181,7 @@ private:
     bool refresh_coordinated = false;
 
     bool has_inner_table = false;
+    bool use_inner_primary_key = false;
 
     /// If false, inner table is replaced on each refresh. In that case, target_table_id doesn't
     /// have UUID, and we do inner table lookup by name instead.
