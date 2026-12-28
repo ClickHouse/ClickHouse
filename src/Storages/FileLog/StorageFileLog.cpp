@@ -353,7 +353,8 @@ void StorageFileLog::reloadReplacedDirectory()
 
     loadPath();
     if (auto error = directory_watch->getErrorAndReset(); error.has_error || isDirectoryReplaced())
-        throw Exception(ErrorCodes::IO_SETUP_ERROR, "Cannot watch directory {}, will retry. {}", directory_watch->getPath(), error.error_msg);
+        throw Exception(ErrorCodes::IO_SETUP_ERROR, "Cannot watch directory {}, will retry. {}",
+            directory_watch->getPath(), error.has_error ? error.error_msg : "It was replaced again");
 
     forget_partial_load.release();
 }
@@ -1243,7 +1244,7 @@ The delivered records are tracked automatically, so each record in a log file is
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
 
-Since version 27.1, a table that reads a directory notices when the directory is deleted and created again, or replaced by another one. It starts to read the new directory within `poll_directory_watch_events_backoff_max`, and reads all its files from the start.
+On Linux, since version 27.1, a table notices when the path of its directory leads to another directory. This happens when the directory is deleted or renamed and then created again, or when a symlink in the path is switched. The table checks the path about every `poll_directory_watch_events_backoff_max`. It reads all files of the new directory from the start, even a file that it has already read.
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
