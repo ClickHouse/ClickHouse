@@ -21,11 +21,10 @@ endif()
 
 # Strip the internal symbols of the library after it is built.
 #
-# The crates define hundreds of thousands of global Rust symbols (268K for Vortex alone, 19 MiB of names; the parser
-# combinator of PRQL produces enormous ones). None of them is callable from C++: the entry points are C functions and
-# the C++ code of `cxx`, so the script localizes and drops the Rust symbols and keeps everything else, except the C
-# libraries that `-sys` crates bundle (`ring`, ...) and `compiler_builtins`: in the one object of the partial link,
-# they would be duplicates of the copies ClickHouse links.
+# The crates define hundreds of thousands of global Rust symbols (268K for Vortex alone, 19 MiB of names). None of them
+# is callable from C++: the entry points are C functions and the C++ code of `cxx`, so the script localizes and drops the
+# Rust symbols and keeps everything else, except the C libraries that `-sys` crates bundle (`ring`, ...) and
+# `compiler_builtins`: in the one object of the partial link, they would be duplicates of the copies ClickHouse links.
 #
 # Note: `clickhouse-stripped` drops the debug info but keeps `.symtab` and `.strtab`.
 #
