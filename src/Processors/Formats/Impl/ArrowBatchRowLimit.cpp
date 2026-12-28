@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <algorithm>
 #include <vector>
@@ -161,6 +162,8 @@ size_t maxRowsFittingOneArrowBatch(
     bool fixed_string_as_fixed_byte_array,
     UInt64 max_batch_bytes)
 {
+    checkStackSize();
+
     const size_t num_rows = end - begin;
     if (num_rows == 0)
         return 0;
