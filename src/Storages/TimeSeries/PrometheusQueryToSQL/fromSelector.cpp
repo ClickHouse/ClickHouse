@@ -21,7 +21,8 @@ namespace DB::PrometheusQueryToSQL
 namespace
 {
     /// An identifier can have only one set of tags in the query context, so the tags without `__name__` are registered for `(<scope>, id)`.
-    constexpr UInt64 WITHOUT_METRIC_NAME_SCOPE = 1;
+    /// The scope is a random number because the same query can also use `timeSeriesSelector` with a `stored_tags_scope` chosen by the user.
+    constexpr UInt64 WITHOUT_METRIC_NAME_SCOPE = 4850558512853663185;
 
     ASTPtr isStaleMarker(ASTPtr value)
     {

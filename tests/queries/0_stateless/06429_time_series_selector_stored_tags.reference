@@ -4,7 +4,7 @@ remove_tags = [\'b\', \'__name__\', \'no_such_tag\', \'b\']	[{},{'a':'1','c':'3'
 remove_tags = [\'__name__\']	[{'a':'1','b':'2','c':'3'},{'b':'4'}]
 remove_tags = []	[{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'4'}]
 -- all the tags are registered for `id`, some of them are registered for `(scope, id)`
-[{},{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'2','c':'3'},{'__name__':'m','b':'4'},{'__name__':'m','b':'4'},{'a':'1'}]
+[{},{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'2','c':'3'},{'__name__':'m','b':'4'},{'__name__':'m','b':'4'},{'a':'1'},{'a':'1','b':'2','c':'3'},{'b':'4'}]
 -- wrong arguments
 -- PromQL queries store some of the tags only if the table has bucketed samples (since version 11)
 9	0

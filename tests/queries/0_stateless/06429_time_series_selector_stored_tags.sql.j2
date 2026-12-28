@@ -32,6 +32,8 @@ SELECT arraySort(groupArray(tags)) FROM
     SELECT timeSeriesIdToTags((1::UInt64, id)) AS tags FROM timeSeriesSelector(ts, 'm', return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, remove_tags = ['b', 'c', '__name__'])
     UNION ALL
     SELECT timeSeriesIdToTags((2::UInt64, id)) AS tags FROM timeSeriesSelector(ts, 'm', return_columns = 'timestamp_and_value', store_tags_in_context = true, stored_tags_scope = 2, remove_tags = ['a'])
+    UNION ALL
+    SELECT tags FROM prometheusQuery(ts, 'm * 2', 100) -- it stores the tags of `m` without the metric name
 );
 
 SELECT '-- wrong arguments';
