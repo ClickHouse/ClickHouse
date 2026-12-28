@@ -110,8 +110,8 @@ namespace
 
         for (const auto & element : result.expression_list_ast->children)
         {
-            const auto & name = result.column_names.emplace_back(element->getColumnName());
-            if (const auto column = columns.tryGetColumn(GetColumnsOptions::All, name))
+            result.column_names.push_back(element->getColumnName());
+            if (const auto column = columns.tryGetColumn(GetColumnsOptions::All, element->getAliasOrColumnName()))
             {
                 result.sample_block.insert({column->type, column->name});
                 result.data_types.push_back(column->type);
@@ -172,8 +172,9 @@ namespace
 
         const auto partition_key_description = describePartitionKey(partition_by, sample_block, context, analyze_partition_key);
 
-        for (const auto & name : partition_key_description.column_names)
+        for (const auto & element : partition_key_description.expression_list_ast->children)
         {
+            const auto name = element->getAliasOrColumnName();
             if (!sample_block.has(name))
             {
                 throw Exception(
@@ -188,7 +189,7 @@ namespace
             const auto & type = partition_expression_column.type;
             const bool is_type_supported = isInteger(type) || isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || isStringOrFixedString(type);
 
-            if (!is_type_supported)
+            if (analyze_partition_key && !is_type_supported)
             {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
