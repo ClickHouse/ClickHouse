@@ -28,6 +28,12 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
+/// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it, with `Default` standing
+/// for `current_default` (nullptr: the default codec). The streams of a `Dynamic` or `JSON` value get their data type only at
+/// write time, so for them any alternative of a `FirstApplicable` counts. With `may_be_sparse`, the streams of a sparse
+/// serialization of the column count too.
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default, bool may_be_sparse);
+
 /// Gives a column of a projection or a patch part (`part_column`) the codecs declared for the table column it stores,
 /// adapted to the type of the part column. The writer of such a part keeps only their generic and encryption codecs.
 /// `default_codec` is the default codec of the part, nullptr if unknown.
