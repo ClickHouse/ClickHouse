@@ -20,13 +20,6 @@ namespace DB
 namespace
 {
 
-/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
-bool readsArgumentNames(const IFunctionBase & function)
-{
-    const auto name = function.getName();
-    return name == "formatRow" || name == "formatRowNoNewline";
-}
-
 /// The column of a constant node, or nullptr. A set (`IN`) is a dummy column without a value.
 const IColumn * tryGetConstantData(const ActionsDAG::Node & node)
 {
@@ -289,7 +282,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     const UInt64 hash = hashConstant(*value_type, *value);
     if (auto it = constants_by_hash.find(hash); it != constants_by_hash.end())
         for (const auto & constant : it->second)
-            if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
+            if (isSameTypeWithTimeZones(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
                 return constant.class_id;
 
     if (!keep)
@@ -315,7 +308,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     const bool ignore_result_type
         = std::ranges::any_of(options.function_substitutions, [&](const auto & substitution) { return substitution.second == function_name; });
 
-    const bool with_names = readsArgumentNames(*node.function_base);
+    /// For example, `formatRow` writes the names of its arguments into the result. See `IFunctionBase::dependsOnArgumentNames`.
+    const bool with_names = node.function_base->dependsOnArgumentNames();
 
     FunctionCall call{
         .function = node.function_base,
@@ -343,7 +337,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
 
     auto matches = [&](const FunctionCall & other)
     {
-        if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size())
+        if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size()
+            || !haveSameImplicitTimeZones(*other.result_type, *call.result_type))
             return false;
 
         if (!isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type))
@@ -362,7 +357,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             /// compare them in `hasSameResultFor`.
             if (is_constant)
             {
-                if (!isSameType(*other.arguments[i].type, *call.arguments[i].type)
+                if (!isSameTypeWithTimeZones(*other.arguments[i].type, *call.arguments[i].type)
                     || !isSameValue(*other.arguments[i].column, *other.arguments[i].type, 0, *call.arguments[i].column, *call.arguments[i].type, 0))
                     same_types = false;
             }
@@ -433,7 +428,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
 
     size_t position = 0;
     for (const auto & argument : capture.lambda_arguments)
-        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position++, argument.type, scope.keep));
+    {
+        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position, argument.type, scope.keep));
+        ++position;
+    }
 
     /// The nodes of the body have classes only in this lambda, because the same body can capture other columns elsewhere.
     NodeClassMap body_classes;
@@ -470,7 +468,9 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgum
 
 ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::createClass()
 {
-    return next_class++;
+    const ClassId result = next_class;
+    ++next_class;
+    return result;
 }
 
 }
