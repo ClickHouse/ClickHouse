@@ -121,7 +121,7 @@ bool trySetResourceLimit(int resource, rlim_t soft, rlim_t hard)
 /// container does. The limits are inherited, so they are raised here, as far as this process is permitted to: without
 /// the capability the hard limits stay as they are. The same as `raise_resource_limits` in entrypoint.sh.
 /// `has_max_open_files` tells if `max_open_files` is set in the configuration or in the arguments of the server.
-void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
+void raiseResourceLimits(bool has_max_open_files)
 {
 #if defined(OS_LINUX)
     struct rlimit limit{};
@@ -159,6 +159,8 @@ void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
         if (nr_open >> system_maximum && system_maximum > limit.rlim_max)
             trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, system_maximum);
     }
+#else
+    UNUSED(has_max_open_files);
 #endif
 }
 
@@ -1279,7 +1281,10 @@ bool initClickHouseDB(
             keys.emplace_back(name);
         size_t address = 0;
         for (const auto & key : keys)
-            server_args.push_back("--" + key + "=127.0.0." + std::to_string(++address));
+        {
+            ++address;
+            server_args.push_back("--" + key + "=127.0.0." + std::to_string(address));
+        }
     }
     /// The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
     /// no listener for it during the initialization (port 0 disables it), whatever the configuration or the arguments
