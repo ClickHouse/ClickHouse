@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-async-insert
-# Tag no-fasttest: interserver mode requires SSL
+# Tags: no-async-insert
 # Tag no-async-insert: last check which counts queries from query log doesnt count query with query_kind: AsyncInsertFlush
 #
 # Test that checks that some of ClientInfo correctly passed in inter-server mode.

@@ -28,7 +28,7 @@ namespace DB
 StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
-    auto creation_datatype = std::make_shared<DataTypeEnum8>(
+    auto creation_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Explicit", static_cast<Int8>(0)},
@@ -38,17 +38,17 @@ StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const Storage
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
         {
-            { "database", std::make_shared<DataTypeString>(), "Database name."},
-            { "table", std::make_shared<DataTypeString>(), "Table name."},
-            { "name", std::make_shared<DataTypeString>(), "Index name."},
-            { "type", std::make_shared<DataTypeString>(), "Index type."},
-            { "type_full", std::make_shared<DataTypeString>(), "Index type expression from create statement."},
-            { "expr", std::make_shared<DataTypeString>(), "Expression for the index calculation."},
+            { "database", make_intrusive<DataTypeString>(), "Database name."},
+            { "table", make_intrusive<DataTypeString>(), "Table name."},
+            { "name", make_intrusive<DataTypeString>(), "Index name."},
+            { "type", make_intrusive<DataTypeString>(), "Index type."},
+            { "type_full", make_intrusive<DataTypeString>(), "Index type expression from create statement."},
+            { "expr", make_intrusive<DataTypeString>(), "Expression for the index calculation."},
             { "creation", creation_datatype, "Whether the index was created implicitly (via add_minmax_index_for_numeric_columns or similar)"},
-            { "granularity", std::make_shared<DataTypeUInt64>(), "The number of granules in the block."},
-            { "data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of compressed data, in bytes."},
-            { "data_uncompressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
-            { "marks_bytes", std::make_shared<DataTypeUInt64>(), "The size of marks, in bytes."},
+            { "granularity", make_intrusive<DataTypeUInt64>(), "The number of granules in the block."},
+            { "data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of compressed data, in bytes."},
+            { "data_uncompressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
+            { "marks_bytes", make_intrusive<DataTypeUInt64>(), "The size of marks, in bytes."},
         }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -57,8 +57,8 @@ StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const Storage
 VirtualColumnsDescription StorageSystemDataSkippingIndices::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -72,7 +72,7 @@ public:
         ColumnPtr databases_,
         ContextPtr context_,
         IDatabase::FilterByNameFunction table_name_filter_)
-        : ISource(header)
+        : ISource(std::move(header))
         , column_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))
@@ -92,6 +92,7 @@ protected:
 
         const auto access = context->getAccess();
         const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
+        const bool check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
 
         size_t rows_count = 0;
         while (rows_count < max_block_size)
@@ -127,81 +128,150 @@ protected:
                     continue;
                 const auto indices = metadata_snapshot->getSecondaryIndices();
 
+                /// An index's expression and full type name the table's columns, so they need `SHOW COLUMNS`, as `DESCRIBE` does.
+                const auto * table_alias = table->as<StorageAlias>();
+                const bool can_show_columns = !check_access_for_columns
+                    || (access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name)
+                        && (!table_alias || table_alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {})));
+
                 const auto secondary_index_sizes = table->getSecondaryIndexSizes();
                 for (const auto & index : indices)
                 {
+                    /// The name of an implicitly created index is derived from its column's name.
+                    if (!can_show_columns && index.isImplicitlyCreated())
+                        continue;
+
                     ++rows_count;
 
                     size_t src_index = 0;
                     size_t res_index = 0;
 
                     // 'database' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(database_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(database_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'table' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(table_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(table_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'name' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(index.name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(index.name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'type' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(index.type);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(index.type);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'type_full' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         auto * expression = index.definition_ast->as<ASTIndexDeclaration>();
                         auto index_type = expression ? expression->getType() : nullptr;
-                        if (index_type)
-                            res_columns[res_index++]->insert(index_type->formatForLogging());
+                        if (can_show_columns && index_type)
+                        {
+                            res_columns[res_index]->insert(index_type->formatForLogging());
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                     // 'expr' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
-                        if (auto expression = index.expression_list_ast)
-                            res_columns[res_index++]->insert(expression->formatForLogging());
+                        if (auto expression = index.expression_list_ast; can_show_columns && expression)
+                        {
+                            res_columns[res_index]->insert(expression->formatForLogging());
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
 
                     /// 'creation' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(index.is_implicitly_created);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(index.is_implicitly_created);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     // 'granularity' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(index.granularity);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(index.granularity);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     auto secondary_index_size = secondary_index_sizes.find(index.name);
 
                     // 'compressed bytes' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                            res_columns[res_index++]->insert(secondary_index_size->second.data_compressed);
+                        {
+                            res_columns[res_index]->insert(secondary_index_size->second.data_compressed);
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
 
                     // 'uncompressed bytes' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                            res_columns[res_index++]->insert(secondary_index_size->second.data_uncompressed);
+                        {
+                            res_columns[res_index]->insert(secondary_index_size->second.data_uncompressed);
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
 
                     /// 'marks_bytes' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                            res_columns[res_index++]->insert(secondary_index_size->second.marks);
+                        {
+                            res_columns[res_index]->insert(secondary_index_size->second.marks);
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                 }
             }
         }
@@ -262,7 +332,7 @@ void ReadFromSystemDataSkippingIndices::applyFilters(ActionDAGNodes added_filter
     {
         Block block_to_filter
         {
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
         };
 
         /// A condition on `table` prunes the enumeration the same way the one on `database` does.
@@ -308,6 +378,8 @@ void ReadFromSystemDataSkippingIndices::initializePipeline(QueryPipelineBuilder 
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -317,11 +389,14 @@ void ReadFromSystemDataSkippingIndices::initializePipeline(QueryPipelineBuilder 
             continue;
         if (database_name_filter && !database_name_filter(database_name))
             continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            continue;
         column->insert(database_name);
     }
 
     /// Condition on "database" in a query acts like an index.
-    Block block { ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database") };
+    Block block { ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database") };
     if (virtual_columns_filter)
         VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, block);
 
