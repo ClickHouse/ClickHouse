@@ -17,6 +17,9 @@ TimeSettingsPtr TimeSettings::clone() const
 
 bool TimeSettings::operator==(const TimeSettings & rhs) const
 {
+    if (proctime != rhs.proctime)
+        return false;
+
     if (event_time_column != rhs.event_time_column)
         return false;
 
@@ -99,6 +102,17 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
     }
 
     return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////////
+bool isEventTimeStream(const StreamSettings & stream_settings)
+{
+    return stream_settings.time && !stream_settings.time->proctime;
+}
+
+bool isProcessingTimeStream(const StreamSettings & stream_settings)
+{
+    return stream_settings.time && stream_settings.time->proctime;
 }
 
 }

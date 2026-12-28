@@ -8460,11 +8460,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
             return cursor;
         };
-        /// WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setTime`
+        /// WATERMARK FOR <col> AS <expr> | PROCTIME [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setTime`
         /// registers `watermark_expression` as a child of the ASTStreamSettings node, so any caller that
         /// clears or replaces existing time settings must erase that child itself first.
         auto make_random_time_settings = [&]() -> TimeSettingsPtr
         {
+            if (fuzz_rand() % 4 == 0)
+            {
+                auto proctime = std::make_shared<TimeSettings>();
+                proctime->proctime = true;
+                if (fuzz_rand() % 2 == 0)
+                    proctime->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
+                return proctime;
+            }
             auto expr = getRandomColumnLike();
             if (!expr)
                 return nullptr;

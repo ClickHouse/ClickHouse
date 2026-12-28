@@ -41,6 +41,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/CurrentThread.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SettingsEnums.h>
@@ -808,6 +809,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
     if (params.keys.empty())
         params.stats_collecting_params.disable();
+
+    /// The planner can add a top-K heap after `setAggregationHashTableCacheKeys`. A heap or a zero
+    /// freeze threshold prevents relearning, so keep their thaw verdicts separate from runs that
+    /// can learn a new set of frequent keys.
+    if (params.adaptiveMayRelearn() && params.stats_collecting_params.isCollectionAndUseEnabled())
+        params.stats_collecting_params.setKey(sipHash64(params.stats_collecting_params.key));
 
     const auto & src_header = pipeline.getSharedHeader();
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
@@ -1689,9 +1696,9 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -1703,10 +1710,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
