@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Columns/IColumn.h>
-#include <Common/HashTable/Hash.h>
+#include <Common/WeakHash.h>
+
 
 namespace DB
 {
@@ -21,7 +22,7 @@ public:
 
     MutableColumnPtr cloneResized(size_t s_) const override { return cloneDummy(s_); }
     size_t size() const override { return s; }
-    void insertDefault() override { ++s; }
+    void insertDefault() override { checkSizeCanGrow(1); ++s; }
     void popBack(size_t n) override { s -= n; }
     size_t byteSize() const override { return 0; }
     size_t byteSizeAt(size_t) const override { return 0; }
@@ -43,7 +44,6 @@ public:
     void insert(const Field &) override;
     bool tryInsert(const Field &) override { return false; }
     bool isDefaultAt(size_t) const override;
-    bool hasOnlyTypeDefaults() const override { return false; }
 
     std::string_view getDataAt(size_t) const override
     {
@@ -52,6 +52,7 @@ public:
 
     void insertData(const char *, size_t) override
     {
+        checkSizeCanGrow(1);
         ++s;
     }
 
@@ -59,23 +60,15 @@ public:
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
+    void skipSerializedInArena(ReadBuffer & in) const override;
+
     void updateHashWithValue(size_t /*n*/, SipHash & /*hash*/) const override
     {
     }
 
-    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override
+    WeakHash32 getWeakHash32() const override
     {
-        /// A dummy column has a single fixed per-row hash (`WEAK_HASH32_INITIAL_VALUE`). The
-        /// non-initial path still combines that finalized value (like an empty ColumnTuple) so a
-        /// materialized dummy and a ColumnConst wrapper of it compose identically.
-        /// See IColumn::computeHashInto.
-        const size_t n = row_end - row_begin;
-        if (initial)
-            for (size_t i = 0; i < n; ++i)
-                hash_out[i] = WEAK_HASH32_INITIAL_VALUE;
-        else
-            for (size_t i = 0; i < n; ++i)
-                hash_out[i] = combineWeakHash32(WEAK_HASH32_INITIAL_VALUE, hash_out[i]);
+        return WeakHash32(s);
     }
 
     void updateHashFast(SipHash & /*hash*/) const override
@@ -88,6 +81,7 @@ public:
     void doInsertFrom(const IColumn &, size_t) override
 #endif
     {
+        checkSizeCanGrow(1);
         ++s;
     }
 
@@ -97,6 +91,7 @@ public:
     void doInsertRangeFrom(const IColumn & /*src*/, size_t /*start*/, size_t length) override
 #endif
     {
+        checkSizeCanGrow(length);
         s += length;
     }
 
@@ -120,7 +115,7 @@ public:
 
     ColumnPtr replicate(const Offsets & offsets) const override;
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    MutableColumns scatter(size_t num_columns, const Selector & selector) const override;
 
     double getRatioOfDefaultRows(double) const override;
     UInt64 getNumberOfDefaultRows() const override;
@@ -133,6 +128,7 @@ public:
 
     void addSize(size_t delta)
     {
+        checkSizeCanGrow(delta);
         s += delta;
     }
 
@@ -142,6 +138,10 @@ public:
     }
 
 protected:
+    /// A dummy column keeps only a row count, with no element memory to bound it, so the count itself must be
+    /// checked for overflow.
+    void checkSizeCanGrow(size_t delta) const;
+
     size_t s;
 };
 
