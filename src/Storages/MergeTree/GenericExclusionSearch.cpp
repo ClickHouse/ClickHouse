@@ -1,10 +1,9 @@
 #include <Storages/MergeTree/GenericExclusionSearch.h>
-#include <Storages/MergeTree/RunsOfNonZeroBytes.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <base/defines.h>
 
 #include <algorithm>
+#include <array>
 #include <queue>
 #include <tuple>
 #include <vector>
@@ -65,40 +64,11 @@ void searchUnlimited(
     const MarkRangeCheck & check_in_range,
     const GenericExclusionSearchSettings & search_settings,
     bool collect_exact_ranges,
-    const MarksCheck & marks_check,
+    const MarksCheck & check_marks,
     GenericExclusionSearchResult & result)
 {
-    size_t max_marks_to_check = search_settings.stop_at_first_match ? 0 : marks_check.max_marks;
-    VectorWithMemoryTracking<UInt8> can_be_true;
-    VectorWithMemoryTracking<UInt8> can_be_false;
-
-    /// Adds the marks of the range to the result. Returns false if they cannot be checked.
-    auto check_marks = [&](const MarkRange & range)
-    {
-        can_be_true.resize(max_marks_to_check);
-        can_be_false.resize(max_marks_to_check);
-        if (!marks_check.check(range, can_be_true.data(), can_be_false.data()))
-            return false;
-
-        ++result.num_steps;
-
-        const size_t num_marks = range.end - range.begin;
-        forEachRunOfNonZeroBytes(can_be_true.data(), num_marks, [&](size_t begin, size_t end)
-        {
-            appendWithMaxGap(result.ranges, MarkRange(range.begin + begin, range.begin + end), search_settings.min_marks_for_seek);
-        });
-
-        if (collect_exact_ranges)
-        {
-            for (size_t i = 0; i < num_marks; ++i)
-                can_be_true[i] &= can_be_false[i] ^ 1;
-            forEachRunOfNonZeroBytes(can_be_true.data(), num_marks, [&](size_t begin, size_t end)
-            {
-                appendWithMaxGap(result.exact_ranges, MarkRange(range.begin + begin, range.begin + end), 0);
-            });
-        }
-        return true;
-    };
+    std::array<UInt8, max_marks_to_check> can_be_true; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    std::array<UInt8, max_marks_to_check> can_be_false; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 
     for (const auto & initial_range : initial_ranges)
     {
@@ -126,14 +96,20 @@ void searchUnlimited(
                 if (collect_exact_ranges && exact)
                     appendWithMaxGap(result.exact_ranges, range, 0);
             }
+            else if (check_marks && !search_settings.stop_at_first_match && range.end - range.begin <= max_marks_to_check
+                && check_marks(range, can_be_true.data(), can_be_false.data()))
+            {
+                for (size_t i = 0; i < range.end - range.begin; ++i)
+                {
+                    const MarkRange mark(range.begin + i, range.begin + i + 1);
+                    if (can_be_true[i])
+                        appendWithMaxGap(result.ranges, mark, search_settings.min_marks_for_seek);
+                    if (collect_exact_ranges && can_be_true[i] && !can_be_false[i])
+                        appendWithMaxGap(result.exact_ranges, mark, 0);
+                }
+            }
             else
             {
-                if (range.end - range.begin <= max_marks_to_check)
-                {
-                    if (check_marks(range))
-                        continue;
-                    max_marks_to_check = 0;
-                }
                 splitRange(range, search_settings.coarse_index_granularity, [&](MarkRange subrange) { ranges_stack.push_back(subrange); });
             }
         }
@@ -230,7 +206,7 @@ GenericExclusionSearchResult genericExclusionSearch(
     const MarkRangeCheck & check_in_range,
     const GenericExclusionSearchSettings & search_settings,
     bool collect_exact_ranges,
-    const MarksCheck & marks_check)
+    const MarksCheck & check_marks)
 {
     GenericExclusionSearchResult result;
 
@@ -239,7 +215,7 @@ GenericExclusionSearchResult genericExclusionSearch(
 #endif
 
     if (search_settings.max_steps == 0)
-        searchUnlimited(initial_ranges, check_in_range, search_settings, collect_exact_ranges, marks_check, result);
+        searchUnlimited(initial_ranges, check_in_range, search_settings, collect_exact_ranges, check_marks, result);
     else
         searchLimited(initial_ranges, check_in_range, search_settings, collect_exact_ranges, result);
 

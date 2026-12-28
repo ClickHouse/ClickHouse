@@ -61,22 +61,18 @@ struct GenericExclusionSearchResult
 /// rows of the given mark range.
 using MarkRangeCheck = std::function<BoolMask(const MarkRange &)>;
 
-/// Checks every mark of a range separately, instead of splitting the range.
-struct MarksCheck
-{
-    /// The size of the largest range to check like this.
-    size_t max_marks = 0;
-    /// Writes 0 or 1 per mark to each array. Returns false if the condition is not supported, then it is not called again.
-    std::function<bool(const MarkRange & range, UInt8 * can_be_true, UInt8 * can_be_false)> check;
-};
+/// Evaluates the condition for every single mark of the range, writes 0 or 1 to the arrays of `max_marks_to_check` elements.
+/// Returns false if it cannot do it for this range.
+using MarksCheck = std::function<bool(const MarkRange & range, UInt8 * can_be_true, UInt8 * can_be_false)>;
+static constexpr size_t max_marks_to_check = 512;
 
+/// `check_marks` is optional: the search without a limit of steps uses it instead of splitting a small range.
 /// The initial ranges must be sorted and non-intersecting.
-/// `marks_check` is not used with a limit of steps or with `stop_at_first_match`.
 GenericExclusionSearchResult genericExclusionSearch(
     const MarkRanges & initial_ranges,
     const MarkRangeCheck & check_in_range,
     const GenericExclusionSearchSettings & search_settings,
     bool collect_exact_ranges,
-    const MarksCheck & marks_check = {});
+    const MarksCheck & check_marks = {});
 
 }

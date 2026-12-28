@@ -9,7 +9,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
-#include <Common/branchlessPartitionPoint.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
@@ -1129,10 +1128,18 @@ static std::optional<BoolMask> checkInRangeSingleIntegerColumn(
     if (left > right || (left == right && !range.left_included && !range.right_included))
         return std::nullopt;
 
-    const size_t begin = branchlessPartitionPoint(values.data(), values.size(), [&](T value)
+    size_t begin = 0;
+    size_t length = values.size();
+    while (length > 1)
     {
-        return value < left || (value == left && !range.left_included);
-    });
+        const size_t half = length / 2;
+        const T value = values[begin + half - 1];
+        const bool below = value < left || (value == left && !range.left_included);
+        begin = below ? begin + half : begin;
+        length -= half;
+    }
+    if (length)
+        begin += values[begin] < left || (values[begin] == left && !range.left_included);
 
     const bool can_be_true = begin < values.size()
         && (values[begin] < right || (values[begin] == right && range.right_included));
@@ -1646,15 +1653,6 @@ void MergeTreeSetIndex::FieldValue::update(const Field & x)
             column->popBack(1);
         column->insert(x);
         value = Field(); // Set back to normal value.
-
-        /// An open end at the limit of a narrow integer type is shrunk to a closed end outside of the type, for example
-        /// `(255, +inf)` of `UInt8` to `[256, +inf)`. The column wraps it around, but it is beyond all values of the type.
-        if (x.getType() == Field::Types::UInt64 || x.getType() == Field::Types::Int64)
-        {
-            const Field stored = (*column)[0];
-            if (stored.getType() == x.getType() && stored != x)
-                value = stored < x ? POSITIVE_INFINITY : NEGATIVE_INFINITY;
-        }
     }
 }
 
