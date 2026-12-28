@@ -2368,12 +2368,11 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
     QueryTreeNodes matched_column_nodes;
-    String name_key_buffer;
 
     for (const auto & column : matched_columns)
     {
         const auto & column_name = column.name;
-        const auto & name_key = CaseInsensitiveResolution::getNameKey(column_name, scope, name_key_buffer);
+        const String name_key = CaseInsensitiveResolution::getNameKey(column_name, scope);
         if (!matcher_node_typed.isMatchingColumn(column_name, name_key))
             continue;
 
@@ -2524,19 +2523,17 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
 
         const auto & join_using_list = join_node->getJoinExpression()->as<ListNode &>();
         const auto & join_using_nodes = join_using_list.getNodes();
-        String matched_name_key_buffer;
-        String using_name_key_buffer;
 
         for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
-            const auto & matched_name_key = CaseInsensitiveResolution::getNameKey(matched_column_node_typed.getColumnName(), scope, matched_name_key_buffer);
+            const String matched_name_key = CaseInsensitiveResolution::getNameKey(matched_column_node_typed.getColumnName(), scope);
 
             for (const auto & join_using_node : join_using_nodes)
             {
                 auto & join_using_column_node = join_using_node->as<ColumnNode &>();
 
-                if (matched_name_key != CaseInsensitiveResolution::getNameKey(join_using_column_node.getColumnName(), scope, using_name_key_buffer))
+                if (matched_name_key != CaseInsensitiveResolution::getNameKey(join_using_column_node.getColumnName(), scope))
                     continue;
 
                 const auto & join_using_column_nodes_list = join_using_column_node.getExpressionOrThrow()->as<ListNode &>();
@@ -2707,10 +2704,9 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
                 QueryTreeNodesWithNames matched_expression_nodes_with_column_names;
 
                 auto qualified_matcher_element_identifier = matcher_node_typed.getQualifiedIdentifier();
-                String name_key_buffer;
                 for (const auto & element_name : element_names)
                 {
-                    const auto & name_key = CaseInsensitiveResolution::getNameKey(element_name, scope, name_key_buffer);
+                    const String name_key = CaseInsensitiveResolution::getNameKey(element_name, scope);
                     if (!matcher_node_typed.isMatchingColumn(element_name, name_key))
                         continue;
 
@@ -2994,7 +2990,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             table_expressions_column_nodes_with_names_stack.pop_back();
 
             table_expression_column_names_to_skip.clear();
-            String name_key_buffer;
 
             QueryTreeNodesWithNames matched_expression_nodes_with_column_names;
 
@@ -3025,7 +3020,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                     auto & join_using_column_node = join_using_node->as<ColumnNode &>();
                     const auto & join_using_column_name = join_using_column_node.getColumnName();
 
-                    const auto & name_key = CaseInsensitiveResolution::getNameKey(join_using_column_name, scope, name_key_buffer);
+                    const String name_key = CaseInsensitiveResolution::getNameKey(join_using_column_name, scope);
                     if (!matcher_node_typed.isMatchingColumn(join_using_column_name, name_key))
                         continue;
 
@@ -3078,7 +3073,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                 for (auto && left_table_column_with_name : left_table_expression_columns)
                 {
                     if (table_expression_column_names_to_skip.contains(
-                            CaseInsensitiveResolution::getNameKey(left_table_column_with_name.second, scope, name_key_buffer)))
+                            CaseInsensitiveResolution::getNameKey(left_table_column_with_name.second, scope)))
                         continue;
 
                     matched_expression_nodes_with_column_names.push_back(std::move(left_table_column_with_name));
@@ -3090,7 +3085,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                 for (auto && right_table_column_with_name : right_table_expression_columns)
                 {
                     if (table_expression_column_names_to_skip.contains(
-                            CaseInsensitiveResolution::getNameKey(right_table_column_with_name.second, scope, name_key_buffer)))
+                            CaseInsensitiveResolution::getNameKey(right_table_column_with_name.second, scope)))
                         continue;
 
                     matched_expression_nodes_with_column_names.push_back(std::move(right_table_column_with_name));
@@ -3618,10 +3613,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
       */
     std::vector<MatchedColumnBeforeTransformers> matched_columns_before_transformers;
 
-    String name_key_buffer;
     for (auto & [node, column_name] : matched_expression_nodes_with_names)
     {
-        const auto & name_key = CaseInsensitiveResolution::getNameKey(column_name, scope, name_key_buffer);
+        const String name_key = CaseInsensitiveResolution::getNameKey(column_name, scope);
 
         bool apply_transformer_was_used = false;
         bool replace_transformer_was_used = false;
@@ -8016,9 +8010,8 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             result_table_expressions.push_back(result_right_table_expression);
 
             /// The identifier can be lower-cased: name the key as its left column.
-            String name_key_buffer;
             const auto & left_column_name = result_table_expressions.front()->as<ColumnNode &>().getColumnName();
-            const bool is_left_column_name = CaseInsensitiveResolution::getNameKey(left_column_name, scope, name_key_buffer) == identifier_full_name;
+            const bool is_left_column_name = CaseInsensitiveResolution::getNameKey(left_column_name, scope) == identifier_full_name;
             NameAndTypePair join_using_column(is_left_column_name ? left_column_name : identifier_full_name, common_type);
             ListNodePtr join_using_expression = std::make_shared<ListNode>(result_table_expressions);
             auto join_using_column_node = std::make_shared<ColumnNode>(std::move(join_using_column), std::move(join_using_expression), static_pointer_cast<ITableExpressionNode>(join_node));

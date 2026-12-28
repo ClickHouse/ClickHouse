@@ -186,7 +186,7 @@ struct IdentifierResolveScope
     bool allow_compound_table_identifier_qualification = true;
 
     /// `enable_case_insensitive_syntax` is on in the scope's context.
-    bool isCaseInsensitiveSyntaxEnabled() const;
+    [[nodiscard]] bool isCaseInsensitiveSyntaxEnabled() const;
 
     std::list<std::unordered_map<std::string, ColumnNodePtr> *> join_using_columns;
 
