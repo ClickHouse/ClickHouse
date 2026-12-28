@@ -188,6 +188,7 @@ DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resol
         /// the same object, so an abandoned one is replaced.
         if (!latest_snapshot_in_flight || latest_snapshot_in_flight->snapshot->isAbandonedWithoutWaiters())
         {
+            ++latest_resolutions_started;
             latest_snapshot_in_flight = LatestSnapshotInFlight{
                 /// Constructor itself is lightweight.
                 .snapshot = std::make_shared<DeltaLake::TableSnapshot>(
@@ -195,7 +196,7 @@ DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resol
                     kernel_helper,
                     object_storage,
                     log),
-                .resolution = ++latest_resolutions_started,
+                .resolution = latest_resolutions_started,
                 .users = 0};
         }
         ++latest_snapshot_in_flight->users;
@@ -216,9 +217,12 @@ DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resol
     {
         /// Keep the object for the callers still waiting on it; drop the entry with the last one.
         std::lock_guard lock(snapshots_mutex);
-        if (latest_snapshot_in_flight && latest_snapshot_in_flight->snapshot == snapshot
-            && --latest_snapshot_in_flight->users == 0)
-            latest_snapshot_in_flight.reset();
+        if (latest_snapshot_in_flight && latest_snapshot_in_flight->snapshot == snapshot)
+        {
+            --latest_snapshot_in_flight->users;
+            if (latest_snapshot_in_flight->users == 0)
+                latest_snapshot_in_flight.reset();
+        }
         throw;
     }
 
