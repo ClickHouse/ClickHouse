@@ -89,7 +89,12 @@ public:
     const FiltersForTableExpressionMap filters_for_table_expressions;
 
     /// Generate a unique integer id, used to disambiguate temporary table expressions
-    size_t nextUniqueId() { return next_unique_id++; }
+    size_t nextUniqueId()
+    {
+        const size_t res = next_unique_id;
+        ++next_unique_id;
+        return res;
+    }
 
 private:
     std::unordered_set<ColumnIdentifier> column_identifiers;
@@ -195,7 +200,7 @@ public:
     using SetKey = std::string;
 
     /// Create set key for set source node
-    static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node);
+    [[nodiscard]] SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const;
 
     PreparedSets & getPreparedSets() { return prepared_sets; }
 
@@ -205,11 +210,12 @@ public:
     [[nodiscard]] bool isASTLevelOptimizationAllowed() const { return is_ast_level_optimization_allowed; }
 
     /// True when this plan, or a fragment of it, may be serialized and shipped to another node: a
-    /// logical plan built for a shard under `serialize_query_plan`, or a local plan from which
+    /// logical plan built for a shard under `serialize_query_plan`, a local plan from which
     /// plan-based parallel replicas (`parallel_replicas_plan_based`) later cut a fragment for the
-    /// replicas. Everything materialized while planning must then survive serialization, which rules
-    /// out a JIT-compiled expression: a compiled function has no name in `FunctionFactory`, so the
-    /// receiving node cannot resolve it.
+    /// replicas, or a plan (or a subquery plan inside one) built under `make_distributed_plan`, also
+    /// when only the query-level context has it. Everything materialized while planning must then
+    /// survive serialization, which rules out a JIT-compiled expression: a compiled function has no
+    /// name in `FunctionFactory`, so the receiving node cannot resolve it.
     [[nodiscard]] bool mayBeSerializedForRemoteExecution() const { return may_be_serialized_for_remote_execution; }
 
     /// See `SelectQueryOptions::view_source_in_subqueries`.

@@ -1,0 +1,164 @@
+---
+title: 'ClickHouse 서버에 디스크를 추가하는 방법'
+sidebarTitle: '서버에 디스크 추가'
+slug: /resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server
+description: '스토리지 구성에 두 번째 디스크를 선언하고 테이블이 사용하는 스토리지 정책의 볼륨에 추가하여 자체 관리형 ClickHouse 서버에 디스크를 추가합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Server Admin', 'Deployments and Scaling', 'Managing Data']
+keywords: ['disk', 'storage policy', 'storage_configuration', 'JBOD', 'volume', 'system.disks', 'system.storage_policies']
+---
+
+자가 관리형 서버에서 기존 `MergeTree` 테이블의 저장 공간을 늘리려면 `storage_configuration`에 새 디스크를 선언한 다음, 해당 테이블이 사용하는 스토리지 정책의 볼륨에 추가하십시오. ClickHouse는 재시작 없이 구성을 다시 로드할 때 변경 사항을 적용하며, 이후부터 새 데이터 파트를 두 디스크에 나누어 쓰기 시작합니다. 기존 파트는 현재 위치에 그대로 유지됩니다.
+
+## 시작점 {#starting-point}
+
+스토리지 구성이 없는 서버에는 디스크 1개와 스토리지 정책 1개가 있습니다. 디스크의 이름은 `default`이며 `path` 서버 설정에 지정된 디렉터리를 사용합니다. 스토리지 정책의 이름도 `default`이며, `default`라는 이름의 볼륨 1개로 구성됩니다:
+
+```sql
+SELECT policy_name, volume_name, disks
+FROM system.storage_policies;
+```
+
+```text
+   ┌─policy_name─┬─volume_name─┬─disks───────┐
+1. │ default     │ default     │ ['default'] │
+   └─────────────┴─────────────┴─────────────┘
+```
+
+`storage_policy` 설정 없이 생성된 모든 테이블은 다음 정책(Policy)을 사용합니다:
+
+```sql
+CREATE TABLE my_table
+(
+    id UInt64,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO my_table SELECT number, toString(number) FROM numbers(1000);
+
+SELECT name, disk_name, rows
+FROM system.parts
+WHERE table = 'my_table' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─name──────┬─disk_name─┬─rows─┐
+1. │ all_1_1_0 │ default   │ 1000 │
+   └───────────┴───────────┴──────┘
+```
+
+## 디스크 추가 {#add-the-disk}
+
+먼저 새 장치를 마운트한 다음, 해당 장치에 ClickHouse 서버 사용자(일반적으로 `clickhouse`)가 쓰기(write) 권한을 갖는 디렉터리(예: `/mnt/disk2/clickhouse/`)를 생성하십시오.
+
+그런 다음 서버의 `config.d` 디렉터리에 파일(예: `/etc/clickhouse-server/config.d/storage.xml`)을 생성하십시오. 이 파일은 새 디스크를 선언하고, `default` 볼륨에 두 디스크가 모두 포함되도록 `default` 정책(Policy)을 재정의합니다.
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_2>
+                <path>/mnt/disk2/clickhouse/</path>
+            </disk_2>
+        </disks>
+        <policies>
+            <default>
+                <volumes>
+                    <default>
+                        <disk>default</disk>
+                        <disk>disk_2</disk>
+                    </default>
+                </volumes>
+            </default>
+        </policies>
+    </storage_configuration>
+</clickhouse>
+```
+
+디스크의 `path`는 반드시 `/`로 끝나야 합니다. `default` 디스크는 선언할 필요가 없습니다.
+
+마지막으로 서버가 구성을 다시 로드할 때까지 기다리거나(기본적으로 2초마다 파일을 확인합니다) `SYSTEM RELOAD CONFIG`를 실행하십시오.
+
+테이블에서 별도로 정의한 정책(Policy)을 사용하는 경우, `default`를 다시 정의하지 말고 해당 정책의 볼륨에 `<disk>` 줄을 하나 더 추가하십시오.
+
+## 결과 확인 {#check-the-result}
+
+```sql
+SELECT name, type
+FROM system.disks
+ORDER BY name;
+
+SELECT policy_name, volume_name, disks
+FROM system.storage_policies;
+```
+
+```text
+   ┌─name────┬─type──┐
+1. │ default │ Local │
+2. │ disk_2  │ Local │
+   └─────────┴───────┘
+   ┌─policy_name─┬─volume_name─┬─disks────────────────┐
+1. │ default     │ default     │ ['default','disk_2'] │
+   └─────────────┴─────────────┴──────────────────────┘
+```
+
+`system.disks`에는 각 디스크의 `path`, `free_space`, `total_space`도 표시됩니다. 정책이 변경되지 않았다면 서버 로그에서 `An error has occurred while reloading storage policies, storage policies were not applied` 메시지와 그 뒤에 기록된 사유를 확인하십시오.
+
+이제 새 파트가 두 디스크 모두에 기록됩니다.
+
+```sql
+INSERT INTO my_table SELECT number, toString(number) FROM numbers(1000, 1000);
+INSERT INTO my_table SELECT number, toString(number) FROM numbers(2000, 1000);
+
+SELECT name, disk_name, rows
+FROM system.parts
+WHERE table = 'my_table' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─name──────┬─disk_name─┬─rows─┐
+1. │ all_1_1_0 │ default   │ 1000 │
+2. │ all_2_2_0 │ default   │ 1000 │
+3. │ all_3_3_0 │ disk_2    │ 1000 │
+   └───────────┴───────────┴──────┘
+```
+
+어떤 파트가 어느 디스크에 저장되는지는 라운드 로빈 카운터의 위치에 따라 달라지며, 백그라운드 머지를 통해 이러한 파트가 더 큰 파트로 대체되므로 출력 결과가 다를 수 있습니다.
+
+## 기존 데이터 이동 {#move-existing-data}
+
+ClickHouse는 디스크를 추가해도 기존 파트를 리밸런싱하지 않습니다. 기존 디스크의 사용량은 그대로 유지되며, 삽입 및 머지로 새로 생성되는 파트만 여러 디스크에 분산됩니다. 기존 디스크의 공간을 확보하려면 파트 또는 파티션 전체를 직접 이동하십시오.
+
+```sql
+ALTER TABLE my_table MOVE PART 'all_1_1_0' TO DISK 'disk_2';
+```
+
+앞에서 실행한 `system.parts` 쿼리를 다시 실행하면 이제 다음 결과가 반환됩니다:
+
+```text
+   ┌─name──────┬─disk_name─┬─rows─┐
+1. │ all_1_1_0 │ disk_2    │ 1000 │
+2. │ all_2_2_0 │ default   │ 1000 │
+3. │ all_3_3_0 │ disk_2    │ 1000 │
+   └───────────┴───────────┴──────┘
+```
+
+## 알아 둘 사항 {#things-to-know}
+
+* 하나의 볼륨에 속한 디스크는 차례대로 사용됩니다(기본값인 `round_robin`). 새 파트를 매번 여유 공간이 가장 많은 디스크에 쓰려면 볼륨에 `<load_balancing>least_used</load_balancing>`를 추가하십시오.
+* 정책(Policy)을 변경할 때는 기존의 모든 볼륨과 디스크를 그대로 유지해야 합니다. 그렇지 않으면 다시 로드가 거부되고 이전 정책이 계속 적용됩니다. 구성에서 디스크를 제거한 경우에는 재시작해야 반영됩니다.
+* 하나의 볼륨에 여러 디스크를 두면 JBOD처럼 동작합니다. 즉, 중복성이 없으므로 디스크에 장애가 발생하면 해당 디스크에 저장된 파트도 함께 손실됩니다. 디스크 장애에 대비하려면 복제를 사용하십시오.
+* 스토리지 구성은 서버별로 적용됩니다. 클러스터 환경에서는 새 디스크를 추가하는 모든 서버에서 같은 변경을 반복하십시오.
+* 새 디스크를 별도의 요금제 등급이 아닌 별도의 계층(예: 오래된 데이터용 저속 스토리지)으로 사용하려면 두 번째 볼륨에 배치하십시오. 자세한 내용은 아래 참고 문서를 확인하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [여러 블록 장치를 사용한 데이터 저장](/ko/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-multiple-volumes)
+* [`ALTER TABLE ... MOVE PARTITION|PART`](/ko/reference/statements/alter/partition#move-partitionpart)
+* [`system.disks`](/ko/reference/system-tables/disks) 및 [`system.storage_policies`](/ko/reference/system-tables/storage_policies)
+* [설정 파일](/ko/concepts/features/configuration/server-config/configuration-files)

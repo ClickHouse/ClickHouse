@@ -61,7 +61,8 @@ std::string toDisplay(std::string_view text)
         {
             /// U+0080..U+009F, the C1 controls: some terminals execute them like the `ESC` sequences.
             res[i] = '?';
-            res[++i] = '?';
+            ++i;
+            res[i] = '?';
         }
     }
     return res;
@@ -125,8 +126,9 @@ public:
 
         std::unordered_set<std::string_view> seen;
         entries.reserve(history.size());
-        for (size_t i = history.size(); i-- > 0;)
+        for (size_t i = history.size(); i > 0;)
         {
+            --i;
             if (!seen.insert(history[i]).second)
                 continue;
             entries.push_back(Entry{i, toDisplay(history[i])});
@@ -156,7 +158,7 @@ public:
 private:
     int in_fd;
     int out_fd;
-    /// Unbuffered input: bytes typed after the picker closes belong to replxx.
+    /// Unbuffered input: bytes typed after the picker closes belong to the line editor.
     ReadBufferFromFileDescriptor in;
     WriteBufferFromFileDescriptor out;
     const std::vector<std::string> & history;
@@ -242,8 +244,9 @@ private:
 
         /// Bottom-up like skim and fzf: the best match is the lowest row, right above the count and the prompt.
         std::string frame = moveToTop();
-        for (size_t row = list_rows; row-- > 0;)
+        for (size_t row = list_rows; row > 0;)
         {
+            --row;
             frame += "\x1b[2K";
             size_t pos = offset + row;
             if (pos >= matches.size())
@@ -565,7 +568,10 @@ private:
                     break;
                 default:
                     if (!isControlASCII(c))
-                        query.insert(cursor++, 1, c);
+                    {
+                        query.insert(cursor, 1, c);
+                        ++cursor;
+                    }
                     break;
             }
 
