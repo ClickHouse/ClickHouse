@@ -99,6 +99,19 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     }
     else
     {
+        /// When the error is recorded to the errors file, the replay below moves the read position and does not
+        /// restore it, so `syncAfterError` starts from the moved position instead of the original failure position.
+        /// Keep requiring the previous row to be in the buffer for this case (including the first row when header
+        /// detection advanced the buffer start), otherwise a valid row that starts at a buffer boundary can be
+        /// skipped. Remove this restriction once the replay restores the position
+        /// (https://github.com/ClickHouse/ClickHouse/issues/147846).
+        if (is_errors_record && !previous_row_in_buffer)
+        {
+            out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
+            out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";
+            return std::make_pair(out_diag.str(), out_data.str());
+        }
+
         if (in->buffer().size() < offset_of_current_row)
         {
             out_diag << "Could not print diagnostic info because parsing of data hasn't started.\n";

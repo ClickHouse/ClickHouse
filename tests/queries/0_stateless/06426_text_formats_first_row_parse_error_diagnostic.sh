@@ -37,3 +37,43 @@ ${CLICKHOUSE_LOCAL} --query "SELECT * FROM file('${BAD_ROW_FILE}', TSV, 'a UInt6
 # The bad row is the last row and the input has no trailing newline
 # (https://github.com/ClickHouse/ClickHouse/issues/116872).
 printf 'x\tAlice\t2020-01-02' | ${CLICKHOUSE_LOCAL} --query 'SELECT * FROM table' --structure 'id UInt32, name String, d Date' --input-format TSV 2>&1 | grep_diagnostic_lines
+
+# A malformed row that starts exactly at a new read buffer must not make a valid row disappear
+# when the error is recorded to the errors file. The rows returned must be the same with and
+# without error logging. The first valid row fills the whole 8-byte buffer.
+BOUNDARY_FILE="${CLICKHOUSE_TMP}/data_malformed_row_at_buffer_boundary.txt"
+BOUNDARY_ERRORS_FILE="${CLICKHOUSE_TMP}/data_malformed_row_at_buffer_boundary_errors.csv"
+printf '111,111\n1\n2,2\n3,3\n' > "${BOUNDARY_FILE}"
+for errors_file in '' "${BOUNDARY_ERRORS_FILE}"
+do
+    rm -f "${BOUNDARY_ERRORS_FILE}"
+    ${CLICKHOUSE_LOCAL} --query "
+        SELECT * FROM file('${BOUNDARY_FILE}', CustomSeparatedIgnoreSpaces, 'a UInt64, b UInt64')
+        SETTINGS format_custom_escaping_rule = 'CSV',
+                 format_custom_field_delimiter = ',',
+                 input_format_allow_errors_num = 10,
+                 input_format_parallel_parsing = 0,
+                 storage_file_read_method = 'pread',
+                 max_read_buffer_size = 8,
+                 input_format_record_errors_file_path = '${errors_file}'"
+done
+
+# A malformed first data row that ends exactly at a read buffer boundary with header detection:
+# header detection advances the buffer start offset, but recording the error must keep the same rows.
+HEADER_BOUNDARY_FILE="${CLICKHOUSE_TMP}/data_malformed_first_row_at_buffer_boundary.txt"
+HEADER_BOUNDARY_ERRORS_FILE="${CLICKHOUSE_TMP}/data_malformed_first_row_at_buffer_boundary_errors.csv"
+printf '1234567\n2,2\n3,3\n' > "${HEADER_BOUNDARY_FILE}"
+for errors_file in '' "${HEADER_BOUNDARY_ERRORS_FILE}"
+do
+    rm -f "${HEADER_BOUNDARY_ERRORS_FILE}"
+    ${CLICKHOUSE_LOCAL} --query "
+        SELECT * FROM file('${HEADER_BOUNDARY_FILE}', CustomSeparatedIgnoreSpaces, 'a String, b UInt64')
+        SETTINGS format_custom_escaping_rule = 'CSV',
+                 format_custom_field_delimiter = ',',
+                 input_format_allow_errors_num = 10,
+                 input_format_parallel_parsing = 0,
+                 storage_file_read_method = 'pread',
+                 max_read_buffer_size = 8,
+                 input_format_custom_detect_header = 1,
+                 input_format_record_errors_file_path = '${errors_file}'"
+done

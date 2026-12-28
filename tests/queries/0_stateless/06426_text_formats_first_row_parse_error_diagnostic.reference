@@ -23,3 +23,13 @@ Row 1025:
 Column 0,   name: a, type: UInt64, ERROR: text "abcdefg<LINE FEED>" is not like UInt64
 Row 1:
 Column 0,   name: id,   type: UInt32, ERROR: text "x<TAB>Alice<TAB>20" is not like UInt32
+111	111
+2	2
+3	3
+111	111
+2	2
+3	3
+2	2
+3	3
+2	2
+3	3
