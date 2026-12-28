@@ -137,15 +137,14 @@ def test_301_redirect_target_is_host_filtered(cluster, bucket):
 def test_301_redirect_keeps_bucket_policy(cluster):
     node = cluster.instances["node"]
 
-    # Only bucket `scoped` is allowed on `bucketpolicy`. The AWS SDK retries the virtual-hosted request
-    # for bucket `scoped` and key `secret/key` to `bucketpolicy` with the original path, which addresses
-    # bucket `secret` path-style, so the request bucket must not authorize that destination.
-    error = node.query_and_get_error(
+    # Only bucket `scoped` is allowed on `bucketpolicy`. A retry of the virtual-hosted request for bucket
+    # `scoped` and key `secret/key` to `bucketpolicy` with the original path would address bucket `secret`
+    # path-style, so the request bucket must not authorize that destination. The S3 client does not follow
+    # a redirect with a region hint to a host that is not allowed as a whole, so the query fails with
+    # whatever the endpoint answers otherwise, and nothing must reach `bucketpolicy`.
+    node.query_and_get_error(
         "SELECT * FROM s3('http://scoped.s3.resolver:8080/secret/key', NOSIGN, 'TSV', 'x String') "
         "SETTINGS s3_max_redirects = 0"
-    )
-    assert "not allowed in configuration file" in error, (
-        "expected RemoteHostFilter to reject the 301 redirect target, got: " + error
     )
     assert _followed(cluster) == "NO", "ClickHouse addressed a bucket forbidden by <s3_bucket>"
 
