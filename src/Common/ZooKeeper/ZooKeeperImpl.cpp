@@ -969,7 +969,7 @@ void ZooKeeper::sendThread()
 
     try
     {
-        while (!requests_queue.isFinished())
+        while (!requests_queue.isFinishedAndEmpty())
         {
             auto prev_bytes_sent = out->count();
 
@@ -1109,10 +1109,9 @@ void ZooKeeper::sendThread()
                     /// with no callback): receiveEvent() or finalize() will satisfy it. Disarm the guard.
                     callback_registered = true;
 
-                    if (requests_queue.isFinished() && info.request->xid != close_xid)
-                    {
-                        break;
-                    }
+                    /// keeper could apply it after we reconnect, so only close still goes out
+                    if (finalization_started.test() && info.request->xid != close_xid)
+                        continue;
 
                     info.request->probably_sent = true;
                     info.request->write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
@@ -1672,7 +1671,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
         if (!error_send)
         {
             /// Send thread will exit because:
-            /// 1. requests_queue is now finished (checked in sendThread's while loop), or
+            /// 1. requests_queue is now finished and gets drained (checked in sendThread's while loop), or
             /// 2. The close request was sent and close_xid breaks the loop, or
             /// 3. The socket write fails with an error
             send_thread.join();
