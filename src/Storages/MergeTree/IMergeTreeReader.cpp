@@ -1404,13 +1404,23 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
 
         /// Converting `NULL` to a non-nullable type substitutes the default of the column, which may read
         /// a table as well, so it is evaluated on behalf of the reading query, as for the missing columns.
-        DB::performRequiredConversions(copy_block, getColumns(),
-            createContextForDefaultExpressions(),
-            storage_snapshot->metadata->getColumns(),
-            /*forbid_default_defaults=*/ false,
-            /*allow_reading_tables=*/ evaluatesDefaultsOnBehalfOfReader(),
-            getDefaultExpressionsSets(),
-            /*enable_experimental_settings=*/ true);
+        /// The conversions of a table without such defaults, such as a cast of a column whose type a pending
+        /// mutation changes, are done per block, so they take the storage context as is, without the copies
+        /// that evaluating on behalf of the reading query and enabling the experimental features need.
+        if (evaluatesDefaultsOnBehalfOfReader())
+            DB::performRequiredConversions(copy_block, getColumns(),
+                createContextForDefaultExpressions(),
+                storage_snapshot->metadata->getColumns(),
+                /*forbid_default_defaults=*/ false,
+                /*allow_reading_tables=*/ true,
+                getDefaultExpressionsSets(),
+                /*enable_experimental_settings=*/ true);
+        else
+            DB::performRequiredConversions(copy_block, getColumns(),
+                data_part_info_for_read->getContext(),
+                storage_snapshot->metadata->getColumns(),
+                /*forbid_default_defaults=*/ false,
+                /*allow_reading_tables=*/ false);
 
         /// Move columns from block.
         name_and_type = getColumns().begin();
