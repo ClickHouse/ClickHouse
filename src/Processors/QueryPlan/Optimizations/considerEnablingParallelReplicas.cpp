@@ -678,7 +678,7 @@ using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree
 /// node, and a build-independent hash leaves it out (see `ActionsDAG::Node::updateHash`).
 UInt128 hashCondition(const ActionsDAG::Node & condition)
 {
-    std::unordered_map<const ActionsDAG::Node *, UInt128> hashes;
+    std::unordered_map<const ActionsDAG::Node *, UInt128> hashes; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `computeForNodes` takes a std::unordered_map
     computeForNodes(
         {&condition},
         hashes,
