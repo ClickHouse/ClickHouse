@@ -1341,7 +1341,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
             if (i == 0 && isDateDiffFunctionName(name))
             {
                 const auto * identifier = argument->as<ASTIdentifier>();
-                if (identifier && identifier->alias.empty() && isIntervalKindKeyword(identifier->name()))
+                if (identifier && !identifier->hasAlias() && isIntervalKindKeyword(identifier->name()))
                 {
                     settings.writeIdentifier(ostr, identifier->name(), /*ambiguous=*/true);
                     continue;

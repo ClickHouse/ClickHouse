@@ -10,3 +10,4 @@ SELECT x FROM t ORDER BY x ASC WITH FILL INTERPOLATE (`y` AS (y + 1 AS {p:Identi
 ALTER TABLE t (DROP PARTITION (1 AS {p:Identifier}))	1
 ALTER TABLE t (UPDATE  c = (1 AS {p:Identifier}) WHERE 1)	1
 CREATE TABLE t (`a` UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory	1
+SELECT dateDiff((day) AS {p:Identifier}, d1, d2)	1

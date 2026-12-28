@@ -23,4 +23,5 @@ SELECT formatQuerySingleLine(q) AS f, formatQuerySingleLine(f) = f FROM (SELECT 
     'SELECT x FROM t ORDER BY x WITH FILL INTERPOLATE (y AS (y + 1 AS {p:Identifier}))',
     'ALTER TABLE t DROP PARTITION (1 AS {p:Identifier})',
     'ALTER TABLE t UPDATE c = (1 AS {p:Identifier}) WHERE 1',
-    'CREATE TABLE t (a UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory']) AS q);
+    'CREATE TABLE t (a UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory',
+    'SELECT dateDiff((day AS {p:Identifier}), d1, d2)']) AS q);
