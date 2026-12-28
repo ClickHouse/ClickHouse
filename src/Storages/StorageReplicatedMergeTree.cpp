@@ -5666,11 +5666,8 @@ String StorageReplicatedMergeTree::findReplicaHavingStrictlyCoveringPart(const S
 
 /** If a quorum is tracked for a part, update information about it in ZK.
   */
-void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel)
+bool StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel)
 {
-    if (is_parallel && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Parallel quorum inserts are not compatible with the deprecated syntax of *MergeTree engines");
-
     auto zookeeper = getZooKeeper();
 
     /// Information on which replicas a part has been added, if the quorum has not yet been reached.
@@ -5682,10 +5679,15 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
 
     String value;
     Coordination::Stat stat;
+    bool found = false;
 
     /// If there is no node, then all quorum INSERTs have already reached the quorum, and nothing is needed.
     while (zookeeper->tryGet(quorum_status_path, value, &stat))
     {
+        if (is_parallel && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Parallel quorum inserts are not compatible with the deprecated syntax of *MergeTree engines");
+
+        found = true;
         ReplicatedMergeTreeQuorumEntry quorum_entry(value);
         if (quorum_entry.part_name != part_name)
         {
@@ -5772,6 +5774,8 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
         }
         throw Coordination::Exception::fromPath(code, quorum_status_path);
     }
+
+    return found;
 }
 
 
@@ -6082,14 +6086,8 @@ bool StorageReplicatedMergeTree::fetchPart(
             /** If a quorum is tracked for this part, you must update it.
               * If you do not have time, in case of losing the session, when you restart the server - see the `ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart` method.
               */
-            if (quorum)
-            {
-                /// Check if this quorum insert is parallel or not
-                if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", part_name)))
-                    updateQuorum(part_name, true);
-                else if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status")))
-                    updateQuorum(part_name, false);
-            }
+            if (quorum && !updateQuorum(part_name, true))
+                updateQuorum(part_name, false);
 
             /// merged parts that are still inserted with quorum. if it only contains one block, it hasn't been merged before
             if (part_info.level != 0 || part_info.mutation != 0)
