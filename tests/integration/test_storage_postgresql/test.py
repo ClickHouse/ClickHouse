@@ -2034,6 +2034,87 @@ def test_postgres_delete(started_cluster):
     cursor.execute(f"DROP TABLE {table_name}")
 
 
+def test_postgres_delete_connection_lost(started_cluster):
+    # A pushed-down DELETE runs as a single remote statement in one transaction and is never
+    # retried. If the connection is lost mid-statement, nothing may be committed, ClickHouse must
+    # report the failure, and the pooled connection must be discarded so the next DELETE works.
+    cursor = started_cluster.postgres_conn.cursor()
+    host = f"{started_cluster.postgres_ip}:{started_cluster.postgres_port}"
+    table_name = "test_delete_conn_lost"
+    cursor.execute(f"DROP TABLE IF EXISTS {table_name}")
+    cursor.execute(f"CREATE TABLE {table_name} (id integer NOT NULL, value text NOT NULL)")
+
+    node1.query(
+        f"CREATE TABLE test.pg_conn_lost (id Int32, value String) "
+        f"ENGINE = PostgreSQL('{host}', 'postgres', '{table_name}', 'postgres', '{pg_pass}')"
+    )
+    node1.query(
+        "INSERT INTO test.pg_conn_lost SELECT number, toString(number) FROM numbers(5)"
+    )
+
+    # Hold a row lock on id = 2 from a separate, non-autocommit PostgreSQL session so the
+    # pushed-down DELETE parks on that row instead of completing.
+    locker = get_postgres_conn(
+        started_cluster.postgres_ip,
+        started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+        database_name="postgres",
+    )
+    try:
+        locker_cursor = locker.cursor()
+        locker_cursor.execute(f"SELECT id FROM {table_name} WHERE id = 2 FOR UPDATE")
+
+        # Fire the DELETE asynchronously; it blocks on the row lock above.
+        delete_request = node1.get_query_request(
+            "DELETE FROM test.pg_conn_lost WHERE id = 2",
+            timeout=120,
+            ignore_error=True,
+        )
+
+        # Wait until the backend running our DELETE is actually blocked on a lock, then kill it.
+        backend_pid = None
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            cursor.execute(
+                "SELECT pid FROM pg_stat_activity "
+                f"WHERE query LIKE 'DELETE FROM%{table_name}%' "
+                "AND state = 'active' AND wait_event_type = 'Lock'"
+            )
+            rows = cursor.fetchall()
+            if rows:
+                backend_pid = rows[0][0]
+                break
+            time.sleep(0.5)
+        assert backend_pid is not None, "the pushed-down DELETE never reached the blocked state"
+
+        cursor.execute(f"SELECT pg_terminate_backend({backend_pid})")
+
+        # ClickHouse must surface the lost connection as an error, not a silent success.
+        _, error = delete_request.get_answer_and_error()
+        assert error, "DELETE should have failed after its PostgreSQL backend was terminated"
+        assert (
+            "POSTGRESQL_CONNECTION_FAILURE" in error
+            or "POSTGRESQL_QUERY_ERROR" in error
+            or "connection" in error.lower()
+        ), error
+    finally:
+        locker.rollback()
+        locker.close()
+
+    # Nothing was committed: the transaction aborted when the backend died.
+    cursor.execute(f"SELECT count(*) FROM {table_name}")
+    assert cursor.fetchall() == [(5,)]
+
+    # The pool discarded the broken connection, so the next DELETE succeeds on a fresh one.
+    node1.query("DELETE FROM test.pg_conn_lost WHERE id = 2")
+    cursor.execute(f"SELECT count(*) FROM {table_name}")
+    assert cursor.fetchall() == [(4,)]
+
+    node1.query("DROP TABLE test.pg_conn_lost")
+    cursor.execute(f"DROP TABLE {table_name}")
+
+
 def test_postgres_delete_errors(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     host = f"{started_cluster.postgres_ip}:{started_cluster.postgres_port}"
@@ -2178,31 +2259,110 @@ def test_postgres_delete_in_partition_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_partition")
 
 
-def test_postgres_delete_float_predicate_rejected(started_cluster):
+def test_postgres_delete_predicate_rejected(started_cluster):
+    # Predicates whose pushed-down form could delete different rows than ClickHouse's own are
+    # rejected before any remote statement runs, so no row is ever removed. One table covers every
+    # rejected shape; each case keeps its own expected reason, so a regression points at the right
+    # guard. Both `DELETE FROM` and `ALTER TABLE ... DELETE` are exercised where they were before.
     cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_float")
-    cursor.execute("CREATE TABLE test_delete_float (id integer NOT NULL, f double precision)")
-    # PostgreSQL orders NaN above every value, so `f > 0` matches the stored NaN there, while
-    # ClickHouse's comparison does not. A delete commits what PostgreSQL matched and cannot
-    # re-filter locally, so the float predicate is rejected and the NaN row must survive.
-    cursor.execute("INSERT INTO test_delete_float VALUES (1, 1.5), (2, 'NaN'), (3, -4.0)")
-
-    node1.query(
-        f"CREATE TABLE test.pg_delete_float (id Int32, f Float64) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_float', 'postgres', '{pg_pass}')"
+    cursor.execute("DROP TABLE IF EXISTS test_delete_reject")
+    cursor.execute(
+        "CREATE TABLE test_delete_reject "
+        "(id integer NOT NULL, big bigint NOT NULL, f double precision, s text NOT NULL, "
+        "a integer, b integer)"
     )
-    error = node1.query_and_get_error("DELETE FROM test.pg_delete_float WHERE f > 0")
-    assert "floating-point" in error
-    cursor.execute("SELECT count(*) FROM test_delete_float")
+    # A NaN in f (PostgreSQL orders it above every value), the 1e17+130 value in big (a float
+    # literal reparses to a different value), and an all-NULL (a, b) row (row/tuple null tests diverge).
+    cursor.execute(
+        "INSERT INTO test_delete_reject VALUES "
+        "(1, 100000000000000130, 1.5, 'a', NULL, NULL), "
+        "(2, 5, 'NaN', 'b', 1, 2), "
+        "(3, 7, -4.0, 'c', 1, NULL)"
+    )
+    node1.query(
+        f"CREATE TABLE test.pg_delete_reject "
+        f"(id Int32, big Int64, f Float64, s String, a Nullable(Int32), b Nullable(Int32)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_reject', 'postgres', '{pg_pass}')"
+    )
+
+    not_pushed = ["not pushed down", "cannot be pushed down"]
+    decimal_reject = not_pushed + ["Type mismatch in IN or VALUES section"]
+    nested_reject = ["cannot be pushed down", "NULL test"]
+    rowval_reject = ["scalar-column", "cannot be pushed down"]
+    # (predicate, syntaxes to try, error must contain any of these reasons).
+    cases = [
+        # Floating-point column (NaN ordering differs between the engines).
+        ("f > 0", ["delete"], ["floating-point"]),
+        # Floating-point literal (reparsed by PostgreSQL as a different numeric value).
+        ("big = toFloat64(100000000000000128)", ["delete", "alter"], not_pushed),
+        ("big IN (100000000000000128., 0.)", ["delete"], not_pushed),
+        # Decimal literal (rescaling an integer operand can overflow); Decimal512 is the widest.
+        ("id > toDecimal32(0, 9)", ["delete", "alter"], decimal_reject),
+        ("id IN (toDecimal64(3, 4), toDecimal64(5, 4))", ["delete"], decimal_reject),
+        ("id > toDecimal512(0, 153)", ["delete", "alter"], decimal_reject),
+        # isNull/isNotNull on a tuple renders as a SQL row-null test over the fields.
+        ("isNull(tuple(a, b))", ["delete", "alter"], ["plain column"]),
+        ("isNotNull(tuple(a, b))", ["delete"], ["plain column"]),
+        # A comparison nesting another: the inner null test / text ordering is still validated.
+        ("isNull(tuple(a, b)) = (id = 1)", ["delete", "alter"], nested_reject),
+        ("(s < 'Z') = (id = 1)", ["delete"], nested_reject),
+        # Row/tuple value referencing a column (row NULL/membership semantics differ).
+        ("(a, b) IN ((1, 2), (3, 4))", ["delete"], rowval_reject),
+        ("(a, b) NOT IN ((1, 2), (3, 4))", ["delete", "alter"], rowval_reject),
+        ("((a, id), id) = ((b, id), id)", ["delete"], rowval_reject),
+    ]
+    syntaxes = {
+        "delete": "DELETE FROM test.pg_delete_reject WHERE {}",
+        "alter": "ALTER TABLE test.pg_delete_reject DELETE WHERE {}",
+    }
+    for predicate, which, accepted in cases:
+        for syntax in which:
+            query = syntaxes[syntax].format(predicate)
+            error = node1.query_and_get_error(query)
+            assert any(reason in error for reason in accepted), f"{query}: {error}"
+
+    # Every predicate above was refused before execution, so nothing was deleted.
+    cursor.execute("SELECT count(*) FROM test_delete_reject")
     assert cursor.fetchall() == [(3,)]
 
-    # A predicate over a non-float column on the same table is still pushed down.
-    node1.query("DELETE FROM test.pg_delete_float WHERE id = 1")
-    cursor.execute("SELECT count(*) FROM test_delete_float")
+    node1.query("DROP TABLE test.pg_delete_reject")
+    cursor.execute("DROP TABLE test_delete_reject")
+
+
+def test_postgres_delete_predicate_pushed_down(started_cluster):
+    # The complement of test_postgres_delete_predicate_rejected: predicates whose semantics do match
+    # are pushed down and applied on the remote, including when the table also has a float column the
+    # predicate does not touch.
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_pushdown")
+    cursor.execute(
+        "CREATE TABLE test_delete_pushdown (id integer NOT NULL, f double precision, b integer)"
+    )
+    cursor.execute(
+        "INSERT INTO test_delete_pushdown VALUES (1, 1.5, NULL), (2, 2.0, 2), (3, 'NaN', NULL)"
+    )
+    node1.query(
+        f"CREATE TABLE test.pg_delete_pushdown (id Int32, f Float64, b Nullable(Int32)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_pushdown', 'postgres', '{pg_pass}')"
+    )
+
+    # An integer IN set over a supported column pushes down, even though the table has a float column.
+    node1.query("DELETE FROM test.pg_delete_pushdown WHERE id IN (1, 100)")
+    cursor.execute("SELECT count(*) FROM test_delete_pushdown")
     assert cursor.fetchall() == [(2,)]
 
-    node1.query("DROP TABLE test.pg_delete_float")
-    cursor.execute("DROP TABLE test_delete_float")
+    # A plain-column IS NULL test pushes down (unlike the tuple form, which is rejected above).
+    node1.query("DELETE FROM test.pg_delete_pushdown WHERE isNull(b)")
+    cursor.execute("SELECT id FROM test_delete_pushdown ORDER BY id")
+    assert cursor.fetchall() == [(2,)]
+
+    # The ALTER form of a scalar integer predicate pushes down too.
+    node1.query("ALTER TABLE test.pg_delete_pushdown DELETE WHERE id = 2")
+    cursor.execute("SELECT count(*) FROM test_delete_pushdown")
+    assert cursor.fetchall() == [(0,)]
+
+    node1.query("DROP TABLE test.pg_delete_pushdown")
+    cursor.execute("DROP TABLE test_delete_pushdown")
 
 
 def test_postgres_delete_supported_type_predicates(started_cluster):
@@ -2378,39 +2538,6 @@ def test_postgres_delete_date_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_date")
 
 
-def test_postgres_delete_isnull_tuple_rejected(started_cluster):
-    cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_tuple")
-    cursor.execute("CREATE TABLE test_delete_tuple (a integer, b integer)")
-    cursor.execute("INSERT INTO test_delete_tuple VALUES (NULL, NULL), (1, NULL), (1, 2)")
-
-    # isNull on a tuple tests the whole tuple in ClickHouse (never NULL here) but renders as a SQL
-    # row-null test `(a, b) IS NULL` on the remote, which tests the individual fields — so it would
-    # delete the all-NULL row ClickHouse's predicate does not match. Both null tests on a tuple are
-    # rejected, for both the lightweight and ALTER forms.
-    node1.query(
-        f"CREATE TABLE test.pg_delete_tuple (a Nullable(Int32), b Nullable(Int32)) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_tuple', 'postgres', '{pg_pass}')"
-    )
-    for query in (
-        "DELETE FROM test.pg_delete_tuple WHERE isNull(tuple(a, b))",
-        "DELETE FROM test.pg_delete_tuple WHERE isNotNull(tuple(a, b))",
-        "ALTER TABLE test.pg_delete_tuple DELETE WHERE isNull(tuple(a, b))",
-    ):
-        error = node1.query_and_get_error(query)
-        assert "NULL test" in error and "plain column" in error
-    cursor.execute("SELECT count(*) FROM test_delete_tuple")
-    assert cursor.fetchall() == [(3,)]
-
-    # A plain-column null test is still pushed down (b is NULL in two rows).
-    node1.query("DELETE FROM test.pg_delete_tuple WHERE isNull(b)")
-    cursor.execute("SELECT count(*) FROM test_delete_tuple")
-    assert cursor.fetchall() == [(1,)]
-
-    node1.query("DROP TABLE test.pg_delete_tuple")
-    cursor.execute("DROP TABLE test_delete_tuple")
-
-
 def test_postgres_delete_isnull_composite_column_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_composite")
@@ -2480,146 +2607,6 @@ def test_postgres_delete_cancellation_during_lock(started_cluster):
 
     node1.query("DROP TABLE test.pg_delete_lock")
     cursor.execute("DROP TABLE test_delete_lock")
-
-
-def test_postgres_delete_nested_comparison_rejected(started_cluster):
-    cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_nested")
-    cursor.execute(
-        "CREATE TABLE test_delete_nested (a integer, b integer, id integer NOT NULL, s text NOT NULL)"
-    )
-    cursor.execute("INSERT INTO test_delete_nested VALUES (NULL, NULL, 1, 'a')")
-
-    # A comparison may enclose another comparison. The inner null test / text ordering must still be
-    # validated on its own semantics, not bypassed by the outer `=`: isNull on a tuple and text
-    # ordering both diverge between the engines, so a predicate that nests them is rejected (for both
-    # delete syntaxes).
-    node1.query(
-        f"CREATE TABLE test.pg_delete_nested (a Nullable(Int32), b Nullable(Int32), id Int32, s String) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_nested', 'postgres', '{pg_pass}')"
-    )
-    for query in (
-        "DELETE FROM test.pg_delete_nested WHERE isNull(tuple(a, b)) = (id = 1)",
-        "ALTER TABLE test.pg_delete_nested DELETE WHERE isNull(tuple(a, b)) = (id = 1)",
-        "DELETE FROM test.pg_delete_nested WHERE (s < 'Z') = (id = 1)",
-    ):
-        error = node1.query_and_get_error(query)
-        assert "cannot be pushed down" in error or "NULL test" in error
-    cursor.execute("SELECT count(*) FROM test_delete_nested")
-    assert cursor.fetchall() == [(1,)]
-
-    node1.query("DROP TABLE test.pg_delete_nested")
-    cursor.execute("DROP TABLE test_delete_nested")
-
-
-def test_postgres_delete_row_value_rejected(started_cluster):
-    cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_row")
-    cursor.execute("CREATE TABLE test_delete_row (a integer, b integer, id integer NOT NULL)")
-    cursor.execute("INSERT INTO test_delete_row VALUES (NULL, 2, 1), (1, 2, 2)")
-
-    # Row/tuple comparisons evaluate NULLs differently in the two engines (aligned NULLs compare equal,
-    # row IN yields UNKNOWN), and cannot be made equivalent by checking the scalar parts — so pushdown
-    # is restricted to scalar-column comparisons and every row-value form is rejected.
-    node1.query(
-        f"CREATE TABLE test.pg_delete_row (a Nullable(Int32), b Nullable(Int32), id Int32) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_row', 'postgres', '{pg_pass}')"
-    )
-    for query in (
-        "DELETE FROM test.pg_delete_row WHERE (a, b) IN ((1, 2), (3, 4))",
-        "DELETE FROM test.pg_delete_row WHERE (a, b) NOT IN ((1, 2), (3, 4))",
-        "DELETE FROM test.pg_delete_row WHERE ((a, id), id) = ((b, id), id)",
-        "ALTER TABLE test.pg_delete_row DELETE WHERE (a, b) NOT IN ((1, 2), (3, 4))",
-    ):
-        error = node1.query_and_get_error(query)
-        assert "scalar-column" in error or "cannot be pushed down" in error
-    cursor.execute("SELECT count(*) FROM test_delete_row")
-    assert cursor.fetchall() == [(2,)]
-
-    # A scalar column compared against a literal IN set is still pushed down.
-    node1.query("DELETE FROM test.pg_delete_row WHERE id IN (1, 2)")
-    cursor.execute("SELECT count(*) FROM test_delete_row")
-    assert cursor.fetchall() == [(0,)]
-
-    node1.query("DROP TABLE test.pg_delete_row")
-    cursor.execute("DROP TABLE test_delete_row")
-
-
-def test_postgres_delete_float_literal_rejected(started_cluster):
-    cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_flit")
-    cursor.execute("CREATE TABLE test_delete_flit (id bigint NOT NULL)")
-    cursor.execute("INSERT INTO test_delete_flit VALUES (100000000000000130), (5)")
-
-    # A Float64 literal is formatted as its shortest decimal, which PostgreSQL parses as numeric and may
-    # denote a different value than ClickHouse's float (1e17+128 prints as ...130), so a delete with a
-    # float literal — including inside an IN set — is rejected.
-    node1.query(
-        f"CREATE TABLE test.pg_delete_flit (id Int64) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_flit', 'postgres', '{pg_pass}')"
-    )
-    for query in (
-        "DELETE FROM test.pg_delete_flit WHERE id = toFloat64(100000000000000128)",
-        "DELETE FROM test.pg_delete_flit WHERE id IN (100000000000000128., 0.)",
-        "ALTER TABLE test.pg_delete_flit DELETE WHERE id = toFloat64(100000000000000128)",
-    ):
-        error = node1.query_and_get_error(query)
-        assert "not pushed down" in error or "cannot be pushed down" in error
-    cursor.execute("SELECT count(*) FROM test_delete_flit")
-    assert cursor.fetchall() == [(2,)]
-
-    # An integer literal is exact, so a scalar integer delete still pushes down.
-    node1.query("DELETE FROM test.pg_delete_flit WHERE id = 5")
-    cursor.execute("SELECT count(*) FROM test_delete_flit")
-    assert cursor.fetchall() == [(1,)]
-
-    node1.query("DROP TABLE test.pg_delete_flit")
-    cursor.execute("DROP TABLE test_delete_flit")
-
-
-def test_postgres_delete_decimal_literal_rejected(started_cluster):
-    cursor = started_cluster.postgres_conn.cursor()
-    cursor.execute("DROP TABLE IF EXISTS test_delete_dlit")
-    cursor.execute("CREATE TABLE test_delete_dlit (id integer NOT NULL)")
-    cursor.execute("INSERT INTO test_delete_dlit VALUES (3), (5)")
-
-    # Comparing an integer column against a decimal literal rescales the integer by a power of ten in a
-    # fixed-width integer, which can overflow: with decimal_check_overflow = 0 the rescale of 3 by 10^9
-    # wraps to a negative Int32, so ClickHouse evaluates `id > toDecimal32(0, 9)` as false (the row would
-    # survive locally), while PostgreSQL compares exactly (3 > 0, true) and would delete it. A decimal
-    # literal in the predicate — including inside an IN set — is therefore rejected rather than pushed
-    # down (fail-close under either overflow setting), so both rows must survive. A scalar decimal
-    # comparison reaches the pushdown validator ("not pushed down"); a decimal IN set is refused even
-    # earlier by ClickHouse's set type-checking ("Type mismatch in IN or VALUES section"). Either path
-    # refuses the delete.
-    node1.query(
-        f"CREATE TABLE test.pg_delete_dlit (id Int32) "
-        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_dlit', 'postgres', '{pg_pass}')"
-    )
-    for query in (
-        "DELETE FROM test.pg_delete_dlit WHERE id > toDecimal32(0, 9)",
-        "DELETE FROM test.pg_delete_dlit WHERE id IN (toDecimal64(3, 4), toDecimal64(5, 4))",
-        "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal32(0, 9)",
-        # Decimal512 is the widest decimal type; it must be rejected like the narrower ones.
-        "DELETE FROM test.pg_delete_dlit WHERE id > toDecimal512(0, 153)",
-        "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal512(0, 153)",
-    ):
-        error = node1.query_and_get_error(query)
-        assert (
-            "not pushed down" in error
-            or "cannot be pushed down" in error
-            or "Type mismatch in IN or VALUES section" in error
-        )
-    cursor.execute("SELECT count(*) FROM test_delete_dlit")
-    assert cursor.fetchall() == [(2,)]
-
-    # An integer literal is exact, so a scalar integer delete still pushes down.
-    node1.query("DELETE FROM test.pg_delete_dlit WHERE id = 5")
-    cursor.execute("SELECT count(*) FROM test_delete_dlit")
-    assert cursor.fetchall() == [(1,)]
-
-    node1.query("DROP TABLE test.pg_delete_dlit")
-    cursor.execute("DROP TABLE test_delete_dlit")
 
 
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):

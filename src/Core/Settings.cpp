@@ -6026,7 +6026,7 @@ its predicate cannot be re-checked locally, and its outcome is not guaranteed un
 failure (a lost commit is reported, not retried). It is therefore off by default while the feature
 stabilises. Reading from and inserting into `PostgreSQL` tables are unaffected by this setting.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting: opt-in for DELETE/UPDATE pushdown on the PostgreSQL table engine."}) \
+        {"27.1", false, false, "New setting: opt-in for DELETE/UPDATE pushdown on the PostgreSQL table engine."}) \
     DECLARE(UInt64, glob_expansion_max_elements, 1000, R"(
 Maximum number of allowed addresses (For external storages, table functions, etc).
 

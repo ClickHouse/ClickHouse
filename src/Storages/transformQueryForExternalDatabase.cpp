@@ -1931,8 +1931,9 @@ String transformMutationPredicateForExternalDatabase(
         for (const auto & column : available_columns)
             column_type_by_name.emplace(column.name, column.type);
 
-        /// True if `field` (recursing containers) holds only scalars that
-        /// compare the same on the remote: int, string, uuid, bool, null.
+        /// True if `field` holds only scalars that compare the same on the remote: int,
+        /// string, uuid, bool, null (and tuples of those, for an `IN` set). Array/Map
+        /// literals never reach here: `isCompatible` above already rejected them.
         std::function<bool(const Field &)> field_is_allowed = [&](const Field & field) -> bool
         {
             switch (field.getType())
@@ -1950,16 +1951,6 @@ String transformMutationPredicateForExternalDatabase(
                     return true;
                 case Field::Types::Tuple:
                     for (const auto & element : field.safeGet<Tuple>())
-                        if (!field_is_allowed(element))
-                            return false;
-                    return true;
-                case Field::Types::Array:
-                    for (const auto & element : field.safeGet<Array>())
-                        if (!field_is_allowed(element))
-                            return false;
-                    return true;
-                case Field::Types::Map:
-                    for (const auto & element : field.safeGet<Map>())
                         if (!field_is_allowed(element))
                             return false;
                     return true;

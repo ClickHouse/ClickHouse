@@ -114,16 +114,16 @@ namespace
 
 /// Stable built-in PostgreSQL type OIDs (from `pg_type.h`), used to vet a
 /// remote column's type before a DELETE predicate referencing it is pushed down.
-constexpr int PG_TYPE_OID_INT8 = 20;
-constexpr int PG_TYPE_OID_INT2 = 21;
-constexpr int PG_TYPE_OID_INT4 = 23;
-constexpr int PG_TYPE_OID_TEXT = 25;
-constexpr int PG_TYPE_OID_VARCHAR = 1043;
-constexpr int PG_TYPE_OID_UUID = 2950;
+constexpr pqxx::oid PG_TYPE_OID_INT8 = 20;
+constexpr pqxx::oid PG_TYPE_OID_INT2 = 21;
+constexpr pqxx::oid PG_TYPE_OID_INT4 = 23;
+constexpr pqxx::oid PG_TYPE_OID_TEXT = 25;
+constexpr pqxx::oid PG_TYPE_OID_VARCHAR = 1043;
+constexpr pqxx::oid PG_TYPE_OID_UUID = 2950;
 
 struct RemoteColumnForMutation
 {
-    int type_oid = 0;
+    pqxx::oid type_oid = 0;
     bool collation_is_deterministic = true;
     bool is_nullable = true;
 };
@@ -134,8 +134,7 @@ struct RemoteColumnForMutation
 std::unordered_map<String, RemoteColumnForMutation>
 fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
 {
-    const bool has_collation_determinism
-        = tx.exec("SELECT current_setting('server_version_num')::int >= 120000")[0][0].as<bool>();
+    const bool has_collation_determinism = tx.conn().server_version() >= 120000;
     const String determinism = has_collation_determinism ? "COALESCE(c.collisdeterministic, true)" : "true";
 
     const String query = fmt::format(
@@ -154,7 +153,7 @@ fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
         columns.emplace(
             row[0].as<std::string>(),
             RemoteColumnForMutation{
-                .type_oid = row[1].as<int>(),
+                .type_oid = row[1].as<pqxx::oid>(),
                 .collation_is_deterministic = row[2].as<bool>(),
                 .is_nullable = !row[3].as<bool>()});
     return columns;
@@ -169,7 +168,7 @@ void checkRemoteColumnEquivalenceForDelete(
     ExternalDatabaseMutationColumnUsage usage,
     const NamesAndTypesList & clickhouse_columns,
     const std::unordered_map<String, RemoteColumnForMutation> & remote_columns,
-    const String & predicate_for_message)
+    const String & table)
 {
     DataTypePtr clickhouse_type;
     for (const auto & name_and_type : clickhouse_columns)
@@ -184,13 +183,8 @@ void checkRemoteColumnEquivalenceForDelete(
     auto reject = [&](const String & reason)
     {
         throw Exception(ErrorCodes::INCORRECT_QUERY,
-            "The DELETE predicate '{}' cannot be pushed down to PostgreSQL: column '{}' {}. A mutation "
-            "applies whatever rows the remote matches and cannot re-check them locally, so it is pushed "
-            "down only when the remote column's comparison semantics are provably identical to "
-            "ClickHouse's. Supported for delete: integer and uuid columns, and text/varchar columns "
-            "compared only with =, != or IN under a deterministic collation; a nullable remote column "
-            "requires a Nullable ClickHouse column.",
-            predicate_for_message, column, reason);
+            "The DELETE predicate cannot be pushed down to PostgreSQL: column '{}.{}' {}",
+            table, column, reason);
     };
 
     if (!clickhouse_type || remote_it == remote_columns.end())
@@ -206,8 +200,7 @@ void checkRemoteColumnEquivalenceForDelete(
     /// different rows. Require a Nullable ClickHouse column whenever the remote
     /// is nullable. Applies to every usage.
     if (remote.is_nullable && !isNullableOrLowCardinalityNullable(clickhouse_type))
-        reject("is nullable in PostgreSQL but the ClickHouse column is not Nullable, so a remote NULL is "
-               "read as the column default and the predicate can match different rows");
+        reject("is nullable in PostgreSQL but the ClickHouse column is not Nullable");
 
     /// Restrict IS NULL / IS NOT NULL to the scalar OIDs.
     if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
@@ -223,9 +216,7 @@ void checkRemoteColumnEquivalenceForDelete(
                 return;
             default:
                 reject(fmt::format(
-                    "has PostgreSQL type OID {}, whose IS NULL / IS NOT NULL semantics are not provably "
-                    "identical to ClickHouse's (for example a composite/row type, which PostgreSQL reports "
-                    "as NULL when all of its fields are NULL while ClickHouse reads it as a non-null value)",
+                    "has an unsupported PostgreSQL type (OID {}) for an IS NULL / IS NOT NULL test",
                     remote.type_oid));
                 return;
         }
@@ -266,9 +257,9 @@ void checkRemoteColumnEquivalenceForDelete(
                 clickhouse_signed_bits = 256;
             if (clickhouse_signed_bits < remote_bits)
                 reject(fmt::format(
-                    "is a {}-bit signed integer in PostgreSQL that the ClickHouse column cannot hold without "
-                    "narrowing or a sign change (use a signed ClickHouse integer at least {} bits wide)",
-                    remote_bits, remote_bits));
+                    "is a {}-bit PostgreSQL integer that the ClickHouse column cannot hold without "
+                    "narrowing or a sign change",
+                    remote_bits));
             return;
         }
         case PG_TYPE_OID_UUID:
@@ -280,12 +271,12 @@ void checkRemoteColumnEquivalenceForDelete(
             if (!which.isString())
                 reject("is text in PostgreSQL but not String in ClickHouse");
             if (usage != ExternalDatabaseMutationColumnUsage::Equality)
-                reject("is a text column compared with an ordering operator, whose result depends on the remote collation");
+                reject("is a text column compared with an ordering operator");
             if (!remote.collation_is_deterministic)
-                reject("is a text column with a non-deterministic collation, under which PostgreSQL may treat as equal strings ClickHouse does not");
+                reject("is a text column with a non-deterministic collation");
             return;
         default:
-            reject(fmt::format("has PostgreSQL type OID {}, which is not supported for delete pushdown", remote.type_oid));
+            reject(fmt::format("has an unsupported PostgreSQL type (OID {}) for delete pushdown", remote.type_oid));
     }
 }
 
@@ -925,6 +916,7 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         /// against. Translated in full or the query fails, and each column must
         /// be provably equivalent.
         const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
+        const String table_name = getStorageID().getFullTableName();
         const String where = transformMutationPredicateForExternalDatabase(
             *alter_command->predicate,
             clickhouse_columns,
@@ -934,8 +926,7 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
             [&](const String & column, ExternalDatabaseMutationColumnUsage usage)
             {
                 checkRemoteColumnEquivalenceForDelete(
-                    column, usage, clickhouse_columns, remote_columns,
-                    alter_command->predicate->formatForErrorMessage());
+                    column, usage, clickhouse_columns, remote_columns, table_name);
             });
 
         const String query = fmt::format("DELETE FROM {} WHERE {}", quoted_table, where);
@@ -1492,6 +1483,10 @@ Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are exe
 All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
 
 ## Deleting rows {#deleting-rows}
+
+<Note>
+Deleting rows from a PostgreSQL table engine is an experimental feature and is disabled by default. To run `DELETE FROM ...` or `ALTER TABLE ... DELETE`, you must enable [`allow_experimental_postgresql_mutations = 1`](/reference/settings/session-settings#allow_experimental_postgresql_mutations).
+</Note>
 
 `DELETE FROM pg_table WHERE ...` and `ALTER TABLE pg_table DELETE WHERE ...` are executed as a single `DELETE FROM ... WHERE ...` statement on the PostgreSQL side, in its own transaction. The query returns success only after PostgreSQL confirms the commit, and it is never retried automatically: if the connection fails while the commit is in progress, the query fails reporting that the outcome is unknown.
 
