@@ -77,6 +77,20 @@ public:
 using FirstNonDeterministicFunctionFinder = InDepthNodeVisitor<FirstNonDeterministicFunctionMatcher, true>;
 using FirstNonDeterministicFunctionData = FirstNonDeterministicFunctionMatcher::Data;
 
+bool containsAliasedExpression(const ASTPtr & ast)
+{
+    if (!ast->tryGetAlias().empty())
+        return true;
+
+    for (const auto & child : ast->children)
+    {
+        if (containsAliasedExpression(child))
+            return true;
+    }
+
+    return false;
+}
+
 /// Executes and replaces with literals
 /// non-deterministic functions in query.
 /// Similar to ExecuteScalarSubqueriesVisitor.
@@ -113,6 +127,10 @@ public:
         if (builder->isDeterministic() || !builder->isDeterministicInScopeOfQuery())
             return;
 
+        /// The literal cannot keep the aliases defined in the arguments, which may be referenced elsewhere.
+        if (function.arguments && containsAliasedExpression(function.arguments))
+            return;
+
         Field field;
         DataTypePtr type;
 
@@ -135,6 +153,7 @@ public:
         if (worthConvertingScalarToLiteral(scalar, data.max_literal_size))
         {
             auto literal = make_intrusive<ASTLiteral>(std::move(field));
+            literal->alias = function.alias;
             ast = addTypeConversionToAST(std::move(literal), type->getName());
         }
     }
