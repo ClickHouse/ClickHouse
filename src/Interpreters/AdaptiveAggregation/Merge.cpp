@@ -1423,10 +1423,6 @@ size_t Aggregator::collectAdaptiveTableStatistics(
     size_t work = 0;
     if constexpr (MapAggregationMethod<Method>)
     {
-        /// A positive-sum rank adds the magnitude of the cell's sum, and its bins that the producer gave up take nothing.
-        const bool positive_sum = bucket_top_k_rank == BucketTopKRank::PositiveSum;
-        if (bins && positive_sum && bins->positiveSumsGivenUp())
-            bins = nullptr;
         const bool ranks_groups = bins || max_rank_per_bucket || table_threshold;
 
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
@@ -1486,17 +1482,14 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 
                 for (size_t i = 0; i < batch_size; ++i)
                 {
-                    const UInt64 bound = positive_sum ? positiveSumMagnitude(batch_ranks[i], *scratch, i) : batch_ranks[i];
                     if (extremum_bins)
                         bins->addExtreme(batch[i].hash, batch_ranks[i]);
-                    else if (bins && positive_sum)
-                        bins->addSum(batch[i].hash, bound);
                     else if (bins)
                         bins->add(batch[i].hash, batch_ranks[i]);
                     if (max_rank_per_bucket)
                     {
                         UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
-                        maximum = std::max(maximum, bound);
+                        maximum = std::max(maximum, batch_ranks[i]);
                     }
                 }
 
@@ -1573,8 +1566,6 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
                 const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
                 if (extremum)
                     AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
-                else if (pruning.isPositiveSum())
-                    AdaptiveTopKPruning::addToBounds(bounds, hash, positiveSumMagnitude(rank, *scratch));
                 else
                     AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
             };
@@ -1722,11 +1713,9 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     auto & arena_slot = dest.adaptive_merge_bucket_arenas[bucket];
     const size_t rows_per_chunk = adaptiveMergeRowsPerChunk(session);
 
-    /// Every bucket merge of a top-K has a threshold but that of a positive-sum rank without the pruning (see
-    /// `prepareAdaptiveMerge`).
     const auto * threshold = session.top_k_threshold.get();
     const auto * pruning = session.top_k_pruning.get();
-    chassert(threshold || !params.bucket_top_k || bucket_top_k_rank == BucketTopKRank::PositiveSum);
+    chassert(threshold || !params.bucket_top_k);
     chassert(!pruning || threshold);
     chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);
     chassert(buckets == 1 || (final && !threshold && !updater));
@@ -1741,7 +1730,6 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     {
         bin_bounds = pruning->boundsForBucket(bucket);
         addMergeCountedTablesToBounds<Method>(sources, session.layout, bucket, *pruning, bin_bounds, arena_slot.get());
-        pruning->boundsToKeys(bin_bounds);
     }
 
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
