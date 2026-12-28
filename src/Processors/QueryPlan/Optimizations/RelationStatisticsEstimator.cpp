@@ -59,6 +59,7 @@ RelationStats estimateAggregatingStepStats(const AggregatingStep & aggregating_s
 {
     const auto & aggregator_params = aggregating_step.getAggregatorParameters();
     std::optional<Float64> total_number_of_distinct_values = 1;
+    bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
@@ -79,25 +80,34 @@ RelationStats estimateAggregatingStepStats(const AggregatingStep & aggregating_s
             continue;
         }
 
+        multiplies_clamped_ndv |= key_stats->second.ndv_capped_at_estimated_rows;
         UInt64 key_number_of_distinct_values = key_stats->second.num_distinct_values;
+        bool key_ndv_capped = key_stats->second.ndv_capped_at_estimated_rows;
 
-        if (input_stats.estimated_rows)
-            key_number_of_distinct_values = std::min(key_number_of_distinct_values, *input_stats.estimated_rows);
+        if (input_stats.estimated_rows && key_number_of_distinct_values > *input_stats.estimated_rows)
+        {
+            key_number_of_distinct_values = *input_stats.estimated_rows;
+            key_ndv_capped = true;
+        }
 
         aggregation_stats.column_stats[key].num_distinct_values = key_number_of_distinct_values;
+        aggregation_stats.column_stats[key].ndv_capped_at_estimated_rows = key_ndv_capped;
 
         /// For now assume that aggregation columns are independent, so multiply their NDVs
         if (total_number_of_distinct_values)
             *total_number_of_distinct_values *= static_cast<Float64>(key_number_of_distinct_values);
     }
 
-    if (total_number_of_distinct_values && input_stats.estimated_rows)
-        total_number_of_distinct_values = std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows));
+    /// A global aggregation emits one row even on empty input by default.
+    if (aggregator_params.keys.empty() && !aggregating_step.isGroupingSets() && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+        aggregation_stats.estimated_rows = 1;
+    else if (total_number_of_distinct_values && input_stats.estimated_rows)
+        aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
-        total_number_of_distinct_values = input_stats.estimated_rows;
+        aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
-    if (total_number_of_distinct_values)
-        aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+        && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     return aggregation_stats;
 }
@@ -332,12 +342,16 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
         /// to keep the parent from appending a second estimate to it.
         /// A filter above the join (`filter`, from the `FilterStep` branch) is not accounted for, so like
         /// a storage read with a filter it cannot use, the row count is then unknown.
+        /// The same holds without a filter: the row count of a join of tables without column statistics is a guess. The
+        /// parent must neither order its joins nor choose its build side by it, so the join has no row count for it.
+        const bool keep_estimate = !filter && !join_step->isEstimatedWithoutStatistics();
         return RelationStats{
-            .estimated_rows = filter ? std::nullopt : join_step->getResultRowsEstimation(),
+            .estimated_rows = keep_estimate ? join_step->getResultRowsEstimation() : std::nullopt,
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = filter != nullptr || join_step->hasImpreciseEstimate(),
-            .composite = true};
+            .composite = true,
+            .estimate_assumes_unique_key = filter == nullptr && join_step->estimateAssumesUniqueKey()};
     }
 
     if (node.children.size() != 1)
@@ -348,7 +362,13 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
         auto estimated = estimateReadRowsCount(*node.children.front(), filter, options);
         auto limit = limit_step->getLimit();
         if (!estimated.estimated_rows || estimated.estimated_rows > limit)
+        {
             estimated.estimated_rows = limit;
+            estimated.estimate_assumes_unique_key = false;
+        }
+        /// A limit without `WITH TIES` equal to the estimate bounds it, whatever join key was assumed unique.
+        else if (!limit_step->withTies() && *estimated.estimated_rows == limit)
+            estimated.estimate_assumes_unique_key = false;
         clearColumnValueRanges(estimated.column_stats);
         return estimated;
     }
@@ -370,6 +390,11 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
             else
                 stats.estimated_rows = toUInt64Saturating(Float64(*stats.estimated_rows) * array_join_rows_multiplier);
         }
+        /// The multiplier is a guess, so a count that was not derived from statistics is no longer one from the
+        /// primary index, or of a known origin.
+        if (stats.estimated_rows != 0
+            && (stats.source == RowEstimateSource::PrimaryIndex || stats.source == RowEstimateSource::NoSource))
+            stats.source = RowEstimateSource::NoStatistics;
         if (expression_step)
             remapColumnStats(stats.column_stats, expression_step->getExpression());
         else
@@ -407,7 +432,12 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
         if (sorting_step->getLimit())
         {
             if (!stats.estimated_rows || stats.estimated_rows > sorting_step->getLimit())
+            {
                 stats.estimated_rows = sorting_step->getLimit();
+                stats.estimate_assumes_unique_key = false;
+            }
+            else if (*stats.estimated_rows == sorting_step->getLimit())
+                stats.estimate_assumes_unique_key = false;
             clearColumnValueRanges(stats.column_stats);
         }
         return stats;
