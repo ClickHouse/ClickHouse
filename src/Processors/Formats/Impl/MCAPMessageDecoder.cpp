@@ -171,6 +171,12 @@ Columns MCAPMessageDecoder::takeColumns()
     if (has_json)
         writeJSON(finished);
 
+    /// They are taken also if the query needs only one of them, because the next call starts with empty ones.
+    auto nulls = ColumnUInt8::create();
+    nulls->getData().swap(null_map);
+    const ColumnPtr texts = ColumnNullable::create(std::exchange(json, ColumnString::create()), std::move(nulls));
+    const ColumnPtr paths = std::exchange(omitted_paths, ColumnArray::create(ColumnString::create()));
+
     Columns res;
     res.reserve(columns.size());
     for (const auto & column : columns)
@@ -181,19 +187,14 @@ Columns MCAPMessageDecoder::takeColumns()
                 res.push_back(makeFieldColumn(column, finished));
                 break;
             case MCAPMessageColumn::Kind::JSON:
-            {
-                auto nulls = ColumnUInt8::create();
-                nulls->getData().assign(null_map);
-                res.push_back(ColumnNullable::create(std::exchange(json, ColumnString::create()), std::move(nulls)));
+                res.push_back(texts);
                 break;
-            }
             case MCAPMessageColumn::Kind::OmittedPaths:
-                res.push_back(std::exchange(omitted_paths, ColumnArray::create(ColumnString::create())));
+                res.push_back(paths);
                 break;
         }
     }
     num_messages = 0;
-    null_map.clear();
     return res;
 }
 
