@@ -453,12 +453,23 @@ private:
     ProcessList & parent;
     Container::iterator it;
     bool registered_in_cancellation_checker = false;
+    /// Whether the query is counted in the limits on the number of simultaneous queries.
+    std::atomic<bool> holds_concurrency_slot;
 
 public:
     ProcessListEntry(ProcessList & parent_, Container::iterator it_, bool registered_in_cancellation_checker_)
-        : parent(parent_), it(it_), registered_in_cancellation_checker(registered_in_cancellation_checker_) {}
+        : parent(parent_)
+        , it(it_)
+        , registered_in_cancellation_checker(registered_in_cancellation_checker_)
+        , holds_concurrency_slot(!(*it_)->isInternal())
+    {
+    }
 
     ~ProcessListEntry();
+
+    /// Stop counting the query in the limits on the number of simultaneous queries before the entry is destroyed.
+    /// The query stays visible in `system.processes`.
+    void releaseConcurrencySlot();
 
     QueryStatusPtr getQueryStatus() { return *it; }
     [[nodiscard]] QueryStatusPtr getQueryStatus() const { return *it; }
@@ -533,6 +544,9 @@ protected:
 
     /// Finds process with specified query_id.
     QueryStatusPtr getProcessListElement(const String & query_id) const;
+
+    /// Call under lock.
+    void releaseConcurrencySlot(const QueryStatus & query);
 
     /// limit for insert. 0 means no limit. Otherwise, when limit exceeded, an exception is thrown.
     size_t max_insert_queries_amount = 0;
