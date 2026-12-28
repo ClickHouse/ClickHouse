@@ -11,17 +11,6 @@ DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_opentelemetry_span_exporter_deadli
 rm -rf "$DIR"
 mkdir -p "$DIR/data"
 
-free_port()
-{
-    python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-"
-}
-
 wait_for()
 {
     local deadline=$((SECONDS + $1))
@@ -34,12 +23,11 @@ wait_for()
 }
 
 # Reads the request, answers 200, then trickles the header one byte in 50 ms for 10 seconds. Per request, records how
-# many bytes it sent before the exporter closed the connection.
-RECEIVER_PORT=$(free_port)
-python3 - "$DIR" "$RECEIVER_PORT" <<'EOF' > "$DIR/receiver.log" 2>&1 &
+# many bytes it sent before the exporter closed the connection. Takes a port of the system and prints it.
+python3 -u - "$DIR" <<'EOF' > "$DIR/receiver.port" 2> "$DIR/receiver.log" &
 import http.server, os, sys, time
 
-directory, port = sys.argv[1], int(sys.argv[2])
+directory = sys.argv[1]
 trickle_bytes = 200
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -65,16 +53,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
 EOF
 RECEIVER_PID=$!
 
-PORT=$(free_port)
+finish()
+{
+    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+    [ -n "$RECEIVER_PID" ] && kill "$RECEIVER_PID" 2>/dev/null && wait "$RECEIVER_PID" 2>/dev/null
+    rm -rf "$DIR"
+}
+trap finish EXIT
+
+# Prints the reason, whether the server has already exited, and the tails of the logs.
+fail()
+{
+    echo "$1"
+    { [ -z "$SERVER_PID" ] || kill -0 "$SERVER_PID" 2>/dev/null; } || echo "(the server exited before the test stopped it)"
+    tail -n 40 "$DIR/stdout.log" "$DIR/server.log" "$DIR/receiver.log" 2>/dev/null
+    exit 1
+}
+
+# The port is printed once the receiver listens.
+wait_for 20 test -s "$DIR/receiver.port" || fail "the receiver did not start:"
+RECEIVER_PORT=$(cat "$DIR/receiver.port")
+
+# The system picks the port of the server: a port picked here could be taken by another test before the server binds it.
 cat > "$DIR/config.xml" <<EOF
 <clickhouse>
     <logger><level>information</level><log>$DIR/server.log</log><console>0</console><async>true</async></logger>
+    <listen_host>127.0.0.1</listen_host>
+    <tcp_port>0</tcp_port>
     <path>$DIR/data/</path>
-    <tcp_port>$PORT</tcp_port>
     <opentelemetry_span_log/>
     <opentelemetry_exporter>
         <endpoint>http://127.0.0.1:$RECEIVER_PORT/v1/traces</endpoint>
@@ -86,50 +98,39 @@ cat > "$DIR/config.xml" <<EOF
     <quotas><default/></quotas>
 </clickhouse>
 EOF
-
 "$CLICKHOUSE_BINARY" server --config-file "$DIR/config.xml" </dev/null > "$DIR/stdout.log" 2>&1 &
 SERVER_PID=$!
 
-function finish()
-{
-    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
-    [ -n "$RECEIVER_PID" ] && kill "$RECEIVER_PID" 2>/dev/null && wait "$RECEIVER_PID" 2>/dev/null
-    rm -rf "$DIR"
-}
-trap finish EXIT
-
-if ! wait_for 90 "$CLICKHOUSE_BINARY" client --port "$PORT" --query "SELECT 1" > /dev/null 2>&1; then
-    echo "the server did not start:"
-    tail -n 20 "$DIR/stdout.log" "$DIR/server.log" 2>/dev/null
-    exit 1
-fi
+# The port and the readiness are read from the log of the server.
+PORT=
+for _ in {1..1200}; do
+    PORT=$(grep -oE 'Listening for native protocol \(tcp\): 127\.0\.0\.1:[0-9]+' "$DIR/server.log" 2>/dev/null | head -n1 | grep -oE '[0-9]+$')
+    [ -n "$PORT" ] && grep -q 'Ready for connections' "$DIR/server.log" 2>/dev/null && break
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 0.1
+done
+[ -n "$PORT" ] && grep -q 'Ready for connections' "$DIR/server.log" 2>/dev/null || fail "the server did not start:"
 
 T1=0af7651916cd43dd8448eb211c80319c
 S1=b7ad6b7169203331
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T1-$S1-01" --query "SELECT 1"
+"$CLICKHOUSE_BINARY" client --host 127.0.0.1 --port "$PORT" --opentelemetry-traceparent "00-$T1-$S1-01" --query "SELECT 1"
 
 # The exporter gives the request up at its deadline.
-if ! wait_for 60 test -s "$DIR/trickled"; then
-    echo "the exporter did not give the request up:"
-    tail -n 20 "$DIR/server.log" "$DIR/receiver.log"
-    exit 1
-fi
-
+wait_for 60 test -s "$DIR/trickled" || fail "the exporter did not give the request up:"
+kill -0 "$SERVER_PID" 2>/dev/null || fail "cannot stop the server:"
 kill "$SERVER_PID"
 wait "$SERVER_PID"
-echo "server exit code: $?"
+code=$?
 SERVER_PID=
+[ "$code" = 0 ] || fail "the server exited with code $code at its stop:"
+echo "server exit code: $code"
 
 # The receiver notices the closed connection of the request tried at the stop a little later.
 two_trickles()
 {
     [ "$(wc -l < "$DIR/trickled")" -ge 2 ]
 }
-if ! wait_for 20 two_trickles; then
-    echo "the request tried at the stop was not given up:"
-    tail -n 20 "$DIR/server.log" "$DIR/receiver.log"
-    exit 1
-fi
+wait_for 20 two_trickles || fail "the request tried at the stop was not given up:"
 
 DROPPED="Dropped .* spans: the server is stopping and the OTLP endpoint does not accept them"
 echo "retry warnings about the timeout in the server log: $(grep -c "Cannot export .* will retry: Timeout" "$DIR/server.log")"

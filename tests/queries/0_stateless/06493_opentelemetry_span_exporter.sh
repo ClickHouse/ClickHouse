@@ -12,17 +12,6 @@ DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_opentelemetry_span_exporter"
 rm -rf "$DIR"
 mkdir -p "$DIR/data" "$DIR/requests"
 
-free_port()
-{
-    python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-"
-}
-
 wait_for()
 {
     local deadline=$((SECONDS + $1))
@@ -34,12 +23,12 @@ wait_for()
     return 1
 }
 
-# Stores every request; answers the first with 503 and `Retry-After`, the rest with 200.
-RECEIVER_PORT=$(free_port)
-python3 - "$DIR" "$RECEIVER_PORT" <<'EOF' &
+# Stores every request; answers the first with 503 and `Retry-After`, the rest with 200. Takes a port of the system and
+# prints it.
+python3 -u - "$DIR" <<'EOF' > "$DIR/receiver.port" 2> "$DIR/receiver.log" &
 import gzip, http.server, os, sys
 
-directory, port = sys.argv[1], int(sys.argv[2])
+directory = sys.argv[1]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -64,16 +53,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
 EOF
 RECEIVER_PID=$!
 
-PORT=$(free_port)
+finish()
+{
+    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+    [ -n "$RECEIVER_PID" ] && kill "$RECEIVER_PID" 2>/dev/null && wait "$RECEIVER_PID" 2>/dev/null
+    rm -rf "$DIR"
+}
+trap finish EXIT
+
+# Prints the reason, whether the server has already exited, and the tails of the logs.
+fail()
+{
+    echo "$1"
+    { [ -z "$SERVER_PID" ] || kill -0 "$SERVER_PID" 2>/dev/null; } || echo "(the server exited before the test stopped it)"
+    tail -n 40 "$DIR/stdout.log" "$DIR/server.log" "$DIR/receiver.log" 2>/dev/null
+    exit 1
+}
+
+# The port is printed once the receiver listens.
+wait_for 20 test -s "$DIR/receiver.port" || fail "the receiver did not start:"
+RECEIVER_PORT=$(cat "$DIR/receiver.port")
+
+# The system picks the port of the server: a port picked here could be taken by another test before the server binds it.
 cat > "$DIR/config.xml" <<EOF
 <clickhouse>
     <logger><level>information</level><log>$DIR/server.log</log><console>0</console><async>true</async></logger>
+    <listen_host>127.0.0.1</listen_host>
+    <tcp_port>0</tcp_port>
     <path>$DIR/data/</path>
-    <tcp_port>$PORT</tcp_port>
     <opentelemetry_span_log/>
     <opentelemetry_exporter>
         <endpoint>http://127.0.0.1:$RECEIVER_PORT/v1/traces</endpoint>
@@ -85,66 +98,79 @@ cat > "$DIR/config.xml" <<EOF
     <quotas><default/></quotas>
 </clickhouse>
 EOF
-
 "$CLICKHOUSE_BINARY" server --config-file "$DIR/config.xml" </dev/null > "$DIR/stdout.log" 2>&1 &
 SERVER_PID=$!
 
-function finish()
-{
-    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
-    [ -n "$RECEIVER_PID" ] && kill "$RECEIVER_PID" 2>/dev/null && wait "$RECEIVER_PID" 2>/dev/null
-    rm -rf "$DIR"
-}
-trap finish EXIT
+# The port and the readiness are read from the log of the server.
+PORT=
+for _ in {1..1200}; do
+    PORT=$(grep -oE 'Listening for native protocol \(tcp\): 127\.0\.0\.1:[0-9]+' "$DIR/server.log" 2>/dev/null | head -n1 | grep -oE '[0-9]+$')
+    [ -n "$PORT" ] && grep -q 'Ready for connections' "$DIR/server.log" 2>/dev/null && break
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 0.1
+done
+[ -n "$PORT" ] && grep -q 'Ready for connections' "$DIR/server.log" 2>/dev/null || fail "the server did not start:"
 
-if ! wait_for 90 "$CLICKHOUSE_BINARY" client --port "$PORT" --query "SELECT 1" > /dev/null 2>&1; then
-    echo "the server did not start:"
-    tail -n 20 "$DIR/stdout.log" "$DIR/server.log" 2>/dev/null
-    exit 1
-fi
+client()
+{
+    "$CLICKHOUSE_BINARY" client --host 127.0.0.1 --port "$PORT" "$@"
+}
 
 T1=0af7651916cd43dd8448eb211c80319c
 T2=0af7651916cd43dd8448eb211c80319d
 T3=0af7651916cd43dd8448eb211c80319e
 S1=b7ad6b7169203331
 
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T1-$S1-01" --query "SELECT 1 /* flag 01 */"
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T2-$S1-00" --query "SELECT 2 /* flag 00 */"
+client --opentelemetry-traceparent "00-$T1-$S1-01" --query "SELECT 1 /* flag 01 */"
+client --opentelemetry-traceparent "00-$T2-$S1-00" --query "SELECT 2 /* flag 00 */"
 
-wait_for 60 test -f "$DIR/requests/1"
+wait_for 60 test -f "$DIR/requests/1" || fail "the rejected request was not sent again:"
 
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT length(s) FROM (SELECT '$(printf '\xff\xfe\x01\x22\\\\')' AS s) /* \"quoted\", \\backslash, a control character
+client --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT length(s) FROM (SELECT '$(printf '\xff\xfe\x01\x22\\\\')' AS s) /* \"quoted\", \\backslash, a control character
 and a newline in the comment */"
 has_t3()
 {
     grep -q "$T3" "$DIR/requests/"* 2>/dev/null
 }
-wait_for 60 has_t3
+wait_for 60 has_t3 || fail "the trace with the quoted query was not exported:"
 
 # A failed query is exported too, with the attributes of the exception.
 T4=0af7651916cd43dd8448eb211c80319f
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T4-$S1-01" --query "SELECT intDiv(1, 0)" > /dev/null 2>&1 && echo "the query did not fail" || echo "the query failed as expected"
+client --opentelemetry-traceparent "00-$T4-$S1-01" --query "SELECT intDiv(1, 0)" > /dev/null 2>&1 && echo "the query did not fail" || echo "the query failed as expected"
 has_t4()
 {
     grep -q "$T4" "$DIR/requests/"* 2>/dev/null
 }
-wait_for 60 has_t4
+wait_for 60 has_t4 || fail "the failed query was not exported:"
+
+# The span of a connection ends when the server is done with its query, a moment after the span of the query: it may
+# go with a later batch, so the spans of all the connections are waited for before the receiver is stopped.
+has_connection_span()
+{
+    grep -q "\"traceId\":\"$1\",\"spanId\":\"[0-9a-f]*\",\"parentSpanId\":\"$S1\",\"name\":\"TCPHandler\"" "$DIR/requests/"* 2>/dev/null
+}
+for T in $T1 $T2 $T3 $T4; do
+    wait_for 60 has_connection_span "$T" || fail "the span of the connection of the trace $T was not exported:"
+done
 
 # An unavailable endpoint does not delay a query.
-kill "$RECEIVER_PID" && wait "$RECEIVER_PID" 2>/dev/null
+kill "$RECEIVER_PID" 2>/dev/null || fail "the receiver exited early:"
+wait "$RECEIVER_PID" 2>/dev/null
 RECEIVER_PID=
-"$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT 3"
+client --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT 3"
 # The retry is logged by the exporter, before the server stops.
 two_retry_warnings()
 {
     [ "$(grep -c "Cannot export" "$DIR/server.log")" -ge 2 ]
 }
-wait_for 20 two_retry_warnings
-
+wait_for 20 two_retry_warnings || fail "the retries are not logged:"
+kill -0 "$SERVER_PID" 2>/dev/null || fail "cannot stop the server:"
 kill "$SERVER_PID"
 wait "$SERVER_PID"
-echo "server exit code: $?"
+code=$?
 SERVER_PID=
+[ "$code" = 0 ] || fail "the server exited with code $code at its stop:"
+echo "server exit code: $code"
 # Two retries are logged: the first request and the stopped endpoint; a connection closed silently adds none.
 echo "retry warnings in the server log: $(grep -c "Cannot export" "$DIR/server.log")"
 
