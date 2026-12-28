@@ -4,8 +4,10 @@
 
 #include <boost/core/noncopyable.hpp>
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -52,6 +54,10 @@ struct FailPointChannel
     /// Set to true by disableFailPoint so that waitForPause can return
     /// even when no thread has paused (pause_epoch <= resume_epoch).
     bool disabled = false;
+
+    /// Number of threads currently blocked in notifyPauseAndWaitForResume on this channel.
+    /// Unlike the epoch comparison, this is an exact live count of paused threads.
+    size_t paused_count = 0;
 };
 
 void FailPointInjection::pauseFailPoint(const String & fail_point_name)
@@ -163,15 +169,17 @@ void FailPointInjection::notifyPauseAndWaitForResume(const String & fail_point_n
 
     /// Signal that a thread has reached and paused at this failpoint
     ++channel->pause_epoch;
+    ++channel->paused_count;
     channel->pause_cv.notify_all();
 
     /// Wait for resume_epoch to be incremented by notify or disable
     channel->resume_cv.wait(lock, [&] {
         return channel->resume_epoch > my_resume_epoch;
     });
+    --channel->paused_count;
 }
 
-void FailPointInjection::waitForPause(const String & fail_point_name)
+bool FailPointInjection::waitForPause(const String & fail_point_name, std::optional<UInt64> timeout_ms)
 {
     /// A mistyped name would otherwise return at once and silently drop the synchronisation the
     /// caller asked for, turning a deterministic test into a race. A registered fail point with no
@@ -182,14 +190,41 @@ void FailPointInjection::waitForPause(const String & fail_point_name)
     std::unique_lock lock(mu);
     auto iter = fail_point_wait_channels.find(fail_point_name);
     if (iter == fail_point_wait_channels.end())
-        return;
+        return false;
 
     auto channel = iter->second;
 
-    /// Wait until a thread has paused at this failpoint after the most recent resume.
-    channel->pause_cv.wait(lock, [&] {
-        return channel->pause_epoch > channel->resume_epoch || channel->disabled;
-    });
+    /// The wait predicate must also wake on a disable, otherwise disabling a fail point that no
+    /// thread ever pauses on would leave the waiter blocking forever (e.g. `SYSTEM WAIT FAILPOINT`).
+    /// But the *returned* success value must report only a real pause: a disable bumps `resume_epoch`
+    /// and sets `disabled` without touching `pause_epoch`, so `pause_epoch > resume_epoch` alone tells
+    /// the caller a thread actually re-paused since the most recent resume. Reporting a wake caused
+    /// solely by a disable as success would make "someone disabled the failpoint" indistinguishable
+    /// from "the target really paused there", recreating the false positive this boolean API exists
+    /// to remove.
+    bool paused = false;
+    auto paused_or_disabled = [&] {
+        if (channel->pause_epoch > channel->resume_epoch)
+        {
+            paused = true;
+            return true;
+        }
+        return channel->disabled;
+    };
+
+    /// Wait until a thread has paused at this failpoint after the most recent resume, or the failpoint
+    /// is disabled. `timeout_ms` bounds the wait so a caller cannot hang forever if the target never
+    /// reaches the failpoint.
+    /// Returns whether the pause was actually reached (as opposed to a timeout or a premature disable).
+    if (timeout_ms)
+        channel->pause_cv.wait_until(
+            lock,
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(*timeout_ms),
+            paused_or_disabled);
+    else
+        channel->pause_cv.wait(lock, paused_or_disabled);
+
+    return paused;
 }
 
 void FailPointInjection::waitForResume(const String & fail_point_name)
@@ -215,8 +250,23 @@ void FailPointInjection::waitForResume(const String & fail_point_name)
 std::vector<FailPointInjection::FailPointInfo> FailPointInjection::getFailPoints()
 {
     std::vector<FailPointInfo> result;
+
+    /// Snapshot channel pause state under the lock. Done once before iterating, not inside
+    /// the SUB_M macro, to avoid repeated lock/unlock cycles. A failpoint with no channel
+    /// entry is not paused.
+    std::unordered_map<String, bool> paused_state;
+    {
+        std::lock_guard lock(mu);
+        for (const auto & [name, channel] : fail_point_wait_channels)
+            paused_state[name] = channel->paused_count > 0;
+    }
+
     for (const auto & entry : FailPointList::entries())
-        result.push_back(FailPointInfo{.name = entry.name, .type = entry.type, .enabled = fiu_status(entry.name) != 0});
+        result.push_back(FailPointInfo{
+            .name = entry.name,
+            .type = entry.type,
+            .enabled = fiu_status(entry.name) != 0,
+            .paused = paused_state.contains(entry.name) && paused_state.at(entry.name)});
 
     return result;
 }
@@ -267,7 +317,7 @@ void FailPointInjection::notifyFailPoint(const String &)
     throwDisabled();
 }
 
-void FailPointInjection::waitForPause(const String &)
+bool FailPointInjection::waitForPause(const String &, std::optional<UInt64>)
 {
     throwDisabled();
 }

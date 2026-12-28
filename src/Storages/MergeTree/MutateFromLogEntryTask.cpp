@@ -5,6 +5,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/FailPoint.h>
+#include <Common/ErrorCodes.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -22,6 +23,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ABORTED;
+}
 
 namespace Setting
 {
@@ -321,6 +327,15 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
 {
     new_part = mutate_task->takeResultPart();
 
+    /// A `KILL MUTATION` can land after `MutateTask::execute()` returned (which only re-checks
+    /// cancellation before handing the part over) but before this part is renamed and committed. The
+    /// pipeline hook has already been cleared on the success path, so only the entry's `is_cancelled`
+    /// flag reflects the kill. Do not publish the result of a mutation killed in that window: the
+    /// thrown exception propagates to the task executor, which calls `cancel()` and removes the
+    /// temporary part.
+    if ((*merge_mutate_entry)->is_cancelled)
+        throw Exception(ErrorCodes::ABORTED, "Cancelled mutating parts");
+
     auto & data_part_storage = new_part->getDataPartStorage();
 
 #if CLICKHOUSE_CLOUD
@@ -363,11 +378,38 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
     /// while with the old ordering it is still on disk and the cleanup thread removes it.
     FailPointInjection::pauseFailPoint(FailPoints::rmt_mutate_task_pause_after_temporary_part_released);
 
+    /// Re-check `is_cancelled` before handing the part over for ZooKeeper publication. The part
+    /// directory has already been renamed to its final name by `renameParts()` above, so roll the
+    /// transaction back to return the part to its temporary name before the thrown exception
+    /// propagates and the caller's `cancel()` removes it. The same check is repeated by
+    /// `checkPartChecksumsAndCommit` right before the ZooKeeper `multi`, after this last window of
+    /// local preparation.
+    if ((*merge_mutate_entry)->is_cancelled)
+    {
+        transaction_ptr->rollback();
+        throw Exception(ErrorCodes::ABORTED, "Cancelled mutating parts");
+    }
+
     Stopwatch commit_watch;
 
     try
     {
-        storage.checkPartChecksumsAndCommit(*transaction_ptr, new_part, hardlinked_files);
+        /// Pass the cancellation check into `checkPartChecksumsAndCommit`. It is invoked before the
+        /// ZooKeeper `multi` that publishes the part, so a `KILL MUTATION` that lands after the
+        /// caller-side check above still aborts before anything is advertised in ZooKeeper. Once the
+        /// `multi` succeeds, the local `Transaction::commit` proceeds without the cancellation check:
+        /// aborting after the ZooKeeper commit would leave the part advertised by this replica but
+        /// rolled back locally. The part directory has already been renamed to its final name, so the
+        /// callback rolls the transaction back to return it to its temporary name before throwing;
+        /// the caller's `cancel()` then removes the files on disk.
+        storage.checkPartChecksumsAndCommit(*transaction_ptr, new_part, hardlinked_files, /*replace_zero_copy_lock=*/ false, [&]
+        {
+            if ((*merge_mutate_entry)->is_cancelled)
+            {
+                transaction_ptr->rollback();
+                throw Exception(ErrorCodes::ABORTED, "Cancelled mutating parts");
+            }
+        });
     }
     catch (const Exception & e)
     {

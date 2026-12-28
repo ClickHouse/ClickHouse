@@ -2,6 +2,7 @@
 
 #include <array>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -414,8 +415,15 @@ public:
         /// to add parts discovered on shared storage into the in-memory part set on follower
         /// replicas under `leader_election`, where the leadership assertion would otherwise
         /// reject the commit even though no new data is being produced.
-        DataPartsVector commit(bool is_refresh = false);
-        DataPartsVector commit(DataPartsLock & lock, bool is_refresh = false);
+        ///
+        /// `cancel_check`, if set, is invoked inside `commit` under the parts lock: once early
+        /// before touching the precommitted parts and once at the publication handoff, right
+        /// before the covered parts are irreversibly removed and the precommitted parts are
+        /// promoted to Active. It lets a caller (e.g. a mutation that can be killed) abort the
+        /// commit before publication. The checks run outside `NOEXCEPT_SCOPE`, so they may throw
+        /// (e.g. `Exception(ABORTED, ...)`); unwinding rolls the transaction back.
+        DataPartsVector commit(bool is_refresh = false, std::function<void()> cancel_check = {});
+        DataPartsVector commit(DataPartsLock & lock, bool is_refresh = false, std::function<void()> cancel_check = {});
 
         /// Rename should be done explicitly, before calling commit(), to
         /// guarantee that no lock held during rename (since rename is IO
