@@ -1,4 +1,5 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
@@ -102,7 +103,7 @@ static void appendRightColumns(
     const HashJoinResult::Properties & properties)
 {
     size_t existing_columns = block.columns();
-    const auto & table_join = properties.table_join;
+    const auto & parameters = properties.parameters;
 
     /// Avoid lazy replication that grow the output size on not useful columns (e.g. small types)
     /// because it can be much slower than eager replication.
@@ -116,38 +117,27 @@ static void appendRightColumns(
     }
 
     std::set<size_t> block_columns_to_erase;
-    if (HashJoin::canRemoveColumnsFromLeftBlock(table_join))
+    if (HashJoin::canRemoveColumnsFromLeftBlock(parameters))
     {
-        /// Keep left columns matching getOutputColumns(Left) by name AND multiplicity: it may list a
-        /// name fewer times than the physical block holds it, and the surviving count must equal
-        /// getOutputColumns(Left).size() (used as left_columns_count downstream). Cap per name.
-        std::unordered_map<std::string_view, size_t> left_output_remaining;
-        for (const auto & out_column : table_join.getOutputColumns(JoinTableSide::Left))
-            ++left_output_remaining[out_column.name];
-        for (size_t i = 0; i < block.columns(); ++i)
-        {
-            auto it = left_output_remaining.find(block.getByPosition(i).name);
-            if (it != left_output_remaining.end() && it->second > 0)
-                --it->second;
-            else
+        const auto & is_result_column = properties.is_left_column_of_result;
+        for (size_t i = 0; i < existing_columns; ++i)
+            if (i >= is_result_column.size() || !is_result_column[i])
                 block_columns_to_erase.insert(i);
-        }
     }
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
         ColumnWithTypeAndName col;
         col.column = std::move(columns[i]);
-        col.name = table_join.renamedRightColumnName(type_name[i].name);
+        col.name = type_name[i].name;
         col.type = type_name[i].type;
         block.insert(std::move(col));
     }
 
-    bool is_asof_join = table_join.strictness() == JoinStrictness::Asof;
-    /// For `LEFT ANTI` (and `RIGHT ANTI` after `TableJoin::swapSides`), the upstream filter
+    /// For `LEFT ANTI`, the upstream filter
     /// in `HashJoinResult::next` has already kept only unmatched rows, so right-side key
     /// columns must hold defaults rather than left key values (issue #99959).
-    bool is_left_anti_join = table_join.kind() == JoinKind::Left && table_join.strictness() == JoinStrictness::Anti;
+    bool is_left_anti_join = parameters.spec->kind == JoinKind::Left && parameters.spec->strictness == JoinStrictness::Anti;
     /// `JoinFeatures::need_filter` is always true for `is_anti_join && left`, so `block.rows()`
     /// here is the number of unmatched rows. No `filter_ptr` handling is needed.
     chassert(!is_left_anti_join || properties.need_filter);
@@ -158,10 +148,8 @@ static void appendRightColumns(
     {
         const auto & right_key = properties.required_right_keys.getByPosition(i);
         /// asof column is already in block.
-        if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
+        if (properties.required_asof_key == i)
             continue;
-
-        const auto & right_col_name = table_join.renamedRightColumnName(right_key.name);
 
         ColumnWithTypeAndName right_col;
         if (is_left_anti_join)
@@ -172,13 +160,13 @@ static void appendRightColumns(
                 column->insertManyDefaults(block.rows());
             else
                 right_key.type->insertManyDefaultsInto(*column, block.rows());
-            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_col_name);
+            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_key.name);
         }
         else
         {
-            const auto & left_column = block.getByName(properties.required_right_keys_sources[i]);
+            const auto & left_column = block.getByPosition(properties.required_right_keys_sources[i]);
             const auto * filter_ptr = properties.need_filter ? nullptr : &filter;
-            right_col = copyLeftKeyColumnToRight(right_key.type, right_col_name, left_column, filter_ptr);
+            right_col = copyLeftKeyColumnToRight(right_key.type, right_key.name, left_column, filter_ptr);
         }
         block.insert(std::move(right_col));
 
@@ -447,19 +435,17 @@ size_t HashJoinResult::getAvgBytesPerRow(const Block & block)
 /// Per-row bytes of the right keys appendRightColumns copies from the left.
 static size_t getCopiedRightKeysBytesPerRow(const Block & block, const HashJoinResult::Properties & properties)
 {
-    const auto & table_join = properties.table_join;
     if (properties.required_right_keys.columns() == 0 || block.rows() == 0)
         return 0;
 
-    const bool is_asof_join = table_join.strictness() == JoinStrictness::Asof;
     size_t bytes = 0;
     for (size_t i = 0; i < properties.required_right_keys.columns(); ++i)
     {
         const auto & right_key = properties.required_right_keys.getByPosition(i);
-        if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
+        if (properties.required_asof_key == i)
             continue;
 
-        const auto & source = block.getByName(properties.required_right_keys_sources[i]);
+        const auto & source = block.getByPosition(properties.required_right_keys_sources[i]);
         size_t key_bytes = getMaterializedByteSize(*source.column);
         /// A nullability change is not a cast, but a cast to a fixed-size type can widen every value,
         /// e.g. String to FixedString.
@@ -478,7 +464,7 @@ void HashJoinResult::setNextBlock(ScatteredBlock && block)
     next_scattered_block.emplace(std::move(block));
 }
 
-IJoinResult::JoinResultBlock HashJoinResult::next()
+HashJoinResult::JoinResultBlock HashJoinResult::next()
 {
     ScatteredBlock * next_block_ptr = next_scattered_block ? &next_scattered_block.value() : nullptr;
     if (current_row_state)
@@ -564,7 +550,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     auto current_scattered_block = std::move(*scattered_block);
     scattered_block = current_scattered_block.cut(num_lhs_rows);
 
-    bool add_missing = isLeftOrFull(properties.table_join.kind()) && properties.table_join.strictness() != JoinStrictness::Semi;
+    bool add_missing = isLeftOrFull(properties.parameters.spec->kind) && properties.parameters.spec->strictness != JoinStrictness::Semi;
     size_t num_skipped_not_matched_rows_in_row_ref_list = 0;
 
     IColumn::Offsets partial_offsets;
