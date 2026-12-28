@@ -976,6 +976,8 @@ private:
         auto node_context = Context::createCopy(context);
         /// The document names the strictness. With this setting an `any` join would become another join.
         node_context->setSetting("any_join_distinct_right_table_keys", false);
+        /// A column that has `NULL` in the rows without a match is `Nullable` in the input of the join already.
+        node_context->setSetting("join_use_nulls", false);
         if (!node.join_algorithm.empty())
             node_context->setSetting("join_algorithm", node.join_algorithm);
 

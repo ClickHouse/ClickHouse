@@ -1924,6 +1924,44 @@ private:
         return SettingFieldJoinAlgorithm(std::move(algorithms)).toString();
     }
 
+    /// A join computes some of its result columns from one input before it looks for matches: a cast of a `USING` key, or
+    /// `toNullable` for `join_use_nulls`. A row without a match gets the default of the type of such a value, for example
+    /// `NULL`. After the join, the expression would get the default of the column of the input, for example `0`. So a
+    /// `project` node computes these values below the join. `computed_values` gets their names.
+    Relation exportValuesBeforeJoin(
+        const JoinStepLogical & join, JoinTableSide side, Relation input, NamesOfValues & computed_values)
+    {
+        const auto kind = join.getJoinOperator().kind;
+        const bool can_have_no_match = side == JoinTableSide::Left ? isRightOrFull(kind) : isLeftOrFull(kind);
+        if (!can_have_no_match)
+            return input;
+
+        auto writer = makeWriter(input.columns, input.node);
+        Names expressions;
+        Names result_columns = input.columns;
+        for (const auto * action : join.getActionsAfterJoin())
+        {
+            const auto & value = withoutAliases(*action);
+            const JoinActionRef value_ref(&value, join.getExpressionActions());
+            const bool is_of_side = side == JoinTableSide::Left ? value_ref.fromLeft() : value_ref.fromRight();
+            if (!is_of_side || value.type == ActionsDAG::ActionType::INPUT || computed_values.contains(&value))
+                continue;
+
+            const auto & name = names.get(value.result_name);
+            expressions.push_back(fmt::format("{} AS {}", formatExpression(writer.write(value)), identifierText(name)));
+            result_columns.push_back(name);
+            computed_values.emplace(&value, name);
+        }
+        if (expressions.empty())
+            return input;
+
+        auto columns_of_input = input.columns | std::views::transform([](const auto & name) { return identifierText(name); });
+        expressions.insert(expressions.begin(), columns_of_input.begin(), columns_of_input.end());
+        auto project = addProject(input, std::move(expressions), std::move(result_columns));
+        document.nodes[project.node].sets = positionsOfSets(writer);
+        return project;
+    }
+
     Relation exportJoin(const JoinStepLogical & join, Relation left, Relation right)
     {
         const auto & join_operator = join.getJoinOperator();
@@ -1939,6 +1977,10 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a {} join without a condition has no form in a plan document", kind);
 
+        NamesOfValues computed_values;
+        left = exportValuesBeforeJoin(join, JoinTableSide::Left, std::move(left), computed_values);
+        right = exportValuesBeforeJoin(join, JoinTableSide::Right, std::move(right), computed_values);
+
         Names all_columns = left.columns;
         all_columns.insert(all_columns.end(), right.columns.begin(), right.columns.end());
         checkNoSameNames(all_columns, "the inputs of a join");
@@ -1947,6 +1989,7 @@ private:
         /// A condition after an inner join removes the same rows as the same condition in `ON`. After another join
         /// it also removes the rows that the join made for the rows without a match, so it stays a filter.
         auto conditions = writeConditions(condition_writer, join_operator.expression);
+        condition_writer.setGivenNames(computed_values);
         ASTs conditions_after_join = writeConditions(condition_writer, join_operator.residual_filter);
         checkHasNoSets(condition_writer, "a condition of a join");
         if (kind == "inner" && strictness == "all")
@@ -1976,7 +2019,7 @@ private:
             joined.node = document.nodes.size() - 1;
         }
 
-        return exportColumns(join.getActionsDAG(), *join.getOutputHeader(), std::move(joined));
+        return exportColumns(join.getActionsDAG(), *join.getOutputHeader(), std::move(joined), std::move(computed_values));
     }
 
     /// The call of an aggregate or window function over the columns of the input, with the name of its result.
