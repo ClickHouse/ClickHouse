@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/CompressionMethod.h>
@@ -103,6 +104,7 @@ struct DeferredObjectSplit : public IObjectIterator
     ContextPtr context;
     size_t num_sources = 0;
     FormatParserSharedResourcesPtr parser_shared_resources;
+    RowsToReadTotalPtr rows_to_read_total;
 
     ObjectInfoPtr next(size_t id) override
     {
@@ -185,6 +187,8 @@ ReadFromObjectStorageStep::ReadFromObjectStorageStep(
 
 QueryPlanStepPtr ReadFromObjectStorageStep::clone() const
 {
+    if (top_k_filter && top_k_filter->threshold_tracker)
+        top_k_filter->threshold_tracker->setSharedByPlanCopies();
     auto copy = std::make_unique<ReadFromObjectStorageStep>(*this);
     copy->iterator_wrapper.reset();
     copy->read_in_order_files.clear();
@@ -231,12 +235,47 @@ bool ReadFromObjectStorageStep::canSkipDataByFilterOn(const ColumnWithTypeAndNam
         && info.canSkipDataByStatisticsOf(column);
 }
 
+bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
+{
+    /// In a data lake, deletes and schema evolution decide which rows of a data file the table holds and what its
+    /// columns are, so the file's statistics do not describe them.
+    return boost::iequals(configuration->format, "Parquet") && !need_only_count
+        && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
+        && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+}
+
 void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
 {
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
     data_lake_read_estimate.reset();
+}
+
+bool ReadFromObjectStorageStep::canRemoveUnusedColumns() const
+{
+    /// A data lake applies deletes after the format: with no column returned, a chunk they empty
+    /// would end the read (see `StorageObjectStorageSource::generate`).
+    if (configuration->isDataLakeConfiguration())
+        return false;
+    return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+}
+
+ReadFromObjectStorageStep::RemoveUnusedColumnsResult ReadFromObjectStorageStep::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
+{
+    if (configuration->isDataLakeConfiguration())
+        return {};
+
+    auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+    if (!dropped_output_positions)
+        return {};
+
+    query_info.prewhere_info = info.prewhere_info;
+    output_header = std::make_shared<const Block>(info.source_header);
+    data_lake_read_estimate.reset();
+    return {true, std::move(*dropped_output_positions)};
 }
 
 std::shared_ptr<const DataLakeReadEstimate> ReadFromObjectStorageStep::getOrCreateDataLakeReadEstimate() const
@@ -424,6 +463,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     };
     auto format_filter_info = make_format_filter_info();
     format_filter_info->top_k_filter = top_k_filter;
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
 
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
     size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
@@ -491,6 +531,17 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     /// The sources take the files of one iterator.
     auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
 
+    /// Not if other replicas read a part of the objects. The totals of a data lake come from its metadata.
+    bool reads_all_objects = !distributed_processing;
+#if CLICKHOUSE_CLOUD
+    reads_all_objects = reads_all_objects && !distributed_read_bucket_count;
+#endif
+    RowsToReadTotalPtr rows_to_read_total;
+    if (reads_all_objects && !configuration->isDataLakeConfiguration())
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(/*num_files_=*/ std::nullopt, query_info.trivial_limit);
+    if (deferred_object_split)
+        deferred_object_split->rows_to_read_total = rows_to_read_total;
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
@@ -513,7 +564,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
-            readers_ahead);
+            readers_ahead,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }
@@ -560,8 +612,9 @@ std::shared_ptr<DeferredObjectSplit> ReadFromObjectStorageStep::tryDeferSplitSin
     const auto context = getContext();
     const auto & settings = context->getSettingsRef();
 
-    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object.
-    if (num_sources < 2 || need_only_count || format_filter_info->min_max_from_statistics || top_k_filter
+    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object, except that
+    /// `min` / `max` from statistics allow the split: a bucket whose statistics cannot answer is then read in parallel with the others.
+    if (num_sources < 2 || need_only_count || top_k_filter
         || lazy_row_index_registry || distributed_processing
         || !settings[Setting::parallelize_output_from_storages]
         || configuration->isDataLakeConfiguration() || configuration->isArchive()
@@ -739,6 +792,12 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
 
     LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
         object_info->getPath(), object_buckets.size(), num_sources);
+
+    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate)
+        if (const auto rows = getNumRowsOfBuckets(object_buckets))
+            rows_to_read_total->setTotal(*rows);
 
     auto split_object_read_state = std::make_shared<SplitObjectReadState>(object_buckets.size());
     ObjectInfos objects;
