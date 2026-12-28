@@ -951,8 +951,8 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     const auto cluster = std::ranges::find_if(settings, [](const auto & setting) { return setting.first == "cluster_for_parallel_replicas"; });
     /// The automatic mode runs the query twice, and the first run never uses parallel replicas. The two runs return the
     /// same rows if the query is deterministic, reads tables whose rows do not change between the runs, and every replica
-    /// is this server
-    bool compare = repeat_statement && rg.nextBool() && cluster != settings.end()
+    /// is this server. Compared only when the query oracles are on, otherwise the query reads any of the tables
+    bool compare = fc.allow_query_oracles && repeat_statement && rg.nextBool() && cluster != settings.end()
         && std::ranges::any_of(fc.same_server_clusters, [&](const String & c) { return DB::quoteString(c) == cluster->second; });
     std::vector<ShapeTable> sources;
 

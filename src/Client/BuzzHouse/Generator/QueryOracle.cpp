@@ -2015,8 +2015,8 @@ bool QueryOracle::generateDistributedShapeQueries(RandomGenerator & rg, Statemen
 {
     setup = gen.generateShapeSetup(rg);
     query = gen.generateShapedQuery(rg);
-    /// The runs are compared even when `compare_success_results` is off: they are the same query over tables whose rows
-    /// do not change in between
+    /// Only with `allow_query_oracles`, see `generateShapedQuery`. The runs are compared even when `compare_success_results`
+    /// is off: they are the same query over tables whose rows do not change in between
     can_test_oracle_result = gen.takeCompareShapeRuns();
     shape_first_rows.clear();
     return gen.takeRepeatStatement();
