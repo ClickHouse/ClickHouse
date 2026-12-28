@@ -97,9 +97,11 @@ static bool checkCanAddAdditionalInfoToException(const DB::Exception & exception
            && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
-static void executeJob(IProcessor & processor, ReadProgressCallback * read_progress_callback,
+static void executeJob(ExecutingGraph::Node & node, ReadProgressCallback * read_progress_callback,
     QueryStatus * process_list_element, ISpillable * spill_target)
 {
+    IProcessor & processor = *node.processor();
+
     try
     {
         auto components = processor.getSpillables();
@@ -155,6 +157,10 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
 
         if (read_progress_callback)
         {
+            if (node.total_rows_approx_before_execution || node.total_bytes_before_execution)
+                read_progress_callback->addTotalsForLimits(
+                    std::exchange(node.total_rows_approx_before_execution, 0), std::exchange(node.total_bytes_before_execution, 0));
+
             if (auto read_progress = processor.getReadProgress())
             {
                 if (read_progress->counters.total_rows_approx)
@@ -225,7 +231,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     bool success = true;
     try
     {
-        executeJob(*processor, read_progress_callback, process_list_element, spill_target);
+        executeJob(*node, read_progress_callback, process_list_element, spill_target);
         if (!spill_target)
             ++processor->num_executed_jobs;
     }

@@ -110,6 +110,12 @@ void ISource::addTotalRowsApprox(size_t value)
     read_progress.total_rows_approx += value;
 }
 
+void ISource::setClientTotalRowsApprox(size_t value)
+{
+    std::lock_guard lock(read_progress_mutex);
+    read_progress.client_total_rows_approx = value;
+}
+
 void ISource::addTotalBytes(size_t value)
 {
     std::lock_guard lock(read_progress_mutex);

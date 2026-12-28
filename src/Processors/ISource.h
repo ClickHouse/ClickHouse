@@ -53,6 +53,7 @@ public:
     std::optional<ReadProgress> getReadProgress() override;
 
     void addTotalRowsApprox(size_t value);
+    void setClientTotalRowsApprox(size_t value);
     void addTotalBytes(size_t value);
 };
 

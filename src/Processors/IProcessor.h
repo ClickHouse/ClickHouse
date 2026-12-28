@@ -373,6 +373,8 @@ public:
         uint64_t read_bytes = 0;
         uint64_t total_rows_approx = 0;
         uint64_t total_bytes = 0;
+        /// Shown to the client before the execution instead of `total_rows_approx`, which the limits count.
+        std::optional<uint64_t> client_total_rows_approx;
     };
 
     struct ReadProgress
@@ -386,7 +388,7 @@ public:
     /// This method needs to be overridden only for sources.
     virtual void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & /*storage_limits*/) {}
 
-    /// This method is called for every processor after `work`.
+    /// This method is called for every processor.
     /// Processor can return new progress for the last read operation.
     /// You should zero internal counters in the call, in order to make in idempotent.
     virtual std::optional<ReadProgress> getReadProgress() { return std::nullopt; }

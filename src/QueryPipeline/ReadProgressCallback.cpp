@@ -21,6 +21,20 @@ namespace ErrorCodes
     extern const int TOO_MANY_BYTES;
 }
 
+void ReadProgressCallback::publishTotals()
+{
+    /// Undeliverable yet: keep the totals for the first onProgress().
+    if (!progress_callback)
+        return;
+
+    size_t rows_approx = client_total_rows_approx.exchange(0);
+    size_t bytes = client_total_bytes.exchange(0);
+    if (!rows_approx && !bytes)
+        return;
+
+    progress_callback(Progress{0, 0, rows_approx, bytes});
+}
+
 void ReadProgressCallback::setProcessListElement(QueryStatusPtr elem)
 {
     process_list_elem = elem;
@@ -57,14 +71,17 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
             return false;
     }
 
-    Progress value {read_rows, read_bytes, total_rows_approx.exchange(0), total_bytes.exchange(0)};
+    const size_t rows_approx = total_rows_approx.exchange(0);
+    const size_t bytes = total_bytes.exchange(0);
+    Progress value {read_rows, read_bytes, rows_approx + client_total_rows_approx.exchange(0), bytes + client_total_bytes.exchange(0)};
 
     if (progress_callback)
         progress_callback(value);
 
     if (process_list_elem)
     {
-        if (!process_list_elem->updateProgressIn(value))
+        Progress value_for_limits {read_rows, read_bytes, rows_approx + limits_total_rows_approx.exchange(0), bytes + limits_total_bytes.exchange(0)};
+        if (!process_list_elem->updateProgressIn(value_for_limits))
             return false;
 
         /// The total amount of data processed or intended for processing in all sources, possibly on remote servers.
