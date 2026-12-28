@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 
 
 namespace DB
@@ -45,13 +46,13 @@ class FunctionKQLMultiplyInterval final : public IFunction
 public:
     static constexpr auto name = "kqlMultiply";
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         const DataTypePtr & left = arguments[0].type;
         const DataTypePtr & right = arguments[1].type;
@@ -70,7 +71,7 @@ public:
         return left->isNullable() || right->isNullable() ? makeNullable(interval) : interval;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const bool left_is_interval = isInterval(removeNullable(arguments[0].type));
 
@@ -82,16 +83,19 @@ public:
 
         const IColumn * interval_column = interval_full.get();
         const IColumn * scale_column = scale_full.get();
-        const NullMap * interval_nulls = nullptr;
-        const NullMap * scale_nulls = nullptr;
+        std::optional<NullMapView> interval_nulls;
+        std::optional<NullMapView> scale_nulls;
+        bool has_nullable_argument = false;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(interval_column))
         {
-            interval_nulls = &nullable->getNullMapData();
+            has_nullable_argument = true;
+            interval_nulls = nullable->tryGetNullMapData();
             interval_column = &nullable->getNestedColumn();
         }
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(scale_column))
         {
-            scale_nulls = &nullable->getNullMapData();
+            has_nullable_argument = true;
+            scale_nulls = nullable->tryGetNullMapData();
             scale_column = &nullable->getNestedColumn();
         }
 
@@ -128,7 +132,7 @@ public:
             null_map->getData()[i] = 0;
         }
 
-        if (interval_nulls || scale_nulls)
+        if (has_nullable_argument)
             return ColumnNullable::create(std::move(result), std::move(null_map));
         return result;
     }

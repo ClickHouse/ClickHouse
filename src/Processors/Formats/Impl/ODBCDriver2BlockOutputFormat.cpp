@@ -4,6 +4,8 @@
 #include <Processors/Port.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <base/unaligned.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
@@ -12,47 +14,83 @@ namespace DB
 {
 ODBCDriver2BlockOutputFormat::ODBCDriver2BlockOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IOutputFormat(header_, out_), format_settings(format_settings_), serializations(header_->getSerializations())
+    : IOutputFormat(header_, out_)
+    , format_settings(format_settings_)
+    , serializations(header_->getSerializations())
+    , types(header_->getDataTypes())
 {
 }
 
-static void writeODBCString(WriteBuffer & out, const std::string & str)
+static void writeODBCString(WriteBuffer & out, std::string_view str)
 {
     writeBinaryLittleEndian(Int32(str.size()), out);
     out.write(str.data(), str.size());
 }
 
-void ODBCDriver2BlockOutputFormat::writeRow(const Columns & columns, size_t row_idx, std::string & buffer)
-{
-    size_t num_columns = columns.size();
-    for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
-    {
-        buffer.clear();
-        const auto & column = columns[column_idx];
+/// More than the text of a value of any number type, `Decimal512` and `UInt512` included.
+static constexpr size_t max_number_text_size = 256;
 
-        if (column->isNullAt(row_idx))
+template <bool with_number_columns>
+void ODBCDriver2BlockOutputFormat::writeRow(size_t row_idx, WriteBufferFromOwnString & text_out)
+{
+    for (const TextOutputColumn & column : chunk_columns)
+    {
+        if (with_number_columns && column.number_type != TypeIndex::Nothing && out.available() >= sizeof(Int32) + max_number_text_size)
+        {
+            char * size_pos = out.position();
+            out.position() += sizeof(Int32);
+            try
+            {
+                writeNumberText(column, row_idx, out, format_settings);
+            }
+            catch (...)
+            {
+                out.position() = size_pos;
+                throw;
+            }
+            unalignedStoreLittleEndian<Int32>(size_pos, static_cast<Int32>(out.position() - size_pos - sizeof(Int32)));
+        }
+        else if ((!with_number_columns || column.number_type == TypeIndex::Nothing) && column.column->isNullAt(row_idx))
         {
             writeBinaryLittleEndian(Int32(-1), out);
         }
         else
         {
-            {
-                WriteBufferFromString text_out(buffer);
-                serializations[column_idx]->serializeText(*column, row_idx, text_out, format_settings);
-            }
-            writeODBCString(out, buffer);
+            text_out.restart();
+            if (!with_number_columns || !writeNumberText(column, row_idx, text_out, format_settings))
+                column.serialization->serializeText(*column.column, row_idx, text_out, format_settings);
+            writeODBCString(out, text_out.stringView());
         }
     }
 }
 
 void ODBCDriver2BlockOutputFormat::write(Chunk chunk, PortKind)
 {
-    String text_value;
+    /// One buffer for all the values: creating and finalizing a `WriteBuffer` for each value costs more than
+    /// formatting a number.
+    WriteBufferFromOwnString text_out;
     const auto & columns = chunk.getColumns();
 
+    chunk_columns.resize(columns.size());
+    bool with_number_columns = false;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        chunk_columns[i] = getTextOutputColumn(*columns[i], *serializations[i], *types[i]);
+        with_number_columns |= chunk_columns[i].number_type != TypeIndex::Nothing;
+    }
+
     const size_t rows = chunk.getNumRows();
-    for (size_t i = 0; i < rows; ++i)
-        writeRow(columns, i, text_value);
+    if (with_number_columns)
+    {
+        for (size_t i = 0; i < rows; ++i)
+            writeRow<true>(i, text_out);
+    }
+    else
+    {
+        for (size_t i = 0; i < rows; ++i)
+            writeRow<false>(i, text_out);
+    }
+    text_out.finalize();
 }
 
 void ODBCDriver2BlockOutputFormat::consume(Chunk chunk)
@@ -116,7 +154,7 @@ void registerOutputFormatODBCDriver2(FormatFactory & factory)
 ## Description {#description}
 
 The `ODBCDriver2` format is a binary, output-only format used to transfer query results over HTTP to the
-[ClickHouse driver for `ODBC`](/concepts/features/interfaces/odbc). The driver requests it by setting `default_format` to
+[ClickHouse driver for `ODBC`](/concepts/features/interfaces/odbc/index). The driver requests it by setting `default_format` to
 `ODBCDriver2`; users normally don't select it directly.
 
 All integers in the stream are signed 32-bit values encoded in little-endian byte order. A string is encoded as its byte

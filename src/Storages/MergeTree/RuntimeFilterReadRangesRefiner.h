@@ -6,6 +6,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <mutex>
+#include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -36,7 +37,7 @@ public:
     /// is called once per stream with the same filter and only the first call takes effect.
     void setFilter(const RuntimeFilterConstPtr & filter);
 
-    MarkRanges refine(const MergeTreeReadTaskInfo & info, MarkRanges ranges) const override;
+    [[nodiscard]] MarkRanges refine(const MergeTreeReadTaskInfo & info, MarkRanges ranges) const override;
 
 private:
     void setFilterImpl(const RuntimeFilterConstPtr & filter);
@@ -44,6 +45,7 @@ private:
     const StorageMetadataPtr metadata_snapshot;
     const ContextPtr context;
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> descriptors;
+    const LoggerPtr log;
 
     /// Written once by setFilter before any refine call (guaranteed by the gating edge).
     std::once_flag set_filter_once;

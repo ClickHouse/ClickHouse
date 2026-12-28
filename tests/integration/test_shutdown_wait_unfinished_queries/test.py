@@ -1,3 +1,4 @@
+import subprocess
 import threading
 import uuid
 
@@ -32,11 +33,11 @@ def start_cluster():
         cluster.shutdown()
 
 
-def do_long_query(node, query_id):
+def do_long_query(node, query_id, query):
     global result
 
     result = node.query_and_get_answer_with_error(
-        "SELECT sleepEachRow(1) FROM system.numbers LIMIT 10",
+        query,
         settings={"send_logs_level": "trace"},
         query_id=query_id,
     )
@@ -51,6 +52,7 @@ def test_shutdown_wait_unfinished_queries(start_cluster):
         args=(
             node_wait_queries,
             query_id,
+            "SELECT sleepEachRow(1) FROM system.numbers LIMIT 10",
         ),
     )
     long_query.start()
@@ -67,11 +69,13 @@ def test_shutdown_wait_unfinished_queries(start_cluster):
     assert result[0].count("0") == 10
 
     query_id = uuid.uuid4().hex
+    # Without a LIMIT: stop_clickhouse() can deliver SIGTERM more than 10 s after it is called.
     long_query = threading.Thread(
         target=do_long_query,
         args=(
             node_kill_queries,
             query_id,
+            "SELECT sleepEachRow(1) FROM system.numbers SETTINGS max_execution_time = 300",
         ),
     )
     long_query.start()
@@ -142,3 +146,36 @@ def test_shutdown_kill_distributed_plan_query(start_cluster):
 
     long_query.join()
     assert "QUERY_WAS_CANCELLED" in query_result["answer"][1]
+
+
+def test_shutdown_does_not_wait_for_idle_connection(start_cluster):
+    node = node_wait_queries
+    if node.get_process_pid("clickhouse") is None:
+        node.start_clickhouse()
+
+    # Connects, then waits on its stdin, so its connection stays idle until it is killed.
+    idle_client = subprocess.Popen(
+        node.client.command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # The idle connection and the one of this query.
+        assert_eq_with_retry(
+            node,
+            "SELECT value >= 2 FROM system.metrics WHERE metric = 'TCPConnection'",
+            "1",
+        )
+        waiting = r"Closed all listening sockets\. Waiting for"
+        # Logged only when no connection is left after the wait.
+        closed = r"Closed connections\.$"
+        waiting_before = int(node.count_in_log(waiting).strip())
+        closed_before = int(node.count_in_log(closed).strip())
+        # Longer than `shutdown_wait_unfinished`, so the helper never kills the server itself.
+        assert node.stop_clickhouse(kill=False, stop_wait_sec=90)
+        assert int(node.count_in_log(waiting).strip()) == waiting_before + 1
+        assert int(node.count_in_log(closed).strip()) == closed_before + 1
+    finally:
+        idle_client.kill()
+        idle_client.wait()
