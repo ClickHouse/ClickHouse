@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option) and DataSketches
 # - no-parallel: the fail point is global and pauses every read from object storage
+# - no-replicated-database: MATERIALIZE STATISTICS runs on every replica on the same table path
 
 # An `INSERT` that commits during the scan of `MATERIALIZE STATISTICS` leaves the current snapshot without statistics. The
 # command warns about it, and the next run covers that snapshot.
@@ -44,3 +45,5 @@ ndv_of_current_snapshot
 echo "the second run, without a warning"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "${MATERIALIZE}" 2>&1
 ndv_of_current_snapshot
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE} SYNC"
