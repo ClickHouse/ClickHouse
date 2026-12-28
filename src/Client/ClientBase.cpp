@@ -3723,7 +3723,7 @@ void ClientBase::processParsedSingleQuery(
     bool & is_async_insert_with_inlined_data,
     size_t insert_query_without_data_length)
 {
-    SCOPE_EXIT({ query_interrupt_handler.finish(); });
+    query_interrupt_handler.finish();
 
     resetOutput();
     have_error = false;
@@ -4476,6 +4476,8 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
 
     while (true)
     {
+        query_interrupt_handler.finish();
+
         auto stage = analyzeMultiQueryText(this_query_begin, this_query_end, all_queries_end,
                                            parsed_query, current_exception);
         switch (stage)
@@ -8616,6 +8618,8 @@ void ClientBase::runInteractive()
 
     do
     {
+        query_interrupt_handler.finish();
+
         String input;
         {
             /// Enable bracketed-paste-mode so that we are able to paste multiline queries as a whole.

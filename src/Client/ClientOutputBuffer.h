@@ -24,7 +24,7 @@ public:
         while (left > 0 && !exit_after_signals.compare_exchange_weak(left, not_running)) {}
     }
 
-    /// The last output of the query is written.
+    /// Called before the next query or prompt and not when a query ends, because its error is reported after that.
     void finish()
     {
         exit_after_signals.store(not_running);

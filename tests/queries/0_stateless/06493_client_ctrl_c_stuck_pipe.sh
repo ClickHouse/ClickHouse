@@ -127,6 +127,15 @@ wait_for query_is_gone || echo "the server did not finish the query"
 interrupt_client "SELECT, JSONColumns" $!
 [ -e "$second_file" ] && echo "the next query was executed"
 
+# The error of the query goes to the pipe that its rows have filled.
+open_pipe error
+$CLICKHOUSE_CLIENT --query_id "$query_id" -q "
+    SELECT repeat('x', 100000), throwIf(sleepEachRow(0.2) = 0 AND number = 3) FROM numbers(10)
+    SETTINGS max_block_size = 1, max_threads = 1, output_format_parallel_formatting = 1 FORMAT TSV" >"$fifo" 2>&1 {fifo_fd}>&- &
+wait_for_first_byte || echo "the output did not start"
+wait_for query_is_gone || echo "the server did not finish the query"
+interrupt_client "SELECT that fails" $!
+
 # With `async_insert` the client would handle it as an ordinary query.
 open_pipe returning
 $CLICKHOUSE_CLIENT --query_id "$query_id" -q "
