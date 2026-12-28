@@ -7,13 +7,13 @@ currentDir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 clickhouseTests=$( find "$currentDir"/tests/ -maxdepth 1 -name 'clickhouse-*' -not -name 'clickhouse-scratch-*' -type d -exec basename {} \; )
 keeperTests=$( find "$currentDir"/tests/ -maxdepth 1 -name 'keeper-*' -not -name 'keeper-scratch-*' -type d -exec basename {} \; )
 
-# The default server image is built `FROM scratch`: no shell or coreutils inside, but it starts as root and
-# prepares the directories like `entrypoint.sh`, so every server test runs on it. The tests must therefore
+# Every image has the same entrypoint, `clickhouse docker-init`, so every server test runs on every variant.
+# The default server image is built `FROM scratch`, with no shell or coreutils inside: the tests must therefore
 # not run programs other than `clickhouse` inside the container.
 # The official-images `override-cmd` test supports single-binary images.
-# `clickhouse-scratch-*` tests check what only the `FROM scratch` image guarantees: the behaviour of its
-# entrypoint, `clickhouse docker-init`, where it differs from `entrypoint.sh`, and e.g. the standard Protobuf
-# schemas, which images installed from a single binary with `clickhouse install` do not have.
+# `clickhouse-scratch-*` tests check what only the `FROM scratch` image guarantees: that it has no shell, and
+# e.g. the standard Protobuf schemas, which images installed from a single binary with `clickhouse install`
+# do not have.
 clickhouseScratchOnlyTests=$( find "$currentDir"/tests/ -maxdepth 1 -name 'clickhouse-scratch-*' -type d -exec basename {} \; )
 clickhouseScratchTests="override-cmd ${clickhouseTests} ${clickhouseScratchOnlyTests}"
 
