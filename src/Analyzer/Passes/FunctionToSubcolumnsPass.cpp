@@ -69,6 +69,7 @@ namespace Setting
 {
     extern const SettingsMap additional_table_filters;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
@@ -961,6 +962,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Variant, "variantElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
     },
     {
+        {TypeIndex::Variant, "tupleElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
+    },
+    {
         {TypeIndex::QBit, "tupleElement"}, optimizeElementToSubcolumn<DataTypeQBit>, /// QBit uses tupleElement for subcolumns
     },
     {
@@ -1017,6 +1021,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     {TypeIndex::Tuple, "tupleElement"},
     {TypeIndex::Nullable, "tupleElement"},
     {TypeIndex::Variant, "variantElement"},
+    {TypeIndex::Variant, "tupleElement"},
     {TypeIndex::QBit, "tupleElement"},
     {TypeIndex::Object, "arrayElement"},
 };
@@ -1428,8 +1433,8 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     return std::make_tuple(function_node, first_argument_column_node, column_source);
 }
 
-/// Like getTypedNodesForOptimization, but walks through first-argument
-/// function chains to find the underlying ColumnNode.
+/// Like getTypedNodesForOptimization, but walks through a chain of
+/// `arrayElement` / `tupleElement` to find the underlying ColumnNode.
 /// Returns the outermost function, the underlying column, the table,
 /// and the chain of intermediate function nodes.
 std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr, std::vector<FunctionNode *>>
@@ -1450,6 +1455,11 @@ getTypedNodesForChainedOptimization(
     QueryTreeNodePtr current = function_arguments_nodes[0];
     while (auto * inner_func = current->as<FunctionNode>())
     {
+        /// Only a path of subscripts is rewritten as a whole. Any other function is matched on its own, with its own conditions.
+        const auto & inner_name = inner_func->getFunctionName();
+        if (inner_name != "arrayElement" && inner_name != "tupleElement")
+            return {};
+
         intermediates.push_back(inner_func);
         auto & inner_args = inner_func->getArguments().getNodes();
         if (inner_args.empty())
@@ -1580,7 +1590,8 @@ public:
 
         if (const auto * query_node = node->as<QueryNode>())
         {
-            if (query_node->isGroupByWithCube() || query_node->isGroupByWithRollup() || query_node->isGroupByWithGroupingSets())
+            if (query_node->isGroupByWithCube() || query_node->isGroupByWithRollup() || query_node->isGroupByWithGroupingSets()
+                || (query_node->isGroupByWithTotals() && getContext()->getSettingsRef()[Setting::group_by_use_nulls_with_totals]))
                 can_wrap_result_columns_with_nullable |= getContext()->getSettingsRef()[Setting::group_by_use_nulls];
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
@@ -1635,7 +1646,7 @@ public:
         if (can_wrap_result_columns_with_nullable)
         {
             /// Do not optimize if we have JOIN with setting join_use_null.
-            /// Do not optimize if we have GROUP BY WITH ROLLUP/CUBE/GROUPING SETS with setting group_by_use_nulls.
+            /// Do not optimize if we have GROUP BY WITH ROLLUP/CUBE/GROUPING SETS/TOTALS with setting group_by_use_nulls.
             /// It may change the behaviour if subcolumn can be converted
             /// to Nullable while the original column cannot (e.g. for Array type).
             return {};
