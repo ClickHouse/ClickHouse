@@ -398,13 +398,13 @@ buildIntersectsAndContains(
     UNREACHABLE();
 }
 
-/// Lower the RPN into an ActionsDAG producing `can_be_true` of the condition and of its atoms, or return nullptr when an
-/// element cannot be represented by direct typed comparisons.
+/// Lower the RPN into an ActionsDAG producing `can_be_true`, or return nullptr when an element cannot be represented
+/// by direct typed comparisons. If `atom_positions` is not null, `can_be_true` of the atoms are outputs as well.
 ExpressionActionsPtr tryBuildMinMaxActions(
     const KeyCondition & key_condition,
     const DataTypes & index_data_types,
     const ContextPtr & context,
-    VectorWithMemoryTracking<size_t> & atom_positions)
+    VectorWithMemoryTracking<size_t> * atom_positions)
 {
     const auto & rpn = key_condition.getRPN();
     if (rpn.empty())
@@ -524,10 +524,10 @@ ExpressionActionsPtr tryBuildMinMaxActions(
 
         const bool is_atom = element.function == Function::FUNCTION_IN_RANGE || element.function == Function::FUNCTION_NOT_IN_RANGE
             || element.function == Function::ALWAYS_FALSE;
-        if (is_atom && element.position_in_filter_rpn)
+        if (atom_positions && is_atom && element.position_in_filter_rpn)
         {
-            atom_positions.push_back(*element.position_in_filter_rpn);
-            atom_outputs.push_back(&dag.addAlias(*stack.back().first, atomOutputName(atom_positions.size() - 1)));
+            atom_outputs.push_back(&dag.addAlias(*stack.back().first, atomOutputName(atom_positions->size())));
+            atom_positions->push_back(*element.position_in_filter_rpn);
         }
     }
 
@@ -538,8 +538,8 @@ ExpressionActionsPtr tryBuildMinMaxActions(
     dag.getOutputs() = std::move(atom_outputs);
     dag.getOutputs().push_back(&output);
 
-    /// Allow expression compilation when enabled by settings.
-    ExpressionActionsSettings expr_settings(context, CompileExpressions::yes);
+    /// Allow expression compilation when enabled by settings. With the atoms every output would be compiled separately.
+    ExpressionActionsSettings expr_settings(context, atom_positions ? CompileExpressions::no : CompileExpressions::yes);
     return std::make_shared<ExpressionActions>(std::move(dag), expr_settings);
 }
 
@@ -562,7 +562,7 @@ bool MergeTreeIndexConditionMinMax::supportsBulkFiltering() const
     {
         const auto query_context = getContext();
         if (query_context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering] && !alwaysUnknownOrTrue())
-            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context, atom_positions);
+            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context, nullptr);
     });
     return minmax_actions != nullptr;
 }
@@ -1062,11 +1062,20 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
             bulk.cols[i].max_col->convertToFullColumnIfLowCardinality(), type, minMaxInputName(true, i)));
     }
     size_t num_rows = bulk.size();
-    minmax_actions->execute(block, num_rows);
-
     if (atom_results)
+    {
+        std::call_once(init_minmax_actions_with_atoms, [this]
+        {
+            VectorWithMemoryTracking<size_t> positions;
+            minmax_actions_with_atoms = tryBuildMinMaxActions(condition, index_data_types, getContext(), &positions);
+            atom_positions = std::move(positions);
+        });
+        minmax_actions_with_atoms->execute(block, num_rows);
         for (size_t i = 0; i < atom_positions.size(); ++i)
             atom_results->push_back({atom_positions[i], block.getByName(atomOutputName(i)).column->convertToFullColumnIfConst()});
+    }
+    else
+        minmax_actions->execute(block, num_rows);
 
     const auto & can_be_true = block.getByName(OUTPUT_CAN_BE_TRUE).column;
     if (const auto * constant = typeid_cast<const ColumnConst *>(can_be_true.get()))

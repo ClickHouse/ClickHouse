@@ -88,7 +88,9 @@ private:
     /// Parts share the condition. Build the expression only when a reader requests bulk filtering.
     mutable std::once_flag init_minmax_actions;
     mutable ExpressionActionsPtr minmax_actions;
-    /// The positions of the atoms in the RPN built from the filter. Each has an output in `minmax_actions`.
+    /// The same with the results of the atoms, and the positions of the atoms in the RPN built from the filter.
+    mutable std::once_flag init_minmax_actions_with_atoms;
+    mutable ExpressionActionsPtr minmax_actions_with_atoms;
     mutable VectorWithMemoryTracking<size_t> atom_positions;
     size_t min_granules_for_bulk_filtering = 0;
     DataTypes index_data_types;
