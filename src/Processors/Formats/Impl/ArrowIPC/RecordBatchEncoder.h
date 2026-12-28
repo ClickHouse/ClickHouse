@@ -12,6 +12,7 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <bit>
 #include <optional>
 
 namespace DB::ArrowIPC
@@ -24,7 +25,10 @@ namespace DB::ArrowIPC
 class RecordBatchEncoder
 {
 public:
-    explicit RecordBatchEncoder(const FormatSettings & settings_) : settings(settings_) { }
+    explicit RecordBatchEncoder(const FormatSettings & settings_, std::endian byte_order_ = std::endian::little)
+        : settings(settings_), byte_order(byte_order_)
+    {
+    }
 
     struct EncodedBatch
     {
@@ -42,6 +46,10 @@ public:
 
     /// Appends a buffer to the body (8-byte aligned start) and records its {offset, length}.
     void appendBuffer(const void * data, size_t length);
+
+    /// Appends a buffer of numbers in `byte_order`.
+    template <typename T>
+    void appendValues(const T * values, size_t count);
 
 private:
     void encodeField(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end);
@@ -78,6 +86,7 @@ private:
     void appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end);
 
     const FormatSettings & settings;
+    const std::endian byte_order;
     VectorWithMemoryTracking<flatbuf::FieldNode> nodes;
     VectorWithMemoryTracking<flatbuf::Buffer> buffers;
     PODArray<char> body;
