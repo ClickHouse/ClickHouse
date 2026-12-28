@@ -845,6 +845,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
     /// when a filesystem cache is below; without one, leave the header read as the plain case does.
     const bool cache_below = !filesystem_caches.empty();
     ReadBufferFromFileBase * bounded_source = nullptr;
+    std::optional<size_t> plaintext_bound;
     if (layers && bound_encryption_header_read && cache_below)
     {
         const size_t headers_size = layers * FileEncryption::Header::kSize;
@@ -855,6 +856,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
     else if (layers && initial_read_until_position)
     {
         impl->setReadUntilPosition(*initial_read_until_position + layers * FileEncryption::Header::kSize);
+        plaintext_bound = *initial_read_until_position;
     }
 
     /// The header of a file never changes: the cache is only set for disks where every write creates a new blob, so it is
@@ -869,10 +871,12 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             header_cache_key = &blob.remote_path;
     }
 
+    size_t remaining_layers = layers;
     for (const auto & dec : decryption_stages)
     {
         if (!dec.key_finder)
             continue;
+        --remaining_layers;
 
         FileEncryption::Header header;
         if (header_cache_key)
@@ -908,12 +912,21 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             std::move(impl),
             key,
             header);
+        /// Propagate the initial right bound set on the underlying source onto each decryption
+        /// wrapper so its tracked `read_until_position` stays in sync with `in` and a subsequent
+        /// `setReadUntilEnd` does not short-circuit as a no-op.
+        if (plaintext_bound)
+            impl->setReadUntilPosition(*plaintext_bound + remaining_layers * FileEncryption::Header::kSize);
     }
 
     /// The header bounds would otherwise stay for the buffer's lifetime and cut the cache's segments of later reads at
-    /// their ends. Bounds of the whole file act as none, and a caller sets its own later.
+    /// their ends, or leave the source bounded to the headers. Bounds of the whole file act as none, and a caller sets
+    /// its own later.
     if (bounded_source)
+    {
         bounded_source->setReadBounds(0, bounded_source->getFileSize());
+        bounded_source->setReadUntilEnd();
+    }
 #endif
     return impl;
 }
