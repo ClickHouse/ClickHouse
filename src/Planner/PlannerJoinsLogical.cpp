@@ -759,7 +759,8 @@ PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expr
     {
         /// This runs even if the right table is not read, e.g. for `CREATE VIEW`, so the access must be checked here.
         auto dictionary = storage_dictionary->getDictionary(planner_context->getQueryContext());
-        if (dictionary->getSpecialKeyType() != DictionarySpecialKeyType::Range)
+        /// A lookup by a special key does not find the rows with an equal key, which a JOIN needs.
+        if (dictionary->getSpecialKeyType() == DictionarySpecialKeyType::None)
         {
             /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
             result.storage_key_value = std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);

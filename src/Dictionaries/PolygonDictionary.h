@@ -93,6 +93,8 @@ public:
 
     DictionaryKeyType getKeyType() const override { return DictionaryKeyType::Complex; }
 
+    DictionarySpecialKeyType getSpecialKeyType() const override { return DictionarySpecialKeyType::Pattern; }
+
     void convertKeyColumns(Columns & key_columns, DataTypes & key_types) const override;
 
     ColumnPtr getColumn(
