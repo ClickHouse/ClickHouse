@@ -14,8 +14,12 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 
 #include <Common/checkStackSize.h>
 
@@ -244,6 +248,52 @@ std::pair<std::string, std::string> parseTableName(const std::string & name)
     if (!result)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
     return *result;
+}
+
+void rewriteS3CredentialArguments(DB::ASTs & engine_args)
+{
+    /// The S3 arguments read the named arguments, `headers` and `extra_credentials` apart, and choose the form by the
+    /// other arguments.
+    DB::ASTs credentials;
+    DB::ASTs named;
+    for (size_t i = 1; i < engine_args.size(); ++i)
+    {
+        const auto * function = engine_args[i]->as<DB::ASTFunction>();
+        if (function && (function->name == "equals" || function->name == "headers" || function->name == "extra_credentials"))
+            named.push_back(engine_args[i]);
+        else
+            credentials.push_back(engine_args[i]);
+    }
+    if (credentials.size() != 2 && credentials.size() != 3)
+        return;
+    DB::Strings values;
+    for (const auto & credential : credentials)
+    {
+        const auto * literal = credential->as<DB::ASTLiteral>();
+        if (literal && literal->value.getType() == DB::Field::Types::String)
+            values.push_back(literal->value.safeGet<String>());
+    }
+
+    engine_args.resize(1);
+    if (values.size() == credentials.size())
+    {
+        /// The database takes `user, password[, session_token]`, all secret after the user. Only `'NOSIGN', format` reads
+        /// no credential; the short form may read the others as a format or a compression method.
+        if (values.size() == 2 && DB::isS3NoSignArgument(values[0]) && DB::isS3FormatArgument(values[1]))
+            engine_args.insert(engine_args.end(), credentials.begin(), credentials.end());
+        else
+            DB::addS3CredentialArguments(engine_args, values[0], values[1], values.size() == 3 ? values[2] : "", /* with_structure= */ false);
+    }
+    else
+    {
+        /// The values of expressions are not known yet, so write the form that reads no value.
+        engine_args.insert(engine_args.end(), credentials.begin(), credentials.end());
+        if (credentials.size() == 2)
+            engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(""));
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("auto"));
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("auto"));
+    }
+    engine_args.insert(engine_args.end(), named.begin(), named.end());
 }
 
 }
