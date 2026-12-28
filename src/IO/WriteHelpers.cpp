@@ -299,7 +299,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat32Rounded(Float32 f32, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt32 v = static_cast<UInt32>(raw);
@@ -346,7 +347,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat64Rounded(Float64 f64, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt64 v = static_cast<UInt64>(raw);
