@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/Regexps.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 
 namespace DB
@@ -249,9 +250,9 @@ struct MatchImpl
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count,
         size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
         bool regexp_jit_bitstream = false)
@@ -524,7 +525,7 @@ struct MatchImpl
         size_t N,
         const String & needle,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -701,15 +702,18 @@ struct MatchImpl
     /// Match a single haystack against a single needle pattern.
     /// Shared by `vectorVector`, `vectorFixedVector` and `constantVector` (the cases where the needle is non-constant)
     /// so that their per-row logic stays in sync. `required_substr` is reused scratch storage owned by the caller.
+    /// `scanned` receives the number of haystack bytes the row read; a search by RE2 counts as the whole haystack.
     static UInt8 matchOneRow(
         const char * haystack_data,
         size_t haystack_length,
         std::string_view needle,
         Regexps::LocalCacheTable & cache,
-        String & required_substr)
+        String & required_substr,
+        size_t & scanned)
     {
         const auto * const haystack_begin = reinterpret_cast<const UInt8 *>(haystack_data);
         const auto * const haystack_end = haystack_begin + haystack_length;
+        scanned = 0;
 
         /// Shortcut for the silly but practical case that the pattern matches everything/nothing independently of the haystack:
         /// - 'foo' [not] [i]like '%' / '%%' / any run of '%'
@@ -726,6 +730,7 @@ struct MatchImpl
 
             Searcher searcher(required_substr.data(), required_substr.size(), haystack_length);
             const auto * match = searcher.search(haystack_begin, haystack_length);
+            scanned = match - haystack_begin;
             return negate ^ (match != haystack_end);
         }
 
@@ -740,6 +745,7 @@ struct MatchImpl
             if (!regexp.getRE2()) /// An empty regexp. Always matches.
                 return !negate;
 
+            scanned = haystack_length;
             const bool match = regexp.getRE2()->Match(
                 {haystack_data, haystack_length}, 0, haystack_length, re2::RE2::UNANCHORED, nullptr, 0);
             return negate ^ match;
@@ -747,6 +753,7 @@ struct MatchImpl
 
         Searcher searcher(required_substr.data(), required_substr.size(), haystack_length);
         const auto * match = searcher.search(haystack_begin, haystack_length);
+        scanned = match - haystack_begin;
 
         if (match == haystack_end)
             return negate; /// no match
@@ -759,6 +766,7 @@ struct MatchImpl
 
         const size_t start_pos = required_substring_is_prefix ? (match - haystack_begin) : 0;
         const size_t end_pos = haystack_length;
+        scanned = haystack_length;
         const bool match2 = regexp.getRE2()->Match(
             {haystack_data, haystack_length}, start_pos, end_pos, re2::RE2::UNANCHORED, nullptr, 0);
         return negate ^ match2;
@@ -769,9 +777,9 @@ struct MatchImpl
         ColumnString::OffsetsView haystack_offsets,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offset,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -786,6 +794,7 @@ struct MatchImpl
             return;
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_haystack_offset = 0;
         size_t prev_needle_offset = 0;
@@ -801,7 +810,7 @@ struct MatchImpl
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offset[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr, scanned);
 
             prev_haystack_offset = haystack_offsets[i];
             prev_needle_offset = needle_offset[i];
@@ -813,9 +822,9 @@ struct MatchImpl
         size_t N,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offset,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -830,6 +839,7 @@ struct MatchImpl
             return;
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_haystack_offset = 0;
         size_t prev_needle_offset = 0;
@@ -845,7 +855,7 @@ struct MatchImpl
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offset[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr, scanned);
 
             prev_haystack_offset += N;
             prev_needle_offset = needle_offset[i];
@@ -856,9 +866,9 @@ struct MatchImpl
         const String & haystack,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offsets,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         chassert(!res_null);
@@ -869,10 +879,14 @@ struct MatchImpl
         if (input_rows_count == 0)
             return;
 
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         const char * const haystack_data = haystack.data();
         const size_t haystack_length = haystack.size();
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_needle_offset = 0;
 
@@ -884,7 +898,8 @@ struct MatchImpl
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offsets[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(haystack_data, haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(haystack_data, haystack_length, needle, cache, required_substr, scanned);
+            budget.charge(scanned);
 
             prev_needle_offset = needle_offsets[i];
         }
