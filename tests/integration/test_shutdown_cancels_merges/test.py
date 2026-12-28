@@ -153,10 +153,6 @@ def test_shutdown_cancels_running_zero_copy_fetch(started_cluster):
     buffer, and the whole metadata stream is a few KB, so node4 shrinks
     `max_read_buffer_size_remote_fs` to 1 KiB (see the comment in
     `users_small_fetch_buffer.xml`).
-    `min_bytes_for_full_part_storage = 0` keeps the files of the part
-    separate: on object storage a small part is in packed storage by
-    default, its metadata is a single file, and the fetch finishes right
-    after the only sleep of the sender.
     """
     columns = ", ".join(f"v{i} String" for i in range(20))
     node3.query(f"""
@@ -164,8 +160,7 @@ def test_shutdown_cancels_running_zero_copy_fetch(started_cluster):
         ENGINE = ReplicatedMergeTree('/clickhouse/tables/t_shutdown_zc_fetch', 'r1')
         ORDER BY k
         SETTINGS storage_policy = 's3', allow_remote_fs_zero_copy_replication = 1,
-            min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-            min_bytes_for_full_part_storage = 0
+            min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0
         """)
     node3.query(
         f"INSERT INTO t_shutdown_zc_fetch SELECT * FROM generateRandom('k UInt64, {columns}') LIMIT 100"
@@ -178,8 +173,7 @@ def test_shutdown_cancels_running_zero_copy_fetch(started_cluster):
         ENGINE = ReplicatedMergeTree('/clickhouse/tables/t_shutdown_zc_fetch', 'r2')
         ORDER BY k
         SETTINGS storage_policy = 's3', allow_remote_fs_zero_copy_replication = 1,
-            min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-            min_bytes_for_full_part_storage = 0
+            min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0
         """)
 
     for _ in range(300):

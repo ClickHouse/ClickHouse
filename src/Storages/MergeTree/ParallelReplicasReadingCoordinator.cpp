@@ -1,8 +1,8 @@
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
-#include <Common/SetWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
+#include <numeric>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -10,7 +10,6 @@
 #include <vector>
 #include <consistent_hashing.h>
 
-#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/Progress.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
@@ -25,7 +24,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
-#include <Common/iota.h>
 
 #include <fmt/ranges.h>
 
@@ -110,7 +108,7 @@ struct Part
     mutable RangesInDataPartDescription description;
     // FIXME: This is needed to put this struct in set
     // and modify through iterator
-    mutable SetWithMemoryTracking<size_t> replicas;
+    mutable std::set<size_t> replicas;
 
     bool operator<(const Part & rhs) const { return description.info < rhs.description.info; }
 };
@@ -228,8 +226,7 @@ public:
 
     void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
     {
-        ++received_initial_requests;
-        if (received_initial_requests > replicas_count)
+        if (++received_initial_requests > replicas_count)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR, "Initiator received more initial requests than there are replicas: replica_num={}", announcement.replica_num);
 
@@ -625,7 +622,7 @@ void DefaultCoordinator::tryToStealFromQueues(
     {
         /// Try to steal from other replicas starting from replicas with longest queues
         std::vector<size_t> order(replicas_count);
-        iota(order.data(), order.size(), size_t{0});
+        std::iota(order.begin(), order.end(), 0);
         std::ranges::sort(
             order, [&](auto lhs, auto rhs) { return distribution_by_hash_queue[lhs].size() > distribution_by_hash_queue[rhs].size(); });
 
@@ -932,8 +929,7 @@ ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest reque
     {
         response.finish = true;
 
-        ++finished_replicas;
-        if (finished_replicas == replicas_count - unavailable_replicas_count)
+        if (++finished_replicas == replicas_count - unavailable_replicas_count)
         {
             /// Nobody will come to process any more data
 
@@ -989,7 +985,7 @@ bool DefaultCoordinator::isReadingCompleted() const
 class InOrderCoordinator : public ParallelReplicasReadingCoordinator::ImplInterface
 {
 public:
-    InOrderCoordinator(size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
+    InOrderCoordinator([[maybe_unused]] size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
         : ParallelReplicasReadingCoordinator::ImplInterface(replicas_count_, mode_, stream_id_)
         , log(getLogger(stream_id_.empty()
             ? fmt::format("{}Coordinator", magic_enum::enum_name(mode))
@@ -1002,8 +998,8 @@ public:
         LOG_TRACE(log, "Coordination done: {}", toString(stats));
     }
 
-    ParallelReadResponse handleRequest(ParallelReadRequest request) override;
-    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
+    ParallelReadResponse handleRequest([[ maybe_unused ]]  ParallelReadRequest request) override;
+    void doHandleInitialAllRangesAnnouncement([[maybe_unused]] InitialAllRangesAnnouncement announcement) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
     bool isReadingCompleted() const override;
 
@@ -1323,18 +1319,6 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     return response;
 }
 
-void ParallelReplicasReadingCoordinator::setDataflowStatistics(ParallelReplicasDataflowStatistics statistics)
-{
-    std::lock_guard lock(mutex);
-    dataflow_statistics = statistics;
-}
-
-std::optional<ParallelReplicasDataflowStatistics> ParallelReplicasReadingCoordinator::getDataflowStatistics() const
-{
-    std::lock_guard lock(mutex);
-    return dataflow_statistics;
-}
-
 ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelReadRequest request)
 {
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
@@ -1354,7 +1338,7 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
     if (is_reading_completed)
         return response;
 
-    SetWithMemoryTracking<size_t> replicas_to_exclude;
+    std::set<size_t> replicas_to_exclude;
     bool reading_assignment_has_been_completed = false;
     {
         std::lock_guard lock(mutex);
@@ -1512,26 +1496,9 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
 
 void ParallelReplicasReadingCoordinator::markReplicaAsUnavailable(size_t replica_number)
 {
-    std::lock_guard lock(mutex);
-    markReplicaAsUnavailableLocked(replica_number);
-}
-
-bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t replica_number)
-{
-    std::lock_guard lock(mutex);
-    if (replicas_used.contains(replica_number))
-        return false;
-
-    if (!unavailable_replicas.contains(replica_number) && unavailable_replicas.size() + 1 == replicas_count)
-        return false;
-
-    markReplicaAsUnavailableLocked(replica_number);
-    return true;
-}
-
-void ParallelReplicasReadingCoordinator::markReplicaAsUnavailableLocked(size_t replica_number)
-{
     ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
+
+    std::lock_guard lock(mutex);
 
     auto [_, inserted] = unavailable_replicas.insert(replica_number);
     if (!inserted)

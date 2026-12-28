@@ -17,8 +17,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <algorithm>
-
 namespace DB::ErrorCodes
 {
 extern const int NOT_IMPLEMENTED;
@@ -60,7 +58,7 @@ IcebergDataObjectInfo::IcebergDataObjectInfo(
     Iceberg::ProcessedManifestFileEntryPtr data_manifest_file_entry_,
     const String & resolved_storage_path_,
     Int32 schema_id_relevant_to_iterator_,
-    std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns_)
+    std::vector<std::pair<String, Field>> identity_partition_columns_)
     : ObjectInfo(RelativePathWithMetadata(resolved_storage_path_))
     , info{
           data_manifest_file_entry_->parsed_entry->file_path_key,
@@ -78,10 +76,6 @@ IcebergDataObjectInfo::IcebergDataObjectInfo(
           data_manifest_file_entry_->first_row_id,
           std::move(identity_partition_columns_)}
 {
-    if (data_manifest_file_entry_->parsed_entry->split_offsets.has_value())
-        for (Int64 offset : *data_manifest_file_entry_->parsed_entry->split_offsets)
-            if (offset >= 0)
-                split_offsets.push_back(static_cast<UInt64>(offset));
 }
 
 IcebergDataObjectInfo::IcebergDataObjectInfo(const RelativePathWithMetadata & path_)
@@ -97,30 +91,16 @@ IcebergDataObjectInfo::IcebergDataObjectInfo(const RelativePathWithMetadata & pa
 
 std::shared_ptr<ISimpleTransform> IcebergDataObjectInfo::getPositionDeleteTransformer(
     ObjectStoragePtr object_storage,
-    const Iceberg::IcebergPathResolver & path_resolver,
     const SharedHeader & header,
     const std::optional<FormatSettings> & format_settings,
     FormatParserSharedResourcesPtr parser_shared_resources,
     ContextPtr context_)
 {
     IcebergDataObjectInfoPtr self = shared_from_this();
-    if (usesStreamingPositionDeletes(context_))
-    {
-        /// Several spellings of the data file in one delete file give one ascending run of positions per spelling.
-        auto streaming = std::make_shared<IcebergStreamingPositionDeleteTransform>(
-            header, self, object_storage, path_resolver, format_settings, parser_shared_resources, context_);
-        if (!streaming->hasUnorderedPositions())
-            return streaming;
-    }
-    return std::make_shared<IcebergBitmapPositionDeleteTransform>(
-        header, self, object_storage, path_resolver, format_settings, parser_shared_resources, context_);
-}
-
-bool IcebergDataObjectInfo::usesStreamingPositionDeletes(const ContextPtr & context_) const
-{
     /// A deletion vector is already a bitmap, so there is nothing to stream.
-    return !info.position_deletes_objects.empty() && !info.deletion_vector.has_value()
-        && !context_->getSettingsRef()[Setting::use_roaring_bitmap_iceberg_positional_deletes].value;
+    if (info.deletion_vector.has_value() || context_->getSettingsRef()[Setting::use_roaring_bitmap_iceberg_positional_deletes].value)
+        return std::make_shared<IcebergBitmapPositionDeleteTransform>(header, self, object_storage, format_settings, parser_shared_resources, context_);
+    return std::make_shared<IcebergStreamingPositionDeleteTransform>(header, self, object_storage, format_settings, parser_shared_resources, context_);
 }
 
 namespace
@@ -128,20 +108,18 @@ namespace
 
 void checkDataFileSupportsPositionDeletes(const Iceberg::IcebergObjectSerializableInfo & info)
 {
-    const String format = Poco::toUpper(info.file_format);
-    if (format != "PARQUET" && format != "ORC" && format != "AVRO")
+    if (Poco::toUpper(info.file_format) != "PARQUET")
     {
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Position deletes are only supported for data files of Parquet, ORC and Avro formats in Iceberg, but got {}",
+            "Position deletes are only supported for data files of Parquet format in Iceberg, but got {}",
             info.file_format);
     }
 }
 
 }
 
-void IcebergDataObjectInfo::addPositionDeleteFile(
-    const Iceberg::ProcessedManifestFileEntryPtr & position_delete_file, const String & resolved_storage_path, bool this_file_only)
+void IcebergDataObjectInfo::addPositionDeleteFile(const Iceberg::ProcessedManifestFileEntryPtr & position_delete_file, const String & resolved_storage_path)
 {
     chassert(!position_delete_file->parsed_entry->isDeletionVector());
     checkDataFileSupportsPositionDeletes(info);
@@ -150,12 +128,9 @@ void IcebergDataObjectInfo::addPositionDeleteFile(
     if (info.deletion_vector.has_value())
         return;
 
-    std::optional<String> reference_data_file_path;
-    if (this_file_only)
-        reference_data_file_path = info.data_object_file_path_key.serialize();
     info.position_deletes_objects.emplace_back(
-        resolved_storage_path, position_delete_file->parsed_entry->file_format, std::move(reference_data_file_path),
-        position_delete_file->sequence_number, position_delete_file->parsed_entry->file_size_in_bytes);
+        resolved_storage_path, position_delete_file->parsed_entry->file_format, std::nullopt,
+        position_delete_file->sequence_number);
 }
 
 void IcebergDataObjectInfo::addDeletionVector(const Iceberg::ProcessedManifestFileEntryPtr & deletion_vector, const String & resolved_storage_path)
@@ -293,39 +268,11 @@ void IcebergObjectSerializableInfo::serializeForClusterFunctionProtocol(WriteBuf
     }
     if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_COLUMNS)
     {
-        const bool sites_are_sent = protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_PATHS;
-
-        /// The older layout implies a whole-column site named after the field, so it carries only such columns.
-        std::vector<const IdentityPartitionColumn *> sent_columns;
-        sent_columns.reserve(identity_partition_columns.size());
-        for (const auto & column : identity_partition_columns)
+        writeVarUInt(identity_partition_columns.size(), out);
+        for (const auto & [name, value] : identity_partition_columns)
         {
-            const bool joined_name_is_a_site = std::ranges::any_of(
-                column.injection_sites, [&](const auto & site) { return site.second.empty() && site.first == column.name; });
-            if (sites_are_sent || joined_name_is_a_site)
-                sent_columns.push_back(&column);
-        }
-
-        writeVarUInt(sent_columns.size(), out);
-        for (const auto * column : sent_columns)
-        {
-            writeStringBinary(column->name, out);
-            writeFieldBinary(column->value, out);
-        }
-
-        if (sites_are_sent)
-        {
-            for (const auto * column : sent_columns)
-            {
-                writeVarUInt(column->injection_sites.size(), out);
-                for (const auto & [header_name, remaining] : column->injection_sites)
-                {
-                    writeStringBinary(header_name, out);
-                    writeVarUInt(remaining.size(), out);
-                    for (const auto & segment : remaining)
-                        writeStringBinary(segment, out);
-                }
-            }
+            writeStringBinary(name, out);
+            writeFieldBinary(value, out);
         }
     }
 }
@@ -343,14 +290,13 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     readVarInt(sequence_number, in);
     readStringBinary(file_format, in);
 
-    /// Every count below comes from the peer, so the containers grow with the data read, not with the counts.
     {
         size_t pos_delete_obj_size = 0;
         readVarUInt(pos_delete_obj_size, in);
-        position_deletes_objects.clear();
+        position_deletes_objects.resize(pos_delete_obj_size);
         for (size_t i = 0; i < pos_delete_obj_size; ++i)
         {
-            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects.emplace_back();
+            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects[i];
             readStringBinary(pos_delete_obj.file_path, in);
             readStringBinary(pos_delete_obj.file_format, in);
             size_t has_reference_path = 0;
@@ -383,10 +329,10 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     {
         size_t eq_delete_obj_size = 0;
         readVarUInt(eq_delete_obj_size, in);
-        equality_deletes_objects.clear();
+        equality_deletes_objects.resize(eq_delete_obj_size);
         for (size_t i = 0; i < eq_delete_obj_size; ++i)
         {
-            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects.emplace_back();
+            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects[i];
             readStringBinary(eq_delete_obj.file_path, in);
             readStringBinary(eq_delete_obj.file_format, in);
             readVarInt(eq_delete_obj.schema_id, in);
@@ -453,34 +399,12 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
         size_t identity_partition_columns_size = 0;
         readVarUInt(identity_partition_columns_size, in);
         identity_partition_columns.clear();
+        identity_partition_columns.reserve(identity_partition_columns_size);
         for (size_t i = 0; i < identity_partition_columns_size; ++i)
         {
             String name;
             readStringBinary(name, in);
-            Field value = readFieldBinary(in);
-            /// An older peer sends no sites: the name alone is the whole-column site.
-            identity_partition_columns.push_back(
-                Iceberg::IdentityPartitionColumn{name, {{name, Names{}}}, std::move(value)});
-        }
-    }
-    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_PATHS)
-    {
-        for (auto & column : identity_partition_columns)
-        {
-            size_t sites_size = 0;
-            readVarUInt(sites_size, in);
-            column.injection_sites.clear();
-            for (size_t i = 0; i < sites_size; ++i)
-            {
-                String header_name;
-                readStringBinary(header_name, in);
-                size_t remaining_size = 0;
-                readVarUInt(remaining_size, in);
-                Names remaining;
-                for (size_t j = 0; j < remaining_size; ++j)
-                    readStringBinary(remaining.emplace_back(), in);
-                column.injection_sites.emplace_back(std::move(header_name), std::move(remaining));
-            }
+            identity_partition_columns.emplace_back(std::move(name), readFieldBinary(in));
         }
     }
 }

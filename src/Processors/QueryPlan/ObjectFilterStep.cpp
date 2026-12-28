@@ -4,7 +4,6 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 
 #include <memory>
 
@@ -48,7 +47,7 @@ void ObjectFilterStep::serialize(Serialization & ctx) const
     else
         writeStringBinary(filter_column_name, ctx.out);
 
-    actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+    actions_dag.serialize(ctx.out, ctx.registry, ctx.input_header);
 }
 
 std::unique_ptr<IQueryPlanStep> ObjectFilterStep::deserialize(Deserialization & ctx)
@@ -59,7 +58,7 @@ std::unique_ptr<IQueryPlanStep> ObjectFilterStep::deserialize(Deserialization & 
     String filter_column_name;
     readStringBinary(filter_column_name, ctx.in);
 
-    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
+    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
 
     return std::make_unique<ObjectFilterStep>(ctx.input_headers.front(), std::move(actions_dag), std::move(filter_column_name));
 }

@@ -85,16 +85,16 @@ ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getActualTableStructu
 
 ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getColumns()
 {
-    auto codec_map = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>());
+    auto codec_map = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>());
 
     ColumnsDescription columns;
-    columns.add({"part_name", make_intrusive<DataTypeString>(), "Active data part the column belongs to."});
-    columns.add({"column", make_intrusive<DataTypeString>(), "Column name."});
+    columns.add({"part_name", std::make_shared<DataTypeString>(), "Active data part the column belongs to."});
+    columns.add({"column", std::make_shared<DataTypeString>(), "Column name."});
     columns.add(
         {"substream",
-         make_intrusive<DataTypeString>(),
+         std::make_shared<DataTypeString>(),
          "Physical stream of the column the counts are for. Matches `system.parts_columns.substreams`."});
-    auto nullable_uint64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
+    auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
     columns.add(
         {"data_compressed_bytes", nullable_uint64, "Size of compressed data in the substream, in bytes. NULL for `Compact` parts."});
     columns.add(
@@ -161,7 +161,7 @@ A table object with one row per (active part, column, substream) of the source t
 - `substream` ([String](/reference/data-types/string)) — The physical stream of the column the counts are for. Matches `system.parts_columns.substreams`.
 - `data_compressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of compressed data in the substream, in bytes. `NULL` for `Compact` parts.
 - `data_uncompressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of uncompressed data in the substream, in bytes. `NULL` for `Compact` parts.
-- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. A key lists the codec families of the block's chain, e.g. `Delta, ZSTD`, without arguments such as levels and widths, and `LZ4HC` appears as `LZ4`. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
+- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
 
 ## Usage example {#usage-example}
 

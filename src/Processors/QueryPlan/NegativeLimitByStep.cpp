@@ -1,5 +1,4 @@
 #include <Processors/Port.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -91,11 +90,6 @@ void NegativeLimitByStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Negative Offset", group_offset);
 }
 
-QueryPlanStepPtr NegativeLimitByStep::clone() const
-{
-    return std::make_unique<NegativeLimitByStep>(*this);
-}
-
 void NegativeLimitByStep::serialize(Serialization & ctx) const
 {
     writeVarUInt(group_length, ctx.out);
@@ -116,9 +110,9 @@ QueryPlanStepPtr NegativeLimitByStep::deserialize(Deserialization & ctx)
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
-    Names columns;
-    for (size_t column_num = 0; column_num < num_columns; ++column_num)
-        readStringBinary(columns.emplace_back(), ctx.in);
+    Names columns(num_columns);
+    for (auto & column : columns)
+        readStringBinary(column, ctx.in);
 
     return std::make_unique<NegativeLimitByStep>(ctx.input_headers.front(), group_length, group_offset, std::move(columns));
 }

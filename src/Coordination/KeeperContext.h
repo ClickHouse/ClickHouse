@@ -46,10 +46,6 @@ public:
 
     bool digestEnabled() const;
     void setDigestEnabled(bool digest_enabled_);
-
-    /// This server's id in the Raft cluster (keeper_server.server_id). -1 if not initialized
-    /// from config (e.g. in tools and tests).
-    int getServerID() const { return server_id; }
     bool digestEnabledOnCommit() const;
 
     bool removeOrphanedNodesOnStartup() const;
@@ -59,8 +55,6 @@ public:
     DiskPtr getLogDisk() const;
     std::vector<DiskPtr> getOldLogDisks() const;
     void setLogDisk(DiskPtr disk);
-    /// Test-only: set the latest-log storage alone (`setLogDisk` overwrites both).
-    void setLatestLogDisk(DiskPtr disk);
 
     DiskPtr getLatestSnapshotDisk() const;
     DiskPtr getSnapshotDisk() const;
@@ -104,11 +98,12 @@ public:
     void setLocalLogsPreprocessed();
     bool localLogsPreprocessed() const;
 
-    /// returns whether the local logs were preprocessed; false if the wait ended on its deadline or on shutdown
-    bool waitLocalLogsPreprocessedOrShutdown(uint64_t wait_timeout_ms);
+    void waitLocalLogsPreprocessedOrShutdown();
 
     uint64_t lastCommittedIndex() const;
     void setLastCommitIndex(uint64_t commit_index);
+    /// returns true if the log is committed, false if timeout happened
+    bool waitCommittedUpto(uint64_t log_idx, uint64_t wait_timeout_ms);
 
     /// Settings that were loaded on startup. Can be used for non-hot-reloadable settings.
     /// Returns a reference that remains valid for the lifetime of KeeperContext.
@@ -144,7 +139,6 @@ private:
     /// and on hot reload, so that SYSTEM RELOAD CONFIG cannot put Keeper into a
     /// configuration that would be rejected on startup.
     void validateWriteSnapshotVersion(const CoordinationSettings & settings) const;
-    void validateWriteLogEntryVersion(const CoordinationSettings & settings) const;
 
     Storage getLogsPathFromConfig(const Poco::Util::AbstractConfiguration & config) const;
     Storage getSnapshotsPathFromConfig(const Poco::Util::AbstractConfiguration & config) const;
@@ -166,8 +160,6 @@ private:
     bool digest_enabled{true};
     bool digest_enabled_on_commit{false};
     bool remove_orphaned_nodes_on_startup{false};
-
-    int server_id{-1};
 
     std::shared_ptr<DiskSelector> disk_selector;
 
@@ -191,6 +183,11 @@ private:
     std::atomic<UInt64> memory_soft_limit = 0;
 
     std::atomic<UInt64> last_committed_log_idx = 0;
+
+    /// will be set by dispatcher when waiting for certain commits
+    std::optional<UInt64> wait_commit_upto_idx = 0;
+    std::mutex last_committed_log_idx_cv_mutex;
+    std::condition_variable last_committed_log_idx_cv;
 
     int64_t precommit_sleep_ms_for_testing = 0;
     double precommit_sleep_probability_for_testing = 0.0;

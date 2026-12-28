@@ -23,6 +23,7 @@ SET ast_fuzzer_runs = 0;
 -- PREWHERE moves the row-level write to MergeTreeSelectProcessor, which keys it on the PREWHERE
 -- expression instead of the WHERE one, so the two writers would use different predicates.
 SET optimize_move_to_prewhere = 0;
+SET query_plan_optimize_prewhere = 0;
 -- One block per granule, so the row-level writer can see an entirely filtered block.
 SET max_block_size = 8;
 
@@ -31,18 +32,14 @@ ENGINE = MergeTree ORDER BY a
 SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0,
          -- Automatic column statistics prune independently, which adds entries the counts below
          -- do not describe.
-         auto_statistics_types = '',
-         -- The implicit minmax indices would give the plain table an effective skip index.
-         add_minmax_index_for_numeric_columns = 0;
+         auto_statistics_types = '';
 
 CREATE TABLE tab_indexed (a UInt64, b UInt64, INDEX bx b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY a
 SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0,
          -- Automatic column statistics prune independently, which adds entries the counts below
          -- do not describe.
-         auto_statistics_types = '',
-         -- The implicit minmax indices would give the plain table an effective skip index.
-         add_minmax_index_for_numeric_columns = 0;
+         auto_statistics_types = '';
 
 SYSTEM STOP MERGES tab;
 SYSTEM STOP MERGES tab_indexed;

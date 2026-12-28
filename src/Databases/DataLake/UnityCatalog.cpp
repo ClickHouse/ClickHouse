@@ -1,5 +1,5 @@
 #include <Databases/DataLake/UnityCatalog.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Core/UUID.h>
 
 #if USE_PARQUET
@@ -13,12 +13,12 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
+#include <sstream>
 #include <Core/NamesAndTypes.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadata.h>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Databases/DataLake/UnityCatalogUtils.h>
 #include <fmt/ranges.h>
-#include <base/pathToString.h>
 
 namespace DB::ErrorCodes
 {
@@ -27,18 +27,42 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+    bool hasValueAndItsNotNone(const std::string value, const Poco::JSON::Object::Ptr & object)
+    {
+        return object->has(value) && !object->isNull(value) && !object->get(value).isEmpty();
+    }
+}
 namespace DataLake
 {
 
 static const auto SCHEMAS_ENDPOINT = "schemas";
 static const auto TABLES_ENDPOINT = "tables";
 static const auto TEMPORARY_CREDENTIALS_ENDPOINT = "temporary-table-credentials";
+static const std::unordered_set<std::string> READABLE_TABLES = {"TABLE_DELTA", "TABLE_DELTA_EXTERNAL"};
+static const auto READABLE_DATA_SOURCE_FORMAT = "DELTA";
 
 /// A Unity table is readable only if it is a DeltaLake table. `securable_kind`,
 /// `data_source_format` and `storage_location` are in the bulk listing, so this matches `tryGetTableMetadata`.
 static bool isReadableUnityTable(const Poco::JSON::Object::Ptr & table)
 {
-    return hasValueAndItsNotNone("storage_location", table) && isUnityDeltaTable(table);
+    if (!hasValueAndItsNotNone("storage_location", table))
+        return false;
+
+    const bool has_securable_kind = hasValueAndItsNotNone("securable_kind", table);
+    const bool has_data_source_format = hasValueAndItsNotNone("data_source_format", table);
+
+    if (has_securable_kind && !READABLE_TABLES.contains(table->get("securable_kind").extract<String>()))
+        return false;
+
+    if (has_data_source_format && table->get("data_source_format").extract<String>() != READABLE_DATA_SOURCE_FORMAT)
+        return false;
+
+    if (!has_securable_kind && !has_data_source_format)
+        return false;
+
+    return true;
 }
 
 struct UnityCatalogFullSchemaName
@@ -58,7 +82,7 @@ static UnityCatalogFullSchemaName parseFullSchemaName(const std::string & full_n
 std::pair<Poco::Dynamic::Var, std::string> UnityCatalog::getJSONRequest(const std::string & route, const Poco::URI::QueryParameters & params) const
 {
     const auto & context = getContext();
-    return makeHTTPRequestAndReadJSON(pathToGenericString(base_url / route), context, bearer_token, params);
+    return makeHTTPRequestAndReadJSON(base_url / route, context, bearer_token, params);
 }
 
 std::pair<Poco::Dynamic::Var, std::string> UnityCatalog::postJSONRequest(const std::string & route, std::function<void(DB::WriteBuffer &)> out_stream_callaback) const
@@ -67,7 +91,7 @@ std::pair<Poco::Dynamic::Var, std::string> UnityCatalog::postJSONRequest(const s
     /// Some Unity servers reject a POST whose body has no explicit `Content-Type: application/json`
     /// (they respond with HTTP 500), so set it explicitly.
     DB::HTTPHeaderEntries headers{{"Content-Type", "application/json"}};
-    return makeHTTPRequestAndReadJSON(pathToGenericString(base_url / route), context, bearer_token, {}, headers, Poco::Net::HTTPRequest::HTTP_POST, out_stream_callaback);
+    return makeHTTPRequestAndReadJSON(base_url / route, context, bearer_token, {}, headers, Poco::Net::HTTPRequest::HTTP_POST, out_stream_callaback);
 }
 
 bool UnityCatalog::empty() const
@@ -75,7 +99,7 @@ bool UnityCatalog::empty() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        if (!getTablesForSchemaIfExists(schema, 1).empty())
+        if (!getTablesForSchema(schema, 1).empty())
             return false;
     }
 
@@ -89,7 +113,7 @@ CatalogTables UnityCatalog::getTables() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        auto schema_tables = getTablesForSchemaIfExists(schema);
+        auto schema_tables = getTablesForSchema(schema);
         result.insert(result.end(), schema_tables.begin(), schema_tables.end());
     }
 
@@ -104,7 +128,7 @@ DataLake::ICatalog::Namespaces UnityCatalog::getNamespaces() const
 
 CatalogTables UnityCatalog::listTablesInNamespaceDirect(const std::string & namespace_name) const
 {
-    return getTablesForSchemaIfExists(namespace_name);
+    return getTablesForSchema(namespace_name);
 }
 
 void UnityCatalog::getTableMetadata(
@@ -122,7 +146,11 @@ Poco::JSON::Object::Ptr UnityCatalog::requestCredentials(const String & table_id
     request_body.set("table_id", table_id);
     request_body.set("operation", operation);
 
-    auto callback = [body = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body, out); };
+    std::ostringstream request_body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    request_body_str.exceptions(std::ios::failbit);
+    request_body.stringify(request_body_str);
+
+    auto callback = [body = request_body_str.str()](DB::WriteBuffer & out) { DB::writeString(body, out); };
     auto [json, _] = postJSONRequest(TEMPORARY_CREDENTIALS_ENDPOINT, callback);
     return json.extract<Poco::JSON::Object::Ptr>();
 }
@@ -184,7 +212,7 @@ bool UnityCatalog::tryGetTableMetadata(
     std::string json_str;
     try
     {
-        std::tie(json, json_str) = getJSONRequest(pathToGenericString(std::filesystem::path{TABLES_ENDPOINT} / full_table_name));
+        std::tie(json, json_str) = getJSONRequest(std::filesystem::path{TABLES_ENDPOINT} / full_table_name);
         const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
         if (hasValueAndItsNotNone("name", object) && object->get("name").extract<String>() == table_name)
         {
@@ -206,18 +234,18 @@ bool UnityCatalog::tryGetTableMetadata(
 
             bool has_securable_kind = hasValueAndItsNotNone("securable_kind", object);
             bool has_data_source_format = hasValueAndItsNotNone("data_source_format", object);
-            if (has_securable_kind && !UNITY_DELTA_SECURABLE_KINDS.contains(object->get("securable_kind").extract<String>()))
+            if (has_securable_kind && !READABLE_TABLES.contains(object->get("securable_kind").extract<String>()))
             {
                 result.setTableIsNotReadable(fmt::format("Cannot read table `{}` because it has unsupported securable_kind: '{}'. " \
                     "It means that it's unreadable with Unity catalog in ClickHouse, readable tables are: [{}]",
-                    full_table_name, object->get("securable_kind").extract<String>(), fmt::join(UNITY_DELTA_SECURABLE_KINDS, ", ")));
+                    full_table_name, object->get("securable_kind").extract<String>(), fmt::join(READABLE_TABLES, ", ")));
             }
 
-            if (has_data_source_format && object->get("data_source_format").extract<String>() != UNITY_DELTA_DATA_SOURCE_FORMAT)
+            if (has_data_source_format && object->get("data_source_format").extract<String>() != READABLE_DATA_SOURCE_FORMAT)
             {
                 result.setTableIsNotReadable(fmt::format("Cannot read table `{}` because it has unsupported data_source_format '{}'. " \
                     "It means that it's unreadable with Unity catalog in ClickHouse, readable tables must have data_source_format == '{}'",
-                    full_table_name, object->get("data_source_format").extract<String>(), UNITY_DELTA_DATA_SOURCE_FORMAT));
+                    full_table_name, object->get("securable_kind").extract<String>(), READABLE_DATA_SOURCE_FORMAT));
             }
 
             if (!has_data_source_format && !has_securable_kind)
@@ -225,12 +253,6 @@ bool UnityCatalog::tryGetTableMetadata(
                 result.setTableIsNotReadable(fmt::format("Cannot read table `{}` because it has no information about data_source_format or securable_kind. " \
                     "It means that it's unreadable with Unity catalog in ClickHouse", full_table_name));
             }
-
-#if !USE_DELTA_KERNEL_RS
-            if (result.isDefaultReadableTable())
-                result.setTableIsNotReadable(fmt::format(
-                    "Cannot read Delta Lake table `{}` because the server is built without delta-kernel-rs", full_table_name));
-#endif
 
             LOG_DEBUG(log, "Processing table {} is default readable {}", table_name, result.isDefaultReadableTable());
 
@@ -246,21 +268,21 @@ bool UnityCatalog::tryGetTableMetadata(
                         const auto column_json = columns_json->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
                         std::string name = column_json->getValue<String>("name");
                         auto is_nullable = column_json->getValue<bool>("nullable");
-                        const auto type_json_str = column_json->get("type_json").extract<String>();
+                        auto type_json_str = column_json->get("type_json").extract<String>();
                         DB::DataTypePtr data_type;
                         /// NOTE: Weird case with OSS Unity catalog, when instead of JSON for simple we have just string with type name
                         if (type_json_str.starts_with("\"") && type_json_str.ends_with("\"") && !type_json_str.contains('{'))
                         {
-                            /// A lone `"` both starts and ends with a quote: its name is empty, which raises `BAD_ARGUMENTS` below.
-                            String type_name = type_json_str.size() >= 2 ? type_json_str.substr(1, type_json_str.size() - 2) : String{};
-                            auto data_type_from_str = DB::getDeltaLakeSimpleTypeByName(type_name);
+                            type_json_str.pop_back();
+                            String type_name = type_json_str.substr(1);
+                            auto data_type_from_str = DB::DeltaLakeMetadata::getSimpleTypeByName(type_name);
                             data_type = is_nullable ? makeNullable(data_type_from_str) : data_type_from_str;
                         }
                         else
                         {
                             Poco::JSON::Parser parser;
                             auto parsed_json_type = parser.parse(type_json_str);
-                            data_type = DB::getDeltaLakeFieldType(parsed_json_type.extract<Poco::JSON::Object::Ptr>(), "type", is_nullable);
+                            data_type = DB::DeltaLakeMetadata::getFieldType(parsed_json_type.extract<Poco::JSON::Object::Ptr>(), "type", is_nullable);
                         }
                         schema.push_back({name, data_type});
                     }
@@ -320,13 +342,15 @@ void UnityCatalog::createTable(
 
     LOG_DEBUG(log, "Creating table {}.{}.{} at `{}` in Unity catalog", warehouse, namespace_name, table_name, table_location);
 
-    String body_str = body->stringify();
+    std::ostringstream body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    body_str.exceptions(std::ios::failbit);
+    body->stringify(body_str);
 
     try
     {
         auto response = postJSONRequest(
             TABLES_ENDPOINT,
-            [body_serialized = std::move(body_str)](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
+            [body_serialized = body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
         LOG_TEST(log, "Unity createTable response: {}", response.second);
     }
     catch (...)
@@ -344,7 +368,7 @@ bool UnityCatalog::existsTable(const std::string & schema_name, const std::strin
     Poco::Dynamic::Var json;
     try
     {
-        std::tie(json, json_str) = getJSONRequest(pathToGenericString(std::filesystem::path{TABLES_ENDPOINT} / (warehouse + "." + schema_name + "." + table_name)));
+        std::tie(json, json_str) = getJSONRequest(std::filesystem::path{TABLES_ENDPOINT} / (warehouse + "." + schema_name + "." + table_name));
         const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
         if (hasValueAndItsNotNone("name", object) && object->get("name").extract<String>() == table_name)
             return true;
@@ -379,7 +403,7 @@ std::optional<std::string> UnityCatalog::getDefaultTableLocation(
 {
     checkNamespaceExists(namespace_name);
 
-    auto [json, json_str] = getJSONRequest(pathToGenericString(std::filesystem::path{SCHEMAS_ENDPOINT} / (warehouse + "." + namespace_name)));
+    auto [json, json_str] = getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / (warehouse + "." + namespace_name));
     const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
     /// Only Unity on Databricks reports a location for a schema; the open-source server does not,
@@ -390,7 +414,7 @@ std::optional<std::string> UnityCatalog::getDefaultTableLocation(
         return std::nullopt;
     }
 
-    return pathToGenericString(std::filesystem::path(object->get("storage_location").extract<String>()) / table_name);
+    return std::string(std::filesystem::path(object->get("storage_location").extract<String>()) / table_name);
 }
 
 void UnityCatalog::createNamespaceIfNotExists(const String & namespace_name) const
@@ -398,47 +422,20 @@ void UnityCatalog::createNamespaceIfNotExists(const String & namespace_name) con
     checkNamespaceExists(namespace_name);
 }
 
-bool UnityCatalog::schemaExists(const std::string & schema_name) const
+void UnityCatalog::checkNamespaceExists(const std::string & schema_name) const
 {
     try
     {
-        (void)getJSONRequest(pathToGenericString(std::filesystem::path{SCHEMAS_ENDPOINT} / (warehouse + "." + schema_name)));
-        return true;
+        getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / (warehouse + "." + schema_name));
     }
     catch (const DB::HTTPException & e)
     {
         if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_NOT_FOUND)
-            return false;
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
+                warehouse, schema_name);
         throw;
-    }
-}
-
-void UnityCatalog::checkNamespaceExists(const std::string & schema_name) const
-{
-    if (!schemaExists(schema_name))
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
-            warehouse, schema_name);
-}
-
-CatalogTables UnityCatalog::getTablesForSchemaIfExists(const std::string & schema, size_t limit) const
-{
-    try
-    {
-        return getTablesForSchema(schema, limit);
-    }
-    catch (const DB::HTTPException & e)
-    {
-        /// Another client may drop a schema between it being listed and its tables being listed, and
-        /// in a shared catalog that must not fail the whole `SHOW TABLES` / `system.tables`. A 404 does
-        /// not say what is missing (see `existsTable`), so probe the schema: if it is still there, the
-        /// 404 means something else and keeps propagating.
-        if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_NOT_FOUND || schemaExists(schema))
-            throw;
-
-        LOG_DEBUG(log, "Unity schema {}.{} disappeared while listing its tables: {}", warehouse, schema, e.displayText());
-        return {};
     }
 }
 
@@ -450,7 +447,6 @@ CatalogTables UnityCatalog::getTablesForSchema(const std::string & schema, size_
     params.push_back({"max_results", DB::toString(limit)});
 
     CatalogTables tables;
-    std::unordered_set<String> seen_tokens;
     do
     {
         String json_str;
@@ -461,25 +457,24 @@ CatalogTables UnityCatalog::getTablesForSchema(const std::string & schema, size_
             std::tie(json, json_str) = getJSONRequest(TABLES_ENDPOINT, params);
             const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-            /// A page may omit "tables" and still carry next_page_token, so fall through to the token check.
-            if (hasValueAndItsNotNone("tables", object))
+            if (!hasValueAndItsNotNone("tables", object))
+                return tables;
+
+            auto tables_object = object->get("tables").extract<Poco::JSON::Array::Ptr>();
+            if (!tables_object)
+                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
+
+            for (size_t i = 0; i < tables_object->size(); ++i)
             {
-                auto tables_object = object->get("tables").extract<Poco::JSON::Array::Ptr>();
-                if (!tables_object)
-                    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
+                const auto current_table_json = tables_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
+                const auto table_name = current_table_json->get("name").extract<String>();
 
-                for (size_t i = 0; i < tables_object->size(); ++i)
-                {
-                    const auto current_table_json = tables_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-                    const auto table_name = current_table_json->get("name").extract<String>();
-
-                    tables.push_back(CatalogTable{
-                        .name = schema + "." + table_name,
-                        .is_readable = isReadableUnityTable(current_table_json),
-                    });
-                    if (limit && tables.size() >= limit)
-                        break;
-                }
+                tables.push_back(CatalogTable{
+                    .name = schema + "." + table_name,
+                    .is_readable = isReadableUnityTable(current_table_json),
+                });
+                if (limit && tables.size() >= limit)
+                    break;
             }
 
             if (limit && tables.size() >= limit)
@@ -491,8 +486,6 @@ CatalogTables UnityCatalog::getTablesForSchema(const std::string & schema, size_
 
                 if (continuation_token.empty())
                     break;
-
-                checkUnityPageTokenIsNew(seen_tokens, continuation_token, fmt::format("the tables of schema `{}.{}`", warehouse, schema));
 
                 if (params.size() == 4)
                     params.pop_back();
@@ -521,7 +514,6 @@ DataLake::ICatalog::Namespaces UnityCatalog::getSchemas(const std::string & base
     params.push_back({"catalog_name", warehouse});
 
     DataLake::ICatalog::Namespaces schemas;
-    std::unordered_set<String> seen_tokens;
     do
     {
         String json_str;
@@ -532,26 +524,21 @@ DataLake::ICatalog::Namespaces UnityCatalog::getSchemas(const std::string & base
             std::tie(json, json_str) = getJSONRequest(SCHEMAS_ENDPOINT, params);
             const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-            /// A page may omit "schemas" and still carry next_page_token, so fall through to the token check.
-            if (hasValueAndItsNotNone("schemas", object))
+            auto schemas_object = object->get("schemas").extract<Poco::JSON::Array::Ptr>();
+            if (!schemas_object)
+                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
+
+            for (size_t i = 0; i < schemas_object->size(); ++i)
             {
-                auto schemas_object = object->get("schemas").extract<Poco::JSON::Array::Ptr>();
-                if (!schemas_object)
-                    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
+                auto schema_info = schemas_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
+                chassert(schema_info->get("catalog_name").extract<String>() == warehouse);
+                UnityCatalogFullSchemaName schema_name = parseFullSchemaName(schema_info->get("full_name").extract<String>());
 
-                for (size_t i = 0; i < schemas_object->size(); ++i)
-                {
-                    auto schema_info = schemas_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-                    if (!isUnitySchemaOfCatalog(schema_info, warehouse))
-                        continue;
-                    UnityCatalogFullSchemaName schema_name = parseFullSchemaName(schema_info->get("full_name").extract<String>());
+                if (schema_name.schema_name.starts_with(base_prefix))
+                    schemas.push_back(schema_name.schema_name);
 
-                    if (schema_name.schema_name.starts_with(base_prefix))
-                        schemas.push_back(schema_name.schema_name);
-
-                    if (limit && schemas.size() > limit)
-                        break;
-                }
+                if (limit && schemas.size() > limit)
+                    break;
             }
 
             if (limit && schemas.size() > limit)
@@ -563,8 +550,6 @@ DataLake::ICatalog::Namespaces UnityCatalog::getSchemas(const std::string & base
 
                 if (continuation_token.empty())
                     break;
-
-                checkUnityPageTokenIsNew(seen_tokens, continuation_token, fmt::format("the schemas of catalog `{}`", warehouse));
 
                 if (params.size() == 2)
                     params.pop_back();
@@ -590,7 +575,7 @@ DataLake::ICatalog::Namespaces UnityCatalog::getSchemas(const std::string & base
 UnityCatalog::UnityCatalog(
     const std::string & catalog_,
     const std::string & base_url_,
-    std::string_view catalog_credential_,
+    const std::string & catalog_credential_,
     DB::ContextPtr context_)
     : ICatalog(catalog_)
     , DB::WithContext(context_)
@@ -628,8 +613,7 @@ ICatalog::CredentialsRefreshCallback UnityCatalog::getWriteCredentialsConfigurat
 
 ICatalog::CredentialsRefreshCallback UnityCatalog::getCredentialsCallbackForOperation(const String & unity_table_id, const String & operation)
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), unity_table_id, operation] () -> std::shared_ptr<IStorageCredentials>
+    return [this, unity_table_id, operation] () -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Update {} credentials in the catalog", operation);
 

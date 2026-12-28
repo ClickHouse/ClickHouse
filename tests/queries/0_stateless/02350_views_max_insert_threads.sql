@@ -12,9 +12,7 @@ settings max_threads=10,
          max_insert_threads=10,
          max_block_size=100000,
          parallel_view_processing=1,
-         use_concurrency_control=0,
-         max_threads_min_free_memory_per_thread=0,
-         max_insert_threads_min_free_memory_per_thread=0;
+         use_concurrency_control=0;
 
 system flush logs query_log;
 

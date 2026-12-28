@@ -13,7 +13,9 @@ doc_type: 'guide'
 
 نبدأ بتصدير جدول إلى [خدمة تخزين الكائنات من Google ‏(GCS)](https://cloud.google.com/storage)، ثم نستورد تلك البيانات إلى [ClickHouse Cloud](https://clickhouse.com/cloud). يجب تكرار هذه الخطوات لكل جدول تريد تصديره من BigQuery إلى ClickHouse.
 
-## كم سيستغرق تصدير البيانات إلى ClickHouse؟ {#how-long-will-exporting-data-to-clickhouse-take}
+<div id="how-long-will-exporting-data-to-clickhouse-take">
+  ## كم سيستغرق تصدير البيانات إلى ClickHouse؟
+</div>
 
 تعتمد مدة تصدير البيانات من BigQuery إلى ClickHouse على حجم مجموعة البيانات لديك. وللمقارنة، يستغرق تصدير [مجموعة بيانات Ethereum العامة بحجم 4TB](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) من BigQuery إلى ClickHouse باستخدام هذا الدليل حوالي ساعة.
 
@@ -68,6 +70,10 @@ doc_type: 'guide'
     يجب أولاً [إنشاء الجدول](/ar/reference/statements/create/table) في ClickHouse:
 
     ```sql
+    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
+    -- to map that column to a ClickHouse column of type Nested
+    SET input_format_parquet_import_nested = 1;
+
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -77,11 +83,7 @@ doc_type: 'guide'
     ORDER BY (timestamp);
     ```
 
-    <Note>
-      في الإصدارات من 21.9 إلى 23.7، فعِّل تحميل المصفوفات المكوّنة من بُنى، مثل عمود BigQuery من النوع `ARRAY<STRUCT>`، إلى عمود من النوع `Nested` باستخدام `SET input_format_parquet_import_nested = 1;` قبل عملية الإدراج.
-    </Note>
-
-    بعد إنشاء الجدول، فعِّل الإعداد `parallel_distributed_insert_select` إذا كان لديك عدة نُسخ متماثلة من ClickHouse في الـcluster لتسريع عملية التصدير. وإذا كانت لديك عقدة ClickHouse واحدة فقط، فيمكنك تخطي هذه الخطوة:
+    بعد إنشاء الجدول، فعِّل الإعداد `parallel_distributed_insert_select` إذا كان لديك عدة نُسخ متماثلة من ClickHouse في الـcluster لتسريع عملية التصدير. وإذا كانت لديك عقدة ClickHouse واحدة فقط، فيمكنك تخطي هذه الخطوة:
 
     ```sql
     SET parallel_distributed_insert_select = 1;
@@ -104,7 +106,7 @@ doc_type: 'guide'
     );
     ```
 
-    يمثل كلٌّ من `ACCESS_ID` و`SECRET` المستخدمَين في الاستعلام أعلاه [مفتاح HMAC](https://cloud.google.com/storage/docs/authentication/hmackeys) المرتبط بحاوية GCS الخاصة بك.
+    يمثل كلٌّ من `ACCESS_ID` و`SECRET` المستخدمَين في الاستعلام أعلاه [مفتاح HMAC](https://cloud.google.com/storage/docs/authentication/hmackeys) المرتبط بحاوية GCS الخاصة بك.
 
     <Info>
       **استخدم `ifNull` عند تصدير الأعمدة من النوع `Nullable`**
@@ -126,7 +128,9 @@ doc_type: 'guide'
   </Step>
 </Steps>
 
-## لمزيد من القراءة والدعم {#further-reading-and-support}
+<div id="further-reading-and-support">
+  ## لمزيد من القراءة والدعم
+</div>
 
 إلى جانب هذا الدليل، نوصي أيضًا بقراءة تدوينة المدونة التي توضّح [كيفية استخدام ClickHouse لتسريع BigQuery وكيفية التعامل مع عمليات الاستيراد المتزايدة](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries).
 

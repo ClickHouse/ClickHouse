@@ -2,6 +2,7 @@
 -- The set subquery's plan is executed as a standalone pipeline, so it has to carry its own
 -- materialization gate: nothing above it can gate its readers.
 
+SET enable_analyzer = 1;
 SET enable_materialized_cte = 1;
 SET use_index_for_in_with_subqueries = 1;
 
@@ -20,9 +21,7 @@ INSERT INTO t_gate SELECT number + 1 FROM numbers(3);
 CREATE TABLE dist_gate AS t_gate ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_gate);
 
 -- index_granularity is pinned so the plan below keeps several granules to prune.
--- The test counts the plan lines that strictly prune granules and expects only the primary key's;
--- an implicit min-max index on the numeric column `c` would add a second strictly-pruning line.
-CREATE TABLE t_idx (c Int32) ENGINE = MergeTree ORDER BY c SETTINGS index_granularity = 4, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_idx (c Int32) ENGINE = MergeTree ORDER BY c SETTINGS index_granularity = 4;
 INSERT INTO t_idx SELECT number FROM numbers(64);
 
 CREATE TABLE dist_idx AS t_idx ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_idx);

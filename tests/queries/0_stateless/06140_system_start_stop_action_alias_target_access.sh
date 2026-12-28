@@ -22,7 +22,7 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${src_db}.t (x UInt8) ENGINE = MergeT
 # An alias cannot be created on an existing alias, but it can be created before its target, which makes a chain.
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE chained_alias_06140 ENGINE = Alias(${CLICKHOUSE_DATABASE}, alias_06140)"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE alias_06140 ENGINE = Alias(${src_db}, t)"
-${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${src_db})"
+${CLICKHOUSE_CLIENT} --enable_database_overlay=1 --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${src_db})"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} --query "GRANT SYSTEM MERGES ON ${CLICKHOUSE_DATABASE}.alias_06140 TO ${user}"
 ${CLICKHOUSE_CLIENT} --query "GRANT SYSTEM MERGES ON ${CLICKHOUSE_DATABASE}.chained_alias_06140 TO ${user}"

@@ -9,9 +9,9 @@ using namespace DB;
 /// An unused arrayJoin whose name a passenger already has: the element must cross the step under another name.
 TEST(ActionsDAGExtractArrayJoin, UnusedResultDoesNotShadowPassenger)
 {
-    auto element_type = DB::make_intrusive<DataTypeUInt8>();
+    auto element_type = std::make_shared<DataTypeUInt8>();
     ActionsDAG dag;
-    const auto & array = dag.addInput("a", DB::make_intrusive<DataTypeArray>(element_type));
+    const auto & array = dag.addInput("a", std::make_shared<DataTypeArray>(element_type));
     const auto & passenger = dag.addInput("x", element_type);
     dag.addArrayJoin(array, "x");
     dag.getOutputs() = {&passenger};

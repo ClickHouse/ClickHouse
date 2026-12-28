@@ -206,8 +206,6 @@ SELECT ascii('234')
 base32Decode(encoded)
 ```
 
-**别名**：`from_base32`
-
 **参数**
 
 * `encoded` — String 类型的列或常量。[`String`](/zh/reference/data-types/string)
@@ -232,7 +230,7 @@ SELECT base32Decode('IVXGG33EMVSA====');
 
 ## base32Encode {#base32Encode}
 
-引入版本：v25.6.0
+引入于：v25.6.0
 
 使用 [Base32](https://datatracker.ietf.org/doc/html/rfc4648#section-6) 对字符串进行编码。
 
@@ -241,8 +239,6 @@ SELECT base32Decode('IVXGG33EMVSA====');
 ```sql
 base32Encode(plaintext)
 ```
-
-**别名**: `to_base32`
 
 **参数**
 
@@ -428,8 +424,6 @@ SELECT base64Encode('clickhouse')
 base64URLDecode(encoded)
 ```
 
-**别名**: `from_base64url`
-
 **参数**
 
 * `encoded` — 要进行编码的 String 类型列或常量。如果该字符串不是有效的 Base64 编码字符串，则会抛出异常。[`String`](/zh/reference/data-types/string)
@@ -440,7 +434,7 @@ base64URLDecode(encoded)
 
 **示例**
 
-**使用示例**
+**用法示例**
 
 ```sql title=Query
 SELECT base64URLDecode('aHR0cHM6Ly9jbGlja2hvdXNlLmNvbQ')
@@ -463,8 +457,6 @@ SELECT base64URLDecode('aHR0cHM6Ly9jbGlja2hvdXNlLmNvbQ')
 ```sql
 base64URLEncode(plaintext)
 ```
-
-**别名**：`to_base64url`
 
 **参数**
 
@@ -850,41 +842,6 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
-## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
-
-引入版本：v26.12.0
-
-使用常量分隔符按顺序拼接各值，并跳过顶层的 `NULL` 值。
-空字符串会被保留。如果未提供任何值，或所有值均为 `NULL`，则当分隔符不为 `NULL` 时返回 `''`。
-类型不是 `String` 或 `FixedString` 的值会按其默认文本序列化格式转换为字符串。
-
-**语法**
-
-```sql
-concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
-```
-
-**参数**
-
-* `separator` — 常量 `String` 或 `FixedString` (包括可为空和低基数形式) ，或 `NULL` 字面量。[`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring) 或 [`Nullable(String)`](/zh/reference/data-types/nullable) 或 [`Nullable(FixedString)`](/zh/reference/data-types/nullable) 或 [`LowCardinality`](/zh/reference/data-types/lowcardinality) 或 [`NULL`](/zh/reference/syntax#null)
-* `value1, value2, ...` — 要拼接的值。[`Any`](/zh/reference/data-types/index)
-
-**返回值**
-
-返回拼接字符串。如果分隔符类型可为空 (包括 `NULL` 字面量) ，则结果为 `Nullable(String)`，否则为 `String`。分隔符为 `NULL` 时返回 `NULL`。[`String`](/zh/reference/data-types/string) 或 [`Nullable(String)`](/zh/reference/data-types/nullable)
-
-**示例**
-
-**跳过 NULL 值**
-
-```sql title=Query
-SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
-```
-
-```response title=Response
-x,y
-```
-
 ## conv {#conv}
 
 引入版本：v25.10.0
@@ -1128,82 +1085,6 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
-## editDistanceRatio {#editDistanceRatio}
-
-引入版本：v26.11.0
-
-计算两个字节字符串之间经归一化的[编辑距离](https://en.wikipedia.org/wiki/Edit_distance)相似度：
-`1 - editDistance(s1, s2) / max(length(s1), length(s2))`。
-返回值介于 `0` (编辑距离等于较长字符串的长度，例如 `'ab'` 和 `'ba'`) 与 `1` (两个字符串相等) 之间。两个空字符串视为相等。
-
-**语法**
-
-```sql
-editDistanceRatio(s1, s2)
-```
-
-**别名**：`levenshteinRatio`
-
-**参数**
-
-* `s1` — 第一个输入字符串。[`String`](/zh/reference/data-types/string)
-* `s2` — 第二个输入字符串。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回两个字符串之间经归一化的编辑距离相似度。[`Float64`](/zh/reference/data-types/float)
-
-**示例**
-
-**使用示例**
-
-```sql title=Query
-SELECT editDistanceRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─editDistanceRatio('kitten', 'sitting')─┐
-│                     0.5714285714285714 │
-└────────────────────────────────────────┘
-```
-
-## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
-
-引入版本：v26.11.0
-
-与 [`editDistanceRatio`](#editDistanceRatio) 类似，但适用于 UTF8-encoded 字符串：编辑距离和长度均按码点计算。
-
-**语法**
-
-```sql
-editDistanceRatioUTF8(s1, s2)
-```
-
-**别名**：`levenshteinRatioUTF8`
-
-**参数**
-
-* `s1` — 第一个输入的 UTF8 字符串。[`String`](/zh/reference/data-types/string)
-* `s2` — 第二个输入的 UTF8 字符串。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回两个 UTF8 字符串之间基于归一化编辑距离的相似度。[`Float64`](/zh/reference/data-types/float)
-
-**示例**
-
-**使用示例**
-
-```sql title=Query
-SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
-```
-
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 引入版本：v24.6.0
@@ -1216,7 +1097,7 @@ SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
 editDistanceUTF8(s1, s2)
 ```
 
-**别名**: `levenshteinDistanceUTF8`, `levenshtein_distance`
+**别名**: `levenshteinDistanceUTF8`
 
 **参数**
 
@@ -1229,7 +1110,7 @@ editDistanceUTF8(s1, s2)
 
 **示例**
 
-**使用示例**
+**用法示例**
 
 ```sql title=Query
 SELECT editDistanceUTF8('我是谁', '我是我') AS distance
@@ -1289,8 +1170,6 @@ SELECT
 endsWith(s, suffix)
 ```
 
-**别名**：`ends_with`
-
 **参数**
 
 * `s` — 要检查的字符串。[`String`](/zh/reference/data-types/string)
@@ -1302,7 +1181,7 @@ endsWith(s, suffix)
 
 **示例**
 
-**使用示例**
+**用法示例**
 
 ```sql title=Query
 SELECT endsWith('ClickHouse', 'House');
@@ -1423,156 +1302,6 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
-## extractHTMLAll {#extractHTMLAll}
-
-引入版本：v26.12.0
-
-按文档顺序返回 HTML 文档中与 CSS 选择器匹配的所有片段，类似于 JavaScript 中的 `document.querySelectorAll`。
-如果匹配的元素相互嵌套，则会同时返回。
-
-选择器支持 CSS 选择器的一个子集，与浏览器中的 `document.querySelector` 兼容：
-
-* 类型选择器和通用选择器：`div`、`*`；
-* ID 和类：`#main`、`.item`；
-* 属性选择器：`[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`；值的比较区分大小写，但 HTML 标准中列为不区分大小写的属性 (如 `type`、`rel`、`lang`、`method`) 除外，且可以通过标志 `i` 和 `s` 覆盖此行为：`[title=hello i]`、`[type=text s]`；
-* 组合器：后代 (`div p`) 、子元素 (`ul > li`) 、相邻兄弟 (`h2 + p`) 、后续兄弟 (`h2 ~ p`) ；
-* 伪类 `:first-child`、`:nth-child(an+b)` (也支持 `odd` 和 `even`) 、接受复合选择器列表的 `:not(...)`、`:root`；
-* 选择器列表：`h1, h2`。
-
-返回结果由选择器末尾的可选伪元素决定 (与 Scrapy 类似) ：
-
-* 默认返回匹配元素本身，包括其标签和内容 (类似于 `outerHTML`) ；
-* `::text` 返回元素的文本内容，按 `extractTextFromHTML` 函数的规则提取，但 `script` 和 `style` 元素的内容按原样返回 (便于提取 JSON-LD) ，`title` 和 `textarea` 的内容则会折叠空白字符；
-* `::attr(name)` 返回该属性的值；不含该属性的元素将被跳过。
-
-HTML 采用单遍近似解析，但会兼顾 HTML 解析器最重要的规则：
-空元素 (`br`、`img` 等) 、自闭合标签 (`<x/>`) 、注释、`CDATA`、原始文本元素 (`script`、`style`、`textarea`、`title`) 、
-无结束标签的元素 (`p`、`li`、`td`、`tr`、`option` 等) 以及未匹配的结束标签。
-标签名和属性名不区分大小写。不会自动插入缺失的 `html`、`head` 和 `body` 元素。
-HTML 实体不会被解码，如需解码，请使用 `decodeHTMLComponent` 函数。
-
-**语法**
-
-```sql
-extractHTMLAll(html, selector)
-```
-
-**参数**
-
-* `html` — HTML 文档或片段。[`String`](/zh/reference/data-types/string)
-* `selector` — CSS 选择器。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回由所有匹配片段组成的数组。[`Array(String)`](/zh/reference/data-types/array)
-
-**示例**
-
-**元素**
-
-```sql title=Query
-SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
-```
-
-```response title=Response
-['<li>One','<li>Two']
-```
-
-**链接**
-
-```sql title=Query
-SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
-```
-
-```response title=Response
-['/a','/b']
-```
-
-**表格单元格**
-
-```sql title=Query
-SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
-```
-
-```response title=Response
-['2','4']
-```
-
-## extractHTMLOne {#extractHTMLOne}
-
-引入版本：v26.12.0
-
-返回 HTML 文档中第一个与 CSS 选择器匹配的片段，作用类似于 JavaScript 中的 `document.querySelector`。
-如果没有任何匹配项，则返回空字符串。
-
-该选择器支持 CSS 选择器的一个子集，与浏览器中的 `document.querySelector` 兼容：
-
-* 类型选择器和通用选择器：`div`、`*`；
-* ID 选择器和类选择器：`#main`、`.item`；
-* 属性选择器：`[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`；值的比较区分大小写，但 HTML 标准中列为不区分大小写的属性 (如 `type`、`rel`、`lang`、`method`) 除外，且可以通过标志 `i` 和 `s` 覆盖此行为：`[title=hello i]`、`[type=text s]`；
-* 组合器：后代 (`div p`) 、子元素 (`ul > li`) 、相邻兄弟 (`h2 + p`) 、后续兄弟 (`h2 ~ p`) ；
-* 伪类 `:first-child`、`:nth-child(an+b)` (也支持 `odd` 和 `even`) 、接受复合选择器列表的 `:not(...)`、`:root`；
-* 选择器列表：`h1, h2`。
-
-返回结果由选择器末尾的可选伪元素决定 (与 Scrapy 类似) ：
-
-* 默认情况下，返回匹配的元素及其标签和内容 (类似于 `outerHTML`) ；
-* `::text` 返回元素的文本内容，按照 `extractTextFromHTML` 函数的规则提取，但 `script` 和 `style` 元素的内容按原样返回 (便于提取 JSON-LD) ，`title` 和 `textarea` 的内容则会折叠空白字符；
-* `::attr(name)` 返回该属性的值；不含该属性的元素将被跳过。
-
-HTML 通过单遍扫描进行近似解析，但会遵循 HTML 解析器最重要的规则：
-空元素 (`br`、`img`、...) 、自闭合标签 (`<x/>`) 、注释、`CDATA`、原始文本元素 (`script`、`style`、`textarea`、`title`) 、
-无结束标签的元素 (`p`、`li`、`td`、`tr`、`option`、...) 以及不匹配的结束标签。
-标签名和属性名不区分大小写。缺失的 `html`、`head` 和 `body` 元素不会被自动插入。
-HTML 实体不会被解码，如需解码，请使用 `decodeHTMLComponent` 函数。
-
-**语法**
-
-```sql
-extractHTMLOne(html, selector)
-```
-
-**参数**
-
-* `html` — HTML 文档或片段。[`String`](/zh/reference/data-types/string)
-* `selector` — CSS 选择器。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回第一个匹配的片段；若无匹配，则返回空字符串。[`String`](/zh/reference/data-types/string)
-
-**示例**
-
-**元素**
-
-```sql title=Query
-SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
-```
-
-```response title=Response
-<li class="x">Two</li>
-```
-
-**文本**
-
-```sql title=Query
-SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
-```
-
-```response title=Response
-Title here
-```
-
-**属性**
-
-```sql title=Query
-SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
-```
-
-```response title=Response
-https://example.com/a.png
-```
-
 ## extractTextFromHTML {#extractTextFromHTML}
 
 引入版本：v21.3.0
@@ -1582,7 +1311,7 @@ https://example.com/a.png
 此函数会移除 HTML 标签、注释以及 script/style 元素，仅保留文本内容。它支持：
 
 * 移除所有 HTML/XML 标签
-* 移除注释 (`<!-- -->`)
+* 移除注释 (`{/* */}`)
 * 移除 script 和 style 元素及其内容
 * 处理 CDATA 区段 (按原样复制)
 * 正确处理并规范化空白字符
@@ -2250,29 +1979,23 @@ münchen
 
 引入版本：v26.3.0
 
-返回一个用于自然排序的键：按这些键排序后，字符串将呈现自然顺序，即连续的数字位会作为一个数值进行比较，因此 `a2` 排在 `a10` 之前。
-
-可选参数 `mode` 用于指定非数字字符的比较方式：
-
-* `0` (默认) ：逐个将字符与另一个字符串中相同位置上的字符或数值进行比较。因此 `host-1` 排在 `host2` 之前，因为 `-` 是与数值 `2` 进行比较的。
-* `1`：将连续的非数字字符作为一个整体，与另一个字符串中相同位置上的字符序列进行比较；仅当数值之前的字符序列相等时，才会比较该数值。因此 `host2` 排在 `host-1` 之前，因为 `host` 是与 `host-` 进行比较的。该顺序与 PromQL 函数 `sort_by_label` 的排序顺序一致。
+该函数用于自然排序。
 
 **语法**
 
 ```sql
-naturalSortKey(s[, mode])
+naturalSortKey(s)
 ```
 
-**别名**：`NATURAL_SORT_KEY`
+**别名**: `NATURAL_SORT_KEY`
 
 **参数**
 
 * `s` — 要转换为自然排序键的字符串。[`String`](/zh/reference/data-types/string)
-* `mode` — 可选。非数字字符的比较方式：`0` (默认) 或 `1`。[`const UInt*`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
-返回由 `s` 生成的自然排序键字符串。[`String`](/zh/reference/data-types/string)
+返回由 `s` 转换得到的自然排序键字符串。[`String`](/zh/reference/data-types/string)
 
 **示例**
 
@@ -2290,20 +2013,6 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
-```
-
-**两种模式**
-
-```sql title=Query
-SELECT
-    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
-    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
-```
-
-```response title=Response
-┌─default_mode────────────────┬─mode_1──────────────────────┐
-│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
-└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -2972,7 +2681,7 @@ SELECT soundex('aksel')
 
 ## space {#space}
 
-引入版本：v23.5.0
+首次引入版本：v23.5.0
 
 按指定次数重复拼接空格 (` `) 。
 
@@ -2992,7 +2701,7 @@ space(n)
 
 **示例**
 
-**使用示例**
+**用法示例**
 
 ```sql title=Query
 SELECT space(3) AS res, length(res);
@@ -3164,7 +2873,7 @@ SELECT sparseGramsUTF8('алиса', 3)
 
 ## startsWith {#startsWith}
 
-引入版本：v1.1.0
+首次引入于：v1.1.0
 
 检查字符串是否以给定字符串开头。
 
@@ -3174,11 +2883,9 @@ SELECT sparseGramsUTF8('алиса', 3)
 startsWith(s, prefix)
 ```
 
-**别名**：`starts_with`
-
 **参数**
 
-* `s` — 待检查的字符串。[`String`](/zh/reference/data-types/string)
+* `s` — 要检查的字符串。[`String`](/zh/reference/data-types/string)
 * `prefix` — 要检查的前缀。[`String`](/zh/reference/data-types/string)
 
 **返回值**
@@ -3444,92 +3151,6 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 ┌─jaccard_index─┐
 │          0.75 │
 └───────────────┘
-```
-
-## stringSimilarityRatio {#stringSimilarityRatio}
-
-引入版本：v26.11.0
-
-计算两个字节字符串之间归一化的 indel 相似度，结果与 Python 的 `Levenshtein.ratio` 相同：
-`2 * LCS / (length(s1) + length(s2))`，其中 `LCS` 为[最长公共子序列](https://en.wikipedia.org/wiki/Longest_common_subsequence)的长度。
-也可等价表示为 `1 - (insertions + deletions) / (length(s1) + length(s2))`。
-返回值介于 `0` (完全不同) 和 `1` (字符串相等) 之间。两个空字符串视为相等。
-
-**语法**
-
-```sql
-stringSimilarityRatio(s1, s2)
-```
-
-**参数**
-
-* `s1` — 第一个输入字符串。[`String`](/zh/reference/data-types/string)
-* `s2` — 第二个输入字符串。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回两个字符串之间归一化的 indel 相似度。[`Float64`](/zh/reference/data-types/float)
-
-**示例**
-
-**使用示例**
-
-```sql title=Query
-SELECT stringSimilarityRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─stringSimilarityRatio('kitten', 'sitting')─┐
-│                         0.6153846153846154 │
-└────────────────────────────────────────────┘
-```
-
-**名称的模糊匹配**
-
-```sql title=Query
-SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
-```
-
-```response title=Response
-┌─name─────────┐
-│ Equinix      │
-│ Equinix Inc. │
-└──────────────┘
-```
-
-## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
-
-引入版本：v26.11.0
-
-与 [`stringSimilarityRatio`](#stringSimilarityRatio) 类似，但适用于 UTF8-encoded 字符串：长度按码点计算。
-
-**语法**
-
-```sql
-stringSimilarityRatioUTF8(s1, s2)
-```
-
-**参数**
-
-* `s1` — 第一个输入的 UTF8 字符串。[`String`](/zh/reference/data-types/string)
-* `s2` — 第二个输入的 UTF8 字符串。[`String`](/zh/reference/data-types/string)
-
-**返回值**
-
-返回两个 UTF8 字符串之间归一化的 indel 相似度。[`Float64`](/zh/reference/data-types/float)
-
-**示例**
-
-**使用示例**
-
-```sql title=Query
-SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
 ```
 
 ## substring {#substring}

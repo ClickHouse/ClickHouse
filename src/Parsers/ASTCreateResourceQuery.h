@@ -7,7 +7,6 @@
 
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/ResourceAccessMode.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -20,13 +19,13 @@ public:
     {
         ResourceAccessMode mode{};
         std::optional<String> disk; // Applies to all disks if not set
-        [[nodiscard]] CostUnit unit() const { return costUnitForMode(mode); }
+        CostUnit unit() const { return costUnitForMode(mode); }
 
         friend bool operator ==(const Operation & lhs, const Operation & rhs) { return lhs.mode == rhs.mode && lhs.disk == rhs.disk; }
         friend bool operator !=(const Operation & lhs, const Operation & rhs) { return !(lhs == rhs); }
     };
 
-    using Operations = VectorWithMemoryTracking<Operation>;
+    using Operations = std::vector<Operation>;
 
     ASTPtr resource_name;
     Operations operations; /// List of operations that require this resource

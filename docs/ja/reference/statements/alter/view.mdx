@@ -240,16 +240,11 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
-
--- Do not refresh the view on any replica.
-ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
-
-後続の `MODIFY REFRESH` で `SETTINGS allow_refresh = 0` を指定しない場合、この設定は既定値にリセットされるため、すべてのレプリカで再びビューがリフレッシュされます。
 
 制限事項:
 
-* `ALTER TABLE ... MODIFY SETTING` は materialized view ではサポートされていません。ただし、ClickHouse Cloud の [`MODIFY SETTING ... ON LOCAL GROUP`](/ja/reference/statements/alter/setting#on-local-group) は例外です。それ以外の場合、リフレッシュ設定は `MODIFY REFRESH` でのみ変更できます。
+* `ALTER TABLE ... MODIFY SETTING` は materialized view ではサポートされていません。リフレッシュ設定は `MODIFY REFRESH` でのみ変更できます。
 * `APPEND` の追加または削除はサポートされていません。
 * `all_replicas` リフレッシュ設定は、ビューの作成後は変更できません。
 

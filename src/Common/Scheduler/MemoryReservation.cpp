@@ -232,8 +232,7 @@ void MemoryReservation::unregisterSpillable(const ISpillable * spillable, const 
         chassert(entry.reservation == this && entry.owners > 0);
         if (entry.scheduled_owner == owner)
             entry.scheduled_owner = nullptr;
-        --entry.owners;
-        if (entry.owners)
+        if (--entry.owners)
             return;
         chassert(!entry.in_progress);
         reclaimable_total -= std::exchange(entry.reclaimable, 0);

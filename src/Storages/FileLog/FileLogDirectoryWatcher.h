@@ -51,16 +51,17 @@ public:
 
     Error getErrorAndReset();
 
-    [[nodiscard]] const std::string & getPath() const;
+    const std::string & getPath() const;
 
 private:
     friend class DirectoryWatcherBase;
-    void onItemAdded(const DirectoryWatcherBase::DirectoryEvent & ev);
-    void onItemRemoved(const DirectoryWatcherBase::DirectoryEvent & ev);
-    void onItemModified(const DirectoryWatcherBase::DirectoryEvent & ev);
-    void onItemMovedFrom(const DirectoryWatcherBase::DirectoryEvent & ev);
-    void onItemMovedTo(const DirectoryWatcherBase::DirectoryEvent & ev);
-    void onError(const Exception &);
+    /// Here must pass by value, otherwise will lead to stack-use-of-scope.
+    void onItemAdded(DirectoryWatcherBase::DirectoryEvent ev);
+    void onItemRemoved(DirectoryWatcherBase::DirectoryEvent ev);
+    void onItemModified(DirectoryWatcherBase::DirectoryEvent ev);
+    void onItemMovedFrom(DirectoryWatcherBase::DirectoryEvent ev);
+    void onItemMovedTo(DirectoryWatcherBase::DirectoryEvent ev);
+    void onError(Exception);
     /// Hands the events of one watcher pass to `getEventsAndReset` together.
     void commitEvents();
 

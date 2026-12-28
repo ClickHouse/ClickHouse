@@ -45,11 +45,9 @@ CREATE TABLE s3_engine_table (name String, value UInt32)
 * `format` — 文件的[格式](/zh/reference/formats/index#formats-overview)。
 * `aws_access_key_id`, `aws_secret_access_key` - [AWS](https://aws.amazon.com/) 账户用户的长期凭证。你可以使用它们对请求进行身份验证。该参数是可选的。如果未指定凭证，则会使用配置文件中的凭证。更多信息请参见 [Using S3 for Data Storage](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-s3)。
 * `compression` — 压缩类型。支持的值：`none`、`gzip/gz`、`deflate`、`brotli/br`、`xz/LZMA`、`zstd/zst`、`lz4`、`bz2`、`snappy`。该参数是可选的。默认情况下，会根据文件扩展名自动检测压缩类型。对于 `snappy`，传输格式由 [snappy&#95;mode](/zh/reference/settings/session-settings/other#snappy_mode) 设置选择 (默认为 `basic`) 。
-* `partition_strategy` – 可选值：`wildcard` 或 `hive`。`wildcard` 要求路径中包含 `{_partition_id}`，它会被替换为分区键。`hive` 不允许使用通配符，假定该路径是表根路径，并生成 Hive 风格的分区目录，以 Snowflake IDs 作为文件名、文件格式作为扩展名。未显式指定策略时，包含 `{_partition_id}` 的路径使用 `wildcard`。包含其他 通配符 的路径不使用分区策略，并忽略 `PARTITION BY`。不包含 通配符 的路径在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
+* `partition_strategy` – 可选值：`wildcard` 或 `hive`。`wildcard` 要求路径中包含 `{_partition_id}`，它会被替换为分区键。`hive` 不允许使用通配符，假定该路径是表根路径，并生成 Hive 风格的分区目录，以 Snowflake IDs 作为文件名、文件格式作为扩展名。未显式指定策略时，包含 `{_partition_id}` 的路径使用 `wildcard`。包含其他 glob 的路径不使用分区策略，并忽略 `PARTITION BY`。不包含 glob 的路径在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
 * `partition_columns_in_data_file` - 仅与 `hive` 分区策略一起使用。用于告知 ClickHouse 是否应在数据文件中包含分区列。默认为 `false`。
 * `storage_class_name` - 可选值：`STANDARD`、`REDUCED_REDUNDANCY`、`STANDARD_IA`、`ONEZONE_IA`、`INTELLIGENT_TIERING`、`GLACIER_IR`、`EXPRESS_ONEZONE`。仅支持可立即检索的 S3 storage classes (不支持 `GLACIER` 和 `DEEP_ARCHIVE` 等归档类) 。可用于指定 [AWS S3 Intelligent Tiering](https://aws.amazon.com/s3/storage-classes/intelligent-tiering/)。
-* `upload_checksum_algorithm` - 可选。上传时使用的校验和算法：`MD5` (以 `Content-MD5` 发送) 、`CRC32` 或 `SHA256` (以 `x-amz-checksum-*` 发送) 。留空时使用 `Content-MD5`，对于 S3Express 桶则使用 `CRC32`。对 GCS 无效。
-* `delete_checksum_algorithm` - 可选。批量 `DeleteObjects` 请求所用的校验和算法：`MD5` (以 `Content-MD5` 发送) 、`CRC32` 或 `SHA256`。留空时使用 `MD5`；对于 S3Express 桶使用 `CRC32`；当 `MD5` 不可用 (FIPS 模式) 或被服务器拒绝时使用 `SHA256`。对 GCS 无效。
 * `extra_credentials` - 可选。用于在 ClickHouse Cloud 中传递用于基于角色的访问控制的 `role_arn`。配置步骤请参见 [Secure S3](/zh/products/cloud/guides/data-sources/accessing-s3-data-securely)。
 
 ### 数据缓存 {#data-cache}
@@ -85,17 +83,17 @@ SETTINGS filesystem_cache_name = 'cache_for_s3', enable_filesystem_cache = 1;
 
 ### PARTITION BY {#partition-by}
 
-`PARTITION BY` —— 可选。在大多数情况下，你不需要分区键；即使需要，通常也无需使用比按月更细的分区键。分区主要是一种数据管理手段：每个分区都会写入单独的文件。使用 `hive` 分区策略时，对分区列进行过滤的查询只会读取匹配分区的文件。绝不要使用粒度过细的分区。不要按客户标识符或名称对数据进行分区。
+`PARTITION BY` —— 可选。在大多数情况下，你不需要分区键；即使需要，通常也无需使用比按月更细的分区键。分区不会加快查询速度 (与 `ORDER BY` 表达式不同) 。绝不要使用粒度过细的分区。不要按客户标识符或名称对数据进行分区 (应改为将客户标识符或名称作为 `ORDER BY` 表达式中的第一列) 。
 
-`hive` 分区策略是 `file_like_engine_default_partition_strategy` 设置的默认值。使用该策略时，分区键必须由表列组成，例如 `PARTITION BY (year, month)`。像 `toYYYYMM(date_column)` 这样的表达式需要使用 `wildcard` 策略，并在路径中包含 `{_partition_id}`。使用 `wildcard` 策略的表只能写入，不能读取。
+如果按月分区，请使用 `toYYYYMM(date_column)` 表达式，其中 `date_column` 是一个 [Date](/zh/reference/data-types/date) 类型的日期列。这里的分区名称采用 `"YYYYMM"` 格式。
 
 #### 分区策略 {#partition-strategy}
 
 `wildcard`：将文件路径中的 `{_partition_id}` 通配符替换为实际的分区键。不支持读取。当路径包含 `{_partition_id}` 时，默认选择此策略。
 
-未设置 `partition_strategy` 时，包含其他 通配符 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 通配符 的路径会在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
+未设置 `partition_strategy` 时，包含其他 glob 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 glob 的路径会在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
 
-`hive` 实现了适用于读写的 Hive 风格分区。读取通过递归 通配符 模式实现，等价于 `SELECT * FROM s3('table_root/**.parquet')`，区别在于会按照 Hive 生态系统的惯例跳过隐藏路径 (即表根目录下以 `_` 或 `.` 开头的路径分段，例如 `_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) 。对于未使用分区策略的普通 通配符 路径，可通过 `s3_skip_hidden_files` / `azure_skip_hidden_files` / `hdfs_skip_hidden_files` 设置实现相同的过滤。
+`hive` 实现了适用于读写的 Hive 风格分区。读取通过递归 glob 模式实现，等价于 `SELECT * FROM s3('table_root/**.parquet')`。
 写入时会按以下格式生成文件：`<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`。
 
 注意：使用 `hive` 分区策略时，`use_hive_partitioning` 设置不会生效。
@@ -363,21 +361,20 @@ CREATE TABLE aapl_stock (Date Date, Open Float32, High Float32, Low Float32, Clo
 以下设置可在配置文件中为指定端点设置 (将按 URL 的精确前缀匹配) ：
 
 * `endpoint` — 指定端点前缀。必填。
-* `access_key_id` and `secret_access_key` — 指定用于该端点的凭证。可选。
-* `use_environment_credentials` — 如果设为 `true`，S3 客户端会尝试从环境变量和 [Amazon EC2](https://en.wikipedia.org/wiki/Amazon_Elastic_Compute_Cloud) 元数据中获取该端点的凭证。可选，默认值为 `false`。
+* `access_key_id` and `secret_access_key` — 指定用于该端点的凭据。可选。
+* `use_environment_credentials` — 如果设为 `true`，S3 客户端会尝试从环境变量和 [Amazon EC2](https://en.wikipedia.org/wiki/Amazon_Elastic_Compute_Cloud) 元数据中获取该端点的凭据。可选，默认值为 `false`。
 * `region` — 指定 S3 区域名称。可选。
-* `use_insecure_imds_request` — 如果设为 `true`，S3 客户端在从 Amazon EC2 元数据获取凭证时会使用不安全的 IMDS 请求。可选，默认值为 `false`。
-* `expiration_window_seconds` — 用于检查基于过期时间的凭证是否已过期的宽限期。可选，默认值为 `120`。
-* `no_sign_request` - 忽略所有凭证，使请求不带签名。适用于访问公共存储桶。
-* `request_payer` - 设为 `requester` 即可访问请求方付费存储桶：发往该端点的每个请求都会携带请求头 `x-amz-request-payer: requester`。可选。优先级高于 [`s3_request_payer`](/zh/reference/settings/session-settings/s3#s3_request_payer) 设置。
+* `use_insecure_imds_request` — 如果设为 `true`，S3 客户端在从 Amazon EC2 元数据获取凭据时会使用不安全的 IMDS 请求。可选，默认值为 `false`。
+* `expiration_window_seconds` — 用于检查基于过期时间的凭据是否已过期的宽限期。可选，默认值为 `120`。
+* `no_sign_request` - 忽略所有凭据，使请求不带签名。适用于访问公共存储桶。
 * `header` — 向发往该端点的请求添加指定的 HTTP 请求头。可选，可指定多次。
-* `access_header` - 在没有来自其他来源的凭证时，向发往该端点的请求添加指定的 HTTP 请求头。
+* `access_header` - 在没有来自其他来源的凭据时，向发往该端点的请求添加指定的 HTTP 请求头。
 * `server_side_encryption_customer_key_base64` — 如果指定，将设置访问使用 SSE-C 加密的 S3 对象所需的请求头。可选。
 * `server_side_encryption_kms_key_id` - 如果指定，将设置访问使用 [SSE-KMS encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html) 的 S3 对象所需的请求头。如果指定空字符串，将使用 AWS 托管的 S3 密钥。可选。
 * `server_side_encryption_kms_encryption_context` - 如果与 `server_side_encryption_kms_key_id` 一起指定，将设置给定的 SSE-KMS 加密上下文请求头。可选。
 * `server_side_encryption_kms_bucket_key_enabled` - 如果与 `server_side_encryption_kms_key_id` 一起指定，将设置用于为 SSE-KMS 启用 S3 存储桶 key 的请求头。可选，可为 `true` 或 `false`，默认不设置 (与存储桶级别设置一致) 。
 * `max_single_read_retries` — 单次读取的最大重试次数。默认值为 `4`。可选。
-* `max_put_rps`, `max_put_burst`, `max_get_rps` and `max_get_burst` - 用于特定端点而非按查询应用的限流设置 (见上文说明) 。可选。
+* `max_put_rps`, `max_put_burst`, `max_get_rps` and `max_get_burst` - 用于特定端点而非按查询应用的 throttling 设置 (见上文说明) 。可选。
 
 **示例：**
 

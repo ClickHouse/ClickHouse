@@ -8,11 +8,7 @@ import requests
 
 from ci.praktika.info import Info
 from ci.praktika.settings import Settings
-from ci.settings.settings import (
-    KEEPER_STRESS_METRICS_DB_NAME,
-    KEEPER_STRESS_METRICS_TABLE_NAME,
-    SECRET_CI_DB_CONNECTION,
-)
+from ci.settings.settings import SECRET_CI_DB_CONNECTION
 
 
 class CIDBCluster:
@@ -199,6 +195,9 @@ class CIDBCluster:
                     continue
                 else:
                     break
+            # TODO
+            # except as ex:
+            #     print(f"WARNING: CIDB query failed with exception: {ex} - retry")
             except Exception as ex:
                 print(f"ERROR: CIDB query failed with exception: {ex}")
                 traceback.print_exc()
@@ -225,8 +224,8 @@ class CIDBCluster:
         if not self.is_ready():
             print("ERROR: CIDBCluster not ready, skipping keeper metrics ingestion")
             return 0, 0
-        metrics_db = KEEPER_STRESS_METRICS_DB_NAME
-        table = KEEPER_STRESS_METRICS_TABLE_NAME
+        metrics_db = Settings.KEEPER_STRESS_METRICS_DB_NAME
+        table = Settings.KEEPER_STRESS_METRICS_TABLE_NAME
         for _ident in (metrics_db, table):
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", _ident):
                 raise ValueError(f"Invalid identifier for keeper metrics table: {_ident!r}")
@@ -281,6 +280,6 @@ class CIDBCluster:
 
 if __name__ == "__main__":
     CIDBCluster = CIDBCluster(
-        url="https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com/?user=play", user="", pwd=""
+        url="https://play.clickhouse.com?user=play", user="", pwd=""
     )
     assert CIDBCluster.is_ready()

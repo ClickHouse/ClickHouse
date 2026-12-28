@@ -35,11 +35,11 @@ public:
     using std::vector<SettingChange>::vector;
 
     bool tryGet(std::string_view name, Field & out_value) const;
-    [[nodiscard]] const Field * tryGet(std::string_view name) const;
+    const Field * tryGet(std::string_view name) const;
     Field * tryGet(std::string_view name);
 
     /// The whole change rather than its value, for consumers that also have to look at `shorthand`.
-    [[nodiscard]] const SettingChange * tryGetChange(std::string_view name) const;
+    const SettingChange * tryGetChange(std::string_view name) const;
     SettingChange * tryGetChange(std::string_view name);
 
     /// Inserts element if doesn't exists and returns true, otherwise just returns false
@@ -58,14 +58,7 @@ public:
     /// Applies `other` on top of these changes with `setSetting`.
     void setSettings(const SettingsChanges & other);
 
-    [[nodiscard]] String namesToString() const;
-};
-
-/// The part of a nested `SETTINGS` clause that took effect, as the query node records it.
-struct NestedQuerySettings
-{
-    SettingsChanges changes;
-    std::vector<String> default_settings;
+    String namesToString() const;
 };
 
 }

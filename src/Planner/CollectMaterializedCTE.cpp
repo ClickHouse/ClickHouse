@@ -8,7 +8,6 @@
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -150,7 +149,7 @@ void addBuildSubqueriesForMaterializedCTEsIfNeeded(
     // is always materialized before the CTE at level N-1 that depends on it.
     for (const auto & cte_level : materialized_ctes)
     {
-        VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
+        std::vector<MaterializedCTEPtr> ctes;
         ctes.reserve(cte_level.size());
 
         for (const auto & cte_node : cte_level)
@@ -201,8 +200,7 @@ void addBuildSubqueriesForMaterializedCTEsIfNeeded(
 
         auto delayed_step = std::make_unique<DelayedMaterializingCTEsStep>(
             query_plan.getCurrentHeader(),
-            std::move(ctes),
-            select_query_options.force_materialize_cte);
+            std::move(ctes));
         query_plan.addStep(std::move(delayed_step));
     }
 }

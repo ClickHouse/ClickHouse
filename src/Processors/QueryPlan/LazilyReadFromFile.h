@@ -1,10 +1,8 @@
 #pragma once
 
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/prepareReadingFromFormat.h>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -24,9 +22,9 @@ struct LazyFileRegistry
     /// (The layout mirrors `LazyObjectStorageFileRegistry`, but the two are independent:
     /// a query has a single reading step, so the indexes never mix.)
     static constexpr size_t ROW_INDEX_BITS = 40;
-    static constexpr UInt64 MAX_ROWS_PER_FILE = UInt64{1} << ROW_INDEX_BITS;
+    static constexpr UInt64 MAX_ROWS_PER_FILE = 1ul << ROW_INDEX_BITS;
     static constexpr UInt64 ROW_INDEX_MASK = MAX_ROWS_PER_FILE - 1;
-    static constexpr UInt64 MAX_FILES = UInt64{1} << (64 - ROW_INDEX_BITS);
+    static constexpr UInt64 MAX_FILES = 1ul << (64 - ROW_INDEX_BITS);
 
     struct FileEntry
     {
@@ -38,7 +36,7 @@ struct LazyFileRegistry
     };
 
     std::mutex mutex;
-    VectorWithMemoryTracking<FileEntry> files;
+    std::vector<FileEntry> files;
 
     UInt64 registerFile(const String & path, const String & version_token);
 };
@@ -56,13 +54,13 @@ struct FileLazyMaterializingRows : public ILazyMaterializingRows
 
     /// Filled by filterRangesAndFillRows: the files that contain surviving rows, in the order of
     /// their file index, with the sorted row indexes to read from each of them.
-    VectorWithMemoryTracking<FileRows> rows_in_files;
+    std::vector<FileRows> rows_in_files;
 
     LazyFileRegistryPtr file_registry;
 
     explicit FileLazyMaterializingRows(LazyFileRegistryPtr file_registry_);
 
-    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
+    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
 };
 
 using FileLazyMaterializingRowsPtr = std::shared_ptr<FileLazyMaterializingRows>;

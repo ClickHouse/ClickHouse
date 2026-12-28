@@ -54,9 +54,6 @@ public:
 
     const String & getClusterName() const { return cluster_name; }
 
-    /// The existing table that the replicas read by its name, if this storage reads such a table.
-    virtual std::optional<QualifiedTableName> getTableReadOnReplicas() const { return {}; }
-
     /// Prepare the `SELECT ... FROM f(...)` query (`f` is a table function) for the other nodes of the cluster: add the
     /// structure and format arguments so that the nodes do not infer the schema again, and turn a plain table
     /// function (`url`, `s3`, ...) that `parallel_replicas_for_cluster_engines` converted into this cluster
@@ -94,10 +91,6 @@ public:
         bool /*add_structure_and_format*/) {}
 
 protected:
-    /// Without a cluster secret the workers record the rows their input formats skip (`input_format_record_errors_file_path`)
-    /// as the cluster's configured user, so the user who asks for it must be allowed to write on this node.
-    static void checkWriteAccessIfErrorsAreRecorded(const ContextPtr & context);
-
     virtual void updateBeforeRead(const ContextPtr &) {}
 
     virtual void updateConfigurationIfNeeded(ContextPtr /* context */) {}
@@ -111,7 +104,7 @@ private:
 class ReadFromCluster : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromCluster"; }
+    std::string getName() const override { return "ReadFromCluster"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
@@ -143,7 +136,6 @@ public:
 private:
     std::shared_ptr<IStorageCluster> storage;
     ASTPtr query_to_send;
-    String pushed_down_filter;
     QueryProcessingStage::Enum processed_stage;
     ClusterPtr cluster;
     LoggerPtr log;

@@ -1,5 +1,4 @@
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Common/SipHash.h>
@@ -54,16 +53,6 @@ void ASTSelectIntersectExceptQuery::formatImpl(WriteBuffer & ostr, const FormatS
         bool need_parens = (*it)->as<ASTSelectWithUnionQuery>() != nullptr
             || (*it)->as<ASTSelectIntersectExceptQuery>() != nullptr;
 
-        /// Except for an `INTERSECT` on the right of `EXCEPT` carrying the trailing `SETTINGS` clause, as in
-        /// `A EXCEPT ALL B INTERSECT ALL C SETTINGS ...`: the clause applies to the whole query, and parentheses would
-        /// keep it to the `INTERSECT`. `INTERSECT` binds tighter than `EXCEPT`, so they are not needed. A parenthesized
-        /// `INTERSECT` is wrapped into `ASTSelectWithUnionQuery`, so it is not matched here.
-        if (const auto * intersect = (*it)->as<ASTSelectIntersectExceptQuery>(); intersect && std::next(it) == children.end()
-            && (final_operator == Operator::EXCEPT_ALL || final_operator == Operator::EXCEPT_DISTINCT)
-            && (intersect->final_operator == Operator::INTERSECT_ALL || intersect->final_operator == Operator::INTERSECT_DISTINCT)
-            && getTrailingSettings(*it))
-            need_parens = false;
-
         if (need_parens)
         {
             ostr << indent_str;
@@ -74,58 +63,6 @@ void ASTSelectIntersectExceptQuery::formatImpl(WriteBuffer & ostr, const FormatS
         {
             (*it)->format(ostr, settings, state, frame);
         }
-    }
-}
-
-ASTPtr ASTSelectIntersectExceptQuery::getTrailingSettings(const ASTPtr & last_operand)
-{
-    ASTPtr operand = last_operand;
-    while (const auto * intersect_except = operand ? operand->as<ASTSelectIntersectExceptQuery>() : nullptr)
-    {
-        if (intersect_except->children.empty())
-            return nullptr;
-        operand = intersect_except->children.back();
-    }
-
-    if (const auto * select = operand ? operand->as<ASTSelectQuery>() : nullptr)
-        return select->settings();
-    return nullptr;
-}
-
-void ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(ASTPtr & operand)
-{
-    auto wrap = [](ASTPtr & node)
-    {
-        auto wrapper = make_intrusive<ASTSelectWithUnionQuery>();
-        wrapper->union_mode = SelectUnionMode::UNION_ALL;
-        wrapper->is_normalized = true;
-        wrapper->list_of_selects = make_intrusive<ASTExpressionList>();
-        wrapper->list_of_selects->children.push_back(node);
-        wrapper->children.push_back(wrapper->list_of_selects);
-        node = std::move(wrapper);
-    };
-
-    ASTPtr * node = &operand;
-    if (const auto * select = (*node)->as<ASTSelectQuery>())
-    {
-        if (select->settings())
-            wrap(*node);
-        return;
-    }
-
-    while (auto * intersect_except = (*node)->as<ASTSelectIntersectExceptQuery>())
-    {
-        if (intersect_except->children.empty())
-            return;
-
-        auto & last = intersect_except->children.back();
-        if (const auto * select = last->as<ASTSelectQuery>())
-        {
-            if (select->settings())
-                wrap(*node);
-            return;
-        }
-        node = &last;
     }
 }
 
@@ -198,10 +135,10 @@ void ASTSelectIntersectExceptQuery::readJSON(const Poco::JSON::Object & json)
 
     children = r.readChildren();
 
-    /// An `INTERSECT`/`EXCEPT` query is binary: the plan of a set operation takes exactly two inputs.
-    if (children.size() != 2)
+    /// An `INTERSECT`/`EXCEPT` query requires at least two select operands.
+    if (children.size() < 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Expected two select operands in `SelectIntersectExceptQuery`, got {}, during AST JSON deserialization", children.size());
+            "Expected at least two select operands in `SelectIntersectExceptQuery`, got {}, during AST JSON deserialization", children.size());
 
     /// Every child must be a select operand: `getListOfSelects` (and the interpreter built on
     /// top of it) only recognizes these three node types and silently drops any other, while

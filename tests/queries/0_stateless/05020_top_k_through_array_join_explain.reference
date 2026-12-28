@@ -8,11 +8,11 @@ Limit
    │  Sort description: x ASC
    │  Limit 10
    └──ArrayJoin
-      │  ARRAY JOIN arr.size0 (only sizes)
+      │  ARRAY JOIN arr
       └──ReadFromMergeTree
             Read type: Default
             Parts: 1 | Granules: 1
-            Output: x, arr.size0
+            Output: x, arr
 -- enabled: Sorting and guard move below ArrayJoin
 Output: payload
 
@@ -20,16 +20,16 @@ Limit
 │  Limit 10
 │  Offset 0
 └──ArrayJoin
-   │  ARRAY JOIN arr.size0 (only sizes)
+   │  ARRAY JOIN arr
    └──Sorting
       │  Sort description: x ASC
       │  Limit 10
       └──Filter
-         │  Filter column: arr.size0 != 0
+         │  Filter column: notEmpty(arr)
          └──ReadFromMergeTree
                Read type: Default
                Parts: 1 | Granules: 1
-               Output: payload, arr.size0, x
+               Output: payload, arr, x
 -- LEFT ARRAY JOIN: Sorting moves without a guard
 Output: x
 
@@ -37,16 +37,16 @@ Limit
 │  Limit 10
 │  Offset 0
 └──ArrayJoin
-   │  LEFT ARRAY JOIN arr.size0 (only sizes)
+   │  LEFT ARRAY JOIN arr
    └──Sorting
       │  Sort description: x ASC
       │  Limit 10
       └──ReadFromMergeTree
             Read type: Default
             Parts: 1 | Granules: 1
-            Output: x, arr.size0
+            Output: x, arr
 -- guard spans every joined column
-getSubcolumn(arr, \'size0\') != 0 OR getSubcolumn(arr2, \'size0\') != 0
+notEmpty(arr) OR notEmpty(arr2)
 -- chained ARRAY JOIN: the sort moves below both
 Output: x
 
@@ -54,18 +54,18 @@ Limit
 │  Limit 10
 │  Offset 0
 └──ArrayJoin
-   │  ARRAY JOIN arr2.size0 (only sizes)
+   │  ARRAY JOIN arr2
    └──ArrayJoin
-      │  ARRAY JOIN arr.size0 (only sizes)
+      │  ARRAY JOIN arr
       └──Sorting
          │  Sort description: x ASC
          │  Limit 10
          └──Filter
-            │  Filter column: arr2.size0 != 0 AND arr.size0 != 0
+            │  Filter column: notEmpty(arr2) AND notEmpty(arr)
             └──ReadFromMergeTree
                   Read type: Default
                   Parts: 1 | Granules: 1
-                  Output: x, arr.size0, arr2.size0
+                  Output: x, arr, arr2
 -- joined sort key: not rewritten
 Output: arr
 
@@ -90,13 +90,12 @@ Limit
 │  WITH TIES
 └──Sorting
    │  Sort description: x ASC
-   │  Limit 10 with ties
    └──ArrayJoin
-      │  ARRAY JOIN arr.size0 (only sizes)
+      │  ARRAY JOIN arr
       └──ReadFromMergeTree
             Read type: Default
             Parts: 1 | Granules: 1
-            Output: x, arr.size0
+            Output: x, arr
 -- exact rows before limit: not rewritten
 Output: x
 
@@ -108,11 +107,11 @@ Limit
    │  Sort description: x ASC
    │  Limit 10
    └──ArrayJoin
-      │  ARRAY JOIN arr.size0 (only sizes)
+      │  ARRAY JOIN arr
       └──ReadFromMergeTree
             Read type: Default
             Parts: 1 | Granules: 1
-            Output: x, arr.size0
+            Output: x, arr
 -- LIMIT BY blocks the rewrite
 Output: x
 
@@ -123,18 +122,16 @@ Limit
    │  Columns: x
    │  Length 1
    │  Offset 0
-   │  Preserve input order: 1
    └──Sorting
       │  Sort description: x ASC
       │  Per-stream LIMIT BY columns: x
       │  Per-stream LIMIT BY length 1
-      │  Per-stream LIMIT BY outer limit 10
       └──ArrayJoin
-         │  ARRAY JOIN arr.size0 (only sizes)
+         │  ARRAY JOIN arr
          └──ReadFromMergeTree
                Read type: Default
                Parts: 1 | Granules: 1
-               Output: x, arr.size0
+               Output: x, arr
 -- several aligned arrays: not rewritten, the step checks their sizes
 Output: x, arr, arr2
 
@@ -179,11 +176,11 @@ Limit
    │  Result sort description: pk ASC
    │  Limit 10
    └──ArrayJoin
-      │  ARRAY JOIN arr.size0 (only sizes)
+      │  ARRAY JOIN arr
       └──ReadFromMergeTree
             Read type: InOrder
             Parts: 1 | Granules: 1
-            Output: x, arr.size0, pk
+            Output: x, arr, pk
 -- read in order does not reach a read below a final DISTINCT: rewritten
 Output: pk
 
@@ -191,7 +188,7 @@ Limit
 │  Limit 10
 │  Offset 0
 └──ArrayJoin
-   │  ARRAY JOIN arr (only sizes)
+   │  ARRAY JOIN arr
    └──Sorting
       │  Sort description: pk ASC
       │  Limit 10
@@ -200,7 +197,7 @@ Limit
          └──Distinct
             │  Columns: pk, x, arr
             └──Filter
-               │  Filter column: getSubcolumn(arr, \'size0\') != 0
+               │  Filter column: notEmpty(arr)
                └──ReadFromMergeTree
                      Read type: Default
                      Parts: 1 | Granules: 1

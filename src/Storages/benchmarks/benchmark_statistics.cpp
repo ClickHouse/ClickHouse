@@ -67,10 +67,10 @@ DataTypePtr makeDataType(ColumnKind kind)
 {
     switch (kind)
     {
-        case ColumnKind::UInt64: return make_intrusive<DataTypeUInt64>();
-        case ColumnKind::Float64: return make_intrusive<DataTypeFloat64>();
-        case ColumnKind::String: return make_intrusive<DataTypeString>();
-        case ColumnKind::NullableUInt64: return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
+        case ColumnKind::UInt64: return std::make_shared<DataTypeUInt64>();
+        case ColumnKind::Float64: return std::make_shared<DataTypeFloat64>();
+        case ColumnKind::String: return std::make_shared<DataTypeString>();
+        case ColumnKind::NullableUInt64: return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
     }
 
     UNREACHABLE();
@@ -161,7 +161,7 @@ size_t serializedSize(const ColumnStatisticsPtr & statistics)
 {
     String data;
     WriteBufferFromString buffer(data);
-    statistics->serialize(buffer, LATEST_STATISTICS_FILE_VERSION);
+    statistics->serialize(buffer);
     buffer.finalize();
     return data.size();
 }
@@ -178,7 +178,7 @@ void benchmarkSerialize(benchmark::State & state, const std::vector<StatisticsTy
     {
         data.clear();
         WriteBufferFromString buffer(data);
-        statistics->serialize(buffer, LATEST_STATISTICS_FILE_VERSION);
+        statistics->serialize(buffer);
         buffer.finalize();
         benchmark::DoNotOptimize(data.data());
         benchmark::ClobberMemory();

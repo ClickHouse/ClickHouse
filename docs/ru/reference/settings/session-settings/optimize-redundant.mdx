@@ -21,14 +21,6 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Обнаруживает конфликтующие и избыточные условия сравнения для одного и того же выражения в цепочках AND. Например, `a < 1 AND a > 5` будет переписано в `false`. Противоречие между двумя условиями `equals` для одного и того же выражения (например, `a = 1 AND a = 2`) обнаруживается независимо от этой настройки.
 
-## optimize_redundant_distinct_in_aggregate_functions {#optimize_redundant_distinct_in_aggregate_functions}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка, удаляющая DISTINCT из агрегатных функций, которые игнорируют одинаковые значения, чтобы не строить множество уникальных значений."}]}]} />
-
-Удаляет `DISTINCT` из агрегатных функций, результат которых не зависит от дубликатов: например, `min(DISTINCT x)` переписывается как `min(x)`. Применяется к `min`, `max`, `any`, функциям семейства `uniq` (кроме `uniqUpTo`), `groupUniqArray`, `groupBitOr`, `groupBitAnd` и `groupBitmap`. Не применяется к аргументам типа `LowCardinality` и к вторичным запросам в составе распределённых запросов.
-
 ## optimize_redundant_functions_in_order_by {#optimize_redundant_functions_in_order_by}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

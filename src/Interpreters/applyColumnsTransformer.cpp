@@ -54,8 +54,6 @@ void setTransformerAlias(ASTPtr & node, const String & alias)
 
 void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer, ASTs & nodes)
 {
-    const String lambda_argument_name = transformer.getLambdaArgumentName();
-
     for (auto & column : nodes)
     {
         String name;
@@ -80,7 +78,7 @@ void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer
                 stack.pop();
                 for (auto & child : ast->children)
                 {
-                    if (auto arg_name = tryGetIdentifierName(child); arg_name && arg_name == lambda_argument_name)
+                    if (auto arg_name = tryGetIdentifierName(child); arg_name && arg_name == transformer.lambda_arg)
                     {
                         child = column->clone();
                         continue;
@@ -117,7 +115,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 
         for (auto it = nodes.begin(); it != nodes.end();)
         {
-            if (const auto * id = (*it)->as<ASTIdentifier>())
+            if (const auto * id = it->get()->as<ASTIdentifier>())
             {
                 auto expected_column = expected_columns.find(id->shortName());
                 if (expected_column != expected_columns.end())
@@ -136,7 +134,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 
         for (auto it = nodes.begin(); it != nodes.end();)
         {
-            if (auto * id = (*it)->as<ASTIdentifier>())
+            if (auto * id = it->get()->as<ASTIdentifier>())
             {
                 if (RE2::PartialMatch(id->shortName(), *regexp))
                 {
@@ -152,7 +150,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
     {
         String expected_columns_str;
         std::for_each(expected_columns.begin(), expected_columns.end(),
-            [&](const String & x) { expected_columns_str += (" " + x) ; });
+            [&](String x) { expected_columns_str += (" " + x) ; });
 
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Columns transformer EXCEPT expects following column(s) :{}",
             expected_columns_str);

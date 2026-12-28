@@ -4,8 +4,6 @@
 -- result against an unsharded oracle (hash where the algorithm can change), so a silent wrong
 -- result fails too; the rest are header and plan-shape guards. The guards matter because every
 -- result cell passes vacuously if the plan silently stops sharding, prewhering or reading in order.
--- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
-SET force_primary_key_reverse_order = 0;
 
 SET join_algorithm = 'full_sorting_merge';
 SET query_plan_join_shard_by_pk_ranges = 1;
@@ -20,6 +18,7 @@ SET optimize_read_in_order = 1;
 SET enable_parallel_replicas = 0;
 -- The correlated EXISTS cell needs the analyzer; the old analyzer rewrites EXISTS into a subquery
 -- with no outer scope, and `compatibility` randomization can revert both settings.
+SET enable_analyzer = 1;
 SET allow_correlated_subqueries = 1;
 -- A null-rejecting filter on the non-preserved side otherwise rewrites the outer join kinds, so the
 -- labelled kind would not be the executed one (LEFT becomes INNER, FULL becomes RIGHT).

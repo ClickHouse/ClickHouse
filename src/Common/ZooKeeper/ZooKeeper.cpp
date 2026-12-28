@@ -1,6 +1,5 @@
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/OpenTelemetryTraceContext.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
@@ -22,7 +21,7 @@
 #include <Core/ServerUUID.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <base/sort.h>
 
 #include <Poco/Net/NetException.h>
@@ -37,6 +36,8 @@
 
 #include <fmt/ranges.h>
 
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -556,29 +557,6 @@ Coordination::Error ZooKeeper::tryCreate(const std::string & path, const std::st
     return tryCreate(path, data, mode, path_created);
 }
 
-Int64 ZooKeeper::increment(const std::string & path, Int64 delta)
-{
-    Int64 value = 0;
-    const auto code = tryIncrement(path, delta, value);
-    if (code != Coordination::Error::ZOK)
-        throw KeeperException::fromPath(code, path);
-    return value;
-}
-
-Coordination::Error ZooKeeper::tryIncrement(const std::string & path, Int64 delta, Int64 & value)
-{
-    if (!isFeatureEnabled(DB::KeeperFeatureFlag::INCREMENT))
-        throw KeeperException::fromMessage(
-            Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
-
-    const Coordination::Requests requests{makeIncrementRequest(path, {}, delta)};
-    Coordination::Responses responses;
-    const auto code = tryMultiNoThrow(requests, responses);
-    if (code == Coordination::Error::ZOK)
-        value = dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
-    return code;
-}
-
 void ZooKeeper::createIfNotExists(const std::string & path, const std::string & data)
 {
     std::string path_created;
@@ -1010,15 +988,18 @@ ZooKeeper::multiImpl(const Coordination::Requests & requests, Coordination::Resp
 
     if (check_session_valid)
     {
-        if (Coordination::isUserError(code) && getFailedOpIndex(code, responses) == requests.size())
+        if (code != Coordination::Error::ZOK && !Coordination::isHardwareError(code)
+            && getFailedOpIndex(code, responses) == requests.size())
         {
             reason = fmt::format("Session was killed: {}", requests_with_check_session.back()->getPath());
             impl->finalize(reason);
             code = Coordination::Error::ZSESSIONMOVED;
         }
         responses.pop_back();
-        /// Only a user error points at a failed operation, the last one is then failed too.
-        chassert(!Coordination::isUserError(code) || responses.back()->error != Coordination::Error::ZOK);
+        /// For some reason, for hardware errors we set ZOK codes for all responses.
+        /// In other cases, if the multi-request status is not ZOK, then the last response status must indicate an error too
+        chassert(
+            code == Coordination::Error::ZOK || Coordination::isHardwareError(code) || responses.back()->error != Coordination::Error::ZOK);
     }
 
     maybeSetSpanStatus(maybe_span, code);
@@ -1110,7 +1091,7 @@ void ZooKeeper::removeChildren(const std::string & path)
         Coordination::Requests ops;
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
+            ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
             children.pop_back();
         }
         multi(ops);
@@ -1128,12 +1109,12 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
         {
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
-                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
-                ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
+                removeChildrenRecursive(fs::path(path) / children.back());
+                ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
             }
             else if (keep_child.remove_subtree)
             {
-                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
+                removeChildrenRecursive(fs::path(path) / children.back());
             }
 
             children.pop_back();
@@ -1142,8 +1123,7 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
     }
 }
 
-bool ZooKeeper::tryRemoveChildrenRecursive(
-    const std::string & path, bool probably_flat, RemoveException keep_child, const std::function<void()> & throw_if_cancelled)
+bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probably_flat, RemoveException keep_child)
 {
     Strings children;
     if (tryGetChildren(path, children) != Coordination::Error::ZOK)
@@ -1152,30 +1132,27 @@ bool ZooKeeper::tryRemoveChildrenRecursive(
     bool removed_as_expected = true;
     while (!children.empty())
     {
-        if (throw_if_cancelled)
-            throw_if_cancelled();
-
         Coordination::Requests ops;
         Strings batch;
         ops.reserve(MULTI_BATCH_SIZE);
         batch.reserve(MULTI_BATCH_SIZE);
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            String child_path = joinZooKeeperPath(path, children.back());
+            String child_path = fs::path(path) / children.back();
 
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
                 /// Will try to avoid recursive getChildren calls if child_path probably has no children.
                 /// It may be extremely slow when path contain a lot of leaf children.
                 if (!probably_flat)
-                    tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                    tryRemoveChildrenRecursive(child_path);
 
                 batch.push_back(child_path);
                 ops.emplace_back(zkutil::makeRemoveRequest(child_path, -1));
             }
             else if (keep_child.remove_subtree && !probably_flat)
             {
-                tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                tryRemoveChildrenRecursive(child_path);
             }
 
             children.pop_back();
@@ -1208,7 +1185,7 @@ bool ZooKeeper::tryRemoveChildrenRecursive(
                 if (probably_flat)
                 {
                     /// It actually has children, let's remove them
-                    tryRemoveChildrenRecursive(batch[i], /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                    tryRemoveChildrenRecursive(batch[i]);
                     tryRemove(batch[i]);
                 }
                 continue;
@@ -1418,9 +1395,9 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
             state->event.set();
     };
 
-    /// One callback per call: it captures this call's state.
-    Coordination::WatchCallbackPtrOrEventPtr watch(std::make_shared<Coordination::WatchCallback>(
-        [state](const Coordination::WatchResponse & response)
+    auto watch = createWatchFromRawCallback("ZooKeeper::waitForDisappear::" + path, [&]() -> Coordination::WatchCallback
+    {
+        return [state](const Coordination::WatchResponse & response)
         {
             if (!state->code)
             {
@@ -1429,7 +1406,8 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
                     state->event_type = response.type;
                 state->event.set();
             }
-        }));
+        };
+    });
     watch.setTriggeredEvent(triggered_event);
 
     /// do-while control structure to allow using this function in non-blocking
@@ -1442,16 +1420,11 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
         if (!state->event.tryWait(1000))
             continue;
 
-        /// Read the code once: every iteration issues a new `get` with the same callback, and a late response
-        /// of an earlier `get` may overwrite the code at any moment, e.g. with `ZNONODE` right after the watch
-        /// reported the deletion. Reading it twice could then pass the `ZNONODE` check and throw on the second read.
-        const auto code = static_cast<Coordination::Error>(state->code.load(std::memory_order_seq_cst));
-
-        if (code == Coordination::Error::ZNONODE)
+        if (state->code == static_cast<int32_t>(Coordination::Error::ZNONODE))
             return true;
 
-        if (code != Coordination::Error::ZOK)
-            throw KeeperException::fromPath(code, path);
+        if (state->code)
+            throw KeeperException::fromPath(static_cast<Coordination::Error>(state->code.load(std::memory_order_seq_cst)), path);
 
         if (state->event_type == Coordination::DELETED)
             return true;
@@ -1580,7 +1553,7 @@ ZooKeeperPtr ZooKeeper::startNewSession() const
 
 void ZooKeeper::initSession()
 {
-    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
+    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
     Coordination::Stat stat;
     if (trySet(session_path, "", -1, &stat) == Coordination::Error::ZOK)
     {
@@ -1595,7 +1568,7 @@ void ZooKeeper::initSession()
 
 void ZooKeeper::addCheckSessionOp(Coordination::Requests & requests) const
 {
-    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
+    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
     requests.push_back(zkutil::makeCheckRequest(session_path, session_node_version));
 }
 
@@ -2194,26 +2167,6 @@ Coordination::RequestPtr makeSetRequest(const std::string & path, const std::str
     request->path = path;
     request->data = data;
     request->version = version;
-    return request;
-}
-
-Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder, Int64 delta)
-{
-    if (!placeholder.empty()
-        && (placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
-            || placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
-        throw Coordination::Exception(
-            Coordination::Error::ZBADARGUMENTS,
-            "The placeholder of an Increment request must be from {} to {} bytes long, got {} bytes",
-            Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE, placeholder.size());
-
-    if (delta < 1)
-        throw Coordination::Exception(Coordination::Error::ZBADARGUMENTS, "The delta of an Increment request must be at least 1, got {}", delta);
-
-    auto request = std::make_shared<Coordination::ZooKeeperIncrementRequest>();
-    request->path = path;
-    request->delta = delta;
-    request->placeholder = placeholder;
     return request;
 }
 

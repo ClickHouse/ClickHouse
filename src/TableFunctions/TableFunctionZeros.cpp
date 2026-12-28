@@ -53,7 +53,7 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionZeros<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"zero", make_intrusive<DataTypeUInt8>()}}};
+    return ColumnsDescription{{{"zero", std::make_shared<DataTypeUInt8>()}}};
 }
 
 template <bool multithreaded>
@@ -69,7 +69,7 @@ void TableFunctionZeros<multithreaded>::parseArguments(const ASTPtr & ast_functi
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
 
     if (!arguments.empty())
-        length = evaluateArgument(getContextToEvaluateArguments(context), arguments[0]);
+        length = evaluateArgument(context, arguments[0]);
 }
 
 template <bool multithreaded>

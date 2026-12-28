@@ -24,7 +24,6 @@ HTTPServerSession::HTTPServerSession(const StreamSocket & socket, HTTPServerPara
     , _firstRequest(true)
     , _keepAliveTimeout(pParams->getKeepAliveTimeout())
     , _maxKeepAliveRequests(pParams->getMaxKeepAliveRequests())
-    , _shutdownPollInterval(pParams->getShutdownPollInterval())
 {
 	setTimeout(pParams->getTimeout());
 }
@@ -39,26 +38,6 @@ void HTTPServerSession::setKeepAliveTimeout(Poco::Timespan keepAliveTimeout)
     _keepAliveTimeout = keepAliveTimeout;
 }
 
-void HTTPServerSession::setStopCallback(std::function<bool()> stopCallback)
-{
-    _stopCallback = std::move(stopCallback);
-}
-
-bool HTTPServerSession::waitForRequest(Poco::Timespan timeout)
-{
-    if (!_stopCallback || _shutdownPollInterval <= 0 || timeout <= 0)
-        return socket().poll(timeout, Socket::SELECT_READ);
-
-    while (!_stopCallback())
-    {
-        if (timeout <= _shutdownPollInterval)
-            return socket().poll(timeout, Socket::SELECT_READ);
-        if (socket().poll(_shutdownPollInterval, Socket::SELECT_READ))
-            return true;
-        timeout -= _shutdownPollInterval;
-    }
-    return false;
-}
 
 
 bool HTTPServerSession::hasMoreRequests()
@@ -69,13 +48,13 @@ bool HTTPServerSession::hasMoreRequests()
 	{
 		_firstRequest = false;
 		--_maxKeepAliveRequests;
-		return waitForRequest(getTimeout());
+		return socket().poll(getTimeout(), Socket::SELECT_READ);
 	}
 	else if (canKeepAlive())
 	{
         if (_maxKeepAliveRequests > 0)
             --_maxKeepAliveRequests;
-        return buffered() > 0 || waitForRequest(_keepAliveTimeout);
+        return buffered() > 0 || socket().poll(_keepAliveTimeout, Socket::SELECT_READ);
     }
 	else
 		return false;

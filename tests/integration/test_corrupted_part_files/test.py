@@ -14,7 +14,6 @@ Converted from stateless tests (which must not modify the server's data on disk)
   - 05229_zero_length_columns_txt_replicated.sh
 """
 
-import base64
 import shlex
 
 import pytest
@@ -64,32 +63,6 @@ def file_nonempty(node, path):
 
 def file_size(node, path):
     return int(bash(node, f"stat -c%s {shlex.quote(path)}").strip())
-
-
-def drop_text_index_caches(node):
-    # Edits keep the file size, so only cached content can hide them.
-    node.query(
-        "SYSTEM DROP TEXT INDEX CACHES; SYSTEM DROP MARK CACHE; SYSTEM DROP UNCOMPRESSED CACHE;"
-        " SYSTEM DROP MMAP CACHE; SYSTEM DROP PAGE CACHE"
-    )
-
-
-def cold_query(node, query, settings):
-    drop_text_index_caches(node)
-    return node.query(query, settings=settings).strip()
-
-
-def cold_query_error(node, query, settings):
-    drop_text_index_caches(node)
-    return node.query_and_get_error(query, settings=settings)
-
-
-def patch_file(node, path, backup, offset, data):
-    # Restores `path` from `backup`, then overwrites the bytes at `offset` with `data`, keeping the size.
-    bash(
-        node,
-        f"cp {backup} {path} && printf '{data}' | dd of={path} bs=1 seek={offset} conv=notrunc status=none",
-    )
 
 
 def test_empty_part_checksums(started_cluster):
@@ -292,6 +265,7 @@ def test_corrupted_columns_substreams_detection(started_cluster):
                  enable_block_number_column = 0, enable_block_offset_column = 0,
                  replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1
         """,
+        settings={"allow_experimental_json_type": 1},
     )
 
     node1.query("""INSERT INTO t_corrupted_substreams_json VALUES (1, '{"a": 1, "b": "hello"}'), (2, '{"a": 2, "c": [1, 2, 3]}')""")
@@ -391,10 +365,9 @@ def test_text_index_corrupted_positions(started_cluster):
         ENGINE = MergeTree ORDER BY k
         -- min_bytes_for_full_part_storage=0: the test edits the raw skp_idx_txt.pos.idx file, which a
         -- packed part keeps inside data.packed instead of on disk.
-        -- Without a posting list codec the phrase is evaluated on the column and never reads .pos.
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 100,
                  replace_long_file_name_to_hash = 0, min_bytes_for_full_part_storage = 0,
-                 allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'pfor'
+                 allow_experimental_text_index_phrase_search = 1
         """,
         settings={"enable_full_text_index": 1},
     )
@@ -421,237 +394,50 @@ def test_text_index_corrupted_positions(started_cluster):
     }
     query = "SELECT count() FROM t_pos WHERE hasPhrase(s, 'needle alpha')"
 
+    def drop_caches():
+        # The edits below keep the file size, so only cached content can hide them.
+        node1.query(
+            "SYSTEM DROP TEXT INDEX CACHES; SYSTEM DROP MARK CACHE; SYSTEM DROP UNCOMPRESSED CACHE;"
+            " SYSTEM DROP MMAP CACHE; SYSTEM DROP PAGE CACHE"
+        )
+
+    def phrase_count():
+        drop_caches()
+        return node1.query(query, settings=index_settings).strip()
+
+    def phrase_error():
+        drop_caches()
+        return node1.query_and_get_error(query, settings=index_settings)
+
     # Control: the intact index agrees with a plain scan, else the cases below would prove nothing.
     expected = node1.query(query, settings={"use_skip_indexes": 0}).strip()
-    assert cold_query(node1, query, index_settings) == expected
+    assert phrase_count() == expected
 
     # Every case keeps the file size. Shrinking it would leave the part's cached size stale, so the
     # query would fail on the seek rather than on the bytes under test.
 
     # Zeroed directory: the stored document count no longer matches the dictionary's.
     bash(node1, f"head -c {size} /dev/zero > {pos}")
-    assert "CORRUPTED_DATA" in cold_query_error(node1, query, index_settings)
+    assert "CORRUPTED_DATA" in phrase_error()
 
     # Oversized declared sizes: high bits set in the directory's leading bytes inflate every count.
-    patch_file(node1, pos, backup, 0, "\\xff\\xff\\xff\\xff")
-    assert "CORRUPTED_DATA" in cold_query_error(node1, query, index_settings)
+    bash(node1, f"cp {backup} {pos} && printf '\\xff\\xff\\xff\\xff' | dd of={pos} bs=1 seek=0 conv=notrunc status=none")
+    assert "CORRUPTED_DATA" in phrase_error()
 
     # A block size past this token's 6-byte blob but inside the file: only a bound taken from the
     # token's own length rejects it. Byte 2 is the first token's block size, asserted so the fixture
     # fails loudly if it ever drifts.
     bash(node1, f"cp {backup} {pos}")
     assert bash(node1, f"od -An -tu1 -N 3 {pos}").split() == ["100", "1", "3"]
-    patch_file(node1, pos, backup, 2, "\\x64")
-    assert "CORRUPTED_DATA" in cold_query_error(node1, query, index_settings)
+    bash(node1, f"printf '\\x64' | dd of={pos} bs=1 seek=2 conv=notrunc status=none")
+    assert "CORRUPTED_DATA" in phrase_error()
 
     # Restored: the query works again, so the failures came from the bytes, not a broken table.
     bash(node1, f"cp {backup} {pos}")
-    assert cold_query(node1, query, index_settings) == expected
+    assert phrase_count() == expected
 
     bash(node1, f"rm -f {backup}")
     node1.query("DROP TABLE t_pos SYNC")
-
-
-def test_text_index_corrupted_postings_rank_cursor(started_cluster):
-    # With rank cursors, phrase search must reject a posting segment off the segment size and positions whose
-    # document count differs from the posting list, not address the wrong position lists.
-    node1.query("DROP TABLE IF EXISTS t_pst SYNC")
-
-    node1.query(
-        """
-        CREATE TABLE t_pst
-        (
-            k UInt64,
-            s String,
-            INDEX txt(s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_block_size = 256) GRANULARITY 1
-        )
-        ENGINE = MergeTree ORDER BY k
-        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 100,
-                 replace_long_file_name_to_hash = 0, min_bytes_for_full_part_storage = 0,
-                 allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'pfor'
-        """,
-        settings={"enable_full_text_index": 1},
-    )
-
-    pst_backup = "/tmp/t_pst_postings.orig"
-    pos_backup = "/tmp/t_pst_positions.orig"
-    try:
-        # 'aaa' is in every row, so its segments cover 256 rows each, and it sorts first, so its postings start
-        # the .pst file and its positions the .pos file. 'zzz' is rare and only after row 1024, so the walk loads
-        # segment 0 and then segment 4.
-        node1.query(
-            "INSERT INTO t_pst SELECT number, concat('aaa bbb', if(number >= 1024 AND number % 40 = 7, ' zzz aaa', ''))"
-            " FROM numbers(2000)"
-        )
-
-        part = get_active_part_path(node1, "t_pst")
-        pst = part + "skp_idx_txt.pst.idx"
-        pos = part + "skp_idx_txt.pos.idx"
-        bash(node1, f"cp {pst} {pst_backup} && cp {pos} {pos_backup}")
-
-        index_settings = {
-            "use_skip_indexes": 1,
-            "use_skip_indexes_on_data_read": 1,
-            "query_plan_direct_read_from_text_index": 1,
-            "use_query_condition_cache": 0,
-            "text_index_postings_intersection_algorithm": "leapfrog",
-        }
-        query = "SELECT count() FROM t_pst WHERE hasPhrase(s, 'zzz aaa')"
-        expected = node1.query(query, settings={"use_skip_indexes": 0}).strip()
-        assert cold_query(node1, query, index_settings) == expected
-
-        # Segment header: codec, payload bytes, doc count (256 is a 2-byte varint), first row id, then the payload
-        # and the block index: block count, then last row ids and offsets, one varint each per block.
-        data = [int(x) for x in bash(node1, f"od -An -tu1 -v -N 256 {pst}").split()]
-
-        def varint(offset):
-            value, shift = 0, 0
-            while True:
-                byte = data[offset]
-                offset += 1
-                value |= (byte & 0x7F) << shift
-                shift += 7
-                if byte < 0x80:
-                    return value, offset
-
-        def segment_end(offset):
-            offset = varint(offset)[1]
-            payload, offset = varint(offset)
-            offset = varint(varint(offset)[1])[1]
-            num_blocks, offset = varint(offset + payload)
-            for _ in range(2 * num_blocks):
-                offset = varint(offset)[1]
-            return offset
-
-        segment_4 = 0
-        for _ in range(4):
-            segment_4 = segment_end(segment_4)
-        assert data[segment_4 : segment_4 + 4] == [2, 20, 128, 2]
-
-        # Segment 4 is loaded, so a count off the segment size is rejected.
-        patch_file(node1, pst, pst_backup, segment_4 + 2, "\\xff\\x01")
-        assert (
-            "posting segment 4 holds 255 documents instead of 256"
-            in cold_query_error(node1, query, index_settings)
-        )
-        bash(node1, f"cp {pst_backup} {pst}")
-
-        # The positions of 'aaa' start with its document count (2000, a 2-byte varint) and its 16 blocks.
-        assert bash(node1, f"od -An -tu1 -N 3 {pos}").split() == ["208", "15", "16"]
-        patch_file(node1, pos, pos_backup, 0, "\\xcf")
-        assert (
-            "stored document count 1999 does not match the posting list (2000)"
-            in cold_query_error(node1, query, index_settings)
-        )
-        bash(node1, f"cp {pos_backup} {pos}")
-
-        assert cold_query(node1, query, index_settings) == expected
-    finally:
-        bash(node1, f"rm -f {pst_backup} {pos_backup}")
-        node1.query("DROP TABLE IF EXISTS t_pst SYNC")
-
-
-def test_text_index_cached_segment_of_another_token(started_cluster):
-    # The postings cache keys a segment by its offset in the .pst file, while the row range of the segment comes from
-    # the token in the dictionary. A dictionary that points two tokens with different row ranges at one segment must
-    # be rejected for the second token also when the first token has put the segment into the cache.
-    node1.query("DROP TABLE IF EXISTS t_alias SYNC")
-
-    node1.query(
-        """
-        CREATE TABLE t_alias
-        (
-            n UInt32,
-            s String,
-            INDEX txt(s) TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', posting_list_block_size = 256)
-        )
-        ENGINE = MergeTree ORDER BY n
-        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-                 replace_long_file_name_to_hash = 0, min_bytes_for_full_part_storage = 0
-        """,
-        settings={"enable_full_text_index": 1},
-    )
-
-    dct_backup = "/tmp/t_alias_dictionary.orig"
-    dct_patched = "/tmp/t_alias_dictionary.patched"
-    try:
-        # 'aaa' is in rows 8191 and 8194..8692, 'bbb' in rows 8192 and 8194..8692. Each has two segments, of 256 and
-        # 244 rows, and their first segments differ only in the first row id.
-        node1.query(
-            "INSERT INTO t_alias SELECT number, multiIf(number = 8191, 'aaa', number = 8192, 'bbb',"
-            " number BETWEEN 8194 AND 8692, 'aaa bbb', '') FROM numbers(10000)"
-        )
-
-        dct = get_active_part_path(node1, "t_alias") + "skp_idx_txt.dct.idx"
-        bash(node1, f"cp {dct} {dct_backup}")
-        raw = base64.b64decode(bash(node1, f"/usr/bin/clickhouse compressor --decompress < {dct} | base64 -w0"))
-
-        def varint(offset):
-            value, shift = 0, 0
-            while True:
-                byte = raw[offset]
-                offset += 1
-                value |= (byte & 0x7F) << shift
-                shift += 7
-                if byte < 0x80:
-                    return value, offset
-
-        # The dictionary block: its format and the number of tokens, the front-coded tokens, then for each token
-        # the header, the cardinality and the number of segments, and the offset, the first and the last row id of
-        # each segment, one varint each.
-        tokens = bytes([1, 2, 3]) + b"aaa" + bytes([0, 3]) + b"bbb"
-        assert raw.startswith(tokens)
-        offset = len(tokens)
-        infos = []
-        for _ in range(2):
-            info = []
-            for _ in range(9):
-                value, end = varint(offset)
-                info.append((value, offset, end))
-                offset = end
-            infos.append(info)
-
-        values = [[value for value, _, _ in info] for info in infos]
-        assert values[0][1:6] == [500, 2, 0, 8191, 8448]
-        assert values[1][1:3] == [500, 2] and values[1][3] > 0 and values[1][4:6] == [8192, 8448]
-
-        # Points the first segment of 'bbb' at the first segment of 'aaa'. The recompressed block is written over
-        # the start of the file, so the size of the file, which the part keeps, does not change.
-        _, begin, end = infos[1][3]
-        patched = raw[:begin] + b"\x00" + raw[end:]
-        bash(
-            node1,
-            f"echo {base64.b64encode(patched).decode()} | base64 -d | /usr/bin/clickhouse compressor > {dct_patched}",
-        )
-        assert file_size(node1, dct_patched) <= file_size(node1, dct)
-        bash(node1, f"dd if={dct_patched} of={dct} conv=notrunc status=none")
-
-        query_aaa = "SELECT count(), min(n), max(n) FROM t_alias WHERE hasToken(s, 'aaa')"
-        # The read starts at row 8192, the first row of the second granule.
-        query_bbb = "SELECT count(), min(n), max(n) FROM t_alias WHERE hasToken(s, 'bbb') AND n >= 8192"
-        error = "while its row range is [8192, 8448]"
-
-        for mode in ["lazy", "materialize"]:
-            settings = {
-                "text_index_posting_list_apply_mode": mode,
-                "use_query_condition_cache": 0,
-                "use_text_index_header_cache": 0,
-                "use_text_index_tokens_cache": 0,
-            }
-
-            # Without the cache, 'bbb' reads the segment of 'aaa' itself.
-            assert error in cold_query_error(node1, query_bbb, {**settings, "use_text_index_postings_cache": 0})
-
-            # 'aaa' puts its segment into the cache, and 'bbb' takes it from there.
-            assert cold_query(node1, query_aaa, settings) == "500\t8191\t8692"
-            assert error in node1.query_and_get_error(query_bbb, settings=settings)
-
-        # Restored: the query works again, so the failures came from the dictionary, not a broken table.
-        bash(node1, f"cp {dct_backup} {dct}")
-        assert cold_query(node1, query_bbb, {}) == "500\t8192\t8692"
-    finally:
-        bash(node1, f"rm -f {dct_backup} {dct_patched}")
-        node1.query("DROP TABLE IF EXISTS t_alias SYNC")
 
 
 def test_packed_part_fetch_checksum(started_cluster):
@@ -1213,34 +999,5 @@ def test_empty_columns_txt_replicated_without_substreams_file(started_cluster):
     assert node1.query(f"SELECT count() FROM {table}") == "0\n"
     assert node1.query(f"SELECT count() FROM system.detached_parts WHERE database = 'default' AND table = '{table}'") == "1\n"
     assert node1.contains_in_log("columns_substreams.txt to rebuild it from")
-
-    node1.query(f"DROP TABLE {table} SYNC")
-
-
-def test_empty_columns_substreams_txt_replicated(started_cluster):
-    # columns_substreams.txt is not covered by the part checksums, so a power loss can leave it empty
-    # while the rest of the part is intact. It must be taken as absent - also under
-    # require_part_metadata - instead of detaching the part: this replica is the only one, so a
-    # detached part would not be re-fetched and its rows would be gone. The MergeTree case is covered
-    # by stateless test 05814_zero_length_columns_substreams_txt.sh.
-    table = "t_empty_columns_substreams_replicated"
-    create_wide_part_replicated_table(table)
-
-    data_path = single_wide_part_path(table)
-    assert node1.query(f"SELECT count(), sum(val) FROM {table}") == "500\t125250\n"
-
-    node1.query(f"DETACH TABLE {table}")
-    truncate_file(node1, data_path + "columns_substreams.txt")
-    node1.query(f"ATTACH TABLE {table}")
-    assert_no_detached_parts(table)
-    assert node1.query(f"SELECT count(), sum(val) FROM {table}") == "500\t125250\n"
-    assert node1.query(f"CHECK TABLE {table} SETTINGS check_query_single_value_result = 1") == "1\n"
-    assert node1.contains_in_log("Ignoring empty columns_substreams.txt in part all_0_0_0")
-
-    # The file stays empty on disk, so the next load must take the same path.
-    node1.query(f"DETACH TABLE {table}")
-    node1.query(f"ATTACH TABLE {table}")
-    assert_no_detached_parts(table)
-    assert node1.query(f"SELECT count(), sum(val) FROM {table}") == "500\t125250\n"
 
     node1.query(f"DROP TABLE {table} SYNC")

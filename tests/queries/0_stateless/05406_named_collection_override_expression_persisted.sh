@@ -16,18 +16,8 @@ NC="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 P="${CLICKHOUSE_USER_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_"
 L="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_local"
 
-# The tables are dropped before the collections they use, and the collections are kept if anything fails. A client killed between
-# DETACH and ATTACH leaves a table detached, which DROP TABLE IF EXISTS skips, so it is attached back first.
-cleanup()
-{
-    ${CLICKHOUSE_CLIENT} -q "
-        SET ast_fuzzer_any_query = 0;
-        ATTACH TABLE IF NOT EXISTS t_kv; ATTACH TABLE IF NOT EXISTS t_pos; ATTACH TABLE IF NOT EXISTS t_lit; ATTACH TABLE IF NOT EXISTS t_s3;
-        DROP TABLE IF EXISTS t_kv; DROP TABLE IF EXISTS t_pos; DROP TABLE IF EXISTS t_lit; DROP TABLE IF EXISTS t_s3;
-    " && ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}; DROP NAMED COLLECTION IF EXISTS ${NC}_s3"
-    rm -rf "${P}"* "${L:?}"
-}
-trap cleanup EXIT
+# The tables are dropped before the collections they use.
+trap '${CLICKHOUSE_CLIENT} -q "SET ast_fuzzer_any_query = 0; DROP TABLE IF EXISTS t_kv; DROP TABLE IF EXISTS t_pos; DROP TABLE IF EXISTS t_lit; DROP TABLE IF EXISTS t_s3" && ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}; DROP NAMED COLLECTION IF EXISTS ${NC}_s3"; rm -rf "${P}"* "${L:?}"' EXIT
 
 ${CLICKHOUSE_CLIENT} -q "
 CREATE NAMED COLLECTION ${NC} AS format = 'Parquet';
@@ -37,7 +27,6 @@ CREATE NAMED COLLECTION ${NC}_s3 AS url = 'http://localhost:11111/test/', access
 # ast_fuzzer_any_query = 0: the AST fuzzer must not replay these DDLs as clones that outlive the collections.
 ${CLICKHOUSE_CLIENT} -q "
 SET ast_fuzzer_any_query = 0;
-SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_kv (x Int32) ENGINE = IcebergLocal(${NC}, path = concat('${P}kv_', ${T}));
 CREATE TABLE t_pos (x Int32) ENGINE = IcebergLocal(concat('${P}pos_', ${T}));
 CREATE TABLE t_lit (x Int32) ENGINE = IcebergLocal(${NC}, path = '${P}lit');
@@ -66,7 +55,6 @@ mkdir -p "${L}"
     cd "${L}" || exit 1
     ${CLICKHOUSE_LOCAL} --path db -q "
         SET allow_insert_into_iceberg = 1;
-        SET allow_nondeterministic_engine_arguments = 1;
         CREATE NAMED COLLECTION nc AS format = 'Parquet';
         CREATE DATABASE d ENGINE = Atomic;
         CREATE TABLE d.t (x Int32) ENGINE = IcebergLocal(nc, path = concat('kv_', ${T}));

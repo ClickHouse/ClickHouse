@@ -16,7 +16,7 @@ namespace postgres
 {
 
 ConnectionInfo formatConnectionString(
-    const String & dbname, const String & host, UInt16 port, const String & user, const String & password, UInt64 timeout,
+    String dbname, String host, UInt16 port, String user, String password, UInt64 timeout,
     const ConnectionSSLParams & ssl_params)
 {
     DB::WriteBufferFromOwnString out;

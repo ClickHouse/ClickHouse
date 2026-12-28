@@ -1,5 +1,5 @@
 #pragma once
-#include <Processors/IProcessor_fwd.h>
+#include <list>
 #include <memory>
 #include <atomic>
 #include <vector>
@@ -14,6 +14,10 @@ class PushingSource;
 
 class IExecutor;
 using ExecutorPtr = std::shared_ptr<IExecutor>;
+
+class IProcessor;
+using ProcessorPtr = std::shared_ptr<IProcessor>;
+using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 /// Pushing executor for Chain of processors. Always executed in single thread.
 /// Typical usage is:
@@ -42,10 +46,6 @@ public:
     /// Stop execution. It is not necessary, but helps to stop execution before executor is destroyed.
     void cancel();
 
-    /// Give the CPU slot back while the caller waits between two calls. `push` and `finish` take it again.
-    void parkCPUSlot();
-    void unparkCPUSlot() noexcept;
-
 private:
     QueryPipeline & pipeline;
     std::atomic_bool input_wait_flag = false;
@@ -54,7 +54,6 @@ private:
     ExecutorPtr executor;
     bool started = false;
     bool finished = false;
-    bool cpu_slot_parked = false;
 };
 
 }

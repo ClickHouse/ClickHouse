@@ -7,10 +7,6 @@
 namespace DB::QueryPlanOptimizations
 {
 
-/// Apply a unary plan step to statistics already estimated for its input. Returns `std::nullopt`
-/// when the step is not a supported unary statistics transformation.
-std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step, RelationStats input_stats);
-
 struct RelationStatsOptions
 {
     /// The estimate is a hard row cap for a transported runtime filter's exact phase, so an unindexed
@@ -21,22 +17,24 @@ struct RelationStatsOptions
     /// finds already has, or from that read's last `selectRangesToReadForEstimation`, and without either it has no
     /// estimate.
     const FindSingleNodeRead * find_single_node_read = nullptr;
-    /// The output columns whose statistics are used, null for all of them. A `MergeTree` read loads the statistics only of
-    /// these and of the columns of its conditions, which does not change the estimated rows. Other reads ignore it.
-    const NameSet * required_columns = nullptr;
-    /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation already estimated in this plan. A `MergeTree`
-    /// read skips its condition columns and, under a throwing read limit, reuses that analysis; the estimated rows are meaningless.
-    bool only_avg_bytes = false;
-    /// If false, a read without an analysis of its own is not analyzed here either: its statistics come from the parts
-    /// that partition pruning keeps.
-    bool analyze_reads = true;
 };
 
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree
-/// rooted at `node`, keyed by the subtree's output column names.
-RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options = {});
+/// rooted at `node`, keyed by the subtree's output column names. `filter` is an optional predicate
+/// over these columns to account for. Runtime filters prune nothing at plan time, so the estimate
+/// ignores a predicate that holds whenever its runtime filters pass: a runtime filter, an `and` of
+/// them, or `__applyFilter(...) OR isNull(key)`.
+RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::Node * filter, const RelationStatsOptions & options);
 
-/// The `String` columns of `header`, whose `ColumnStats::avg_bytes` a hash join reads for its right side.
-NameSet getStringColumnNames(const Block & header);
+inline RelationStats estimateReadRowsCount(QueryPlan::Node & node, const RelationStatsOptions & options)
+{
+    return estimateReadRowsCount(node, nullptr, options);
+}
+
+inline RelationStats estimateReadRowsCount(
+    QueryPlan::Node & node, const ActionsDAG::Node * filter = nullptr, bool for_runtime_filter_transport = false)
+{
+    return estimateReadRowsCount(node, filter, RelationStatsOptions{.for_runtime_filter_transport = for_runtime_filter_transport});
+}
 
 }

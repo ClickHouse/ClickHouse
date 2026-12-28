@@ -260,8 +260,8 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             std::string_view prefix_ref(paths_prefix);
             for (size_t i = map_column_offset; i != map_column->size(); ++i)
             {
-                size_t start = src_shared_data_offsets[ssize_t(i) - 1];
-                size_t end = src_shared_data_offsets[ssize_t(i)];
+                size_t start = (*src_shared_data_offsets)[ssize_t(i) - 1];
+                size_t end = (*src_shared_data_offsets)[ssize_t(i)];
                 /// Paths are sorted inside each row in shared data map column.
                 size_t lower_bound_index = ColumnObject::findPathLowerBoundInSharedData(prefix_ref, *src_shared_data_paths, start, end);
                 for (; lower_bound_index != end; ++lower_bound_index)

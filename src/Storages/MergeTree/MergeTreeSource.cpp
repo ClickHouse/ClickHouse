@@ -39,7 +39,7 @@ struct MergeTreeSource::AsyncReadingState
         void setException(std::exception_ptr exception_)
         {
             chassert(stage == Stage::InProgress);
-            exception = std::move(exception_);
+            exception = exception_;
             finish();
         }
 
@@ -137,9 +137,7 @@ private:
 #endif
 
 MergeTreeSource::MergeTreeSource(MergeTreeSelectProcessorPtr processor_, const std::string & log_name_)
-    : ISource(std::make_shared<const Block>(processor_->getHeader()), /*enable_auto_progress=*/ false)
-    , processor(std::move(processor_))
-    , span_name(fmt::format("MergeTreeSource({})::tryGenerate", log_name_))
+    : ISource(std::make_shared<const Block>(processor_->getHeader())), processor(std::move(processor_)), span_name(fmt::format("MergeTreeSource({})::tryGenerate", log_name_))
 {
 #if defined(OS_LINUX)
     if (processor->getSettings().use_asynchronous_read_from_pool)
@@ -157,14 +155,6 @@ std::span<ISpillable * const> MergeTreeSource::getSpillables()
 std::string MergeTreeSource::getName() const
 {
     return processor->getName();
-}
-
-void MergeTreeSource::cancel(CancelReason reason) noexcept
-{
-    if (reason == CancelReason::PartialResult && keep_reading_on_partial_result)
-        return;
-
-    ISource::cancel(reason);
 }
 
 void MergeTreeSource::onCancel() noexcept

@@ -94,7 +94,7 @@ void StorageWithCommonVirtualColumns::read(
     if (query_plan.isInitialized())
     {
         if (std::ranges::contains(column_names, "_database") && !query_plan.getCurrentHeader()->has("_database"))
-            materializeConstantColumn(query_plan, "_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), getStorageID().getDatabaseName());
+            materializeConstantColumn(query_plan, "_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), getStorageID().getDatabaseName());
 
         if (std::ranges::contains(column_names, "_table") && !query_plan.getCurrentHeader()->has("_table"))
         {
@@ -104,7 +104,7 @@ void StorageWithCommonVirtualColumns::read(
                     if (table_node->isTemporaryTable())
                         table_name = table_node->getTemporaryTableName();
 
-            materializeConstantColumn(query_plan, "_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), table_name);
+            materializeConstantColumn(query_plan, "_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), table_name);
         }
     }
 

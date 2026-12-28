@@ -13,8 +13,7 @@ EventId EventQueue::postpone(TimePoint until, Task && task)
     std::unique_lock lock{mutex};
     if (postponed.empty() || until < postponed.front().key)
         pending.notify_one();
-    ++last_event_id;
-    auto event_id = last_event_id;
+    auto event_id = ++last_event_id;
     postponed.emplace_back(until, event_id, std::move(task));
     std::push_heap(postponed.begin(), postponed.end());
     return event_id;
@@ -42,8 +41,7 @@ void EventQueue::enqueue(Task && task)
 {
     std::unique_lock lock{mutex};
     bool was_empty = events.empty() && activations.empty();
-    ++last_event_id;
-    auto event_id = last_event_id;
+    auto event_id = ++last_event_id;
     events.emplace_back(event_id, std::move(task));
     if (was_empty)
         pending.notify_one();
@@ -55,8 +53,7 @@ void EventQueue::enqueueActivation(ISchedulerNode & node)
     if (node.activation_event_id)
         return; // already scheduled
     bool was_empty = events.empty() && activations.empty();
-    ++last_event_id;
-    node.activation_event_id = last_event_id;
+    node.activation_event_id = ++last_event_id;
     activations.push_back(node);
     if (was_empty)
         pending.notify_one();
@@ -137,7 +134,7 @@ void EventQueue::process()
 
 EventQueue::TimePoint EventQueue::now()
 {
-    auto result = manual_time.load(std::memory_order_relaxed);
+    auto result = manual_time.load();
     if (likely(result == TimePoint()))
         return Clock::now();
     return result;
@@ -146,14 +143,14 @@ EventQueue::TimePoint EventQueue::now()
 void EventQueue::setManualTime(TimePoint value)
 {
     std::unique_lock lock{mutex};
-    manual_time.store(value, std::memory_order_relaxed);
+    manual_time.store(value);
     pending.notify_one();
 }
 
 void EventQueue::advanceManualTime(Duration elapsed)
 {
     std::unique_lock lock{mutex};
-    manual_time.store(manual_time.load(std::memory_order_relaxed) + elapsed, std::memory_order_relaxed);
+    manual_time.store(manual_time.load() + elapsed);
     pending.notify_one();
 }
 
@@ -164,7 +161,7 @@ void EventQueue::wait(std::unique_lock<std::mutex> & lock)
 
 void EventQueue::waitUntil(std::unique_lock<std::mutex> & lock, TimePoint t)
 {
-    if (likely(manual_time.load(std::memory_order_relaxed) == TimePoint()))
+    if (likely(manual_time.load() == TimePoint()))
         pending.wait_until(lock, t);
     else
         pending.wait(lock);

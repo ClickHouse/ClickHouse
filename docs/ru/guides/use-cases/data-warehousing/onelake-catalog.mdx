@@ -8,16 +8,22 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
+import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
 ClickHouse поддерживает интеграцию с несколькими каталогами (OneLake, Unity, Glue, Polaris и т. д.). В этом руководстве показано, как выполнять запросы к данным, хранящимся в Microsoft OneLake, с помощью ClickHouse и [OneLake](https://learn.microsoft.com/en-us/fabric/onelake/onelake-overview).
 
 Microsoft OneLake поддерживает несколько табличных форматов для lakehouse. С ClickHouse вы можете выполнять запросы к таблицам Iceberg.
 
 <Note>
-  Этот каталог включён по умолчанию начиная с версии 26.12. В более ранних версиях, а также если в настройке `compatibility` указана версия ниже 26.12, включите его командой:
+  Поскольку эта возможность пока находится в статусе бета, ее необходимо включить:
   `SET allow_database_iceberg = 1;`
 </Note>
 
-## Сбор необходимых данных OneLake {#gathering-requirements}
+<div id="gathering-requirements">
+  ## Сбор необходимых данных OneLake
+</div>
 
 Прежде чем выполнять запросы к таблице в Microsoft Fabric, вам потребуется собрать следующую информацию:
 
@@ -32,11 +38,19 @@ ID вашего хранилища — это ваш Workspace ID.
 
 См. [документацию Microsoft OneLake](http://learn.microsoft.com/en-us/fabric/onelake/table-apis/table-apis-overview#prerequisites), чтобы узнать, где найти эти значения.
 
-## Создание соединения между OneLake и ClickHouse {#creating-a-connection-between-unity-catalog-and-clickhouse}
+<div id="creating-a-connection-between-unity-catalog-and-clickhouse">
+  ## Создание соединения между OneLake и ClickHouse
+</div>
 
-Теперь, когда у вас есть вся необходимая информация, вы можете создать соединение между Microsoft OneLake и ClickHouse.
+Теперь, когда у вас есть вся необходимая информация, вы можете создать соединение между Microsoft OneLake и ClickHouse, но сначала нужно включить каталоги:
 
-### Подключение к OneLake {#connect-onelake}
+```sql
+SET allow_database_iceberg=1
+```
+
+<div id="connect-onelake">
+  ### Подключение к OneLake
+</div>
 
 ```sql
 CREATE DATABASE onelake_catalog
@@ -51,7 +65,9 @@ onelake_client_id = '<client_id>',
 onelake_client_secret = '<client_secret>'
 ```
 
-## Выполнение запросов к OneLake с помощью ClickHouse {#querying-onelake-using-clickhouse}
+<div id="querying-onelake-using-clickhouse">
+  ## Выполнение запросов к OneLake с помощью ClickHouse
+</div>
 
 Теперь, когда соединение установлено, можно приступать к выполнению запросов к OneLake:
 
@@ -153,7 +169,9 @@ Query id: 8bd5bd8e-83be-453e-9a88-32de12ba7f24
    └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Загрузка данных из вашего озера данных в ClickHouse {#loading-data-from-onelake-into-clickhouse}
+<div id="loading-data-from-onelake-into-clickhouse">
+  ## Загрузка данных из вашего озера данных в ClickHouse
+</div>
 
 Если вам нужно загрузить данные из OneLake в ClickHouse:
 

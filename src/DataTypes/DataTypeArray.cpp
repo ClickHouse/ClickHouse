@@ -48,7 +48,7 @@ Field DataTypeArray::getDefault() const
 
 bool DataTypeArray::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this)) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
+    return typeid(rhs) == typeid(*this) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
 }
 
 void DataTypeArray::updateHashImpl(SipHash & hash) const
@@ -59,8 +59,8 @@ void DataTypeArray::updateHashImpl(SipHash & hash) const
 SerializationPtr DataTypeArray::doGetSerialization(const SerializationInfoSettings & settings) const
 {
     if (settings.propagate_types_serialization_versions_to_nested_types)
-        return SerializationArray::create(nested->getSerialization(settings), nested);
-    return SerializationArray::create(nested->getDefaultSerialization(), nested);
+        return SerializationArray::create(nested->getSerialization(settings));
+    return SerializationArray::create(nested->getDefaultSerialization());
 }
 
 size_t DataTypeArray::getNumberOfDimensions() const
@@ -80,32 +80,27 @@ String DataTypeArray::doGetPrettyName(size_t indent) const
 
 DataTypePtr DataTypeArray::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return make_intrusive<DataTypeArray>(new_children[0]);
+    return std::make_shared<DataTypeArray>(new_children[0]);
 }
 
-/// The data of the array elements, which a subcolumn of the array is resolved against.
-static IDataType::SubstreamData getArrayElementsData(const IDataType::SubstreamData & data)
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
+    auto nested_type = assert_cast<const DataTypeArray &>(*data.type).nested;
     const auto & array_serialization = removeNamedSerializationAndCast<SerializationArray>(data.serialization);
-    IDataType::SubstreamData nested_data(array_serialization.getNestedSerialization());
-    nested_data.type = assert_cast<const DataTypeArray &>(*data.type).getNestedType();
-    nested_data.column = data.column ? assert_cast<const ColumnArray &>(*data.column).getDataPtr() : nullptr;
-    return nested_data;
-}
+    auto nested_data = std::make_unique<ISerialization::SubstreamData>(array_serialization.getNestedSerialization());
+    nested_data->type = nested_type;
+    nested_data->column = data.column ? assert_cast<const ColumnArray &>(*data.column).getDataPtr() : nullptr;
 
-/// Completes a subcolumn of the array elements to a subcolumn of the array.
-static std::unique_ptr<IDataType::SubcolumnInfo> wrapArrayElementsSubcolumn(
-    const IDataType::SubstreamData & data, std::unique_ptr<IDataType::SubcolumnInfo> nested_subcolumn_info)
-{
+    auto nested_subcolumn_info = getSubcolumnInfo(subcolumn_name, *nested_data, initial_array_level + 1, throw_if_null);
     if (!nested_subcolumn_info)
         return nullptr;
 
     auto creator = SerializationArray::SubcolumnCreator(data.column ? assert_cast<const ColumnArray &>(*data.column).getOffsetsPtr() : nullptr);
-    auto res = std::make_unique<IDataType::SubcolumnInfo>();
+    auto res = std::make_unique<SubcolumnInfo>();
     res->data.serialization = creator.create(nested_subcolumn_info->data.serialization, nested_subcolumn_info->data.type);
     res->data.type = creator.create(nested_subcolumn_info->data.type);
     if (data.column)
-        res->data.column = creator.create(nested_subcolumn_info->data.column, nested_subcolumn_info->data.type);
+        res->data.column = creator.create(nested_subcolumn_info->data.column);
 
     /// Reached through the array elements, exactly as the static enumeration would reach it.
     res->substreams_path.emplace_back(ISerialization::Substream::ArrayElements);
@@ -114,24 +109,12 @@ static std::unique_ptr<IDataType::SubcolumnInfo> wrapArrayElementsSubcolumn(
     return res;
 }
 
-std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
-{
-    auto nested_data = getArrayElementsData(data);
-    return wrapArrayElementsSubcolumn(data, getSubcolumnInfo(subcolumn_name, nested_data, initial_array_level + 1, throw_if_null));
-}
-
-std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const
-{
-    auto nested_data = getArrayElementsData(data);
-    return wrapArrayElementsSubcolumn(data, nested_data.type->getKnownDynamicSubcolumnInfo(subcolumn_name, nested_data, initial_array_level + 1));
-}
-
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Array data type family must have exactly one argument - type of elements");
 
-    return make_intrusive<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
+    return std::make_shared<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 

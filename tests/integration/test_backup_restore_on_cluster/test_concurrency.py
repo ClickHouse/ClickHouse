@@ -20,7 +20,6 @@ num_nodes = 4  # Kept equal to num_concurrent_backups to reduce memory usage und
 
 main_configs = [
     "configs/backups_disk.xml",
-    "configs/allow_concurrent_backups.xml",
     generate_cluster_def(__file__, num_nodes),
 ]
 # No [Zoo]Keeper retries for tests with concurrency
@@ -192,7 +191,7 @@ def test_create_or_drop_tables_during_backup(db_engine, table_engine):
         while time.time() < end_time:
             table_name = f"mydb.tbl{randint(1, num_nodes)}"
             node = nodes[randint(0, num_nodes - 1)]
-            # "DROP TABLE IF EXISTS" still can throw some errors (e.g. "WRITE locking attempt on node0 has timed out")
+            # "DROP TABLE IF EXISTS" still can throw some errors (e.g. "WRITE locking attempt on node0 has timed out!")
             # So we use query_and_get_answer_with_error() to ignore any errors.
             # `lock_acquire_timeout` is reduced because we don't wait our test to wait too long.
             node.query_and_get_answer_with_error(
@@ -216,7 +215,7 @@ def test_create_or_drop_tables_during_backup(db_engine, table_engine):
             table_name = f"mydb.tbl{randint(1, num_nodes)}"
             node = nodes[randint(0, num_nodes - 1)]
             # "TRUNCATE TABLE IF EXISTS" still can throw some errors
-            # (e.g. "WRITE locking attempt on node0 has timed out" if the table engine is "Log").
+            # (e.g. "WRITE locking attempt on node0 has timed out!" if the table engine is "Log").
             # So we use query_and_get_answer_with_error() to ignore any errors.
             # `lock_acquire_timeout` is reduced because we don't wait our test to wait too long.
             node.query_and_get_answer_with_error(

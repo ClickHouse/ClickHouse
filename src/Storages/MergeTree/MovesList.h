@@ -1,6 +1,6 @@
 #pragma once
 #include <Storages/MergeTree/BackgroundProcessList.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Common/Stopwatch.h>
 #include <Common/CurrentMetrics.h>
 #include <Poco/URI.h>
@@ -45,7 +45,7 @@ struct MovesListElement : private boost::noncopyable
         const std::string & target_disk_path_,
         UInt64 part_size_);
 
-    [[nodiscard]] MoveInfo getInfo() const;
+    MoveInfo getInfo() const;
 };
 
 

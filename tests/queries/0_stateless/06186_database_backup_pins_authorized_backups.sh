@@ -24,6 +24,7 @@ definition="File('${CLICKHOUSE_TEST_UNIQUE_NAME}/definition')"
 function metadata() { echo "s3('${s3}/$1/.backup', 'test', 'testtest', 'LineAsString')"; }
 
 # The table definition (comment 'base') of `incremental` is read from `base`, which the user cannot read.
+# `incremental_over_full` is an incremental backup over `full`, which the user can read.
 # `full`, `other` and `forged` are full backups the user can read, with the comments 'full', 'other' and 'forged',
 # and with 2, 3 and 4 rows.
 ${CLICKHOUSE_CLIENT} -m -q "
@@ -45,6 +46,7 @@ BACKUP TABLE ${db}.t TO S3('${s3}/incremental', 'test', 'testtest') SETTINGS bas
 ALTER TABLE ${db}.t MODIFY COMMENT 'full';
 INSERT INTO ${db}.t VALUES (8);
 BACKUP TABLE ${db}.t TO S3('${s3}/full', 'test', 'testtest') FORMAT Null;
+BACKUP TABLE ${db}.t TO S3('${s3}/incremental_over_full', 'test', 'testtest') SETTINGS base_backup = S3('${s3}/full', 'test', 'testtest') FORMAT Null;
 ALTER TABLE ${db}.t MODIFY COMMENT 'other';
 INSERT INTO ${db}.t VALUES (9);
 BACKUP TABLE ${db}.t TO S3('${s3}/other', 'test', 'testtest') FORMAT Null;
@@ -81,6 +83,15 @@ function reattach()
     run "${user}" attached "ATTACH DATABASE ${view}"
 }
 
+echo '--- CREATE opens the backup and its base backups as the user'
+repoint incremental
+run "${user}" created "CREATE DATABASE ${view} ENGINE = Backup('${db}', S3(${nc}))"
+repoint incremental_over_full
+run "${user}" created "CREATE DATABASE ${view} ENGINE = Backup('${db}', S3(${nc}))"
+show_create "${view}"
+${CLICKHOUSE_CLIENT} --user "${user}" -q "DROP DATABASE ${view}"
+repoint full
+
 echo '--- the database stores the backups it was created over'
 run "${user}" created "CREATE DATABASE ${view} ENGINE = Backup('${db}', S3(${nc}))"
 show_create "${view}"
@@ -97,6 +108,18 @@ content=$(${CLICKHOUSE_CLIENT} --param_uuid="${full_uuid}" -q "
     FROM $(metadata forged) FORMAT LineAsString")
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO FUNCTION $(metadata forged) SETTINGS s3_truncate_on_insert = 1 FORMAT LineAsString" <<< "${content}"
 repoint forged
+reattach
+
+echo '--- re-pointed to a backup whose metadata was written over to make it its own base backup'
+cycle_uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT extract(line, '<uuid>([^<]+)</uuid>') FROM $(metadata incremental_over_full) WHERE match(line, '<uuid>')")
+content=$(${CLICKHOUSE_CLIENT} --param_uuid="${cycle_uuid}" -q "
+    SELECT replaceRegexpOne(
+        replaceRegexpOne(line, '(<base_backup>[^<]*/)full', '\\\\1incremental_over_full'),
+        '<base_backup_uuid>[^<]+</base_backup_uuid>', concat('<base_backup_uuid>', {uuid:String}, '</base_backup_uuid>'))
+    FROM $(metadata incremental_over_full) FORMAT LineAsString")
+${CLICKHOUSE_CLIENT} -q "INSERT INTO FUNCTION $(metadata incremental_over_full) SETTINGS s3_truncate_on_insert = 1 FORMAT LineAsString" <<< "${content}"
+repoint incremental_over_full
+run "${user}" created "CREATE DATABASE ${db}_wrong ENGINE = Backup('${db}', S3(${nc}))"
 reattach
 
 echo '--- MODIFY COMMENT keeps the pin'

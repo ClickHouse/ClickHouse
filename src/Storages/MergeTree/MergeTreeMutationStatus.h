@@ -19,8 +19,6 @@ namespace PostponeReasons
     inline constexpr auto NO_FREE_THREADS = "No free threads in pool";
     inline constexpr auto EXCEED_MAX_PART_SIZE = "Exceed max source part size";
     inline constexpr auto HIT_MUTATION_BACKOFF = "Hit mutation backoff policy";
-    inline constexpr auto PART_IS_BEING_MERGED = "Part is being merged";
-    inline constexpr auto PART_IS_BEING_MUTATED = "Part is being mutated by an earlier mutation";
     inline constexpr auto VERSION_NOT_VISIBLE = "Not visible by transaction version";
     inline constexpr auto PENDING_LIGHTWEIGHT_UPDATE = "Lightweight update with a lower block number is not committed yet";
     inline constexpr auto UNREGISTERED_MUTATION = "Mutation with a lower block number is not registered yet";
@@ -60,9 +58,6 @@ struct MergeTreeMutationStatus
 
     /// FIXME: currently unused, but would be much better to report killed mutations with this flag.
     bool is_killed = false;
-
-    /// The number of rows affected by the command.
-    UInt64 affected_rows = 0;
 /// NOLINTEND(readability-redundant-string-init)
 };
 

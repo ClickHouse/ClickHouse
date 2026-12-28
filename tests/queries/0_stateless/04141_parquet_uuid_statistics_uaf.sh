@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
 # Regression test for heap-use-after-free in Parquet UUID writer column statistics.
 #
 # Bug: ConverterUUID stored UUIDs in a member PODArray (`swapped_buf`) and `StatisticsFixedStringRef`
@@ -29,7 +30,8 @@ $CLICKHOUSE_LOCAL -q "
     INTO OUTFILE '${DATA_FILE}'
     SETTINGS output_format_parquet_data_page_size = 1024,
              output_format_parquet_batch_size = 1024,
-             output_format_parquet_max_dictionary_size = 0
+             output_format_parquet_max_dictionary_size = 0,
+             output_format_parquet_use_custom_encoder = 1
     FORMAT Parquet;
 "
 

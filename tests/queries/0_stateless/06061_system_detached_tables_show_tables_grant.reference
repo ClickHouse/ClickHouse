@@ -1,9 +1,0 @@
-=== the default user holds the global privilege: all four detached tables ===
-db_all	a1
-db_all	a2
-db_one	granted
-db_one	not_granted
-=== granted on one whole database and on one table of the other ===
-db_all	a1
-db_all	a2
-db_one	granted

@@ -96,7 +96,8 @@ def test_mutation_checks_set_row_policy_without_validation(started_cluster):
     )
 
     error = initiator.query_and_get_error(
-        "ALTER TABLE local_data_rp DELETE WHERE k IN local_set_rp"
+        "ALTER TABLE local_data_rp DELETE WHERE k IN local_set_rp",
+        settings={"validate_mutation_query": 0},
     )
 
     assert_set_policy_error(error, "default.local_set_rp")
@@ -269,10 +270,10 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
         "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
         "TO cluster_mutator_role"
     )
-    # Grant only the columns: this checks that the initiator, which doesn't have this table, treats
-    # `cluster_set_rp` in `IN` as a table and not as a column.
+    # The initiator doesn't have this table, so it cannot tell whether `cluster_set_rp` in `IN` is a table or
+    # a column of the mutated table, and it requires `SELECT` on such a column by its name: grant the whole table.
     initiator.query(
-        "GRANT SELECT(k, v) ON default.remote_cluster_data_rp TO cluster_mutator_role"
+        "GRANT SELECT ON default.remote_cluster_data_rp TO cluster_mutator_role"
     )
     initiator.query(
         "CREATE ROW POLICY cluster_set_rp_filter ON cluster_set_rp "
@@ -415,8 +416,8 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
         worker.query("SELECT count(), sum(v) FROM remote_cluster_data_rp") == "2\t30\n"
     )
 
-    # The initiator does not have the table, so it cannot map a subcolumn to its column: `t.s` requires `SELECT`
-    # on the column `t`. A name that an alias of the expression defines is read as a column of that name too.
+    # The initiator does not have the table, so it cannot tell a subcolumn from a column: `t.s` requires `SELECT`
+    # on `t` and on `t.s`. A name that an alias of the expression defines is read as a column of that name too.
     worker.query(
         "CREATE TABLE remote_tuple_rp (k UInt64, v UInt64, t Tuple(s UInt64)) "
         "ENGINE = MergeTree ORDER BY k"
@@ -439,7 +440,7 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     )
     assert_privilege_error(alias_access_error, "SELECT", "default.remote_tuple_rp")
     initiator.query(
-        "GRANT SELECT(t) ON default.remote_tuple_rp TO cluster_mutator_role"
+        "GRANT SELECT(t, `t.s`) ON default.remote_tuple_rp TO cluster_mutator_role"
     )
     initiator.query(
         "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only UPDATE v = t.s WHERE 1",
@@ -491,14 +492,14 @@ def test_on_cluster_mutation_defers_worker_only_set_to_worker(started_cluster):
         initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
     )
 
-    # The entry carries the initiator's user at the default entry format too, so the worker checks it.
-    default_format_error = initial_user_initiator.query_and_get_error(
+    # The default entry format does not carry the initiator's user, so the worker would run the
+    # mutation without the submitting user's row policies: the initiator still rejects it.
+    unresolved_source_error = initial_user_initiator.query_and_get_error(
         "ALTER TABLE default.iu_data_rp ON CLUSTER initial_user_worker_only "
         "DELETE WHERE k IN iu_set_policy",
         user="iu_mutator",
     )
-    assert "UNKNOWN_TABLE" not in default_format_error
-    assert_set_policy_error(default_format_error, "default.iu_set_policy")
+    assert_missing_on_initiator_error(unresolved_source_error, "default.iu_set_policy")
     assert (
         initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
     )

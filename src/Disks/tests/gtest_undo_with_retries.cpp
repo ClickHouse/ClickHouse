@@ -14,7 +14,6 @@ namespace DB::ErrorCodes
 {
     extern const int FAULT_INJECTED;
     extern const int CORRUPTED_DATA;
-    extern const int READONLY;
 }
 
 using namespace DB;
@@ -28,8 +27,7 @@ TEST(UndoWithRetries, RepeatsAStageUntilItSucceeds)
     size_t attempts = 0;
     undoWithRetries(getLogger("UndoWithRetries"), "put the marker back", [&]
     {
-        ++attempts;
-        if (attempts < 3)
+        if (++attempts < 3)
             throw Exception(ErrorCodes::FAULT_INJECTED, "Object storage is unavailable");
     });
 
@@ -58,27 +56,8 @@ TEST(UndoWithRetries, DoesNotRepeatCorruptedData)
     size_t attempts = 0;
     EXPECT_THROW(undoWithRetries(getLogger("UndoWithRetries"), "put the marker back", [&]
     {
-        ++attempts;
-        if (attempts < 4)
+        if (++attempts < 4)
             throw Exception(ErrorCodes::CORRUPTED_DATA, "The marker is gone");
-    }), Exception);
-
-    EXPECT_EQ(attempts, 1u);
-    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::DiskPlainRewritableUndoStageRetries], retries_before);
-}
-
-/// A read-only object storage refuses every write for its whole life, so asking again cannot get the stage through. The
-/// stage goes through from the fourth attempt, so a repeat shows as a missing exception rather than a hang.
-TEST(UndoWithRetries, DoesNotRepeatReadonly)
-{
-    const auto retries_before = ProfileEvents::global_counters[ProfileEvents::DiskPlainRewritableUndoStageRetries];
-
-    size_t attempts = 0;
-    EXPECT_THROW(undoWithRetries(getLogger("UndoWithRetries"), "remove the directory metadata", [&]
-    {
-        ++attempts;
-        if (attempts < 4)
-            throw Exception(ErrorCodes::READONLY, "Object storage is readonly");
     }), Exception);
 
     EXPECT_EQ(attempts, 1u);

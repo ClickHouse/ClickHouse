@@ -90,21 +90,18 @@ FunctionOverloadResolverPtr FunctionFactory::getImpl(
 {
     auto res = tryGetImpl(name, context);
     if (!res)
-        throwUnknownFunction(name);
+    {
+        String extra_info;
+        if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
+            extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
+
+        auto hints = this->getHints(name);
+        if (!hints.empty())
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
+        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
+    }
 
     return res;
-}
-
-void FunctionFactory::throwUnknownFunction(const std::string & name) const
-{
-    String extra_info;
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
-        extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
-
-    auto hints = this->getHints(name);
-    if (!hints.empty())
-        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
-    throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
 }
 
 Strings FunctionFactory::getAllNames() const

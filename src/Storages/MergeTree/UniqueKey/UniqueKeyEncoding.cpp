@@ -1,11 +1,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 
 #include <Columns/ColumnNullable.h>
-#include <DataTypes/IDataType.h>
 #include <Common/Exception.h>
-#include <Common/quoteString.h>
-
-#include <limits>
 
 namespace DB
 {
@@ -13,9 +9,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int DATA_TYPE_CANNOT_BE_USED_IN_KEY;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace UniqueKeyEncoding
@@ -79,25 +73,6 @@ void encodeBlockKeys(
     for (const auto & name : uk_names)
         uk_columns.push_back(block.getByName(name).column);
     encodeBlock(uk_columns, /*permutation=*/nullptr, max_size, out);
-}
-
-void checkTypeIsSupported(const String & column_name, const DataTypePtr & type)
-{
-    auto column = type->createColumn();
-    column->insertDefault();
-    Columns columns{std::move(column)};
-    VectorWithMemoryTracking<String> out;
-    try
-    {
-        encodeBlock(columns, /*permutation=*/nullptr, std::numeric_limits<size_t>::max(), out);
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
-            throw;
-        throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_KEY,
-            "Column {} with type {} is not supported in UNIQUE KEY", backQuote(column_name), type->getName());
-    }
 }
 
 }
