@@ -3399,6 +3399,11 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (join_operator.strictness == JoinStrictness::Asof)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized {} JOIN has ASOF strictness", toString(join_operator.kind));
     }
+    else if (join_operator.strictness == JoinStrictness::Unspecified
+        || (!isLeftOrRight(join_operator.kind)
+            && (join_operator.strictness == JoinStrictness::Semi || join_operator.strictness == JoinStrictness::Anti)))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized {} JOIN has {} strictness",
+            toString(join_operator.kind), toString(join_operator.strictness));
 
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
 

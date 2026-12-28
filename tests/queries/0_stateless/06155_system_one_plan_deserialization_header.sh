@@ -164,9 +164,10 @@ def dag(nodes, inputs, outputs):
     return (vu(len(nodes)) + b"".join(nodes) + vu(len(inputs)) + b"".join(map(vu, inputs))
             + vu(len(outputs)) + b"".join(map(vu, outputs)))
 
-CROSS, COMMA, PASTE, ALL, ASOF = b"\x04", b"\x05", b"\x06", b"\x03", b"\x04"   # JoinKind, JoinStrictness
+INNER, LEFT, RIGHT, FULL, CROSS, COMMA, PASTE = (bytes([kind]) for kind in range(7))   # JoinKind
+UNSPECIFIED, ALL, ASOF, SEMI, ANTI = b"\x00", b"\x03", b"\x04", b"\x05", b"\x06"   # JoinStrictness
 
-def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=b"\x00", keys=(), optimized=False):
+def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=UNSPECIFIED, keys=(), optimized=False):
     # A join whose actions after the join are `after`, by default the outputs. `sides` of the inputs is for the step version 2.
     payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
     payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
@@ -231,6 +232,20 @@ for query_kind in (1, 2):
     run_join("arrayJoin output not optimized", query_kind, **ARRAY_JOIN)
     run_join("actions after join of both sides", query_kind, after=[2], **BOTH_SIDES)
     run_join("actions after join of both sides optimized", query_kind, after=[2], optimized=True, **BOTH_SIDES)
+
+# A join with a condition must have a strictness, and only a `LEFT` or a `RIGHT` join is `SEMI` or `ANTI`.
+WITH_KEY = dict(nodes=AB + [func("equals", U8, 0, 1)], keys=[2])
+run_join("Inner ALL", kind=INNER, strictness=ALL)
+run_join("Inner ALL with a key", kind=INNER, strictness=ALL, **WITH_KEY)
+run_join("Left SEMI optimized", kind=LEFT, strictness=SEMI, optimized=True)
+run_join("Right ANTI optimized", kind=RIGHT, strictness=ANTI, optimized=True)
+for query_kind in (1, 2):
+    for name, kind in (("Inner", INNER), ("Left", LEFT), ("Right", RIGHT), ("Full", FULL)):
+        run_join(f"{name} UNSPECIFIED", query_kind, kind=kind)
+        run_join(f"{name} UNSPECIFIED with a key", query_kind, kind=kind, **WITH_KEY)
+    for name, kind in (("Inner", INNER), ("Full", FULL)):
+        run_join(f"{name} SEMI optimized", query_kind, kind=kind, strictness=SEMI, optimized=True)
+        run_join(f"{name} ANTI optimized", query_kind, kind=kind, strictness=ANTI, optimized=True)
 
 # The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
 SET_HASH = bytes(range(16))

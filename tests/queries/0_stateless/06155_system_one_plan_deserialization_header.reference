@@ -81,6 +81,34 @@ Join input and its changed type not optimized secondary INCORRECT_DATA
 Join arrayJoin output not optimized secondary INCORRECT_DATA
 Join actions after join of both sides secondary INCORRECT_DATA
 Join actions after join of both sides optimized secondary INCORRECT_DATA
+Join Inner ALL executed 0
+Join Inner ALL with a key executed 0
+Join Left SEMI optimized executed 0
+Join Right ANTI optimized executed 0
+Join Inner UNSPECIFIED INCORRECT_DATA
+Join Inner UNSPECIFIED with a key INCORRECT_DATA
+Join Left UNSPECIFIED INCORRECT_DATA
+Join Left UNSPECIFIED with a key INCORRECT_DATA
+Join Right UNSPECIFIED INCORRECT_DATA
+Join Right UNSPECIFIED with a key INCORRECT_DATA
+Join Full UNSPECIFIED INCORRECT_DATA
+Join Full UNSPECIFIED with a key INCORRECT_DATA
+Join Inner SEMI optimized INCORRECT_DATA
+Join Inner ANTI optimized INCORRECT_DATA
+Join Full SEMI optimized INCORRECT_DATA
+Join Full ANTI optimized INCORRECT_DATA
+Join Inner UNSPECIFIED secondary INCORRECT_DATA
+Join Inner UNSPECIFIED with a key secondary INCORRECT_DATA
+Join Left UNSPECIFIED secondary INCORRECT_DATA
+Join Left UNSPECIFIED with a key secondary INCORRECT_DATA
+Join Right UNSPECIFIED secondary INCORRECT_DATA
+Join Right UNSPECIFIED with a key secondary INCORRECT_DATA
+Join Full UNSPECIFIED secondary INCORRECT_DATA
+Join Full UNSPECIFIED with a key secondary INCORRECT_DATA
+Join Inner SEMI optimized secondary INCORRECT_DATA
+Join Inner ANTI optimized secondary INCORRECT_DATA
+Join Full SEMI optimized secondary INCORRECT_DATA
+Join Full ANTI optimized secondary INCORRECT_DATA
 Set from a subquery executed 0
 GatherSend over a set from a subquery INCORRECT_DATA
 Set from a subquery with GatherSend INCORRECT_DATA
