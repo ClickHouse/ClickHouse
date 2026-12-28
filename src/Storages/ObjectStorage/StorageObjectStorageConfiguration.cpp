@@ -101,7 +101,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
         /// overrides into the table's long-lived copy of the disk's object storage, and they would stick,
         /// because a later query with default settings does not mark them as changed and cannot revert them.
         auto global_context = context->getGlobalContext();
-        const auto & config = global_context->getConfigRef();
+        const auto & config = global_context->getConfigRefSlow();
         const auto disk_config_prefix = tryGetDiskConfigurationPrefix(config, *source_disk_name);
         if (!disk_config_prefix)
             return;
@@ -116,7 +116,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
     }
 
     options.explicit_request_settings = getExplicitRequestSettings();
-    object_storage_ptr->applyNewSettings(context->getConfigRef(), getTypeName() + ".", context, options);
+    object_storage_ptr->applyNewSettings(context->getConfigRefSlow(), getTypeName() + ".", context, options);
 }
 
 void StorageObjectStorageConfiguration::lazyInitializeIfNeeded(
