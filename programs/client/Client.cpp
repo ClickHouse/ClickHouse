@@ -197,7 +197,7 @@ std::vector<String> Client::loadWarningMessages()
     ///
     /// The override is unconditional: only changed settings are serialized, so leaving `dialect` alone
     /// when the local value is already `clickhouse` would let the server take the parser from the
-    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PRQL.
+    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PromQL.
     /// Sending the value a user already has is a no-op for setting constraints, so this does not trip a
     /// profile that pins `dialect` as read-only to `clickhouse`.
     Settings probe_settings = settingsWithoutCompatibilityDerived().value_or(client_context->getSettingsRef());
