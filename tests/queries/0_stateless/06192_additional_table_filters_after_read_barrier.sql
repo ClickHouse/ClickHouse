@@ -113,6 +113,14 @@ SYSTEM FLUSH LOGS query_log;
 SELECT 'projection not used', countIf(notEmpty(projections)) FROM system.query_log
 WHERE has(databases, currentDatabase()) AND log_comment = '06192_projection' AND type = 'QueryFinish' AND is_initial_query = 0
     AND event_date >= yesterday();
+-- Also when the whole filter is in PREWHERE.
+CREATE TABLE t_proj_normal (tenant String, payload String, PROJECTION p (SELECT tenant, payload ORDER BY tenant))
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_proj_normal VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
+SELECT count() FROM cluster('test_shard_localhost', currentDatabase(), t_proj_normal) WHERE toUInt64(payload) > 10
+SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0,
+    optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, optimize_use_projections = 1, force_optimize_projection = 1,
+    additional_table_filters = {'t_proj_normal': 'tenant = \'a\''}; -- { serverError PROJECTION_NOT_USED }
 
 -- A filter computes the ALIAS columns it reads itself.
 CREATE TABLE t_alias_policy (payload String, z UInt64 ALIAS lengthUTF8(payload)) ENGINE = Memory;
@@ -156,6 +164,7 @@ DROP TABLE t_view_base;
 DROP TABLE t_alias_policy;
 DROP TABLE t_alias_atf;
 DROP TABLE t_proj;
+DROP TABLE t_proj_normal;
 DROP TABLE v_set_intersect;
 DROP TABLE v_set_except;
 DROP TABLE t_set_base;

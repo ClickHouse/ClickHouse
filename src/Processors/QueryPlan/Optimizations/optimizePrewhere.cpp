@@ -745,6 +745,10 @@ bool optimizePrewhere(
     }
     else
     {
+        /// The other conditions still have to wait for the filter in PREWHERE.
+        if (filter_step->isRowLevelFilterAfterRead())
+            source_step_with_filter->markAsRowLevelFilterAfterRead();
+
         /// Have to keep this expression to change column names to column identifiers
         new_step = std::make_unique<ExpressionStep>(
             source_step_with_filter->getOutputHeader(),

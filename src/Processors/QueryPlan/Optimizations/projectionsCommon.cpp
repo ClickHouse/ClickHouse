@@ -261,6 +261,10 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
     IQueryPlanStep * step = node.step.get();
     if (auto * reading = typeid_cast<ReadFromMergeTree *>(step))
     {
+        /// The projection read applies all the conditions as one PREWHERE, which would run them before a late row-level filter.
+        if (reading->getQueryInfo().row_level_filter_after_read)
+            return false;
+
         if (const auto & row_level_filter = reading->getRowLevelFilter())
         {
             appendExpression(row_level_filter->actions);
@@ -300,7 +304,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
 
     if (auto * filter = typeid_cast<FilterStep *>(step))
     {
-        /// The projection read applies all the conditions as one PREWHERE, which would run them before a late row-level filter.
+        /// The same for a late row-level filter that is not in the PREWHERE of the read.
         if (filter->isRowLevelFilterAfterRead())
             return false;
 
