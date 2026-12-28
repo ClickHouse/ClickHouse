@@ -1,17 +1,17 @@
 patch parts, written and merged
 0	dd	['DoubleDelta']
-0	n	['Delta(1), ZSTD(1)']
+0	n	['Delta, ZSTD']
 0	plain	['LZ4']
 0	secret	['AES_128_GCM_SIV']
-1	_block_offset	['Delta(1), LZ4']
+1	_block_offset	['Delta, LZ4']
 1	dd	['LZ4']
-1	n	['ZSTD(1)']
+1	n	['ZSTD']
 1	plain	['LZ4']
 1	secret	['AES_128_GCM_SIV']
 merged patch
-_block_offset	['Delta(1), LZ4']
+_block_offset	['Delta, LZ4']
 dd	['LZ4']
-n	['ZSTD(1)']
+n	['ZSTD']
 plain	['LZ4']
 secret	['AES_128_GCM_SIV']
 10000	6667	6667	50006668	50006668
