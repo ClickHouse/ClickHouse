@@ -1,0 +1,6 @@
+A locked url, another storage_endpoint
+refused
+A locked url, the same storage_endpoint
+allowed
+An open url, another storage_endpoint
+allowed

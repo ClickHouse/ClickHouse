@@ -2,6 +2,7 @@
 
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
@@ -17,6 +18,12 @@ namespace DB
 class ASTCreateNamedCollectionQuery;
 class ASTDropNamedCollectionQuery;
 class ASTAlterNamedCollectionQuery;
+
+struct NamedCollectionDatabaseDependency
+{
+    String collection_name;
+    String database_name;
+};
 
 struct NamedCollectionDependency
 {
@@ -73,6 +80,9 @@ public:
     NamedCollectionPtr get(const std::string & collection_name, const ContextPtr & context);
     NamedCollectionPtr tryGet(const std::string & collection_name, const ContextPtr & context);
 
+    /// Whether a snapshot obtained from `get` is still the loaded version. Does not load any collection.
+    bool isCurrent(const NamedCollection & collection) const;
+
     /// The check of `get` and `tryGet`, for an object which uses a collection without reading it now (a reused disk).
     /// An empty name is refused.
     static void checkAccess(const std::string & collection_name, const ContextPtr & context);
@@ -89,7 +99,7 @@ public:
 
     void createFromSQL(const ASTCreateNamedCollectionQuery & query);
 
-    void removeFromSQL(const ASTDropNamedCollectionQuery & query);
+    void removeFromSQL(const ASTDropNamedCollectionQuery & query, bool check_dependencies);
 
     void updateFromSQL(const ASTAlterNamedCollectionQuery & query);
 
@@ -138,6 +148,12 @@ public:
     void renameDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     std::vector<StorageID> getDependents(const String & collection_name) const;
 
+    /// Register before validating the definition. If creation fails, the weak reference expires automatically.
+    /// On `DROP` or `DETACH`, unregister at shutdown even if a query still holds the database.
+    std::shared_ptr<const NamedCollectionDatabaseDependency>
+    addDatabaseDependency(const String & collection_name, const String & database_name);
+    void removeDatabaseDependency(const std::shared_ptr<const NamedCollectionDatabaseDependency> & dependency);
+
 protected:
     /// Not checked: only for the checked accessors above and for tests.
     bool exists(const std::string & collection_name) const;
@@ -148,6 +164,7 @@ protected:
     mutable NamedCollectionsMap loaded_named_collections;
     mutable std::mutex mutex;
     NamedCollectionDependencies dependencies;
+    VectorWithMemoryTracking<std::weak_ptr<const NamedCollectionDatabaseDependency>> database_dependencies;
 
     const LoggerPtr log = getLogger("NamedCollectionFactory");
 

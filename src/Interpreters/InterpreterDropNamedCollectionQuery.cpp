@@ -39,7 +39,8 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
         return executeDDLQueryOnCluster(updated_query, current_context, params);
     }
 
-    if (current_context->getSettingsRef()[Setting::check_named_collection_dependencies])
+    const bool check_dependencies = current_context->getSettingsRef()[Setting::check_named_collection_dependencies];
+    if (check_dependencies)
     {
         /// Dependencies are registered when a table is constructed, which happens in its load job
         /// with the asynchronous loading of databases. Wait for all tables to be loaded, otherwise
@@ -75,7 +76,7 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
         }
     }
 
-    NamedCollectionFactory::instance().removeFromSQL(query);
+    NamedCollectionFactory::instance().removeFromSQL(query, check_dependencies);
 
     return {};
 }

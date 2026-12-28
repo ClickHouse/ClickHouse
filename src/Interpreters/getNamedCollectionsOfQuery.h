@@ -19,12 +19,13 @@ struct NamedCollectionsOfQuery
 {
     /// Named by: the first argument of an engine with `named_collection_argument`, the argument of a table function at
     /// `TableFunctionProperties::named_collection_argument`, `cache_name` of a `disk(...)`, `collection_name` of a
-    /// `Replicated` database, the source of a dictionary and the destination of a backup.
+    /// `Replicated` database, the second argument of `DataLakeCatalog(url, collection)`, the source of a dictionary
+    /// and the destination of a backup.
     NameSet used;
     /// Those of `used` whose keys the query may replace: arguments after the collection, the other keys of a dictionary
     /// source, SQL added to it, the `SETTINGS` of an engine that takes the collection, the arguments of a backup destination. The hosts
     /// cannot know which keys the collection stores, so this requires `SHOW NAMED COLLECTIONS SECRETS` also where a local
-    /// query does not.
+    /// query does not. This also includes `DataLakeCatalog`, which can send the credentials to a different endpoint.
     NameSet overridden;
     /// A `BACKUP` that exports `system.named_collections` reads the values of all collections.
     bool all_values = false;
