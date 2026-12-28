@@ -9,6 +9,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -285,7 +286,7 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             /// `firstNonDefault` tells a default by `isDefaultAt`, which `equals` does not do for `-0.0`.
             auto is_default = [&](const ActionsDAG::Node * key)
             {
-                return add_function("isNull", {add_function("firstNonDefault", {key, add_default(makeNullable(removeLowCardinality(key->result_type)))})});
+                return add_function("isNull", {add_function("firstNonDefault", {key, add_default(makeNullable(removeSimpleAggregateFunction(removeLowCardinality(key->result_type))))})});
             };
             const auto * is_fill = add_function("and", {is_default(component), add_function("not", {is_default(merged)})});
             const auto * value = add_function("if", {is_fill, add_default(result_type), &dag.addCast(*component, result_type, {}, context)});

@@ -12,6 +12,7 @@
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -238,7 +239,7 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
     String type_string;
     readEscapedString(type_string, buf);
-    type = DataTypeFactory::instance().get(type_string);
+    type = getStoredDataType(type_string);
 
     if (checkChar('\t', buf))
     {
@@ -659,6 +660,14 @@ NamesAndTypesList ColumnsDescription::getEphemeral() const
     return ret;
 }
 
+ColumnsDescription ColumnsDescription::withEphemeralColumnsAsOrdinary() const
+{
+    ColumnsDescription res = *this;
+    for (const auto & column : getEphemeral())
+        res.modify(column.name, [](ColumnDescription & description) { description.default_desc = {}; });
+    return res;
+}
+
 NamesAndTypesList ColumnsDescription::getAll() const
 {
     NamesAndTypesList ret;
@@ -926,8 +935,9 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
         /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
         /// which fails closed for the access check.
+        /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
         String name_to_check = name;
-        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name); column && column->isSubcolumn())
         {
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes

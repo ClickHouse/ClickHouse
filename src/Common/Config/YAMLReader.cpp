@@ -670,7 +670,8 @@ private:
                 if (it == anchors.end())
                     it = anchors.emplace(StringWithMemoryTracking(name), Anchor{}).first;
                 properties.anchor = &it->second;
-                properties.anchor_id = ++anchor_count;
+                ++anchor_count;
+                properties.anchor_id = anchor_count;
                 /// The node of the anchor is not finished yet, so an alias to it inside the node is an error.
                 it->second = Anchor{.node = nullptr, .id = properties.anchor_id};
             }
@@ -1739,14 +1740,15 @@ void normalizeLineBreaks(StringWithMemoryTracking & text, std::string_view error
     {
         if (text[i] == '\r')
         {
-            text[out++] = '\n';
+            text[out] = '\n';
             if (i + 1 < text.size() && text[i + 1] == '\n')
                 ++i;
         }
         else
         {
-            text[out++] = text[i];
+            text[out] = text[i];
         }
+        ++out;
     }
     text.resize(out);
 }
