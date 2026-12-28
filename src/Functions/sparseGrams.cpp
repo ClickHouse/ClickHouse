@@ -7,7 +7,7 @@ namespace DB
 
 /** Functions that finds all substrings win minimal length n
   * such their border (n-1)-grams' hashes are more than hashes of every (n-1)-grams' in substring.
-  * As a hash function use zlib crc32, which is crc32-ieee with 0xffffffff as initial value
+  * The hash uses CRC32C over packed words with an initial value of zero.
   *
   * sparseGrams(s)
   */
@@ -20,7 +20,7 @@ REGISTER_FUNCTION(SparseGrams)
 Finds all substrings of a given string that have a length of at least `n`,
 where the hashes of the (n-1)-grams at the borders of the substring
 are strictly greater than those of any (n-1)-gram inside the substring.
-Uses `CRC32` as a hash function.
+Uses `CRC32C` on packed words with an initial value of zero.
 )";
     FunctionDocumentation::Syntax syntax_sparse = "sparseGrams(s[, min_ngram_length[, max_ngram_length[, min_cutoff_length]]])";
     FunctionDocumentation::Arguments arguments_sparse = {
@@ -48,7 +48,7 @@ Uses `CRC32` as a hash function.
     FunctionDocumentation::Description description_sparse_utf8 = R"(
 Finds all substrings of a given UTF-8 string that have a length of at least `n`, where the hashes of the (n-1)-grams at the borders of the substring are strictly greater than those of any (n-1)-gram inside the substring.
 Expects a UTF-8 string, throws an exception in case of an invalid UTF-8 sequence.
-Uses `CRC32` as a hash function.
+Uses `CRC32C` on packed words with an initial value of zero.
 )";
     FunctionDocumentation::Syntax syntax_sparse_utf8 = "sparseGramsUTF8(s[, min_ngram_length[, max_ngram_length[, min_cutoff_length]]])";
     FunctionDocumentation::ReturnedValue returned_value_sparse_utf8 = {"Returns an array of selected UTF-8 substrings.", {"Array(String)"}};
