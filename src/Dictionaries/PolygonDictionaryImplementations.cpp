@@ -23,6 +23,20 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+
+template <class Grid>
+void logReducedGridDepth(const IPolygonDictionary & dictionary, const Grid & grid, size_t max_depth)
+{
+    if (grid.getMaxDepth() < max_depth)
+        LOG_INFO(getLogger("PolygonDictionary"),
+            "The grid index of {} is built with MAX_DEPTH {} instead of {}: a deeper grid takes more than {} times the memory of the polygons",
+            dictionary.getFullName(), grid.getMaxDepth(), max_depth, Grid::kMaxBytesPerPolygonByte);
+}
+
+}
+
 PolygonDictionarySimple::PolygonDictionarySimple(
         const StorageID & dict_id_,
         const DictionaryStructure & dict_struct_,
@@ -64,8 +78,8 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         DictionarySourcePtr source_ptr_,
         const DictionaryLifetime dict_lifetime_,
         Configuration configuration_,
-        int min_intersections_,
-        int max_depth_)
+        size_t min_intersections_,
+        size_t max_depth_)
         : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
           grid(min_intersections_, max_depth_, polygons),
           min_intersections(min_intersections_),
@@ -78,6 +92,7 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         single.emplace_back(polygon);
         buckets.emplace_back(single);
     }
+    logReducedGridDepth(*this, grid, max_depth);
 }
 
 std::shared_ptr<IExternalLoadable> PolygonDictionaryIndexEach::clone() const
@@ -128,6 +143,7 @@ PolygonDictionaryIndexCell::PolygonDictionaryIndexCell(
       min_intersections(min_intersections_),
       max_depth(max_depth_)
 {
+    logReducedGridDepth(*this, index, max_depth);
 }
 
 std::shared_ptr<IExternalLoadable> PolygonDictionaryIndexCell::clone() const
