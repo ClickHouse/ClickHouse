@@ -39,7 +39,7 @@ namespace ErrorCodes
     extern const int EXCESSIVE_ELEMENT_IN_CONFIG;
 }
 
-/// Whether the name can be the loader's key of a dictionary with a UUID. In a configuration file the UUID can be written in any form.
+/// In a configuration file the UUID of a dictionary can be written in any form.
 static bool isDictionaryUUID(const String & name)
 {
     UUID uuid;
@@ -278,14 +278,12 @@ ExternalDictionariesLoader::ResolvedDictionary ExternalDictionariesLoader::resol
     /// missing one, after the access check.
     auto load_result = getLoadResult(resolved.key);
 
-    /// Thrown here for a UUID, because the access error of the caller would name the dictionary that has it.
-    /// A result like for a missing dictionary is not enough: a caller may only check the access, for a query that is
-    /// executed later without the user.
+    /// Some callers only check the access, for a query that is executed later without the user.
     const auto check_visible = [&](const auto &... object)
     {
         const auto access = query_context->getAccess();
         /// `SELECT` does not imply `SHOW TABLES` when it is given implicitly, as on the `system` tables.
-        /// Not `checkAccess`: it writes the name of the dictionary to `missing_privileges` of the query log.
+        /// `checkAccess` would write the name of the dictionary to `missing_privileges` of the query log.
         if (!access->isGranted(AccessType::SHOW_DICTIONARIES, object...)
             && !access->isGranted(AccessType::SHOW_TABLES, object...)
             && !access->isGranted(AccessType::SELECT, object...))

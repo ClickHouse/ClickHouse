@@ -415,13 +415,11 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
         /// Note, there is no getByUUID() at the time of writing, hence using try*() methods.
         source_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid).second;
 
-        /// A temporary table belongs to some session, and every right on it is given to everyone,
-        /// so its UUID is treated like a UUID that no table has.
+        /// A temporary table belongs to one session, but every right on it is given to everyone.
         if (source_table && source_table->getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             source_table = nullptr;
 
-        /// A UUID names no table before the lookup, so the right that `checkSourceObjectAccess` checks for a name is checked here,
-        /// and a UUID that no table has gets the same error.
+        /// `checkSourceObjectAccess` does not check a UUID, which names no table before the lookup.
         const auto access = context->getAccess();
         bool is_visible = false;
         if (source_table)
@@ -436,7 +434,7 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
         else
             is_visible = access->isGranted(AccessType::SHOW_TABLES);
 
-        /// Not `checkAccess`: it writes the name of the table to `missing_privileges` of the query log.
+        /// `checkAccess` would write the name of the table to `missing_privileges` of the query log.
         if (!is_visible)
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Not enough privileges. There is no table with UUID {}, or it's necessary to have the grant SELECT on it",

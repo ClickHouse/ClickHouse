@@ -682,7 +682,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
             if (db_and_table.first->getDatabaseName() != table_id.database_name ||
                 std::tie(table_storage_id.database_name, table_storage_id.table_name) != std::tie(table_id.database_name, table_id.table_name))
             {
-                /// The other table can be in any database, so its name is not shown: the user may not be allowed to see it.
+                /// The other table can be in any database, and the user may not be allowed to see its name.
                 if (exception)
                     exception->emplace(Exception(ErrorCodes::TABLE_UUID_MISMATCH, "Table {} does not match the table that has this UUID", table_id.getNameForLogs()));
                 return {};
