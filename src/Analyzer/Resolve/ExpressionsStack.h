@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/FunctionNode.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -19,13 +20,13 @@ public:
             alias_name_to_expressions[node_alias].push_back(node);
         }
 
-        if (const auto * function = node->as<FunctionNode>())
-        {
-            if (isAggregateOrGroupingFunction(*function))
-                ++aggregate_or_grouping_functions_counter;
-        }
+        const auto * function = node->as<FunctionNode>();
+        bool is_aggregate_function = function && isAggregateFunction(*function);
+        if (is_aggregate_function)
+            ++aggregate_functions_counter;
 
         expressions.emplace_back(node);
+        expression_is_aggregate_function.push_back(is_aggregate_function);
     }
 
     void pop()
@@ -43,21 +44,40 @@ public:
                 alias_name_to_expressions.erase(it);
         }
 
-        if (const auto * function = top_expression->as<FunctionNode>())
-        {
-            if (isAggregateOrGroupingFunction(*function))
-                --aggregate_or_grouping_functions_counter;
-        }
+        if (expression_is_aggregate_function.back())
+            --aggregate_functions_counter;
 
         expressions.pop_back();
+        expression_is_aggregate_function.pop_back();
     }
 
-    [[nodiscard]] [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
+    /** The function on the top of the stack has the name of an aggregate function, but it is a lambda with this name:
+      *
+      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * Its arguments are not the arguments of an aggregate function.
+      */
+    void setTopIsNotAggregateFunction()
+    {
+        if (expression_is_aggregate_function.back())
+        {
+            expression_is_aggregate_function.back() = false;
+            --aggregate_functions_counter;
+        }
+    }
+
+    /// Whether the function has the name of an aggregate function, see above.
+    static bool isAggregateFunction(const FunctionNode & function)
+    {
+        return AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName());
+    }
+
+    [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
     {
         return expressions.front();
     }
 
-    [[nodiscard]] const QueryTreeNodePtr & getTop() const
+    const QueryTreeNodePtr & getTop() const
     {
         return expressions.back();
     }
@@ -69,25 +89,17 @@ public:
         return expressions[n];
     }
 
-    [[nodiscard]] [[maybe_unused]] bool hasExpressionWithAlias(const std::string & alias) const
+    [[maybe_unused]] bool hasExpressionWithAlias(const std::string & alias) const
     {
         return alias_name_to_expressions.contains(alias);
     }
 
-    /** Returns true if the stack contains an aggregate or `grouping` function.
-      *
-      * It is used to decide whether an expression equal to a GROUP BY key must be converted
-      * to Nullable when `group_by_use_nulls` is enabled. Arguments of aggregate functions are
-      * computed before the nullability is applied to the keys, and arguments of the `grouping`
-      * function only identify GROUP BY keys and are compared with them in their original form
-      * by `GroupingFunctionsResolvePass`.
-      */
-    [[nodiscard]] bool hasAggregateOrGroupingFunction() const
+    bool hasAggregateFunction() const
     {
-        return aggregate_or_grouping_functions_counter > 0;
+        return aggregate_functions_counter > 0;
     }
 
-    [[nodiscard]] QueryTreeNodePtr getExpressionWithAlias(const std::string & alias) const
+    QueryTreeNodePtr getExpressionWithAlias(const std::string & alias) const
     {
         auto expression_it = alias_name_to_expressions.find(alias);
         if (expression_it == alias_name_to_expressions.end())
@@ -101,12 +113,12 @@ public:
         return std::ranges::any_of(expressions, [node](const auto & expression) { return expression.get() == node; });
     }
 
-    [[nodiscard]] [[maybe_unused]] size_t size() const
+    [[maybe_unused]] size_t size() const
     {
         return expressions.size();
     }
 
-    [[nodiscard]] bool empty() const
+    bool empty() const
     {
         return expressions.empty();
     }
@@ -128,7 +140,7 @@ public:
         }
     }
 
-    [[nodiscard]] [[maybe_unused]] String dump() const
+    [[maybe_unused]] String dump() const
     {
         WriteBufferFromOwnString buffer;
         dump(buffer);
@@ -137,19 +149,10 @@ public:
     }
 
 private:
-    static bool isAggregateOrGroupingFunction(const FunctionNode & function)
-    {
-        /// A window function is evaluated after aggregation: its arguments and window specification see GROUP BY keys
-        /// already converted to Nullable. `isWindowCall` tests only the window child, so it holds before resolution.
-        /// The parser always lowercases the `grouping` function name (see `getFunctionLayer`
-        /// in `ExpressionListParsers.cpp`), so the exact comparison is enough.
-        return (AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
-                && !function.isWindowCall())
-            || function.getFunctionName() == "grouping";
-    }
-
     QueryTreeNodes expressions;
-    size_t aggregate_or_grouping_functions_counter = 0;
+    /// For every expression in the stack, whether it is counted in `aggregate_functions_counter`.
+    VectorWithMemoryTracking<bool> expression_is_aggregate_function;
+    size_t aggregate_functions_counter = 0;
     std::unordered_map<std::string, QueryTreeNodes> alias_name_to_expressions;
 };
 

@@ -1,16 +1,15 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/Exception.h>
 #include <Common/iota.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <Poco/Logger.h>
 
-#include <array>
-#include <cmath>
-#include <numeric>
+#include <atomic>
+#include <limits>
 
 #include <boost/geometry.hpp>
 #include <boost/geometry/geometries/box.hpp>
@@ -29,11 +28,6 @@ namespace CurrentMetrics
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
-
 namespace bg = boost::geometry;
 
 using Coord = IPolygonDictionary::Coord;
@@ -41,20 +35,6 @@ using Point = IPolygonDictionary::Point;
 using Polygon = IPolygonDictionary::Polygon;
 using Ring = IPolygonDictionary::Ring;
 using Box = bg::model::box<IPolygonDictionary::Point>;
-
-/// Boost.Geometry relate and overlay misclassify small polygons on Float32 points, so grid predicates and clips use Float64 boxes.
-using PointF64 = bg::model::d2::point_xy<Float64>;
-using BoxF64 = bg::model::box<PointF64>;
-using PolygonF64 = bg::model::polygon<PointF64>;
-
-inline BoxF64 toBoxF64(const Box & box, Float64 pad = 0)
-{
-    const auto & lo = box.min_corner();
-    const auto & hi = box.max_corner();
-    return BoxF64(
-        PointF64(static_cast<Float64>(lo.x()) - pad, static_cast<Float64>(lo.y()) - pad),
-        PointF64(static_cast<Float64>(hi.x()) + pad, static_cast<Float64>(hi.y()) + pad));
-}
 
 /** SlabsPolygonIndex builds index based on shooting ray down from point.
   * When this ray crosses odd number of edges in single polygon, point is considered inside.
@@ -138,8 +118,6 @@ class ICell
 public:
     virtual ~ICell() = default;
     [[nodiscard]] virtual const ReturnCell * find(Coord x, Coord y) const = 0;
-    /** Bytes held by this cell and (recursively) its children, including capacity overhead. */
-    [[nodiscard]] virtual size_t getBytesAllocated() const = 0;
 };
 
 /** This leaf cell implementation simply stores the indexes of the intersections.
@@ -156,7 +134,7 @@ public:
 
     static constexpr size_t kNone = -1;
 
-    [[nodiscard]] size_t getBytesAllocated() const override;
+    [[nodiscard]] size_t getBytesAllocated() const;
 
 private:
     [[nodiscard]] const FinalCell * find(Coord x, Coord y) const override;
@@ -180,7 +158,7 @@ public:
 
     static constexpr size_t kNone = -1;
 
-    [[nodiscard]] size_t getBytesAllocated() const override;
+    [[nodiscard]] size_t getBytesAllocated() const;
 
 private:
     [[nodiscard]] const FinalCellWithSlabs * find(Coord x, Coord y) const override;
@@ -192,32 +170,19 @@ class DividedCell : public ICell<ReturnCell>
 public:
     explicit DividedCell(VectorWithMemoryTracking<std::unique_ptr<ICell<ReturnCell>>> children_): children(std::move(children_)) {}
 
-    /// Returns the child index along one side for `ratio` in [0, 1] and rescales `ratio` to that child.
-    static int route(Coord & ratio)
-    {
-        ratio *= kSplit;
-        auto bin = static_cast<int>(ratio);
-        /// ratio is 1 for points very close to the max side.
-        if (bin == kSplit)
-            --bin;
-        ratio -= static_cast<Coord>(bin);
-        return bin;
-    }
-
     [[nodiscard]] const ReturnCell * find(Coord x, Coord y) const override
     {
-        auto x_bin = route(x);
-        auto y_bin = route(y);
-        return children[y_bin + x_bin * kSplit]->find(x, y);
-    }
-
-    [[nodiscard]] size_t getBytesAllocated() const override
-    {
-        size_t total = sizeof(*this) + children.capacity() * sizeof(std::unique_ptr<ICell<ReturnCell>>);
-        for (const auto & child : children)
-            if (child)
-                total += child->getBytesAllocated();
-        return total;
+        auto x_ratio = x * kSplit;
+        auto y_ratio = y * kSplit;
+        auto x_bin = static_cast<int>(x_ratio);
+        auto y_bin = static_cast<int>(y_ratio);
+        /// In case if we have a lot of values and argument is very close to max_x (max_y) so x_ratio (y_ratio) = 1.
+        if (x_bin == kSplit)
+            --x_bin;
+        /// => x_bin (y_bin) will be 4, which can lead to wrong vector access.
+        if (y_bin == kSplit)
+            --y_bin;
+        return children[y_bin + x_bin * kSplit]->find(x_ratio - static_cast<Coord>(x_bin), y_ratio - static_cast<Coord>(y_bin));
     }
 
     /** When a cell is split every side is split into kSplit pieces producing kSplit * kSplit equal smaller cells. */
@@ -235,28 +200,34 @@ private:
   * Both of these parameters are set in the constructor.
   * Once these conditions are fulfilled some index is built and stored in the leaf cells.
   * The ReturnCell class passed in the template parameter is responsible for this.
+  * The grid is built with the deepest maximum depth, at most the given one, whose grid takes at most
+  * kMaxBytesPerPolygonByte times the memory of the polygons; a grid of a single cell is always allowed.
   */
 template <class ReturnCell>
 class GridRoot : public ICell<ReturnCell>
 {
 public:
     GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_):
-            k_min_intersections(min_intersections_), k_max_depth(max_depth_), polygons(polygons_)
+            k_min_intersections(min_intersections_), polygons(polygons_)
     {
         setBoundingBox();
         VectorWithMemoryTracking<size_t> order(polygons.size());
         iota(order.data(), order.size(), size_t(0));
-
-        /// Single pool shared across the whole recursion. `makeCell` only schedules work up to `kMultiProcessingDepth`;
-        /// constructing a pool per recursive call would create and destroy threads for the deeper levels that never
-        /// enqueue anything.
-        ThreadPool pool(
-            CurrentMetrics::PolygonDictionaryThreads,
-            CurrentMetrics::PolygonDictionaryThreadsActive,
-            CurrentMetrics::PolygonDictionaryThreadsScheduled,
-            128);
-
-        root = makeCell(min_x, min_y, max_x, max_y, order, 0, pool);
+        const size_t budget = kMaxBytesPerPolygonByte * polygonBytes();
+        size_t depth_limit = max_depth_;
+        while (true)
+        {
+            Build build{depth_limit, depth_limit == 0 ? std::numeric_limits<size_t>::max() : budget};
+            auto cell = makeCell(min_x, min_y, max_x, max_y, order, 0, build);
+            if (build.bytes <= build.budget || !build.split)
+            {
+                root = std::move(cell);
+                built_max_depth = depth_limit;
+                break;
+            }
+            /// A smaller limit that is deeper than every split of this build would make the same cells, so it exceeds too.
+            depth_limit = build.deepest_split;
+        }
     }
 
     /** Retrieves the cell containing a given point.
@@ -268,13 +239,12 @@ public:
             return nullptr;
         if (y < min_y || y >= max_y)
             return nullptr;
-        return root->find(toRatio(x, min_x, max_x), toRatio(y, min_y, max_y));
+        return root->find((x - min_x) / (max_x - min_x), (y - min_y) / (max_y - min_y));
     }
 
-    [[nodiscard]] size_t getBytesAllocated() const override
-    {
-        return root ? root->getBytesAllocated() : 0;
-    }
+    [[nodiscard]] size_t getMaxDepth() const { return built_max_depth; }
+
+    static constexpr size_t kMaxBytesPerPolygonByte = 64;
 
     /** Until this depth is reached each row of cells is calculated concurrently in a new thread. */
     static constexpr size_t kMultiProcessingDepth = 2;
@@ -287,62 +257,54 @@ private:
     Coord min_x = 0, min_y = 0;
     Coord max_x = 0, max_y = 0;
     const size_t k_min_intersections;
-    const size_t k_max_depth;
+    size_t built_max_depth = 0;
 
     const VectorWithMemoryTracking<Polygon> & polygons;
 
-    static Coord toRatio(Coord v, Coord lo, Coord hi) { return (v - lo) / (hi - lo); }
-
-    /// `find` accepts no point when a side of the bounding box is zero.
-    [[nodiscard]] bool hasZeroSide() const { return min_x == max_x || min_y == max_y; }
-
-    /// The child index along one side that `find` picks for `v` in the `level`-th divided cell of its path (the root is 1).
-    static size_t routedBin(Coord v, Coord lo, Coord hi, size_t level)
+    /// The state of one build of the grid: `bytes` counts the bytes of the cells built so far.
+    struct Build
     {
-        Coord ratio = toRatio(v, lo, hi);
-        int bin = 0;
-        for (size_t i = 0; i < level; ++i)
-            bin = DividedCell<ReturnCell>::route(ratio);
-        return static_cast<size_t>(bin);
+        const size_t depth_limit = 0;
+        const size_t budget = 0;
+        std::atomic<size_t> bytes{0};
+        std::atomic<size_t> deepest_split{0};
+        std::atomic<bool> split{false};
+    };
+
+    [[nodiscard]] size_t polygonBytes() const
+    {
+        size_t bytes = polygons.size() * sizeof(Polygon);
+        for (const auto & polygon : polygons)
+            bytes += bg::num_points(polygon) * sizeof(Point);
+        return bytes;
     }
 
-    /// bounds[i] is the smallest coordinate in [lo, hi) that `find` routes to a child >= i, so each child's box contains its points.
-    static std::array<Coord, DividedCell<ReturnCell>::kSplit + 1> splitSide(Coord lo, Coord hi, Coord side_min, Coord side_max, size_t level)
+    /// Whether some child gets a part of the side [lo, hi] and another child the rest of it.
+    /// The children are cut at lo + i * shift, accumulated as `makeCell` does.
+    static bool canDivide(Coord lo, Coord hi, Coord shift)
     {
-        std::array<Coord, DividedCell<ReturnCell>::kSplit + 1> bounds{};
-        bounds[0] = lo;
-        bounds[DividedCell<ReturnCell>::kSplit] = hi;
+        Coord bound = lo;
         for (size_t bin = 1; bin < DividedCell<ReturnCell>::kSplit; ++bin)
         {
-            /// Binary search, `routedBin` is monotone in the coordinate.
-            Coord below = bounds[bin - 1];
-            Coord above = hi;
-            if (routedBin(below, side_min, side_max, level) >= bin)
-                above = below;
-            while (below < above)
-            {
-                Coord mid = std::midpoint(below, above);
-                if (mid == below || mid == above)
-                    break;
-                if (routedBin(mid, side_min, side_max, level) >= bin)
-                    above = mid;
-                else
-                    below = mid;
-            }
-            bounds[bin] = above;
+            bound += shift;
+            if (lo < bound && bound < hi)
+                return true;
         }
-        return bounds;
+        return false;
     }
 
-    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool)
+    /// Returns nullptr when the build exceeds its budget.
+    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, Build & build)
     {
+        checkStackSize();
+        if (build.bytes.load(std::memory_order_relaxed) > build.budget)
+            return nullptr;
         auto current_box = Box(Point(current_min_x, current_min_y), Point(current_max_x, current_max_y));
-        const BoxF64 current_box_f64 = toBoxF64(current_box);
-        PolygonF64 tmp_poly;
-        bg::convert(current_box_f64, tmp_poly);
+        Polygon tmp_poly;
+        bg::convert(current_box, tmp_poly);
         std::erase_if(possible_ids, [&](const auto id)
         {
-            return !bg::intersects(current_box_f64, polygons[id]);
+            return !bg::intersects(current_box, polygons[id]);
         });
         int covered = 0;
 #ifndef __clang_analyzer__ /// Triggers a warning in boost geometry.
@@ -356,36 +318,51 @@ private:
             covered = 1;
         }
 #endif
+        auto make_leaf = [&]
+        {
+            auto cell = std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
+            build.bytes.fetch_add(cell->getBytesAllocated(), std::memory_order_relaxed);
+            return cell;
+        };
         size_t intersections = possible_ids.size() - covered;
-        if (intersections <= k_min_intersections || depth++ == k_max_depth || hasZeroSide())
-            return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
-        if (!std::isfinite(max_x - min_x) || !std::isfinite(max_y - min_y))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "PolygonDictionary polygons are too far apart for a grid index: a side of their bounding box exceeds the Float32 range");
-        /// `depth` is now this cell's level, the root's is 1.
-        const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth);
-        const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth);
+        if (intersections <= k_min_intersections || depth == build.depth_limit)
+            return make_leaf();
+        auto x_shift = (current_max_x - current_min_x) / DividedCell<ReturnCell>::kSplit;
+        auto y_shift = (current_max_y - current_min_y) / DividedCell<ReturnCell>::kSplit;
+        if (!canDivide(current_min_x, current_max_x, x_shift) && !canDivide(current_min_y, current_max_y, y_shift))
+            return make_leaf();
+
+        build.bytes.fetch_add(
+            sizeof(DividedCell<ReturnCell>) + DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit * sizeof(std::unique_ptr<ICell<ReturnCell>>),
+            std::memory_order_relaxed);
+        size_t deepest_split = build.deepest_split.load(std::memory_order_relaxed);
+        while (deepest_split < depth && !build.deepest_split.compare_exchange_weak(deepest_split, depth, std::memory_order_relaxed))
+            ;
+        build.split.store(true, std::memory_order_relaxed);
+
         VectorWithMemoryTracking<std::unique_ptr<ICell<ReturnCell>>> children;
         children.resize(DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit);
 
-        ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::POLYGON_DICT_LOAD);
-        for (size_t i = 0; i < DividedCell<ReturnCell>::kSplit; ++i)
+        ThreadPool pool(CurrentMetrics::PolygonDictionaryThreads, CurrentMetrics::PolygonDictionaryThreadsActive, CurrentMetrics::PolygonDictionaryThreadsScheduled, 128);
         {
-            /// Capturing by reference is fine, all variables outlive runner
-            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, depth, i]()
+            ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::POLYGON_DICT_LOAD);
+            for (size_t i = 0; i < DividedCell<ReturnCell>::kSplit; current_min_x += x_shift, ++i)
             {
-                for (size_t j = 0; j < DividedCell<ReturnCell>::kSplit; ++j)
+                /// Capturing by reference is fine, all variables outlive runner
+                auto handle_row = [this, &children, &y_shift, &x_shift, &possible_ids, &build, depth, i, x = current_min_x, y = current_min_y]() mutable
                 {
-                    children[i * DividedCell<ReturnCell>::kSplit + j] = makeCell(
-                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth, pool);
-                }
-            };
-            if (depth <= kMultiProcessingDepth)
-                runner.enqueueAndKeepTrack(std::move(handle_row));
-            else
-                handle_row();
+                    for (size_t j = 0; j < DividedCell<ReturnCell>::kSplit; y += y_shift, ++j)
+                    {
+                        children[i * DividedCell<ReturnCell>::kSplit + j] = makeCell(x, y, x + x_shift, y + y_shift, possible_ids, depth + 1, build);
+                    }
+                };
+                if (depth < kMultiProcessingDepth)
+                    runner.enqueueAndKeepTrack(std::move(handle_row));
+                else
+                    handle_row();
+            }
+            runner.waitForAllToFinishAndRethrowFirstError();
         }
-        runner.waitForAllToFinishAndRethrowFirstError();
         return std::make_unique<DividedCell<ReturnCell>>(std::move(children));
     }
 

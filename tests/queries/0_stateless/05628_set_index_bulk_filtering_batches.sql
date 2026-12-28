@@ -7,8 +7,6 @@
 -- each, so the part spans five batches. The values searched lie in granule 0, in the granule that
 -- closes the first batch (145), in the first granule of the next one (146) and in the last granule.
 
-SET use_statistics_for_part_pruning = 0;
-
 DROP TABLE IF EXISTS t_set_batches;
 CREATE TABLE t_set_batches (g UInt64, v UInt64, INDEX idx v TYPE set(500) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY g
