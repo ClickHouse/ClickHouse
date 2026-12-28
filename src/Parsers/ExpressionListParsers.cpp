@@ -3694,6 +3694,7 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
+    /// The brackets after `SOME`/`ALL` are in the `false` set: `ParserExpression` always reads their contents.
     std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
 };
 
@@ -3951,7 +3952,9 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             {
                 /// Existing subquery path: leave `is_subquery = true`.
             }
-            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket)
+            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket
+                /// A failed array form is read again as a function call, so without the memo the readings double per nesting level.
+                && !hasFailedKeywordReading(expected, /*is_table_function=*/ false, pos->begin))
             {
                 auto pos_at_open = pos;
                 ++pos;
@@ -3963,14 +3966,16 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 }
                 else
                 {
+                    addFailedKeywordReading(expected, /*is_table_function=*/ false, pos_at_open->begin);
                     pos = pos_at_open;
                     subquery_function_type = SubqueryFunctionType::NONE;
                 }
             }
             else
             {
-                /// `ANY(<non-subquery>)` is not a quantifier; rewind (below) so the
-                /// `any(...)` aggregate function call is parsed normally.
+                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` whose
+                /// brackets are known not to hold one expression; rewind (below) so the function call
+                /// is parsed normally.
                 subquery_function_type = SubqueryFunctionType::NONE;
             }
         }
