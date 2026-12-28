@@ -353,7 +353,7 @@ void OpenTelemetrySpanExporter::add(const OpenTelemetry::Span & span)
         }
         catch (...)
         {
-            /// Over the memory limit: a drop like any other.
+            /// Ok: over the memory limit, the span is a drop like any other.
             ++ignored_spans;
             return;
         }
