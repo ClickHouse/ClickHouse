@@ -3,7 +3,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/IDataType.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
@@ -50,7 +50,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 static Block addWindowFunctionResultColumns(const Block & block,
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions)
+    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
 {
     auto result = block;
 
@@ -280,12 +280,17 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
     if (begin_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame begin boundary type {}", static_cast<UInt16>(begin_type));
     frame.begin_type = static_cast<WindowFrame::BoundaryType>(begin_type);
+    /// The parser forbids these two boundaries, and `WindowFrame::checkValid` only asserts it.
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded && !frame.begin_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame start cannot be UNBOUNDED FOLLOWING");
 
     UInt8 end_type = 0;
     readIntBinary(end_type, in);
     if (end_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame end boundary type {}", static_cast<UInt16>(end_type));
     frame.end_type = static_cast<WindowFrame::BoundaryType>(end_type);
+    if (frame.end_type == WindowFrame::BoundaryType::Unbounded && frame.end_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame end cannot be UNBOUNDED PRECEDING");
 
     frame.begin_offset = readFieldBinary(in);
     frame.end_offset = readFieldBinary(in);
@@ -341,16 +346,16 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
     UInt64 num_functions = 0;
     readVarUInt(num_functions, in);
 
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions(num_functions);
-    for (auto & func : window_functions)
+    VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
+    for (size_t function_num = 0; function_num < num_functions; ++function_num)
     {
+        auto & func = window_functions.emplace_back();
         readStringBinary(func.column_name, in);
 
         UInt64 num_argument_names = 0;
         readVarUInt(num_argument_names, in);
-        func.argument_names.resize(num_argument_names);
-        for (auto & argument_name : func.argument_names)
-            readStringBinary(argument_name, in);
+        for (size_t argument_num = 0; argument_num < num_argument_names; ++argument_num)
+            readStringBinary(func.argument_names.emplace_back(), in);
 
         /// The plan may come from an untrusted client (TCPHandler::receiveQueryPlan). Derive the argument
         /// types from the actual input columns rather than trusting the wire: WindowTransform sizes its
@@ -373,9 +378,8 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
         UInt64 num_parameters = 0;
         readVarUInt(num_parameters, in);
-        func.function_parameters.resize(num_parameters);
-        for (auto & param : func.function_parameters)
-            param = readFieldBinary(in);
+        for (size_t param_num = 0; param_num < num_parameters; ++param_num)
+            func.function_parameters.push_back(readFieldBinary(in));
 
         if (WindowFunctionFactory::instance().isWindowFunctionName(function_name))
         {

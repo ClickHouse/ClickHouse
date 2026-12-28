@@ -653,11 +653,26 @@ void HTTPHandler::processQuery(
     /// has all path features off, we skip path parsing entirely — the rest of the request is treated
     /// exactly as it would be at the root URL.
     HTTPPathInfo path_info;
+    String request_path;
+    String request_path_after_prefix;
     const bool allow_table_after_database
         = is_path_table_upload && settings[Setting::http_allow_database_as_path];
     const bool any_path_feature_enabled = settings[Setting::http_allow_database_as_path]
                                        || settings[Setting::http_allow_table_as_file]
                                        || settings[Setting::http_allow_filters_as_path];
+
+    auto handler_hint = [&](const String & component) -> String
+    {
+        if (!path_hints)
+            return {};
+        auto hints = path_hints->getHintsForPath(request_path);
+        if (hints.empty() && !request_path_after_prefix.empty())
+            hints = path_hints->getHintsForPath(request_path, request_path_after_prefix);
+        if (hints.empty() && !component.empty())
+            hints = path_hints->getHintsForPath(request_path, component);
+        return hints.empty() ? String{} : hints.front();
+    };
+
     if (parsesHTTPPath() && any_path_feature_enabled)
     {
         const String & raw_uri = request.getURI();
@@ -665,6 +680,7 @@ void HTTPHandler::processQuery(
         auto qmark = path_only.find('?');
         if (qmark != String::npos)
             path_only = path_only.substr(0, qmark);
+        request_path = path_only;
         /// Keep `path_only` percent-encoded here. `parseHTTPPath` splits on '/' and then percent-decodes
         /// each component, so an encoded slash (`%2F`) stays as data inside one component instead of being
         /// turned into a component boundary — which `Poco::URI::getPath` (returning the fully decoded path)
@@ -679,6 +695,7 @@ void HTTPHandler::processQuery(
             path_only = path_only.substr(url_prefix.size());
             if (path_only.empty())
                 path_only = "/";
+            request_path_after_prefix = path_only;
         }
 
         /// The legacy query endpoints — `/` and `/query`, plus the `?…` / `/?…` / `/query?…` forms the
@@ -688,12 +705,27 @@ void HTTPHandler::processQuery(
         /// and the pre-check below would throw `UNKNOWN_TABLE` (or `implicit_table_at_top_level` would
         /// rewrite a FROM-less query) before the SQL runs.
         if (!path_only.empty() && path_only != "/" && path_only != "/query")
-            path_info = parseHTTPPath(
-                path_only,
-                settings[Setting::http_allow_database_as_path],
-                settings[Setting::http_allow_table_as_file],
-                settings[Setting::http_allow_filters_as_path],
-                allow_table_after_database);
+        {
+            try
+            {
+                path_info = parseHTTPPath(
+                    path_only,
+                    settings[Setting::http_allow_database_as_path],
+                    settings[Setting::http_allow_table_as_file],
+                    settings[Setting::http_allow_filters_as_path],
+                    allow_table_after_database);
+            }
+            catch (Exception & e)
+            {
+                if (e.code() == ErrorCodes::UNKNOWN_TABLE)
+                {
+                    auto hint = handler_hint({});
+                    if (!hint.empty())
+                        e.addMessage("Or maybe HTTP handler {}?", hint);
+                }
+                throw;
+            }
+        }
     }
 
     if (is_path_table_upload)
@@ -748,11 +780,11 @@ void HTTPHandler::processQuery(
             }
             catch (Exception & e)
             {
-                if (!path_info.database.empty() && path_hints)
+                if (!path_info.database.empty())
                 {
-                    auto handler_hints = path_hints->getHints("/" + path_info.database);
-                    if (!handler_hints.empty())
-                        e.addMessage("Or maybe HTTP handler {}?", handler_hints.front());
+                    auto hint = handler_hint("/" + path_info.database);
+                    if (!hint.empty())
+                        e.addMessage("Or maybe HTTP handler {}?", hint);
                 }
                 throw;
             }
@@ -1165,12 +1197,9 @@ void HTTPHandler::processQuery(
                 /// matches `NotFoundHandler` exactly; the trailing clauses add the database/table
                 /// context that the original handler did not have.
                 String message = fmt::format("There is no handle /{}.", path_info.table);
-                if (path_hints)
-                {
-                    auto handler_hints = path_hints->getHints("/" + path_info.table);
-                    if (!handler_hints.empty())
-                        message += fmt::format(" Maybe you meant {}?", handler_hints.front());
-                }
+                auto handler_hint_for_table = handler_hint("/" + path_info.table);
+                if (!handler_hint_for_table.empty())
+                    message += fmt::format(" Maybe you meant {}?", handler_hint_for_table);
                 message += fmt::format(" Or table {} (which does not exist)", table_id.getNameForLogs());
                 if (!table_name_hints.empty())
                     message += fmt::format(" - maybe you meant table {}", backQuoteIfNeed(table_name_hints.front()));
@@ -1518,10 +1547,11 @@ void HTTPHandler::processQuery(
             if (wait_end_of_query)
             {
                 auto header = current_output_format.getPort(IOutputFormat::PortKind::Main).getHeader();
-                String framing_name = framing ? framing->getName() : "";
+                FramingOutputFormat framing_format = framing
+                    ? SettingFieldFramingOutputFormatTraits::fromString(framing->getName()) : FramingOutputFormat::None;
 
                 /// The buffered output is discarded on an exception, so the framing format is recreated
-                /// below from `framing_name` alone. Carry over the log and profile-events queues that
+                /// below from `framing_format` alone. Carry over the log and profile-events queues that
                 /// were attached during parsing and planning (the `framing` object goes out of scope
                 /// before this writer runs, so the queues are captured by value here) - otherwise the
                 /// framed exception response would drop the `log` / `profile_events` packets that the
@@ -1531,7 +1561,7 @@ void HTTPHandler::processQuery(
                 String framing_profile_events_host_name = framing ? framing->getProfileEventsHostName() : "";
                 UInt64 framing_profile_events_period_us = framing ? framing->getProfileEventsPeriodMicroseconds() : 0;
 
-                used_output.exception_writer = [&, format_name, framing_name, header, context_, format_settings, session_id, close_session,
+                used_output.exception_writer = [&, format_name, framing_format, header, context_, format_settings, session_id, close_session,
                     framing_logs_queue, framing_profile_events_queue, framing_profile_events_host_name, framing_profile_events_period_us](WriteBuffer & buf, int code, const String & message)
                 {
                     if (used_output.out_holder->isCanceled())
@@ -1543,13 +1573,13 @@ void HTTPHandler::processQuery(
                     drainRequestIfNeeded(request, response);
                     used_output.out_holder->setExceptionCode(code);
 
-                    if (!framing_name.empty())
+                    if (framing_format != FramingOutputFormat::None)
                     {
                         /// All the output buffered so far is discarded, so the framing format is created
                         /// anew, and the response consists of the auxiliary packets (logs, profile events)
                         /// accumulated so far followed by a single exception packet.
                         auto framing_for_exception = createFramingFormat(
-                            framing_name, buf, format_settings ? *format_settings : getFormatSettings(context_), {.is_http = true});
+                            framing_format, buf, format_settings ? *format_settings : getFormatSettings(context_), {.is_http = true});
                         if (framing_logs_queue)
                             framing_for_exception->setLogsQueue(framing_logs_queue);
                         if (framing_profile_events_queue)
@@ -1572,6 +1602,11 @@ void HTTPHandler::processQuery(
             else
             {
                 if (used_output.out_holder->isCanceled())
+                    return;
+
+                /// The format was finalized before the query failed (it was killed while the format wrote its epilogue),
+                /// so the exception can't be written into it anymore. `trySendExceptionToClient` sends it instead.
+                if (!framing && current_output_format.isFinalized())
                     return;
 
                 bool with_stacktrace = (params.getParsed<bool>("stacktrace", false) && server.config().getBool("enable_http_stacktrace", true));
@@ -2080,6 +2115,8 @@ std::string DynamicQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm 
     /// Support for "external data for query processing".
     /// Used in case of POST request with form-data, but it isn't expected to be deleted after that scope.
     ExternalTablesHandler handler(context, params);
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     params.load(request, body, handler);
 
     std::string full_query;
@@ -2236,6 +2273,8 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
 
 std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm & params, ContextMutablePtr context, ReadBuffer & body)
 {
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     bool body_fields_loaded = false;
 
     /// A handler may declare `_request_body` alongside form-bindable parameters. Form parsing consumes the
@@ -2343,7 +2382,8 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     std::unordered_map<String, String> & common_headers,
-    const std::optional<String> & default_session_user)
+    const std::optional<String> & default_session_user,
+    HTTPPathHintsPtr path_hints)
 {
     auto query_param_name = config.getString(config_prefix + ".handler.query_param_name", "query");
 
@@ -2371,12 +2411,12 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
         http_response_headers_override.value().insert(common_headers.begin(), common_headers.end());
     }
 
-    auto creator = [&server, query_param_name, http_response_headers_override, connection_config, url_prefix]() -> std::unique_ptr<DynamicQueryHandler>
+    auto creator = [&server, query_param_name, http_response_headers_override, connection_config, url_prefix, path_hints]() -> std::unique_ptr<DynamicQueryHandler>
     {
         /// A rule without `url_prefix` is matched by its own `url`, which is not a `database/table.format` path.
         const bool parse_http_path = !url_prefix.empty();
         return std::make_unique<DynamicQueryHandler>(
-            server, connection_config, query_param_name, http_response_headers_override, url_prefix, nullptr, parse_http_path);
+            server, connection_config, query_param_name, http_response_headers_override, url_prefix, path_hints, parse_http_path);
     };
 
     auto factory = std::make_shared<HandlingRuleHTTPHandlerFactory<DynamicQueryHandler>>(std::move(creator));
