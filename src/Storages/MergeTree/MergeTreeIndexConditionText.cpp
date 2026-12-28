@@ -165,6 +165,57 @@ TextSearchQuery::TextSearchQuery(
     }
 }
 
+TextSearchQueryPtr TextSearchQuery::fromTokens(
+    String function_name,
+    TextSearchMode search_mode,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> tokens)
+{
+    chassert(search_mode != TextSearchMode::Phrase);
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        search_mode,
+        direct_read_mode,
+        std::move(tokens),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        /*automaton_budget=*/ nullptr);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPatterns(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    std::vector<OptimizedRegularExpression> patterns,
+    TextIndexAutomatonBudget * automaton_budget)
+{
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Any,
+        direct_read_mode,
+        /*tokens_=*/ VectorWithMemoryTracking<String>{},
+        std::move(patterns),
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        automaton_budget);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPhrase(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> phrase_tokens)
+{
+    const std::set<String> unique_tokens(phrase_tokens.begin(), phrase_tokens.end());
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Phrase,
+        direct_read_mode,
+        VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end()),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        std::move(phrase_tokens),
+        /*automaton_budget=*/ nullptr);
+}
+
 void TextSearchQuery::initializeHash()
 {
     SipHash hash_state;
@@ -1463,13 +1514,11 @@ bool MergeTreeIndexConditionText::trySearchLikePattern(
     bool ascii_case_folding,
     bool allow_affix_patterns,
     bool allow_exact_mode,
-    TextIndexDirectReadMode direct_read_mode,
     RPNElement & out) const
 {
     const bool tokenizer_supported = isDictionaryScanSupported(tokenizer->getType());
     const bool scan_enabled = getContext()->getSettingsRef()[Setting::use_text_index_like_evaluation_by_dictionary_scan];
-    const bool processors_supported
-        = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
+    const bool processors_supported = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
 
     if (!tokenizer_supported || !scan_enabled || !processors_supported)
         return false;
@@ -1490,13 +1539,10 @@ bool MergeTreeIndexConditionText::trySearchLikePattern(
         return false;
 
     const auto is_exact = (is_infix || tokenizer->getType() == ITokenizer::Type::Array) && allow_exact_mode;
-    const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
+    const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
 
     out.function = RPNElement::FUNCTION_LIKE;
-    out.text_search_queries.emplace_back(
-        std::make_shared<TextSearchQuery>(
-            function_name, TextSearchMode::Any, pattern_read_mode,
-            VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
     return true;
 }
 
@@ -1622,7 +1668,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         const String pattern = "%" + escapeForLikePattern(needle) + "%";
         return trySearchLikePattern(
             function_name, pattern, case_insensitive, ascii_case_folding,
-            affix_patterns_allowed, candidate_for_exact_mode, direct_read_mode, out);
+            affix_patterns_allowed, candidate_for_exact_mode, out);
     };
 
     if (has_map_keys_column || has_map_values_column)
@@ -1638,7 +1684,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
 
             out.function = RPNElement::FUNCTION_EQUALS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             return true;
         };
 
@@ -1646,8 +1692,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         {
             if (trySearchLikePattern(
                     function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
-                    affix_patterns_allowed, candidate_for_exact_mode, direct_read_mode, out))
+                    affix_patterns_allowed, candidate_for_exact_mode, out))
+            {
                 return true;
+            }
 
             return tokenizer->supportsStringLike() && make_map_function(stringLikeToTokens(value_field));
         };
@@ -1689,7 +1737,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
@@ -1721,12 +1769,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (function_name == "hasAnyTokens")
         {
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ANY_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, read_mode, search_tokens));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, read_mode, search_tokens));
         }
         else
         {
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, read_mode, search_tokens));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, search_tokens));
         }
 
         return true;
@@ -1767,12 +1815,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             if (function_name == "hasAny")
             {
                 out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
             }
             else
             {
                 out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             }
         }
         else
@@ -1796,7 +1844,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                     return false;
                 }
 
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
             }
 
             out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
@@ -1833,7 +1881,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasPhrase")
@@ -1886,36 +1934,22 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             exact_if_single_token(phrase_tokens);
 
-            std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-            VectorWithMemoryTracking<String> unique_tokens(dedup.begin(), dedup.end());
-
             if (use_positions)
             {
-                auto query = std::make_shared<TextSearchQuery>(
-                    function_name,
-                    TextSearchMode::Phrase,
-                    direct_read_mode,
-                    std::move(unique_tokens),
-                    std::vector<OptimizedRegularExpression>{},
-                    std::move(phrase_tokens));
-
                 out.function = RPNElement::FUNCTION_HAS_PHRASE;
-                out.text_search_queries.emplace_back(std::move(query));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, direct_read_mode, std::move(phrase_tokens)));
                 return true;
             }
 
             out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(
-                std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(unique_tokens)));
-
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, tokenizer->compactTokens(phrase_tokens)));
             return true;
         }
 
         if (rewrite_only)
         {
             out.function = RPNElement::FUNCTION_UNKNOWN;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-                function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, {}));
             return true;
         }
 
@@ -1924,36 +1958,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// When positions are available, use phrase search with positional intersection.
         if (use_positions)
         {
-            /// phrase_tokens keeps order and duplicates for positional search; unique_tokens is the
-            /// sorted distinct set used for granule-level filtering (all tokens must exist).
             VectorWithMemoryTracking<String> phrase_tokens;
             tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
 
-            VectorWithMemoryTracking<String> unique_tokens;
+            /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
             if (has_postprocessor)
-            {
-                /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
-                std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-                unique_tokens = VectorWithMemoryTracking<String>(dedup.begin(), dedup.end());
-            }
-            else
-            {
-                unique_tokens = tokenizer->compactTokens(phrase_tokens);
-                std::sort(unique_tokens.begin(), unique_tokens.end());
-            }
 
-            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, unique_tokens);
-            auto query = std::make_shared<TextSearchQuery>(
-                function_name,
-                TextSearchMode::Phrase,
-                keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode,
-                std::move(unique_tokens),
-                std::vector<OptimizedRegularExpression>{},
-                std::move(phrase_tokens));
+            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, phrase_tokens);
+            const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
 
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_PHRASE;
-            out.text_search_queries.emplace_back(std::move(query));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, read_mode, std::move(phrase_tokens)));
             return true;
         }
 
@@ -1973,7 +1989,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
 
         out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "startsWith" || function_name == "endsWith")
@@ -1991,16 +2007,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             const auto & needle = value_field.safeGet<String>();
             const auto affix_pattern = is_prefix ? escapeForLikePattern(needle) + "%" : "%" + escapeForLikePattern(needle);
             auto patterns = stringLikeToPatterns(affix_pattern, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
+
             if (patterns.size() == 1 && affix_patterns_allowed)
             {
                 const auto is_exact = is_array_tokenizer && candidate_for_exact_mode;
                 const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
 
                 out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
                 return true;
             }
         }
@@ -2010,7 +2024,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         auto tokens = substringToTokens(value_field, is_prefix, !is_prefix);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     /// Currently, not all token extractors support LIKE-style matching.
@@ -2018,8 +2032,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     {
         if (trySearchLikePattern(
                 function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
-                affix_patterns_allowed, candidate_for_exact_mode, direct_read_mode, out))
+                affix_patterns_allowed, candidate_for_exact_mode, out))
+        {
             return true;
+        }
 
         /// When the like optimization is not enabled, we fallback to the HINT mode.
         if (!tokenizer->supportsStringLike())
@@ -2028,14 +2044,16 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         VectorWithMemoryTracking<String> exact_tokens = stringLikeToTokens(value_field);
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
         return true;
     }
     /// Tokens are matched case-sensitively, so only the dictionary scan can answer `ilike`.
     if (function_name == "ilike")
+    {
         return trySearchLikePattern(
             function_name, value_field, /*case_insensitive=*/ true, /*ascii_case_folding=*/ false,
-            affix_patterns_allowed, candidate_for_exact_mode, direct_read_mode, out);
+            affix_patterns_allowed, candidate_for_exact_mode, out);
+    }
     if ((function_name == "match" || function_name == "fullMatch") && tokenizer->supportsStringLike())
     {
         /// `fullMatch` is `match` with the pattern anchored at both ends, so its tokens come from the anchored form.
@@ -2053,12 +2071,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         for (auto & tokens : tokens_for_queries)
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
 
         return true;
     }
-    if ((function_name == "multiSearchAny" || function_name == "multiSearchAnyUTF8"
-         || function_name == "multiSearchAnyCaseInsensitive" || function_name == "multiSearchAnyCaseInsensitiveUTF8")
+    if ((function_name == "multiSearchAny"
+        || function_name == "multiSearchAnyUTF8"
+        || function_name == "multiSearchAnyCaseInsensitive"
+        || function_name == "multiSearchAnyCaseInsensitiveUTF8")
         && can_search_substrings)
     {
         if (!value_data_type.isArray())
@@ -2081,8 +2101,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         /// One needle only: the dictionary scan searches every block once per needle.
         if (needles.size() == 1 && needles.front().getType() == Field::Types::String
-            && try_search_needle_by_infix_pattern(
-                needles.front().safeGet<String>(), is_case_insensitive, /*ascii_case_folding=*/ false, /*allow_hint=*/ false))
+            && try_search_needle_by_infix_pattern(needles.front().safeGet<String>(), is_case_insensitive, /*ascii_case_folding=*/ false, /*allow_hint=*/ false))
             return true;
 
         /// The tokens below are matched case-sensitively.
@@ -2108,7 +2127,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
             }
 
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
         return true;
     }
@@ -2123,8 +2142,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (needle.empty())
             return false;
 
-        const bool is_case_insensitive
-            = function_name.starts_with("positionCaseInsensitive") || function_name.starts_with("countSubstringsCaseInsensitive");
+        const bool is_case_insensitive = function_name.starts_with("positionCaseInsensitive") || function_name.starts_with("countSubstringsCaseInsensitive");
 
         /// The variants without `UTF8` fold the case of ASCII letters only, as the dictionary scan does. So unlike `ILIKE`,
         /// they also take a needle with `k` or `s`, to which non-ASCII letters fold, and a non-ASCII one with `array`.
@@ -2169,7 +2187,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "multiMatchAny" && tokenizer->supportsStringLike())
@@ -2218,7 +2236,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
 
             for (auto & tokens : tokens_for_queries)
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
         return true;
     }
@@ -2232,7 +2250,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
 
@@ -2411,7 +2429,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
 
     auto tokens = stringToTokens(std::string_view(*key_const_value), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
 }
 
@@ -2481,8 +2499,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueNode(
     tokens.push_back(KeyValuePairsTokenizer::encodeToken(*key, value, /*is_duplicate=*/ false));
 
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(
-        std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
     return true;
 }
 
@@ -2569,8 +2586,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueSetNode(
     }
 
     out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2610,8 +2626,7 @@ bool MergeTreeIndexConditionText::traverseMapContainsKeyValueNode(
 
     const auto function_name = function_node.getFunctionName();
     out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2770,8 +2785,7 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
 
     auto tokens = stringToTokens(Field(json_info->path), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        "JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
 }
 
@@ -2951,14 +2965,13 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             continue;
         }
 
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
     }
 
     if (read_exactly)
     {
         out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-            function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
         return true;
     }
 
