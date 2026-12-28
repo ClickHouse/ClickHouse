@@ -15,7 +15,6 @@
 #include "Poco/JSON/Stringifier.h"
 #include "Poco/JSON/Array.h"
 #include "Poco/JSON/Object.h"
-#include <iomanip>
 
 
 using Poco::Dynamic::Var;
@@ -25,7 +24,7 @@ namespace Poco {
 namespace JSON {
 
 
-void Stringifier::stringify(const Var& any, std::ostream& out, unsigned int indent, int step, int options)
+void Stringifier::stringify(const Var& any, std::string& out, unsigned int indent, int step, int options)
 {
 	bool escapeUnicode = ((options & Poco::JSON_ESCAPE_UNICODE) != 0);
 
@@ -57,13 +56,13 @@ void Stringifier::stringify(const Var& any, std::ostream& out, unsigned int inde
 	}
 	else if (any.isEmpty())
 	{
-		out << "null";
+		out.append("null");
 	}
 	else if (any.isNumeric() || any.isBoolean())
 	{
 		std::string value = any.convert<std::string>();
 		if (any.type() == typeid(char)) formatString(value, out, options);
-		else out << value;
+		else out.append(value);
 	}
 	else if (any.isString() || any.isDateTime() || any.isDate() || any.isTime())
 	{
@@ -72,12 +71,12 @@ void Stringifier::stringify(const Var& any, std::ostream& out, unsigned int inde
 	}
 	else
 	{
-		out << any.convert<std::string>();
+		out.append(any.convert<std::string>());
 	}
 }
 
 
-void Stringifier::formatString(const std::string& value, std::ostream& out, int options)
+void Stringifier::formatString(const std::string& value, std::string& out, int options)
 {
 	Poco::toJSON(value, out, options);
 }
