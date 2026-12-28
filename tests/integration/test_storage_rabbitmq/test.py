@@ -3544,8 +3544,20 @@ def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
     assert "rabbitmq_format = 'CSV'" in definition, definition
 
     # Refused settings and invalid ones change nothing.
+    for setting in [
+        "rabbitmq_num_consumers = 2",
+        "format_schema = 'schema'",
+        "format_schema_source = 'query'",
+        "input_format_values_interpret_expressions = 1",
+        "input_format_values_deduce_templates_of_expressions = 1",
+        "input_format_record_errors_file_path = 'errors.csv'",
+    ]:
+        assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
+            f"ALTER TABLE {db}.rabbitmq MODIFY SETTING {setting}"
+        ), setting
+    # The default value of this setting is 1.
     assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
-        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_num_consumers = 2"
+        f"ALTER TABLE {db}.rabbitmq RESET SETTING input_format_values_interpret_expressions"
     )
     assert "UNKNOWN_SETTING" in instance.query_and_get_error(
         f"ALTER TABLE {db}.rabbitmq MODIFY SETTING no_such_setting = 1"
@@ -3569,6 +3581,16 @@ def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
     instance.query(f"ATTACH TABLE {db}.rabbitmq")
     channel.basic_publish(exchange=unique, routing_key="", body="3|4")
     check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 3 AND value = 4")
+
+    # Settings and `SQL SECURITY` are altered independently, and a table with a definer uses a changed setting.
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SQL SECURITY DEFINER")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING format_csv_delimiter = ','")
+    definition = show_create()
+    assert "SQL SECURITY DEFINER" in definition, definition
+    assert "format_csv_delimiter = ','" in definition, definition
+    assert re.search(r"rabbitmq_flush_interval_ms = 100\b", definition), definition
+    channel.basic_publish(exchange=unique, routing_key="", body="5,6")
+    check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 5 AND value = 6")
     connection.close()
 
     instance.query(f"CREATE TABLE {db}.rabbitmq_named (key UInt64, value UInt64) ENGINE = RabbitMQ(rabbit1)")

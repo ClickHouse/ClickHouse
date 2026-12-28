@@ -1065,9 +1065,18 @@ static bool isSettingChangeableByAlter(std::string_view name)
     if (name.starts_with("rabbitmq_"))
         return std::ranges::contains(changeable_settings, name);
 
-    /// Format settings and `reject_unhandled_messages`. The schema settings choose what a format reads, and with
-    /// `format_schema_source = 'query'` the schema query runs as the user who reads the table.
-    return name != "format_schema" && name != "format_schema_source";
+    /// With these settings a format runs a schema query, evaluates expressions from the messages or writes a file, with the
+    /// rights of the `DEFINER` of the table or of the user who reads it. The user who alters the table may not have these rights.
+    static constexpr std::array<std::string_view, 5> settings_using_access_rights = {
+        "format_schema",
+        "format_schema_source",
+        "input_format_values_interpret_expressions",
+        "input_format_values_deduce_templates_of_expressions",
+        "input_format_record_errors_file_path",
+    };
+
+    /// The rest are format settings and `reject_unhandled_messages`.
+    return !std::ranges::contains(settings_using_access_rights, name);
 }
 
 void StorageRabbitMQ::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
@@ -1093,7 +1102,8 @@ void StorageRabbitMQ::checkAlterIsPossible(const AlterCommands & commands, Conte
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Setting `{}` of a `{}` table can not be changed by `ALTER`: the table uses it to set up its connection, "
-                "queues and consumers, or the format of its messages. Recreate the table to change it",
+                "queues and consumers, or the format of its messages, or with the access rights of another user. "
+                "Recreate the table to change it",
                 name, getName());
     };
 
@@ -1840,15 +1850,20 @@ Additional configuration:
 
 ## Changing settings {#changing-settings}
 
-Since version 26.12, `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` can change these settings:
+Since version 27.1, `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` can change these settings:
 
 - `rabbitmq_flush_interval_ms`, `rabbitmq_max_block_size`, `rabbitmq_skip_broken_messages`
 - `rabbitmq_empty_queue_backoff_start_ms`, `rabbitmq_empty_queue_backoff_end_ms`, `rabbitmq_empty_queue_backoff_step_ms`
 - `rabbitmq_commit_on_select`, `rabbitmq_max_rows_per_message`, `reject_unhandled_messages`
-- format settings, except `format_schema` and `format_schema_source`
+- format settings, except the ones listed below
 
-A changed setting is used from the next block that the table consumes, without recreating the table.
-`rabbitmq_max_rows_per_message` is used from the next `INSERT`.
+A changed setting is used from the next block that the table consumes and from the next `INSERT`, without recreating the table.
+
+These format settings cannot be changed, because the format uses them with the access rights of the definer or of the user who reads the table:
+
+- `format_schema`, `format_schema_source`
+- `input_format_values_interpret_expressions`, `input_format_values_deduce_templates_of_expressions`
+- `input_format_record_errors_file_path`
 
 The other settings set up the connection, the exchanges, the queues and the consumers, or define the message format.
 They cannot be changed: recreate the table to change them.
