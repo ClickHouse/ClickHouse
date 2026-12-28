@@ -1,4 +1,9 @@
--- a filter that returns a column of a function that depends on the rows has no document
+-- the plan computes `r` one time, for the condition and for the result, and so does the document
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n", "rowNumberInBlock_1"], "filter": "((rowNumberInBlock() AS rowNumberInBlock_1) % 2) = 0"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["n ASC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["n", "rowNumberInBlock_1 AS r"]}]}
+-- the condition does not use `r`: the document would number only the rows that pass, so there is none
 -- such a function only in the condition has a document
 {"version": 1, "result": "read_1", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n"], "filter": "(rowNumberInBlock() % 2) = 0"}]}

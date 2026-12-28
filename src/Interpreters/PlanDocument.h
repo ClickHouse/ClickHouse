@@ -218,6 +218,7 @@ struct PlanDocument
 
         /// `read`: names of the table columns. `project`: expressions with optional aliases. `array_join`: names of
         /// the columns with the arrays. `filter` and `join`: names of the columns that the node returns, all when empty.
+        /// `read` and `filter` can also return a value that the condition names, as in `(rand() AS r) % 2 = 0`.
         Names columns;
         /// `array_join`: a row with empty arrays gives one row.
         bool is_left = false;

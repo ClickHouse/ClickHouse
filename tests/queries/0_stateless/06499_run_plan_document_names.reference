@@ -3,7 +3,9 @@
 0
 2	2
 2	2
--- in the filter of a read, an alias is refused
+-- in the filter of a read, an alias that is not a column of the table
+1	2
+-- an alias with the name of a column of the table is refused, also of a column that the node does not read
 -- column names with spaces and dots
 110
 -- the id of a scalar or of a set must have its prefix and no dot: `s.x` could also be the element `x` of `s`

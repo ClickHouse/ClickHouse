@@ -22,7 +22,7 @@ RUN PLAN $plan${"version": 1, "result": "t", "nodes": [
   {"id": "t", "op": "aggregate", "input": "p", "aggregates": ["sum(c) AS total", "count() AS rows_of_result"]}]}$plan$;
 SELECT sum(c), count() FROM t_doc_chain WHERE a < b AND b < 10;
 
-SELECT '-- one condition stays in WHERE: the document has it in a filter node';
+SELECT '-- one condition stays in WHERE: the document has it in the read node, after the one of PREWHERE';
 EXPLAIN plan_document = 1 SELECT c FROM t_doc_chain WHERE a < b AND b < 10
 SETTINGS optimize_move_to_prewhere = 1, optimize_and_compare_chain = 1, allow_reorder_prewhere_conditions = 0,
     move_all_conditions_to_prewhere = 0, query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1;

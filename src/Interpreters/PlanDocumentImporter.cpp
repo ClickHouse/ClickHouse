@@ -147,9 +147,12 @@ bool readsTable(const ASTPtr & ast, const ContextPtr & context)
     return hasSubquery(with_bodies_of_functions);
 }
 
-bool hasAlias(const ASTPtr & ast)
+void collectAliases(const ASTPtr & ast, Names & aliases)
 {
-    return !ast->tryGetAlias().empty() || std::ranges::any_of(ast->children, hasAlias);
+    if (const auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.push_back(alias);
+    for (const auto & child : ast->children)
+        collectAliases(child, aliases);
 }
 
 String commaSeparated(const Names & texts)
@@ -277,8 +280,8 @@ void checkIdsAreNotNamesInExpressions(const QueryTreeNodePtr & tree_node, const 
             checkIdsAreNotNamesInExpressions(child, ids, node_id);
 }
 
-/// The same for the columns of the table or of the inputs of the node.
-void checkIdsAreNotColumns(const QueryNode & query_node, const Names & ids, const String & node_id)
+/// The first of `names` that is a column of the table or of the inputs of the node.
+std::optional<String> tryFindNameOfColumn(const QueryNode & query_node, const Names & names)
 {
     auto all_columns = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
     all_columns.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
@@ -288,10 +291,11 @@ void checkIdsAreNotColumns(const QueryNode & query_node, const Names & ids, cons
         if (!table)
             continue;
 
-        for (const auto & id : ids)
-            if (table->getStorageSnapshot()->tryGetColumn(all_columns, id))
-                throwIdIsOtherName(id, node_id, "a column of the rows that the node reads");
+        for (const auto & name : names)
+            if (table->getStorageSnapshot()->tryGetColumn(all_columns, name))
+                return name;
     }
+    return {};
 }
 
 /// A document reads tables only in its `read` nodes. A table, a table function or a subquery as the right side
@@ -790,15 +794,7 @@ private:
                 select += fmt::format(" OFFSET {}", checkedText(ratio_parser, node.sample_offset, node, "the sample offset"));
         }
         if (!node.condition.empty())
-        {
-            /// Each name is a column of the table. An alias could take the place of a column with the same name.
-            ParserExpression filter_parser;
-            if (hasAlias(parsedText(filter_parser, node.condition, node, "the filter")))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the filter of the read node '{}' gives an alias to an expression. Only the columns of a "
-                    "`project` node and the aggregates of a node can have an alias", node.id);
             select += fmt::format(" WHERE {}", checkedExpression(node.condition, node, "the filter"));
-        }
 
         auto plan = planSelect(index, select, {}, Context::createCopy(context));
         optimizeRead(plan);
@@ -872,12 +868,28 @@ private:
         return node.columns;
     }
 
+    /// The names that the condition of a `read` node or of a `filter` node gives to its expressions, as in
+    /// `(rand() AS r) % 2 = 0`. The node can return these values as columns.
+    [[nodiscard]] Names namesInCondition(const Node & node) const
+    {
+        Names result;
+        if ((node.kind == NodeKind::Read || node.kind == NodeKind::Filter) && !node.condition.empty())
+        {
+            ParserExpression parser;
+            collectAliases(parsedText(parser, node.condition, node, "the condition"), result);
+        }
+        return result;
+    }
+
     QueryPlan importFilter(size_t index)
     {
         const auto & node = document.nodes[index];
         auto input = importInput(index);
+        auto known_columns = input.getCurrentHeader()->getNames();
+        if (!node.columns.empty())
+            std::ranges::copy(namesInCondition(node), std::back_inserter(known_columns));
         const auto select = fmt::format("SELECT {} FROM {} WHERE {}",
-            backQuotedColumns(outputColumns(node, input.getCurrentHeader()->getNames())), inputTableName(0),
+            backQuotedColumns(outputColumns(node, known_columns)), inputTableName(0),
             checkedExpression(node.condition, node, "the condition"));
         return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
     }
@@ -1796,9 +1808,16 @@ private:
             QueryTreePassManager pass_manager(node_context);
             addQueryTreePasses(pass_manager);
             pass_manager.run(query_tree);
-            if (!ids_in_expressions.empty())
-                for (const auto * query_node : queriesOf(query_tree, node))
-                    checkIdsAreNotColumns(*query_node, ids_in_expressions, node.id);
+            const auto names_in_condition = namesInCondition(node);
+            for (const auto * query_node : queriesOf(query_tree, node))
+            {
+                if (const auto id = tryFindNameOfColumn(*query_node, ids_in_expressions))
+                    throwIdIsOtherName(*id, node.id, "a column of the rows that the node reads");
+                if (const auto name = tryFindNameOfColumn(*query_node, names_in_condition))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Plan document: the condition of the node '{}' gives the name '{}' to an expression, and the rows that the "
+                        "node reads have a column with this name. Give another name to the expression", node.id, *name);
+            }
             checkRightSidesOfIn(query_tree, set_storages, node);
 
             SelectQueryOptions select_query_options;

@@ -408,6 +408,9 @@ bool isColumnOfSubtotalNumber(const String & plan_name)
     return plan_name == "__grouping_set";
 }
 
+/// The names of the values that a filter computes and also returns, by the node that computes the value.
+using NamesOfValues = MapWithMemoryTracking<const ActionsDAG::Node *, String>;
+
 /// Writes the expressions of an `ActionsDAG` as SQL expressions over the columns of the inputs.
 class ExpressionWriter
 {
@@ -428,10 +431,48 @@ public:
     /// The ids of the root nodes of the plans of the sets that the written expressions use.
     [[nodiscard]] const Names & getSets() const { return sets; }
 
+    /// The first use of each of these values is written as `(expression AS name)`, and the next uses as `name`.
+    void setNamesToGive(NamesOfValues names_to_give_) { names_to_give = std::move(names_to_give_); }
+
+    /// The node below computes these values already, so each use is written as `name`.
+    void setGivenNames(NamesOfValues given_names_) { given_names = std::move(given_names_); }
+
+    [[nodiscard]] const NamesOfValues & getGivenNames() const { return given_names; }
+
+    /// The names that the written expressions give, in the order of the text.
+    [[nodiscard]] const Names & getNamesInText() const { return names_in_text; }
+
     ASTPtr write(const ActionsDAG::Node & node)
     {
         checkStackSize();
 
+        if (const auto given = given_names.find(&node); given != given_names.end())
+            return make_intrusive<ASTIdentifier>(given->second);
+
+        auto result = writeExpression(node);
+        /// A name that the body of a lambda gives is not known outside of the lambda.
+        const auto name = lambdas_around == 0 ? names_to_give.find(&node) : names_to_give.end();
+        if (name != names_to_give.end() && result->as<ASTFunction>() && result->tryGetAlias().empty())
+        {
+            result->setAlias(name->second);
+            given_names.insert(*name);
+            names_in_text.push_back(name->second);
+        }
+        return result;
+    }
+
+    /// The input of `node`, when `node` only gives the column of that input, maybe with another name.
+    static const ActionsDAG::Node * tryGetInput(const ActionsDAG::Node & node)
+    {
+        const auto * current = &node;
+        while (current->type == ActionsDAG::ActionType::ALIAS)
+            current = current->children.at(0);
+        return current->type == ActionsDAG::ActionType::INPUT ? current : nullptr;
+    }
+
+private:
+    ASTPtr writeExpression(const ActionsDAG::Node & node)
+    {
         switch (node.type)
         {
             case ActionsDAG::ActionType::INPUT:
@@ -454,16 +495,6 @@ public:
         UNREACHABLE();
     }
 
-    /// The input of `node`, when `node` only gives the column of that input, maybe with another name.
-    static const ActionsDAG::Node * tryGetInput(const ActionsDAG::Node & node)
-    {
-        const auto * current = &node;
-        while (current->type == ActionsDAG::ActionType::ALIAS)
-            current = current->children.at(0);
-        return current->type == ActionsDAG::ActionType::INPUT ? current : nullptr;
-    }
-
-private:
     /// What the body of a lambda can use: the arguments of the lambda, by their names in the document, and the columns
     /// that the lambda takes from the expression around it, as the texts of that expression.
     struct LambdaScope
@@ -512,6 +543,8 @@ private:
         const auto is_free = [&](const String & name)
         {
             return !columns.contains(name) && !names.isNodeId(name) && !has_argument(scope_of_argument, name)
+                && !std::ranges::contains(names_to_give | std::views::values, name)
+                && !std::ranges::contains(given_names | std::views::values, name)
                 && std::ranges::none_of(lambda_scopes, [&](const auto & scope) { return has_argument(scope, name); });
         };
 
@@ -570,6 +603,9 @@ private:
         const auto * node = &argument_of_function;
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children.at(0);
+
+        ++lambdas_around;
+        SCOPE_EXIT({ --lambdas_around; });
 
         /// The columns of the expression around the lambda are written before the scope of the lambda starts.
         auto parts = getPartsOfLambda(*node);
@@ -740,6 +776,10 @@ private:
     Names sets;
     /// The lambdas whose bodies are written now, the outer one first.
     VectorWithMemoryTracking<LambdaScope> lambda_scopes;
+    size_t lambdas_around = 0;
+    NamesOfValues names_to_give;
+    NamesOfValues given_names;
+    Names names_in_text;
     MapWithMemoryTracking<String, const ActionsDAG::Node *> non_deterministic_calls;
 };
 
@@ -953,8 +993,13 @@ private:
 
         /// The importer refuses an id of a set that is the name of any column of the table, also of one that nothing reads.
         if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(plan_node.step.get()); read && read->getStorageSnapshot())
+        {
             for (const auto & column : read->getStorageSnapshot()->metadata->getColumns())
+            {
                 names.reserve(column.name);
+                columns_of_tables.insert(column.name);
+            }
+        }
 
         for (const auto * child : plan_node.children)
             reserveNamesOfColumns(*child);
@@ -1108,8 +1153,13 @@ private:
             return kind == NodeKind::Filter || kind == NodeKind::Sort || kind == NodeKind::Fill || kind == NodeKind::Limit
                 || kind == NodeKind::Exchange;
         };
+        VectorWithMemoryTracking<size_t> filters_with_named_columns;
         while (position && returns_all_columns_of_input(document.nodes[*position].kind))
+        {
+            if (!document.nodes[*position].columns.empty())
+                filters_with_named_columns.push_back(*position);
             position = document.nodes[*position].inputs.front();
+        }
 
         const bool is_aggregation = position && document.nodes[*position].kind == NodeKind::Aggregate
             && document.nodes[*position].phase != PlanDocument::Phase::Partial && !hasSeveralUses(*position);
@@ -1121,6 +1171,10 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the function `grouping` has a form in a plan document only above an aggregation with `ROLLUP`, "
                 "`CUBE` or `GROUPING SETS`, with only filters, sorts, limits and exchanges between them");
+
+        for (const size_t filter : filters_with_named_columns)
+            if (auto & filter_columns = document.nodes[filter].columns; !std::ranges::contains(filter_columns, name))
+                filter_columns.push_back(name);
 
         const auto text = fmt::format("grouping({}) AS {}", fmt::join(keys, ", "), identifierText(name));
         auto & aggregate = document.nodes[*position];
@@ -1364,9 +1418,11 @@ private:
     }
 
     /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
-    Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input)
+    /// `computed_by_input` are the values of `dag` that the node of `input` computes and returns.
+    Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input, NamesOfValues computed_by_input = {})
     {
         auto writer = makeWriter(input.columns, input.node);
+        writer.setGivenNames(std::move(computed_by_input));
 
         Names expressions;
         Names result_columns;
@@ -1667,10 +1723,36 @@ private:
         return exportFilter(prewhere->prewhere_actions, prewhere->prewhere_column_name, header, std::move(relation));
     }
 
-    /// The step of a filter computes its columns on all rows of its input. The document computes them in a node
-    /// above the filter, on the rows that pass. A function whose result depends on more than its arguments, such as
-    /// `rand` or `rowNumberInBlock`, would give other values there, so a plan with such a column has no document.
-    static void checkColumnsCanBeComputedAfterFilter(const ActionsDAG & dag, const Block & header)
+    /// The names for the columns of `header` that the step of a filter computes. When the condition uses the value of
+    /// such a column, the node of the filter gives it this name and returns it, so it is computed one time.
+    NamesOfValues namesOfComputedColumns(const ActionsDAG & dag, const Block & header, const Relation & input)
+    {
+        NamesOfValues result;
+        for (const auto & column : header)
+        {
+            const auto * output = dag.tryFindInOutputs(column.name);
+            if (!output)
+                continue;
+            const auto & node = withoutAliases(*output);
+            if (node.type != ActionsDAG::ActionType::FUNCTION || (node.column && isColumnConst(*node.column)))
+                continue;
+
+            /// In the condition, a name of a column is this column.
+            const auto & name = names.get(column.name);
+            const bool is_other_column = columns_of_tables.contains(name) || std::ranges::contains(input.columns, name)
+                || std::ranges::contains(result | std::views::values, name);
+            if (!is_other_column)
+                result.emplace(&node, name);
+        }
+        return result;
+    }
+
+    /// The step of a filter computes its columns on all rows of its input. The document computes the ones that the
+    /// condition does not use in a node above the filter, on the rows that pass. A function whose result depends on more
+    /// than its arguments, such as `rowNumberInBlock`, would give other values there, so a plan with such a column has no
+    /// document. `computed_by_filter` are the values that the node of the filter returns.
+    static void checkColumnsCanBeComputedAfterFilter(
+        const ActionsDAG & dag, const Block & header, const NamesOfValues & computed_by_filter)
     {
         VectorWithMemoryTracking<const ActionsDAG::Node *> nodes_to_check;
         for (const auto * output : dag.getOutputs())
@@ -1682,7 +1764,7 @@ private:
         {
             const auto * node = nodes_to_check.back();
             nodes_to_check.pop_back();
-            if (!checked.insert(node).second)
+            if (computed_by_filter.contains(node) || !checked.insert(node).second)
                 continue;
 
             const bool is_function = node->type == ActionsDAG::ActionType::FUNCTION && node->function_base;
@@ -1702,7 +1784,6 @@ private:
         const auto * condition_node = dag.tryFindInOutputs(filter_column);
         if (!condition_node)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The filter column '{}' is not an output of its expression", filter_column);
-        checkColumnsCanBeComputedAfterFilter(dag, header);
 
         VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
         collectConjuncts(*condition_node, conjuncts);
@@ -1712,6 +1793,7 @@ private:
         });
 
         auto condition_writer = makeWriter(input.columns, input.node);
+        condition_writer.setNamesToGive(namesOfComputedColumns(dag, header, input));
         String condition;
         if (has_conditions_of_the_server)
         {
@@ -1721,11 +1803,14 @@ private:
                 if (!isTopKFilter(*conjunct) && !isImpliedIndexHint(*conjunct))
                     other_conditions.push_back(condition_writer.write(*conjunct));
             if (!other_conditions.empty())
-                condition = formatExpression(makeConjunction(std::move(other_conditions)));
+                condition = conditionText(makeConjunction(std::move(other_conditions)));
         }
         else
-            condition = formatExpression(condition_writer.write(*condition_node));
+            condition = conditionText(condition_writer.write(*condition_node));
         const auto sets = positionsOfSets(condition_writer);
+        const auto & computed_by_filter = condition_writer.getGivenNames();
+        const auto & computed_columns = condition_writer.getNamesInText();
+        checkColumnsCanBeComputedAfterFilter(dag, header, computed_by_filter);
 
         /// The value of a function such as `rowNumberInBlock` or `blockSize` depends on the rows that it sees, which must be
         /// only the rows that passed the filters below it. So two filters do not become one condition if one of them has
@@ -1742,6 +1827,7 @@ private:
             auto & read = document.nodes[input.node];
             if (!condition.empty())
                 read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
+            read.columns.insert(read.columns.end(), computed_columns.begin(), computed_columns.end());
             if (depends_on_other_rows)
                 reads_whose_condition_depends_on_other_rows.insert(input.node);
             for (const size_t set : sets)
@@ -1754,9 +1840,22 @@ private:
             node.condition = condition;
             node.sets = sets;
             filtered.node = document.nodes.size() - 1;
+            if (!computed_columns.empty())
+            {
+                node.columns = input.columns;
+                node.columns.insert(node.columns.end(), computed_columns.begin(), computed_columns.end());
+            }
         }
+        filtered.columns.insert(filtered.columns.end(), computed_columns.begin(), computed_columns.end());
 
-        return exportColumns(dag, header, std::move(filtered));
+        return exportColumns(dag, header, std::move(filtered), computed_by_filter);
+    }
+
+    /// Without the parentheses, a name of the whole condition would not be a part of the expression.
+    static String conditionText(const ASTPtr & condition)
+    {
+        const auto text = formatExpression(condition);
+        return condition->tryGetAlias().empty() ? text : fmt::format("({})", text);
     }
 
     static String joinKindName(JoinKind kind)
@@ -2468,6 +2567,8 @@ private:
     MapWithMemoryTracking<const ChunkBuffer *, const QueryPlan::Node *> node_that_saves_rows;
     /// What the document has for the input of such a step, by the plan node of the step.
     MapWithMemoryTracking<const QueryPlan::Node *, Relation> relation_of_saved_input;
+    /// The names of all columns of the tables that the plan reads.
+    NameSet columns_of_tables;
     /// The positions of the nodes that stand for these inputs, see `hasSeveralUses`.
     SetWithMemoryTracking<size_t> nodes_of_saved_inputs;
 };

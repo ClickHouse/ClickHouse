@@ -9,13 +9,14 @@ INSERT INTO t_doc_export_rows SELECT number FROM numbers(10);
 SET allow_experimental_query_plan_document = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
-SELECT '-- a filter that returns a column of a function that depends on the rows has no document';
--- The plan computes `r` one time, on all rows, for the condition and for the result. A document computes the
--- columns of a filter above it, on the rows that pass, where these functions give other values.
+SELECT '-- the plan computes `r` one time, for the condition and for the result, and so does the document';
 EXPLAIN plan_document = 1
-SELECT n, rowNumberInBlock() AS r FROM t_doc_export_rows WHERE r % 2 = 0 ORDER BY n; -- { serverError NOT_IMPLEMENTED }
+SELECT n, rowNumberInBlock() AS r FROM t_doc_export_rows WHERE r % 2 = 0 ORDER BY n
+SETTINGS query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1;
+
+SELECT '-- the condition does not use `r`: the document would number only the rows that pass, so there is none';
 EXPLAIN plan_document = 1
-SELECT n, rand() AS r FROM t_doc_export_rows WHERE r % 2 = 0 ORDER BY n; -- { serverError NOT_IMPLEMENTED }
+SELECT n, r FROM (SELECT n, rowNumberInBlock() AS r FROM t_doc_export_rows) WHERE n % 2 = 0; -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- such a function only in the condition has a document';
 EXPLAIN plan_document = 1

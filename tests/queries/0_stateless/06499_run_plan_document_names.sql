@@ -22,9 +22,15 @@ SELECT x, y FROM names_view;
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "r", "op": "read", "table": "names_view", "columns": ["x", "y"]}]}$plan$;
 
-SELECT '-- in the filter of a read, an alias is refused';
+SELECT '-- in the filter of a read, an alias that is not a column of the table';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "r", "op": "read", "table": "names_rows", "columns": ["x"], "filter": "(x + 1 AS y) > 0 AND y < 2"}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "r", "op": "read", "table": "names_rows", "columns": ["x", "y"], "filter": "(x + 1 AS y) > 0 AND y < 5"}]}$plan$;
+SELECT '-- an alias with the name of a column of the table is refused, also of a column that the node does not read';
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "r", "op": "read", "table": "names_policy", "columns": ["x"], "filter": "(x + 1 AS y) > 0"}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
+  {"id": "r", "op": "read", "table": "names_rows", "columns": ["x"]},
+  {"id": "f", "op": "filter", "input": "r", "condition": "(rand() AS x) % 2 = 0"}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- column names with spaces and dots';
 RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
