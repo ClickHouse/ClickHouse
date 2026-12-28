@@ -3636,7 +3636,7 @@ Value is the maximum number of tables to optimize.
 DECLARE(UInt64, query_plan_optimize_join_order_max_searched_plans, 100000, R"(
 Maximum number of partial plans the join order optimizer may enumerate before giving up and falling back to the next algorithm in `query_plan_optimize_join_order_algorithm`.
 This bounds optimization time deterministically (independent of wall-clock) on dense join graphs such as cliques or stars, where the search space grows exponentially.
-Set to 0 to disable the limit. Has no effect on the default `query_plan_optimize_join_order_limit`, where the search always stays well below this bound.
+Set to 0 to disable the limit. It applies to the algorithms `dpsize` and `dphyp`.
 )", EXPERIMENTAL, \
         {"26.6", 0, 100000, "New setting to bound the number of partial plans the join order optimizer enumerates before falling back to the next algorithm."}) \
 DECLARE(UInt64, query_plan_optimize_join_order_randomize, 0, R"(
