@@ -36,7 +36,9 @@ public:
     /// `decrease_size` must be positive.
     virtual void decreaseAllocation(ResourceAllocation & allocation, ResourceCost decrease_size) = 0;
 
-    /// Scheduler thread only. Replace the total usage of consumers that do not request admission.
+    /// Replaces the total usage of consumers that do not request admission.
+    /// Unlike the methods above, this is not queued as a request: it is applied immediately,
+    /// so it must be called from the scheduler thread.
     virtual void setConsumed(ResourceCost bytes) = 0;
 
     /// Reports the amount of this allocation's size that can be spilled or discarded on request.
