@@ -9,6 +9,7 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import quote
 
 import pyarrow as pa
@@ -3572,3 +3573,115 @@ def test_server_vended_credentials_wrong_token(server_warehouse):
         node.exec_in_container(["bash", "-c", f"echo {WEB_IDENTITY_TOKEN} > {WEB_IDENTITY_TOKEN_FILE}"])
 
     assert "config" in load_server_table(server_warehouse, "events").json()
+
+
+# About 2% of the Keeper requests of the server lose the session: a half before Keeper gets the request, a half after it answers.
+@contextmanager
+def keeper_faults():
+    config = "/etc/clickhouse-server/config.d/keeper_faults.xml"
+    node.copy_file_to_container(os.path.join(os.path.dirname(__file__), "configs/keeper_faults.xml"), config)
+    node.query("SYSTEM RELOAD CONFIG")
+    wait_catalog_ready()
+    try:
+        yield
+    finally:
+        node.exec_in_container(["rm", config])
+        node.query("SYSTEM RELOAD CONFIG")
+        wait_catalog_ready()
+
+
+def count_lost_keeper_requests():
+    return int(node.query("SELECT sum(value) FROM system.events WHERE event = 'ZooKeeperHardwareExceptions'"))
+
+
+def test_lost_keeper_session(started_cluster):
+    lost_requests = count_lost_keeper_requests()
+
+    with keeper_faults():
+        for _ in range(8):
+            ns = f"faults_{uuid.uuid4().hex[:8]}"
+            create_namespace([ns], properties={"owner": "alice", "env": "dev"})
+            response = update_namespace_properties([ns], updates={"owner": "bob"}, removals=["env", "absent"])
+            assert response.json() == {"updated": ["owner"], "removed": ["env"], "missing": ["absent"]}
+            assert load_namespace_properties([ns]) == {"owner": "bob"}
+            assert [ns] in list_namespaces()
+
+            create_table(ns, "a")
+            staged = stage_create_table(ns, "b").json()["metadata"]
+            commit_table(ns, "b", ASSERT_CREATE, create_updates_from_metadata(staged))
+            commit_table(ns, "a", assert_main_at(None), append_updates(fake_snapshot(100, 1)))
+            commit_transaction(
+                [
+                    table_change(ns, "a", assert_main_at(100), append_updates(fake_snapshot(101, 2))),
+                    table_change(ns, "b", assert_main_at(None), append_updates(fake_snapshot(200, 1))),
+                ]
+            )
+            rename_table([ns], "b", [ns], "c")
+            assert list_tables(ns) == ["a", "c"]
+            assert table_exists(ns, "c")
+            assert not table_exists(ns, "b")
+            for table, snapshot_ids in [("a", [100, 101]), ("c", [200])]:
+                metadata = load_table(ns, table)["metadata"]
+                assert [snapshot["snapshot-id"] for snapshot in metadata["snapshots"]] == snapshot_ids
+
+            # An unregister returns the final metadata file. If its answer from Keeper is lost, the server cannot know the file.
+            metadata_location = load_table(ns, "a")["metadata-location"]
+            response = requests.post(catalog_url(tables_url(ns, "a") + "/unregister"))
+            if response.status_code == 200:
+                assert response.json()["metadata-location"] == metadata_location
+            else:
+                assert response.status_code == 503, response.text
+            assert not table_exists(ns, "a")
+            assert register_table(ns, "a", metadata_location).json()["metadata"]["current-snapshot-id"] == 101
+
+            drop_table(ns, "a")
+            drop_table(ns, "c")
+            assert list_tables(ns) == []
+            drop_namespace([ns])
+            catalog_request("GET", tables_url(ns, "a"), expected_code=404)
+            catalog_request("GET", f"/v1/my_warehouse/namespaces/{ns}", expected_code=404)
+
+    assert count_lost_keeper_requests() > lost_requests
+
+
+def test_lost_keeper_session_concurrent_commits(started_cluster):
+    ns = f"faults_commits_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    commits_per_thread = 10
+
+    def commit_snapshots(thread):
+        responses = {}
+        for i in range(commits_per_thread):
+            metadata = load_table(ns, "events")["metadata"]
+            current_snapshot_id = metadata["refs"].get("main", {}).get("snapshot-id")
+            snapshot_id = 1 + thread * commits_per_thread + i
+            snapshot = fake_snapshot(snapshot_id, metadata["last-sequence-number"] + 1)
+            responses[snapshot_id] = requests.post(
+                catalog_url(tables_url(ns, "events")),
+                json={
+                    "requirements": assert_main_at(current_snapshot_id),
+                    "updates": append_updates(snapshot),
+                },
+            )
+        return responses
+
+    with keeper_faults():
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(commit_snapshots, range(4)))
+
+    # Each answer must be true. Only an unknown outcome may be either.
+    committed = {snapshot["snapshot-id"] for snapshot in load_table(ns, "events")["metadata"]["snapshots"]}
+    applied = 0
+    for responses in results:
+        for snapshot_id, response in responses.items():
+            if response.status_code == 200:
+                assert snapshot_id in committed
+                applied += 1
+            elif response.status_code == 409:
+                assert_error_shape(response, "CommitFailedException")
+                assert snapshot_id not in committed
+            else:
+                assert response.status_code == 500, response.text
+                assert_error_shape(response, "CommitStateUnknownException")
+    assert applied > 0

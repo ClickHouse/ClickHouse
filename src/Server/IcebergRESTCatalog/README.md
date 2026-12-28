@@ -170,6 +170,9 @@ An error response has the `ErrorModel` shape of the specification:
 {"error": {"message": "Unknown prefix: my_warehouse", "type": "NotFoundException", "code": 404}}
 ```
 
+If the server loses its Keeper session, it retries the request for about 8 seconds. Set a longer timeout in the client.
+A commit with an unknown outcome returns the error `CommitStateUnknownException`. Load the table again to see if the commit was applied.
+
 ### ClickHouse on the same server
 
 Create a database with `catalog_type = 'clickhouse'`:
