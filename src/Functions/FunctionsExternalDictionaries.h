@@ -1615,10 +1615,6 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// `isDeterministic` stays true: a table with this function in a sorting or partition key must still load.
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool isDeterministicInScopeOfExecution() const override { return true; }
-
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override
     {
         return std::make_shared<FunctionDictGetDescendantsExecutable>(name, level, hierarchical_parent_to_child_index, helper);
@@ -1663,9 +1659,6 @@ public:
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
 
     bool isDeterministic() const override { return false; }
-
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     /// Documentation-only — covers `dictGetDescendants` (variadic, with
     /// optional const-UInt level) and `dictGetChildren` (fixed level=1).

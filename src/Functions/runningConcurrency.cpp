@@ -42,7 +42,7 @@ namespace DB
             return true;
         }
 
-        [[nodiscard]] bool isDeterministicInScopeOfQuery() const override
+        [[nodiscard]] bool isDeterministicInScopeOfExecution() const override
         {
             return false;
         }

@@ -47,8 +47,7 @@ protected:
     /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
     /// should become the conservative `true` instead of that approximation.
     [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const override { return function->canThrow(arguments); }
-    /// An executable function is asked only about one execution.
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfExecution(); }
+    [[nodiscard]] bool isDeterministicInScopeOfExecution() const override { return function->isDeterministicInScopeOfExecution(); }
 
 private:
     std::shared_ptr<IFunction> function;

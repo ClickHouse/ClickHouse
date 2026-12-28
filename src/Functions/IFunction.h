@@ -175,9 +175,9 @@ protected:
       * equal rows once (replicated nested rows, sparse values, a LowCardinality dictionary) and map the
       * result back onto the logical rows, which is sound only if the result is determined by the
       * argument values. A function answering `false` is executed over materialized rows instead.
-      * See `IFunction::isDeterministicInScopeOfQuery` for the property itself.
+      * See `IFunctionBase::isDeterministicInScopeOfExecution` for the property itself.
       */
-    [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
+    [[nodiscard]] virtual bool isDeterministicInScopeOfExecution() const { return true; }
 
 private:
 
@@ -194,7 +194,7 @@ private:
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
     /// The function and every lambda passed to it are deterministic in the scope of one execution.
-    [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
+    [[nodiscard]] bool isCallDeterministicInScopeOfExecution(const ColumnsWithTypeAndName & arguments) const;
 
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
             const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;

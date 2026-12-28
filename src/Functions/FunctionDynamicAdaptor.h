@@ -27,7 +27,7 @@ protected:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfExecution(); }
+    [[nodiscard]] bool isDeterministicInScopeOfExecution() const override { return function_overload_resolver->isDeterministicInScopeOfExecution(); }
 
 private:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;

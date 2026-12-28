@@ -633,9 +633,9 @@ IExecutableFunction::IExecutableFunction()
     }
 }
 
-bool IExecutableFunction::isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const
+bool IExecutableFunction::isCallDeterministicInScopeOfExecution(const ColumnsWithTypeAndName & arguments) const
 {
-    if (!isDeterministicInScopeOfQuery())
+    if (!isDeterministicInScopeOfExecution())
         return false;
 
     /// A lambda argument is as deterministic as its body: `arrayMap(i -> rand64(i), ...)` must run per output row.
@@ -669,7 +669,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             /// leaves the arguments intact when the assumption no longer holds, and we fall back to
             /// full materialization.
             ColumnPtr indexes;
-            if (isDeterministicInScopeOfQuery())
+            if (isDeterministicInScopeOfExecution())
                 indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
                     columns_without_low_cardinality, can_be_executed_on_default_arguments, isResultIndependentOfArgumentValues(arguments));
 
@@ -731,7 +731,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
 
             /// Run the function once per dictionary value the rows use and expand the result to the rows.
             if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
-                && isCallDeterministicInScopeOfQuery(arguments)
+                && isCallDeterministicInScopeOfExecution(arguments)
                 && lowCardinalityStringArgumentHasRepeatedValues(arguments, input_rows_count))
             {
                 if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
@@ -807,7 +807,7 @@ ColumnPtr IExecutableFunction::execute(
         }
 
         auto arguments_without_replicated = arguments;
-        if (has_full_columns || !common_replicated_indexes || !isCallDeterministicInScopeOfQuery(arguments))
+        if (has_full_columns || !common_replicated_indexes || !isCallDeterministicInScopeOfExecution(arguments))
         {
             convertReplicatedColumnsToFull(arguments_without_replicated);
             return executeWithoutReplicatedColumns(arguments_without_replicated, result_type, input_rows_count, dry_run);
@@ -884,7 +884,7 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
             return executeWithoutSparseColumns(arguments, result_type, input_rows_count, dry_run);
 
         auto columns_without_sparse = arguments;
-        if (num_sparse_columns == 1 && num_full_columns == 0 && isCallDeterministicInScopeOfQuery(arguments))
+        if (num_sparse_columns == 1 && num_full_columns == 0 && isCallDeterministicInScopeOfExecution(arguments))
         {
             auto & arg_with_sparse = columns_without_sparse[sparse_column_position];
             ColumnPtr sparse_offsets;

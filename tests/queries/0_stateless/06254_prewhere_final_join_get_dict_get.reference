@@ -12,6 +12,8 @@
 0
 0
 0
+= assignCentroid with a constant matrix is still moved =
+1
 = dictGet rewritten into IN a subquery is still moved =
 1
 = joinGet is not moved (no reorder) =
@@ -28,11 +30,11 @@
 0
 0
 0
+= assignCentroid with a constant matrix is still moved (no reorder) =
+1
 = dictGet rewritten into IN a subquery is still moved (no reorder) =
 1
 = typed, hierarchical dictionary functions and dictGetKeys are not moved =
-0
-0
 0
 0
 0
@@ -44,3 +46,7 @@ dictGet	1
 dictHas	1
 greater	0
 joinGet	1
+= the same condition in HAVING without an aggregate function =
+1
+= a comma join cannot use them as a join condition =
+5

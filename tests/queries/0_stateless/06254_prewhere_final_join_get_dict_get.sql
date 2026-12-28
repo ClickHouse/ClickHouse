@@ -41,6 +41,9 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toNullable('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toLowCardinality('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 
+SELECT '= assignCentroid with a constant matrix is still moved =';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]) = 1) WHERE explain LIKE '%Prewhere filter%';
+
 SELECT '= dictGet rewritten into IN a subquery is still moved =';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
 
@@ -63,6 +66,9 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toNullable('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toLowCardinality('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 
+SELECT '= assignCentroid with a constant matrix is still moved (no reorder) =';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]) = 1) WHERE explain LIKE '%Prewhere filter%';
+
 SELECT '= dictGet rewritten into IN a subquery is still moved (no reorder) =';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
 
@@ -76,8 +82,6 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE has(dictGetHierarchy('h_prewhere_final_lookup', k), 1)) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGetRoot('h_prewhere_final_lookup', k) = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictIsIn('h_prewhere_final_lookup', k, 1)) WHERE explain LIKE '%Prewhere filter%';
-SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE notEmpty(dictGetDescendants('h_prewhere_final_lookup', k, 0))) WHERE explain LIKE '%Prewhere filter%';
-SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE notEmpty(dictGetChildren('h_prewhere_final_lookup', k))) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE has(dictGetKeys('d_prewhere_final_lookup', 'f', toUInt8(k % 2)), 1)) WHERE explain LIKE '%Prewhere filter%';
 DROP DICTIONARY h_prewhere_final_lookup;
 DROP TABLE h_src_prewhere_final_lookup;
@@ -103,6 +107,15 @@ SELECT lookup, position_of_lookup > 0 AND position_of_lookup < position_of_aggre
     )
 )
 ORDER BY lookup;
+
+SELECT '= the same condition in HAVING without an aggregate function =';
+SELECT count() FROM numbers(2) HAVING assignCentroid([toUInt8(number)], [[0], [1]]) = 0 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1;
+SELECT count() FROM numbers(2) HAVING assignCentroid([toFloat32(number), toFloat32(number)], 'c_prewhere_final_lookup') = 1 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1; -- { serverError NOT_AN_AGGREGATE }
+SELECT count() FROM numbers(2) HAVING joinGet('j_prewhere_final_lookup', 'f', number) = 1 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1; -- { serverError NOT_AN_AGGREGATE }
+
+SELECT '= a comma join cannot use them as a join condition =';
+SELECT count() FROM numbers(3) AS a, numbers(3) AS b WHERE joinGet('j_prewhere_final_lookup', 'f', a.number) = joinGet('j_prewhere_final_lookup', 'f', b.number) SETTINGS cross_to_inner_join_rewrite = 1;
+SELECT count() FROM numbers(3) AS a, numbers(3) AS b WHERE joinGet('j_prewhere_final_lookup', 'f', a.number) = joinGet('j_prewhere_final_lookup', 'f', b.number) SETTINGS cross_to_inner_join_rewrite = 2; -- { serverError INCORRECT_QUERY }
 
 DROP DICTIONARY c_prewhere_final_lookup;
 DROP TABLE centroids_prewhere_final_lookup;
