@@ -1252,6 +1252,9 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
     ASTPtr sample_by;
     ASTPtr ttl_table;
 
+    /// A key with a top-level alias would be formatted as `(expr) AS alias`, which cannot be parsed back.
+    auto parse_key = [&](ASTPtr & key) { return expression_p.parse(pos, key, expected) && !key->hasAlias(); };
+
     if (is_standalone)
     {
         if (!s_table_override.ignore(pos, expected))
@@ -1277,28 +1280,28 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
 
         if (!partition_by && s_partition_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, partition_by, expected))
+            if (parse_key(partition_by))
                 continue;
             return false;
         }
 
         if (!primary_key && s_primary_key.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, primary_key, expected))
+            if (parse_key(primary_key))
                 continue;
             return false;
         }
 
         if (!order_by && s_order_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, order_by, expected))
+            if (parse_key(order_by))
                 continue;
             return false;
         }
 
         if (!sample_by && s_sample_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, sample_by, expected))
+            if (parse_key(sample_by))
                 continue;
             return false;
         }
@@ -1540,6 +1543,8 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             return false;
     }
 
+    const auto pos_after_name = pos;
+
     if (ParserKeyword{Keyword::REFRESH}.ignore(pos, expected))
     {
         // REFRESH only with materialized views
@@ -1668,9 +1673,43 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             "When creating a refreshable materialized view you can't declare 'POPULATE': "
             "the first refresh fills the view (declare 'EMPTY' to skip it)");
 
+    auto make_view_query = [&]
+    {
+        auto * table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
+
+        auto query = make_intrusive<ASTCreateQuery>();
+        query->attach = attach;
+        query->if_not_exists = if_not_exists;
+        query->is_ordinary_view = is_ordinary_view;
+        query->is_materialized_view = is_materialized_view;
+        query->setIsTemporary(is_temporary);
+        query->database = table_id->getDatabase();
+        query->table = table_id->getTable();
+        query->uuid = table_id->uuid;
+        query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
+        query->has_uuid_clause = table_id->has_uuid;
+        query->cluster = cluster_str;
+
+        if (query->database)
+            query->children.push_back(query->database);
+        if (query->table)
+            query->children.push_back(query->table);
+
+        return query;
+    };
+
     /// AS SELECT ...
     if (!s_as.ignore(pos, expected))
-        return false;
+    {
+        if (!attach || replace_view || sql_security)
+            return false;
+
+        /// ATTACH of a previously detached view: the stored metadata owns its definition, the caller parses the trailing clauses.
+        pos = pos_after_name;
+        node = make_view_query();
+        return true;
+    }
 
     if (!select_p.parse(pos, select, expected))
         return false;
@@ -1683,31 +1722,12 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (!comment)
         comment = select_comment;
 
-    auto query = make_intrusive<ASTCreateQuery>();
+    auto query = make_view_query();
     node = query;
 
-    query->attach = attach;
-    query->if_not_exists = if_not_exists;
-    query->is_ordinary_view = is_ordinary_view;
-    query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;
     query->replace_view = replace_view;
-    query->setIsTemporary(is_temporary);
-
-    auto * table_id = table->as<ASTTableIdentifier>();
-    rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
-    query->database = table_id->getDatabase();
-    query->table = table_id->getTable();
-    query->uuid = table_id->uuid;
-    query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
-    query->has_uuid_clause = table_id->has_uuid;
-    query->cluster = cluster_str;
-
-    if (query->database)
-        query->children.push_back(query->database);
-    if (query->table)
-        query->children.push_back(query->table);
 
     query->set(query->columns_list, columns_list);
     query->set(query->aliases_list, aliases_list);
@@ -2894,9 +2914,15 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default. `Log` and `TinyLog` support column compression codecs, `StripeLog` supports only the default compression.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
+
+Since version 27.1, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+So does `INSERT INTO FUNCTION` for a codec in the structure of such a table function, for example `file`.
+`CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
+Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
+Tables created by earlier versions still load.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 
@@ -4191,15 +4217,16 @@ AS key_name1 = 'some value' [[NOT] OVERRIDABLE], key_name2 = 'some value' [[NOT]
     documentation["ATTACH"] =
     {
         .description = R"DOCS_MD(
-Attaches a table or a dictionary, for example, when moving a database to another server.
+Attaches a table, a view or a dictionary, for example, when moving a database to another server.
 
 **Syntax**
 
 ```sql
 ATTACH TABLE|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ```
 
-The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, dictionary or database.
+The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, view, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, view, dictionary or database.
 
 If a table was previously detached ([DETACH](/reference/statements/detach) query), meaning that its structure is known, you can use shorthand without defining the structure.
 
@@ -4209,7 +4236,10 @@ If a table was previously detached ([DETACH](/reference/statements/detach) query
 
 ```sql
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ```
+
+Since version 27.1, `ATTACH VIEW name` and `ATTACH MATERIALIZED VIEW name` re-attach a detached view the same way. Like `ATTACH TABLE name`, they need the `CREATE TABLE` grant.
 
 This query is used when starting the server. The server stores table metadata as files with `ATTACH` queries, which it simply runs at launch (with the exception of some system tables, which are explicitly created on the server).
 
@@ -4320,6 +4350,7 @@ ATTACH DATABASE [IF NOT EXISTS] name [ENGINE=<database engine>] [ON CLUSTER clus
         .syntax = R"(
 ATTACH TABLE|VIEW|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ATTACH TABLE name FROM 'path/to/data/' (col1 Type1, ...)
 ATTACH TABLE name UUID '<uuid>' (col1 Type1, ...)
 ATTACH TABLE [db.]name AS [NOT] REPLICATED
