@@ -843,6 +843,7 @@ SELECT count() FROM table WHERE comment LIKE ' support %'; -- or `% support %`
 The spaces left and right of `support` make sure that the term can be extracted as a token.
 
 Fortunately, there is a special case where ClickHouse can leverage the inverted index to speed up LIKE queries significantly.
+Since version 27.1, it also covers `match` patterns without a complete token, if the index tokenizer is `splitByNonAlpha`.
 
 See the [LIKE/ILIKE performance tuning section](#like-ilike-queries-perf) for details.
 
@@ -1567,7 +1568,7 @@ However, even if the text column is accessed elsewhere in the query, direct read
 Direct read as a hint is based on the same principles as normal direct read, but instead adds an additional filter build from the text index data without removing the underlying text column.
 It is used for functions when reading only from the text index would produce false positives.
 
-Supported functions are: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, and `mapContainsValue`.
+Supported functions are: `like`, `match`, `fullMatch`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, and `mapContainsValue`.
 
 The additional filter can provide additional selectivity to restrict the result set in combination with other filters further, helping to reduce the amount of data read from other columns.
 
