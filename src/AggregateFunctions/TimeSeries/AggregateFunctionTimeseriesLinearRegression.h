@@ -72,7 +72,7 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     struct Summary
     {
         /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
-        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 3;
+        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 2;
 
         Float64 mean_x = 0;     /// running mean of x
         Float64 mean_y = 0;     /// running mean of y

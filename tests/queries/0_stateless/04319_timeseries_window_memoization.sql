@@ -2,7 +2,7 @@
 -- `AggregateFunctionTimeseriesBase::doInsertResultInto`) reuses the sum of the window across consecutive grid points
 -- that cover the same set of populated buckets. Here `buckets_per_window` = 10, and the sparse data populates up to
 -- 5 buckets of a window. `timeSeriesDerivToGrid` is the only function here with the two strategies of the sliding
--- sum: it adds the window up again while the window holds at most 3 populated buckets, and keeps it in two stacks
+-- sum: it adds the window up again while the window holds at most 2 populated buckets, and keeps it in two stacks
 -- after that. The other functions keep a running value of the window.
 -- A window (1000) much wider than the data extent (300..700) makes a run of grid points share the identical full
 -- bucket set (the sum is reused), while the edges (buckets entering/leaving) change it.

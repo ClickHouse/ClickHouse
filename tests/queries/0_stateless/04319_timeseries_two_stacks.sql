@@ -2,7 +2,7 @@
 -- (`timeSeriesDerivToGrid`, `timeSeriesPredictLinearToGrid`), the sum functions (`timeSeriesSumToGrid`,
 -- `timeSeriesAvgToGrid`) and the variance functions (`timeSeriesStddevToGrid`, `timeSeriesStdvarToGrid`) keep
 -- a window in two stacks once it holds more populated buckets than `MAX_SUMMARIES_TO_RECOMPUTE` of the function,
--- which is at most 3. The other functions queried below keep a running value of the window. In both scenarios below
+-- which is at most 2. The other functions queried below keep a running value of the window. In both scenarios below
 -- a window holds 6 to 8 populated buckets, so the regression and variance functions run on two stacks, and the window
 -- slides across the data so buckets both enter and leave.
 -- Covers a whole-multiple window (`window % step == 0`) and a window that splits each step (`window % step != 0`).

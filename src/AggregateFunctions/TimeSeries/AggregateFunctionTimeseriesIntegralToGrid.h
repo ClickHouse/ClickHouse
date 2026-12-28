@@ -56,7 +56,7 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
     struct Summary
     {
         /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
-        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 3;
+        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 1;
 
         /// One point of the series.
         struct Sample
