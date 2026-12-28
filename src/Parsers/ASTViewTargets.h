@@ -5,7 +5,6 @@
 #include <Core/UUID.h>
 
 #include <optional>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -85,7 +84,7 @@ struct ViewTarget
 class ASTViewTargets : public IAST
 {
 public:
-    VectorWithMemoryTracking<ViewTarget> targets;
+    std::vector<ViewTarget> targets;
 
     /// Manipulates AST of the target table which has query parameters in its definition.
     /// Passing nullptr to setTableASTWithQueryParams removes that AST.
@@ -116,14 +115,14 @@ public:
     /// That engine can be seen for example after "ENGINE" in a statement like CREATE MATERIALIZED VIEW ... ENGINE ...
     void setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engine);
     ASTStorage * getInnerEngine(ViewTarget::Kind kind) const;
-    VectorWithMemoryTracking<ASTStorage *> getInnerEngines() const;
+    std::vector<ASTStorage *> getInnerEngines() const;
 
     /// Sets the column list for the inner target table.
     void setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_columns);
     ASTColumns * getInnerColumns(ViewTarget::Kind kind) const;
 
     /// Returns a list of all kinds of views in this ASTViewTargets.
-    VectorWithMemoryTracking<ViewTarget::Kind> getKinds() const;
+    std::vector<ViewTarget::Kind> getKinds() const;
 
     /// Returns information about a target table.
     /// The function returns null if such target doesn't exist.

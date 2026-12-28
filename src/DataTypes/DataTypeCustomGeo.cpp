@@ -44,7 +44,6 @@ SELECT p, toTypeName(p) FROM geo_point;
 ## MultiPoint {#multipoint}
 
 `MultiPoint` is a set of points stored as an array of points: [Array](/reference/data-types/array)([Point](#point)).
-A `Point` can be cast to `MultiPoint`; the result contains that point as its only element.
 
 **Example**
 
@@ -99,7 +98,6 @@ SELECT l, toTypeName(l) FROM geo_linestring;
 ## MultiLineString {#multilinestring}
 
 `MultiLineString` is multiple lines stored as an array of `LineString`: [Array](/reference/data-types/array)([LineString](#linestring)).
-A `LineString` can be cast to `MultiLineString`; the result contains that line as its only element.
 
 **Example**
 
@@ -138,7 +136,6 @@ SELECT pg, toTypeName(pg) FROM geo_polygon;
 ## MultiPolygon {#multipolygon}
 
 `MultiPolygon` consists of multiple polygons and is stored as an array of polygons: [Array](/reference/data-types/array)([Polygon](#polygon)).
-A `Polygon` can be cast to `MultiPolygon`; the result contains that polygon as its only element.
 
 **Example**
 
@@ -173,6 +170,8 @@ SELECT * FROM geo;
 │ (1,2) │
 └───────┘
 ```
+
+<!-- -->
 
 ```sql title="Query"
 CREATE TABLE IF NOT EXISTS geo_dst (geom Geometry) ENGINE = Memory();
@@ -297,7 +296,7 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypeMultiPointName().getName()),      /// 6
         };
 
-        auto variant_type = make_intrusive<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
+        auto variant_type = std::make_shared<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
 
         return std::make_pair(variant_type,
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryName>()));

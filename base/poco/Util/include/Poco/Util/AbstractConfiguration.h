@@ -41,9 +41,6 @@ namespace Util
     /// is up to the actual subclass implementation of AbstractConfiguration.
     /// Keys are case sensitive.
     ///
-    /// A value is never expanded: `${...}` in a value is plain text and not a reference to another property
-    /// or to an environment variable.
-    ///
     /// All public methods are synchronized, so the class is safe for multithreaded use.
     /// AbstractConfiguration implements reference counting based garbage collection.
     ///
@@ -114,10 +111,24 @@ namespace Util
         std::string getString(const std::string & key) const;
         /// Returns the string value of the property with the given name.
         /// Throws a NotFoundException if the key does not exist.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         std::string getString(const std::string & key, const std::string & defaultValue) const;
         /// If a property with the given key exists, returns the property's string value,
         /// otherwise returns the given default value.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
+
+        std::string getRawString(const std::string & key) const;
+        /// Returns the raw string value of the property with the given name.
+        /// Throws a NotFoundException if the key does not exist.
+        /// References to other properties are not expanded.
+
+        std::string getRawString(const std::string & key, const std::string & defaultValue) const;
+        /// If a property with the given key exists, returns the property's raw string value,
+        /// otherwise returns the given default value.
+        /// References to other properties are not expanded.
 
         int getInt(const std::string & key) const;
         /// Returns the int value of the property with the given name.
@@ -125,6 +136,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an int.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         unsigned int getUInt(const std::string & key) const;
         /// Returns the unsigned int value of the property with the given name.
@@ -132,6 +145,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an unsigned int.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         int getInt(const std::string & key, int defaultValue) const;
         /// If a property with the given key exists, returns the property's int value,
@@ -139,6 +154,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an int.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         unsigned int getUInt(const std::string & key, unsigned int defaultValue) const;
         /// If a property with the given key exists, returns the property's unsigned int
@@ -146,6 +163,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an unsigned int.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
 
         Int64 getInt64(const std::string & key) const;
@@ -154,6 +173,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an Int64.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         UInt64 getUInt64(const std::string & key) const;
         /// Returns the UInt64 value of the property with the given name.
@@ -161,6 +182,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an UInt64.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         Int64 getInt64(const std::string & key, Int64 defaultValue) const;
         /// If a property with the given key exists, returns the property's Int64 value,
@@ -168,6 +191,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an Int64.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         UInt64 getUInt64(const std::string & key, UInt64 defaultValue) const;
         /// If a property with the given key exists, returns the property's UInt64
@@ -175,6 +200,8 @@ namespace Util
         /// Throws a SyntaxException if the property can not be converted
         /// to an UInt64.
         /// Numbers starting with 0x are treated as hexadecimal.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
 
         double getDouble(const std::string & key) const;
@@ -182,18 +209,24 @@ namespace Util
         /// Throws a NotFoundException if the key does not exist.
         /// Throws a SyntaxException if the property can not be converted
         /// to a double.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         double getDouble(const std::string & key, double defaultValue) const;
         /// If a property with the given key exists, returns the property's double value,
         /// otherwise returns the given default value.
         /// Throws a SyntaxException if the property can not be converted
         /// to an double.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         bool getBool(const std::string & key) const;
         /// Returns the boolean value of the property with the given name.
         /// Throws a NotFoundException if the key does not exist.
         /// Throws a SyntaxException if the property can not be converted
         /// to a boolean.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         bool getBool(const std::string & key, bool defaultValue) const;
         /// If a property with the given key exists, returns the property's boolean value,
@@ -204,16 +237,22 @@ namespace Util
         ///   - numerical values: non zero becomes true, zero becomes false
         ///   - strings: true, yes, on become true, false, no, off become false
         /// Case does not matter.
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         std::string getHost(const std::string & key) const;
         /// Returns the string value of the host property with the given name.
         /// Throws a NotFoundException if the key does not exist.
         /// Throws a SyntaxException if the property is not a valid host (IP address or domain).
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         std::string getHost(const std::string & key, const std::string & defaultValue) const;
         /// If a property with the given key exists, returns the host property's string value,
         /// otherwise returns the given default value.
         /// Throws a SyntaxException if the property is not a valid host (IP address or domain).
+        /// If the value contains references to other properties (${<property>}), these
+        /// are expanded.
 
         virtual void setString(const std::string & key, const std::string & value);
         /// Sets the property with the given key to the given value.
@@ -257,6 +296,14 @@ namespace Util
 
         AbstractConfiguration * createView(const std::string & prefix);
         /// Creates a view (see ConfigurationView) into the configuration.
+
+        std::string expand(const std::string & value) const;
+        /// Replaces all occurrences of ${<property>} in value with the
+        /// value of the <property>. If <property> does not exist,
+        /// nothing is changed.
+        ///
+        /// If a circular property reference is detected, a
+        /// CircularReferenceException will be thrown.
 
         void remove(const std::string & key);
         /// Removes the property with the given key.
@@ -311,6 +358,9 @@ namespace Util
         virtual ~AbstractConfiguration();
 
     private:
+        std::string internalExpand(const std::string & value) const;
+        std::string uncheckedExpand(const std::string & value) const;
+
         static bool isValidIPv4Address(const std::string & value);
         /// IPv4 address considered valid if it is "0.0.0.0" or one of those,
         /// defined by inet_aton() or inet_addr()
@@ -334,6 +384,7 @@ namespace Util
         AbstractConfiguration(const AbstractConfiguration &);
         AbstractConfiguration & operator=(const AbstractConfiguration &);
 
+        mutable int _depth;
         bool _eventsEnabled;
         mutable Poco::Mutex _mutex;
 

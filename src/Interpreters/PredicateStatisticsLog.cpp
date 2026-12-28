@@ -38,10 +38,10 @@ ASTPtr codecDeltaZSTD(UInt64 delta_bytes)
 
 ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
 {
-    auto lc_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
-    auto array_lc_string = make_intrusive<DataTypeArray>(lc_string);
-    auto array_uint64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
-    auto array_float64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+    auto lc_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
+    auto array_uint64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto array_float64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
 
     return ColumnsDescription
     {
@@ -65,13 +65,13 @@ ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
         },
         {
             "event_date",
-            make_intrusive<DataTypeDate>(),
+            std::make_shared<DataTypeDate>(),
             codecDeltaZSTD(2),
             "Event date."
         },
         {
             "event_time",
-            make_intrusive<DataTypeDateTime>(),
+            std::make_shared<DataTypeDateTime>(),
             codecDeltaZSTD(4),
             "Timestamp when this log entry was written."
         },
@@ -89,50 +89,50 @@ ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
         },
         {
             "query_id",
-            make_intrusive<DataTypeString>(),
+            std::make_shared<DataTypeString>(),
             codecZSTD(1),
             "Query ID for linking back to query_log."
         },
         {
             "predicate_expression",
-            make_intrusive<DataTypeString>(),
+            std::make_shared<DataTypeString>(),
             codecZSTD(1),
             "Whole filter expression handled by this prewhere/filter step (ActionsDAG dump)."
         },
         {
             "input_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows entering this prewhere/filter step."
         },
         {
             "passed_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows surviving this prewhere/filter step."
         },
         {
             "filter_selectivity",
-            make_intrusive<DataTypeFloat64>(),
+            std::make_shared<DataTypeFloat64>(),
             codecZSTD(1),
             "Selectivity of this step: passed_rows / input_rows."
         },
 
         {
             "total_input_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows entering the first prewhere step (total rows read from granules)."
         },
         {
             "total_passed_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows surviving all prewhere steps (rows delivered to the query)."
         },
         {
             "total_selectivity",
-            make_intrusive<DataTypeFloat64>(),
+            std::make_shared<DataTypeFloat64>(),
             codecZSTD(1),
             "Selectivity of the whole predicate: total_passed_rows / total_input_rows."
         },

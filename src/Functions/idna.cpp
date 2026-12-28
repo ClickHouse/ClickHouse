@@ -40,8 +40,8 @@ template <ErrorHandling error_handling>
 struct IdnaEncode
 {
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -84,7 +84,7 @@ struct IdnaEncode
         }
     }
 
-    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Arguments of type FixedString are not allowed");
     }
@@ -95,8 +95,8 @@ struct IdnaDecode
 {
     /// As per the specification, invalid inputs are returned as is, i.e. there is no special error handling.
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -123,7 +123,7 @@ struct IdnaDecode
         }
     }
 
-    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Arguments of type FixedString are not allowed");
     }

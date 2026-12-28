@@ -1,9 +1,5 @@
 #include <algorithm>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -27,7 +23,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/typeid_cast.h>
@@ -42,9 +37,8 @@ namespace Setting
     extern const SettingsBool allow_reorder_prewhere_conditions;
     extern const SettingsBool use_statistics;
     extern const SettingsBool apply_string_filters_during_scan;
-    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
-    extern const SettingsBool enable_multiple_prewhere_read_steps;
-    extern const SettingsBool optimize_move_to_prewhere_respect_short_circuit;
+    extern const SettingsBool use_columns_cache;
+    extern const SettingsBool enable_writes_to_columns_cache;
 }
 
 namespace
@@ -124,8 +118,6 @@ bool typeContainsFloat(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & node) { return isFloat(node); });
 }
 
-}
-
 /// -0.0 compares equal to 0.0 and NaN payloads compare equal to each other, so a condition
 /// over a float sorting key column can tell apart rows of one dedup group and drop its winner
 NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot)
@@ -150,9 +142,6 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
     return names;
 }
 
-namespace
-{
-
 bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet & columns, const String & top_k_filter_column)
 {
     return !top_k_filter_column.empty() && columns.size() == 1 && *columns.begin() == top_k_filter_column
@@ -162,7 +151,8 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 }
 
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
-    UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
+    std::unordered_map<std::string, UInt64> column_sizes_,
+    std::unordered_map<std::string, UInt64> column_uncompressed_sizes_,
     const StorageSnapshotPtr & storage_snapshot,
     ConditionSelectivityEstimatorPtr estimator_,
     const Names & queried_columns_,
@@ -179,6 +169,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , storage_metadata(storage_snapshot->metadata)
     , log{log_}
     , column_sizes{std::move(column_sizes_)}
+    , column_uncompressed_sizes{std::move(column_uncompressed_sizes_)}
 {
     for (const auto & name : queried_columns)
     {
@@ -191,40 +182,12 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
         total_rows = estimator->getTotalRows();
 }
 
-/// The nodes needed by more than one conjunct of the filter or by another output of the DAG.
-static std::unordered_set<const ActionsDAG::Node *> findSharedNodes(const ActionsDAG & dag, const ActionsDAG::Node & filter_node)
-{
-    auto roots = ActionsDAG::extractConjunctionAtoms(&filter_node);
-    for (const auto * output : dag.getOutputs())
-        if (output != &filter_node)
-            roots.push_back(output);
-
-    std::unordered_map<const ActionsDAG::Node *, size_t> root_of;
-    std::unordered_set<const ActionsDAG::Node *> shared;
-    for (size_t i = 0; i < roots.size(); ++i)
-    {
-        std::vector<const ActionsDAG::Node *> stack{roots[i]};
-        while (!stack.empty())
-        {
-            const auto * node = stack.back();
-            stack.pop_back();
-            auto [it, inserted] = root_of.emplace(node, i);
-            if (!inserted && (it->second == i || !shared.insert(node).second))
-                continue;
-            for (const auto * child : node->children)
-                stack.push_back(child);
-        }
-    }
-    return shared;
-}
-
 MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::optimize(const ActionsDAG & filter_dag,
     const std::string & filter_column_name,
     const ContextPtr & context,
     bool is_final,
     const NameSet & columns_read_before_filter,
-    const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const String & top_k_filter_column)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -236,15 +199,9 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     where_optimizer_context.allow_reorder_prewhere_conditions = context->getSettingsRef()[Setting::allow_reorder_prewhere_conditions];
     where_optimizer_context.is_final = is_final;
     where_optimizer_context.use_statistics = context->getSettingsRef()[Setting::use_statistics] && estimator != nullptr;
-    where_optimizer_context.short_circuit_function_evaluation = settings[Setting::optimize_move_to_prewhere_respect_short_circuit]
-        ? settings[Setting::short_circuit_function_evaluation].value
-        : ShortCircuitFunctionEvaluation::DISABLE;
-    where_optimizer_context.has_existing_prewhere = existing_prewhere_actions != nullptr;
-    /// The decision does not depend on the columns cache: whether a column is served from the cache, written to it
-    /// or read as usual is known only to the reader. The reader does not apply the string filter to a column it writes
-    /// to the cache (the cache must not keep the substituted values), but the condition is still worth moving to PREWHERE:
-    /// a column served from the cache is filtered by the reader then, and the next read is likely to be served from it.
-    where_optimizer_context.apply_string_filters_during_scan = settings[Setting::apply_string_filters_during_scan];
+    /// The reader does not apply string value filters when it may write the columns to the columns cache.
+    where_optimizer_context.apply_string_filters_during_scan = settings[Setting::apply_string_filters_during_scan]
+        && !(settings[Setting::use_columns_cache] && settings[Setting::enable_writes_to_columns_cache]);
     /// Resolve the columns to their storage columns: the reader disables the scan filter for a storage column
     /// when anything reads it before the filter, including its subcolumns (e.g. `payload.size0` for `payload`).
     NameSet storage_columns_read_before_filter;
@@ -259,23 +216,14 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
 
-    const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
-    /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
-    /// Memory evaluates it in one step when it, including the existing PREWHERE, has non-deterministic or stateful functions.
-    std::unordered_set<const ActionsDAG::Node *> shared_nodes;
-    if (!settings[Setting::enable_multiple_prewhere_read_steps] || filter_dag.hasNonDeterministicOrStatefulFunctions()
-        || (existing_prewhere_actions && existing_prewhere_actions->hasNonDeterministicOrStatefulFunctions()))
-        shared_nodes = findSharedNodes(filter_dag, filter_node);
-    where_optimizer_context.shared_nodes = &shared_nodes;
-
-    RPNBuilderTreeNode node(&filter_node, context);
+    RPNBuilderTreeNode node(&filter_dag.findInOutputs(filter_column_name), context);
 
     auto optimize_result = optimizeImpl(node, where_optimizer_context);
     if (!optimize_result)
         return {};
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> prewhere_conditions;
-    ListWithMemoryTracking<const ActionsDAG::Node *> prewhere_conditions_list;
+    std::unordered_set<const ActionsDAG::Node *> prewhere_conditions;
+    std::list<const ActionsDAG::Node *> prewhere_conditions_list;
     for (const auto & condition : optimize_result->prewhere_conditions)
     {
         for (const auto & n : condition.nodes)
@@ -471,7 +419,7 @@ static bool isColumn(const RPNBuilderTreeNode & node)
 
     const auto & argument_type = argument.getDAGNode()->result_type;
     const auto values_type = removeLowCardinalityAndNullable(argument_type);
-    return argument_type->lowCardinality() && !isBool(values_type) && !isSimpleAggregateFunctionOfBool(*values_type)
+    return argument_type->lowCardinality() && !isBool(values_type)
         && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
 }
 
@@ -500,96 +448,13 @@ static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
     return false;
 }
 
-/// Same test as `findLazyExecutedNodes` and `canBeExecutedOnMoreRows` in ExpressionActions.cpp.
-static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
-{
-    if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::DISABLE)
-        return false;
-    const bool force_lazy_execution = short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
-
-    const auto * root = node.getDAGNode();
-    if (!root)
-        return true;
-
-    std::unordered_map<const ActionsDAG::Node *, bool> is_lazy;
-    bool result = false;
-
-    auto visit = [&](this auto && self, const ActionsDAG::Node * dag_node) -> bool
-    {
-        if (auto it = is_lazy.find(dag_node); it != is_lazy.end())
-            return it->second;
-
-        bool has_lazy_child = false;
-        for (const auto * child : dag_node->children)
-            has_lazy_child |= self(child);
-
-        bool lazy = false;
-        if (dag_node->type == ActionsDAG::ActionType::ALIAS)
-        {
-            lazy = has_lazy_child;
-        }
-        else if (dag_node->type == ActionsDAG::ActionType::FUNCTION)
-        {
-            /// The constant columns are passed as well: with them `canThrow` knows, for example, that `LIKE` with
-            /// a constant pattern cannot throw, as in `prewhereConditionCannotThrow`.
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(dag_node->children.size());
-            for (const auto * child : dag_node->children)
-                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-
-            const auto & function = *dag_node->function_base;
-            lazy = force_lazy_execution || has_lazy_child || function.isSuitableForShortCircuitArgumentsExecution(arguments);
-            if (lazy && !dag_node->column
-                && (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery()
-                    || function.canThrow(arguments)))
-                result = true;
-        }
-
-        is_lazy.emplace(dag_node, lazy);
-        return lazy;
-    };
-
-    visit(root);
-    return result;
-}
-
-static bool computesSharedNode(const RPNBuilderTreeNode & node, const std::unordered_set<const ActionsDAG::Node *> * shared_nodes)
-{
-    if (!shared_nodes || shared_nodes->empty())
-        return false;
-
-    const auto * root = node.getDAGNode();
-    if (!root)
-        return true;
-
-    std::unordered_set<const ActionsDAG::Node *> visited;
-    std::vector<const ActionsDAG::Node *> stack{root};
-    while (!stack.empty())
-    {
-        const auto * dag_node = stack.back();
-        stack.pop_back();
-        if (!visited.insert(dag_node).second)
-            continue;
-        if (dag_node->type == ActionsDAG::ActionType::FUNCTION && !dag_node->column && shared_nodes->contains(dag_node))
-            return true;
-        for (const auto * child : dag_node->children)
-            stack.push_back(child);
-    }
-    return false;
-}
-
-static void collectConjuncts(
-    const RPNBuilderTreeNode & node,
-    std::vector<RPNBuilderTreeNode> & conjuncts,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
+static void collectConjuncts(const RPNBuilderTreeNode & node, std::vector<RPNBuilderTreeNode> & conjuncts)
 {
     auto fn = node.toFunctionNodeOrNull();
     if (fn.has_value() && fn->getFunctionName() == "and")
     {
-        if (!expanded.insert(fn->getDAGNode()).second)
-            return;
         for (size_t i = 0; i < fn->getArgumentsSize(); ++i)
-            collectConjuncts(fn->getArgumentAt(i), conjuncts, expanded);
+            collectConjuncts(fn->getArgumentAt(i), conjuncts);
     }
     else
         conjuncts.push_back(node);
@@ -632,8 +497,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
 {
     /// Flatten the top-level AND chain into individual conjuncts.
     std::vector<RPNBuilderTreeNode> conjuncts;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
-    collectConjuncts(node, conjuncts, expanded);
+    collectConjuncts(node, conjuncts);
 
     struct ConjunctInfo
     {
@@ -645,8 +509,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         bool may_use_primary_index = true;
         bool viable = false;
         bool expensive = false;
-        bool must_follow_preceding_conditions = false;
-        bool must_be_first_in_prewhere = false;
     };
 
     std::vector<ConjunctInfo> infos;
@@ -686,9 +548,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
 
         info.expensive = isExpensiveExpression(conjunct);
-        info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
-        info.must_be_first_in_prewhere
-            = info.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
 
         infos.push_back(std::move(info));
     }
@@ -709,8 +568,9 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
     std::vector<NameSet> storage_columns_guarding_throwing_condition;
     for (size_t i = 0; i < infos.size(); ++i)
     {
+        /// The AST-based optimization (the old analyzer with `query_plan_optimize_prewhere` disabled) has no DAG nodes.
         const auto * dag_node = infos[i].node.getDAGNode();
-        if (!infos[i].viable || infos[i].expensive || !conditionMayThrow(dag_node) || prewhereConditionCannotThrow(dag_node))
+        if (!infos[i].viable || infos[i].expensive || !dag_node || !conditionMayThrow(dag_node))
             continue;
         for (size_t j = 0; j < i; ++j)
         {
@@ -768,15 +628,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         const auto & key = group_key(infos[i]);
         const bool uses_pk = uses_primary_key(infos[i]);
         auto g = infos[i].expensive ? std::nullopt : find_group_idx(key, uses_pk);
-        /// The group is emitted at its first conjunct, so do not join it across conjuncts that are not in it.
-        if (g.has_value() && infos[i].must_follow_preceding_conditions)
-        {
-            bool keep_apart = infos[i].must_be_first_in_prewhere;
-            for (size_t j = groups[*g].indices.front() + 1; j < i && !keep_apart; ++j)
-                keep_apart = !infos[j].viable || group_of[j] != *g;
-            if (keep_apart)
-                g.reset();
-        }
         if (!g.has_value())
         {
             group_of[i] = groups.size();
@@ -825,7 +676,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             bool group_may_use_primary_index = true;
             bool group_good = false;
             bool group_is_runtime_filter = true;
-            bool group_must_follow_preceding_conditions = false;
 
             for (size_t idx : group.indices)
             {
@@ -835,7 +685,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 if (!where_optimizer_context.use_statistics && !where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
                     group_good = group_good || isConditionGood(infos[idx].node, table_columns);
                 group_is_runtime_filter = group_is_runtime_filter && isJoinRuntimeFilter(infos[idx].node);
-                group_must_follow_preceding_conditions = group_must_follow_preceding_conditions || infos[idx].must_follow_preceding_conditions;
             }
 
             Condition cond(std::move(group_nodes));
@@ -845,8 +694,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             cond.good = group_good;
             cond.expensive = info.expensive;
             cond.is_runtime_filter = group_is_runtime_filter;
-            cond.must_follow_preceding_conditions = group_must_follow_preceding_conditions;
-            cond.must_be_first_in_prewhere = info.must_be_first_in_prewhere;
 
             if (where_optimizer_context.use_statistics)
             {
@@ -864,29 +711,19 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 /// A guard group cannot be split by key usability, so the prefix of the key counts each of its members that can use the key.
                 for (size_t idx : group.indices)
                 {
-                    if (infos[idx].may_use_primary_index)
+                    const bool keeps_finite_set = keepsFiniteSetOfValues(infos[idx].node);
+                    cond.keeps_finite_set_of_values = cond.keeps_finite_set_of_values || keeps_finite_set;
+                    const Int64 pk_pos = findMinPosition(infos[idx].columns, primary_key_names_positions);
+                    /// A condition that reads no key column has no position in the key.
+                    if (infos[idx].may_use_primary_index && pk_pos != std::numeric_limits<Int64>::max() - 1)
                     {
-                        bool & keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
-                        keeps_finite_set = keeps_finite_set || keepsFiniteSetOfValues(infos[idx].node);
+                        bool & position_keeps_finite_set = pk_positions[pk_pos];
+                        position_keeps_finite_set = position_keeps_finite_set || keeps_finite_set;
                     }
                 }
             }
 
-            /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
-            /// sort by cost / (1 - selectivity), i.e. cost per rejected row.
-            const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(cond.estimated_row_count);
-            if (total_rows == 0)
-                /// No statistics: fall back to pure I/O cost.
-                cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
-            else if (rejected_rows <= 0)
-                /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
-                cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
-            else if (total_size_of_queried_columns == 0)
-                /// Nothing measured (compact parts): the type estimate is too coarse to outrank
-                /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
-                cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
-            else
-                cond.bytes_per_rejected_row = approximateBytesPerRow(cond.table_columns) * static_cast<double>(total_rows) / rejected_rows;
+            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* use_uncompressed_size_of_wide_columns = */ false);
 
             res.emplace_back(std::move(cond));
         }
@@ -902,8 +739,7 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     if (!where_optimizer_context.allow_reorder_prewhere_conditions)
     {
         std::vector<RPNBuilderTreeNode> conjuncts;
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
-        collectConjuncts(node, conjuncts, expanded);
+        collectConjuncts(node, conjuncts);
         for (const auto & conjunct : conjuncts)
         {
             NameSet columns;
@@ -916,9 +752,6 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             cond.columns_size = getColumnsSize(columns);
             cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
             cond.is_runtime_filter = isJoinRuntimeFilter(conjunct);
-            cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
-            cond.must_be_first_in_prewhere
-                = cond.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
             cond.viable =
                 !has_invalid_column
                 && !columns.empty()
@@ -943,19 +776,50 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     if (where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
     {
         Int64 min_valid_pk_pos = -1;
+        bool prefix_ends_with_range = false;
         for (const auto & [pk_pos, keeps_finite_set] : pk_positions)
         {
             if (pk_pos != min_valid_pk_pos + 1)
                 break;
             min_valid_pk_pos = pk_pos;
             /// The rows that pass a range on a key column are in general not sorted by the next key columns, so the key analysis usually cannot filter by them.
-            if (!keeps_finite_set)
+            prefix_ends_with_range = !keeps_finite_set;
+            if (prefix_ends_with_range)
                 break;
         }
+        /// The key columns between the range and the last one with a condition can lack conditions.
+        const Int64 last_pk_pos = pk_positions.empty() ? -1 : pk_positions.rbegin()->first;
+        const bool has_key_columns_behind_range = prefix_ends_with_range && last_pk_pos > min_valid_pk_pos;
+
+        /// A sorted key column can compress to almost nothing, but reading it still means decompressing and comparing all its values, which is expensive when they are wide.
+        /// The costs must be comparable, so if a condition reads such a key column, all wide columns count with their uncompressed size, the ones outside the key too.
+        /// The other columns are as cheap to read as their compressed size tells.
+        const bool use_uncompressed_size_of_wide_columns = has_key_columns_behind_range && std::ranges::any_of(res, [&](const Condition & cond)
+        {
+            return cond.min_position_in_primary_key > min_valid_pk_pos && std::ranges::any_of(cond.table_columns, [&](const String & column)
+            {
+                return primary_key_names_positions.contains(column) && canHaveWideValues(column);
+            });
+        });
+
         for (auto & cond : res)
         {
-            if (cond.min_position_in_primary_key > min_valid_pk_pos)
-                cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
+            const Int64 pk_pos = cond.min_position_in_primary_key;
+            if (pk_pos <= min_valid_pk_pos)
+                continue;
+            cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
+
+            if (!has_key_columns_behind_range)
+                continue;
+            if (use_uncompressed_size_of_wide_columns)
+                cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* use_uncompressed_size_of_wide_columns = */ true);
+
+            /// The sizes can be equal or unknown (compact parts). Then `=` and `IN` on the other columns run first,
+            /// then `=` and `IN` on the key columns from the last one, usually the most selective, to the first one, then the rest.
+            if (!cond.keeps_finite_set_of_values)
+                cond.order_behind_key_range = last_pk_pos + 2;
+            else if (pk_pos <= last_pk_pos)
+                cond.order_behind_key_range = 1 + last_pk_pos - pk_pos;
         }
         LOG_TRACE(log, "The min valid primary key position for moving to the tail of PREWHERE is {}", min_valid_pk_pos);
     }
@@ -1002,27 +866,10 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
     /// Move conditions unless the ratio of total_size_of_moved_conditions to the total_size_of_queried_columns is less than some threshold.
     while (!where_conditions.empty())
     {
-        /// Move the best condition to PREWHERE if it is viable. One that must follow the preceding ones is moved only
-        /// after all of them, so while it is the best one, the best of them is moved instead.
-        const bool prewhere_is_empty = prewhere_conditions.empty() && !where_optimizer_context.has_existing_prewhere;
-        auto it = where_conditions.end();
-        bool preceding_can_move = true;
-        bool preceding_has_expensive = false;
-        for (auto candidate = where_conditions.begin(); candidate != where_conditions.end(); ++candidate)
-        {
-            const bool can_move = candidate->viable
-                && (!candidate->must_follow_preceding_conditions
-                    || (preceding_can_move && (candidate->expensive || !preceding_has_expensive)))
-                && (!candidate->must_be_first_in_prewhere || (prewhere_is_empty && candidate == where_conditions.begin()));
-            if (can_move && (it == where_conditions.end() || *candidate < *it))
-                it = candidate;
-            preceding_can_move = preceding_can_move && can_move;
-            preceding_has_expensive = preceding_has_expensive || candidate->expensive;
-        }
-        while (it != where_conditions.end() && it != where_conditions.begin() && it->must_follow_preceding_conditions)
-            it = std::min_element(where_conditions.begin(), it);
+        /// Move the best condition to PREWHERE if it is viable.
+        auto it = std::min_element(where_conditions.begin(), where_conditions.end());
 
-        if (it == where_conditions.end())
+        if (!it->viable)
             break;
 
         /// If any non-expensive conditions stay in WHERE then don't move expensive conditions to PREWHERE
@@ -1074,6 +921,53 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const NameSet & columns) const
             size += column_sizes.at(column);
 
     return size;
+}
+
+bool MergeTreeWhereOptimizer::canHaveWideValues(const String & column) const
+{
+    constexpr size_t max_narrow_value_size = 32;
+    const auto name_and_type = storage_metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+    /// The rows of a `LowCardinality` column are small indexes of the dictionary.
+    if (!name_and_type || name_and_type->type->lowCardinality())
+        return false;
+    const auto & type = *name_and_type->type;
+    return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
+}
+
+double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, bool use_uncompressed_size_of_wide_columns) const
+{
+    double extra_bytes = 0;
+    if (use_uncompressed_size_of_wide_columns)
+    {
+        for (const auto & column : condition.table_columns)
+        {
+            auto compressed = column_sizes.find(column);
+            auto uncompressed = column_uncompressed_sizes.find(column);
+            if (compressed != column_sizes.end() && compressed->second != 0
+                && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second
+                && canHaveWideValues(column))
+                extra_bytes += static_cast<double>(uncompressed->second - compressed->second);
+        }
+    }
+
+    /// No statistics: fall back to pure I/O cost.
+    if (total_rows == 0)
+        return static_cast<double>(condition.columns_size) + extra_bytes;
+
+    /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
+    /// sort by cost / (1 - selectivity), i.e. cost per rejected row.
+    const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(condition.estimated_row_count);
+
+    /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
+    if (rejected_rows <= 0)
+        return std::numeric_limits<double>::infinity();
+
+    /// Nothing measured (compact parts): the type estimate is too coarse to outrank
+    /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
+    if (total_size_of_queried_columns == 0)
+        return static_cast<double>(condition.estimated_row_count);
+
+    return (approximateBytesPerRow(condition.table_columns) * static_cast<double>(total_rows) + extra_bytes) / rejected_rows;
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRow(const NameSet & columns) const
@@ -1319,15 +1213,14 @@ bool MergeTreeWhereOptimizer::isSubsetOfTableColumns(const NameSet & columns) co
 
 bool MergeTreeWhereOptimizer::cannotBeMoved(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const
 {
-    /// disallow arrayJoin expressions to be moved to PREWHERE
-    /// PREWHERE must give exactly one filter value per row read
-    if (node.getArrayJoinArgument())
-        return true;
-
     if (node.isFunction())
     {
         auto function_node = node.toFunctionNode();
         auto function_name = function_node.getFunctionName();
+
+        /// disallow arrayJoin expressions to be moved to PREWHERE for now
+        if (function_name == "arrayJoin")
+            return true;
 
         /// Disallow GLOBAL IN conditions from being moved to PREWHERE.
         /// GLOBAL IN sets are populated via external tables attached by `ReadFromRemote`;

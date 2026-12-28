@@ -15,8 +15,8 @@ ColumnsDescription StorageSystemMacros::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"macro", make_intrusive<DataTypeString>(), "The macro name."},
-        {"substitution", make_intrusive<DataTypeString>(), "The substitution string."},
+        {"macro", std::make_shared<DataTypeString>(), "The macro name."},
+        {"substitution", std::make_shared<DataTypeString>(), "The substitution string."},
     };
 }
 

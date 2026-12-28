@@ -20,7 +20,6 @@
 #include <Interpreters/Context.h>
 
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
@@ -30,7 +29,6 @@
 #include <Parsers/ASTSetQuery.h>
 
 #include <Analyzer/ColumnNode.h>
-#include <Analyzer/FunctionNode.h>
 #include <Analyzer/InterpolateNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -44,21 +42,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNSUPPORTED_METHOD;
-}
-
-namespace
-{
-
-ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions & options)
-{
-    auto key_ast = key->toAST(options);
-    /// The analyzer expands a `tuple` GROUP BY key into its arguments, so wrap it to keep it as one key.
-    const auto * function_node = key->as<FunctionNode>();
-    if (function_node && function_node->isResolved() && function_node->getFunctionName() == "tuple")
-        return makeASTFunction("tuple", std::move(key_ast));
-    return key_ast;
-}
-
 }
 
 QueryNode::QueryNode(
@@ -120,8 +103,7 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     projection_nodes.erase(projection_nodes.begin() + write_index, projection_nodes.end());
     projection_columns.erase(projection_columns.begin() + write_index, projection_columns.end());
 
-    /// A bare `INTERPOLATE` has an empty list and interpolates every column that is not a sort key, so there is nothing to remove from it.
-    if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
+    if (hasInterpolate())
     {
         std::unordered_set<String> used_projection_columns;
         for (const auto & projection : projection_columns)
@@ -237,8 +219,6 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (is_limit_by_all)
         buffer << ", is_limit_by_all: " << is_limit_by_all;
 
-    if (is_shuffle)
-        buffer << ", is_shuffle: " << is_shuffle;
     if (is_limit_after_all)
         buffer << ", is_limit_after_all: " << is_limit_after_all;
 
@@ -411,7 +391,6 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_group_by_all == rhs_typed.is_group_by_all &&
         is_order_by_all == rhs_typed.is_order_by_all &&
         is_limit_by_all == rhs_typed.is_limit_by_all &&
-        is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
         settings_changes == rhs_typed.settings_changes &&
@@ -462,7 +441,6 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
     state.update(is_group_by_all);
     state.update(is_order_by_all);
     state.update(is_limit_by_all);
-    state.update(is_shuffle);
     state.update(is_limit_after_all);
 
     state.update(settings_changes.size());
@@ -512,7 +490,6 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_group_by_all = is_group_by_all;
     result_query_node->is_order_by_all = is_order_by_all;
     result_query_node->is_limit_by_all = is_limit_by_all;
-    result_query_node->is_shuffle = is_shuffle;
     result_query_node->is_limit_after_all = is_limit_after_all;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
@@ -537,7 +514,6 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     select_query->group_by_with_grouping_sets = is_group_by_with_grouping_sets;
     select_query->group_by_all = is_group_by_all;
     select_query->order_by_all = is_order_by_all;
-    select_query->shuffle = is_shuffle;
     select_query->limit_by_all = is_limit_by_all;
     select_query->limit_after_all = is_limit_after_all;
     select_query->is_view_inner_query = getContext()->isViewInnerQuery();
@@ -622,30 +598,7 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
         select_query->setExpression(ASTSelectQuery::Expression::WHERE, getWhere()->toAST(options));
 
     if (!is_group_by_all && hasGroupBy())
-    {
-        auto keys_to_ast = [&options](const ListNode & keys)
-        {
-            auto keys_ast = make_intrusive<ASTExpressionList>();
-            keys_ast->children.reserve(keys.getNodes().size());
-            for (const auto & key : keys)
-                keys_ast->children.push_back(groupByKeyToAST(key, options));
-            return keys_ast;
-        };
-
-        ASTPtr group_by_ast;
-        if (is_group_by_with_grouping_sets)
-        {
-            auto grouping_sets_ast = make_intrusive<ASTExpressionList>();
-            grouping_sets_ast->children.reserve(getGroupBy().getNodes().size());
-            for (const auto & grouping_set : getGroupBy())
-                grouping_sets_ast->children.push_back(keys_to_ast(grouping_set->as<const ListNode &>()));
-            group_by_ast = std::move(grouping_sets_ast);
-        }
-        else
-            group_by_ast = keys_to_ast(getGroupBy());
-
-        select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by_ast));
-    }
+        select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, getGroupBy().toAST(options));
 
     if (hasHaving())
         select_query->setExpression(ASTSelectQuery::Expression::HAVING, getHaving()->toAST(options));
@@ -682,7 +635,6 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 
     if (hasOffset())
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, getOffset()->toAST(options));
-
 
     if (hasSettingsChanges())
     {

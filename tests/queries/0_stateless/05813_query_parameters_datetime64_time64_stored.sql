@@ -3,6 +3,7 @@
 
 -- The 'basic' parser happens to read a decimal string as a Unix timestamp.
 SET cast_string_to_date_time_mode = 'best_effort';
+SET allow_experimental_time_series_aggregate_functions = 1;
 
 DROP TABLE IF EXISTS t_rp_time_params;
 DROP TABLE IF EXISTS t_def_time_params;

@@ -5,9 +5,11 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 
@@ -77,11 +79,20 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
         {
             params.as_create_query = readASCreateQuery(create_query, context);
 
-            /// `SHOW CREATE TABLE` masks credentials, but the copy can evaluate them, so copying them needs `SELECT`.
+            /// `SHOW CREATE TABLE` masks credentials, but the copy can evaluate them, so copying them needs reading all of the source.
             params.check_copied_definition = [&](const IAST & definition)
             {
-                if (definition.hasSecretParts())
-                    context->checkAccess(AccessType::SELECT, context->resolveDatabase(create_query.as_database), create_query.as_table);
+                if (!definition.hasSecretParts())
+                    return;
+                auto as_database = context->resolveDatabase(create_query.as_database);
+                /// Reads of the source go through its target tables, so their row policies apply to it.
+                std::vector<StoragePtr> targets;
+                auto source = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable({as_database, create_query.as_table}, context));
+                if (const auto * time_series = source->as<StorageTimeSeries>())
+                    for (auto kind : StorageTimeSeries::getTargetKinds())
+                        if (time_series->hasTarget(kind))
+                            targets.push_back(time_series->getTargetTable(kind, context));
+                InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(context, as_database, create_query.as_table, targets);
             };
         }
     }

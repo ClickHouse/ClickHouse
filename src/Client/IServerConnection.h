@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/Throttler.h>
-#include <Core/Names.h>
 #include <Core/Types.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Block.h>
@@ -74,7 +73,7 @@ public:
         LOCAL
     };
 
-    [[nodiscard]] virtual Type getConnectionType() const = 0;
+    virtual Type getConnectionType() const = 0;
 
     virtual void setDefaultDatabase(const String & database) = 0;
 
@@ -90,7 +89,7 @@ public:
 
     virtual const String & getDescription(bool with_extra = false) const = 0;  /// NOLINT
 
-    [[nodiscard]] virtual std::vector<std::pair<String, String>> getPasswordComplexityRules() const = 0;
+    virtual std::vector<std::pair<String, String>> getPasswordComplexityRules() const = 0;
 
     /// If last flag is true, you need to call sendExternalTablesData after.
     virtual void sendQuery(
@@ -114,7 +113,7 @@ public:
 
     /// Whether the client needs to read and send the data for the INSERT.
     /// False if the server will read the data through other means (in particular if clickhouse-local added input reading step directly into the query pipeline).
-    [[nodiscard]] virtual bool isSendDataNeeded() const { return true; }
+    virtual bool isSendDataNeeded() const { return true; }
 
     /// Send all contents of external (temporary) tables.
     virtual void sendExternalTablesData(ExternalTablesData & data) = 0;
@@ -130,7 +129,7 @@ public:
     virtual bool poll(size_t timeout_microseconds) = 0;
 
     /// Check, if has data in read buffer.
-    [[nodiscard]] virtual bool hasReadPendingData() const = 0;
+    virtual bool hasReadPendingData() const = 0;
 
     /// Checks if there is input data in connection and reads packet ID.
     virtual std::optional<UInt64> checkPacket(size_t timeout_microseconds) = 0;
@@ -144,7 +143,7 @@ public:
     /// while it was idle in the pool is detected and recovered when the query is sent.
     virtual void forceConnected(const ConnectionTimeouts & timeouts) = 0;
 
-    [[nodiscard]] virtual bool isConnected() const = 0;
+    virtual bool isConnected() const = 0;
 
     /// Check if connection is still active with ping request. The round trip also synchronizes the
     /// client with the server: after it returns, everything the server has already sent (including
@@ -162,34 +161,6 @@ public:
       */
     virtual void disconnect() = 0;
 
-    /// How many times this object has established a connection to the server. Every connection is a
-    /// new session, and it can be on another server (several addresses, a load balancer). `sendQuery`
-    /// establishes the connection again by itself when it was closed, or when the access token is
-    /// about to expire and has to be renewed, so whoever needs the session to stay the same one
-    /// compares this number. A connection that is never established again (`LocalConnection`)
-    /// reports zero.
-    [[nodiscard]] virtual UInt64 getNumberOfEstablishedConnections() const { return 0; }
-
-    /// Whether `sendQuery` may establish the connection again by itself; it may by default. When it
-    /// may not, `sendQuery` throws instead of connecting, so that a query which was checked against
-    /// the current session is not sent to another one. The connection is left closed then, and its
-    /// owner connects again the way it does after any other loss of the connection.
-    virtual void setReconnectInSendQueryAllowed(bool /*allowed*/) {}
-
-    /// What `sendQuery` does before it sends a query: renew an access token that is about to expire
-    /// and connect if not connected. A caller uses it to get a possible reconnect over with, and to
-    /// notice it with `getNumberOfEstablishedConnections`, before the checks that depend on the
-    /// session.
-    virtual void reconnectIfNeeded(const ConnectionTimeouts & /*timeouts*/) {}
-
-    /// The settings that `sendQuery` sends whatever their values are, until other ones are set.
-    /// A connection to a server does not send back a setting whose value is the one the server
-    /// reported in the handshake, because the client only mirrors it. But the session can hold
-    /// another value by the time of the query (a `SET profile` changes it on the server without
-    /// telling the client), and then leaving the setting out lets the value of the session apply.
-    /// So a caller that relies on a value being in force for its query names the setting here.
-    virtual void setSettingsAlwaysSent(NameSet /*names*/) {}
-
     /// Set throttler of network traffic. One throttler could be used for multiple connections to limit total traffic.
     virtual void setThrottler(const ThrottlerPtr & throttler_) = 0;
 
@@ -198,12 +169,6 @@ public:
     /// Set a callback to check for query cancellation (e.g. Ctrl+C).
     /// Used by LocalConnection to enable cancellation during query analysis.
     virtual void setCancelCallback(std::function<bool()>) {}
-
-    /// The client created an output (format and buffers) for the result of the current query.
-    virtual void onQueryOutputCreated() {}
-
-    /// The client has released that output.
-    virtual void onQueryOutputReleased() {}
 };
 
 using ServerConnectionPtr = std::unique_ptr<IServerConnection>;

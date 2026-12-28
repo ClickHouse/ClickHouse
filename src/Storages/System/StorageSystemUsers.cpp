@@ -239,53 +239,53 @@ ColumnsDescription StorageSystemUsers::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "User name."},
-        {"id", make_intrusive<DataTypeUUID>(), "User ID."},
-        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
-        {"auth_type", make_intrusive<DataTypeArray>(make_intrusive<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
+        {"name", std::make_shared<DataTypeString>(), "User name."},
+        {"id", std::make_shared<DataTypeUUID>(), "User ID."},
+        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
+        {"auth_type", std::make_shared<DataTypeArray>(std::make_shared<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
             "Shows the authentication types. "
             "There are multiple ways of user identification: "
             "with no password, with plain text password, with SHA256-encoded password, "
             "with double SHA-1-encoded password or with bcrypt-encoded password."
         },
-        {"auth_params", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"auth_params", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Authentication parameters in the JSON format depending on the auth_type."
         },
-        {"valid_until", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)),
+        {"valid_until", std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(0)),
             "The expiration date and time for user credentials, one per authentication method. "
             "The stored value is an absolute instant rendered in the server or session time zone; "
             "the stored value `0` (the Unix epoch, rendered as `1970-01-01 00:00:00` on a server in `UTC`) "
             "is the sentinel meaning the credentials never expire."
         },
-        {"auth_grants", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"auth_grants", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "For each authentication method: the limit of the access rights specified in the `GRANTS` clause, "
             "or an empty string if the access rights are not limited."
         },
-        {"host_ip", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"host_ip", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "IP addresses of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"host_names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_regexp", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"host_names_regexp", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Regular expression for host names that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_like", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"host_names_like", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server, set using the LIKE predicate."
         },
-        {"default_roles_all", make_intrusive<DataTypeUInt8>(),
+        {"default_roles_all", std::make_shared<DataTypeUInt8>(),
             "Shows that all granted roles set for user by default."
         },
-        {"default_roles_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"default_roles_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "List of granted roles provided by default."
         },
-        {"default_roles_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"default_roles_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "All the granted roles set as default excepting of the listed ones."
         },
-        {"grantees_any", make_intrusive<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
-        {"grantees_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
-        {"grantees_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
-        {"default_database", make_intrusive<DataTypeString>(), "The name of the default database for this user."},
+        {"grantees_any", std::make_shared<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
+        {"grantees_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
+        {"grantees_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
+        {"default_database", std::make_shared<DataTypeString>(), "The name of the default database for this user."},
     };
 }
 
@@ -545,7 +545,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 Block StorageSystemUsers::getFilterSampleBlock() const
 {
     return {
-        { {}, make_intrusive<DataTypeString>(), "name" },
+        { {}, std::make_shared<DataTypeString>(), "name" },
     };
 }
 

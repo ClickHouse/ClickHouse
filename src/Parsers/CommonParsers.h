@@ -4,8 +4,6 @@
 
 #include <string_view>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 // On illumos, <sys/regset.h> defines SS as a macro (x86 segment register).
 // Undef it to allow use of SS as a parser keyword name below.
@@ -249,7 +247,6 @@ namespace DB
     MR_MACROS(FULL, "FULL") \
     MR_MACROS(FULLTEXT, "FULLTEXT") \
     MR_MACROS(FUNCTION, "FUNCTION") \
-    MR_MACROS(GCS, "GCS") \
     MR_MACROS(GLOBAL_IN, "GLOBAL IN") \
     MR_MACROS(GLOBAL_NOT_IN, "GLOBAL NOT IN") \
     MR_MACROS(GLOBAL, "GLOBAL") \
@@ -417,7 +414,6 @@ namespace DB
     MR_MACROS(NULLS, "NULLS") \
     MR_MACROS(OFFSET, "OFFSET") \
     MR_MACROS(ON_DELETE, "ON DELETE") \
-    MR_MACROS(ON_LOCAL_GROUP, "ON LOCAL GROUP") \
     MR_MACROS(ON_UPDATE, "ON UPDATE") \
     MR_MACROS(ON_VOLUME, "ON VOLUME") \
     MR_MACROS(ON, "ON") \
@@ -502,7 +498,6 @@ namespace DB
     MR_MACROS(RESTRICT, "RESTRICT") \
     MR_MACROS(RESTRICTIVE, "RESTRICTIVE") \
     MR_MACROS(RESUME, "RESUME") \
-    MR_MACROS(RETURNING, "RETURNING") \
     MR_MACROS(RETURNS, "RETURNS") \
     MR_MACROS(REVOKE, "REVOKE") \
     MR_MACROS(REWRITE_PARTS, "REWRITE PARTS") \
@@ -522,7 +517,6 @@ namespace DB
     MR_MACROS(SCHEME, "SCHEME") \
     MR_MACROS(SECOND, "SECOND") \
     MR_MACROS(SECONDS, "SECONDS") \
-    MR_MACROS(SEGMENTS, "SEGMENTS") \
     MR_MACROS(SELECT, "SELECT") \
     MR_MACROS(SEMI, "SEMI") \
     MR_MACROS(SEQUENTIAL, "SEQUENTIAL") \
@@ -537,7 +531,6 @@ namespace DB
     MR_MACROS(SET, "SET") \
     MR_MACROS(SETTING, "SETTING") \
     MR_MACROS(SETTINGS, "SETTINGS") \
-    MR_MACROS(SHARDS, "SHARDS") \
     MR_MACROS(SHARED, "SHARED") \
     MR_MACROS(SHOW_ACCESS, "SHOW ACCESS") \
     MR_MACROS(SHOW_CREATE, "SHOW CREATE") \
@@ -548,7 +541,6 @@ namespace DB
     MR_MACROS(SHOW_PROCESSLIST, "SHOW PROCESSLIST") \
     MR_MACROS(SHOW_SETTING, "SHOW SETTING") \
     MR_MACROS(SHOW, "SHOW") \
-    MR_MACROS(SHUFFLE, "SHUFFLE") \
     MR_MACROS(SIGNED, "SIGNED") \
     MR_MACROS(SIMILAR_TO, "SIMILAR TO") \
     MR_MACROS(SIMPLE, "SIMPLE") \
@@ -705,9 +697,9 @@ enum class Keyword : size_t
 
 std::string_view toStringView(Keyword type);
 
-const VectorWithMemoryTracking<String> & getAllKeyWords();
+const std::vector<String> & getAllKeyWords();
 
-const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet();
+const std::unordered_set<std::string> & getKeyWordSet();
 
 
 /** Parse specified keyword such as SELECT or compound keyword such as ORDER BY.
@@ -735,9 +727,9 @@ public:
 
     explicit ParserKeyword(Keyword keyword);
 
-    [[nodiscard]] constexpr const char * getName() const override { return s.data(); }
+    constexpr const char * getName() const override { return s.data(); }
 
-    [[nodiscard]] Highlight highlight() const override { return Highlight::keyword; }
+    Highlight highlight() const override { return Highlight::keyword; }
 
 protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
@@ -752,7 +744,7 @@ public:
     ParserToken(TokenType token_type_) : token_type(token_type_) {} /// NOLINT
 
 protected:
-    [[nodiscard]] const char * getName() const override { return "token"; }
+    const char * getName() const override { return "token"; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
@@ -769,12 +761,12 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::vector<TokenType> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(const std::vector<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
 
 protected:
-    [[nodiscard]] const char * getName() const override { return "token sequence"; }
+    const char * getName() const override { return "token sequence"; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
@@ -797,7 +789,7 @@ protected:
 class ParserNothing : public IParserBase
 {
 public:
-    [[nodiscard]] const char * getName() const override { return "nothing"; }
+    const char * getName() const override { return "nothing"; }
 
     bool parseImpl(Pos & /*pos*/, ASTPtr & /*node*/, Expected & /*expected*/) override { return true; }
 };

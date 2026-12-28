@@ -129,6 +129,7 @@ struct WorkloadNodeTraits<ITimeSharedNode>
     static void updateSemaphore(const NodePtr & node, const WorkloadSettings & settings_, CostUnit unit)
     {
         static_cast<SemaphoreConstraint &>(*node).updateConstraints(
+            node,
             settings_.getSemaphoreMaxRequests(unit),
             settings_.getSemaphoreMaxCost(unit));
     }
@@ -299,7 +300,7 @@ protected:
         NodePtr root; /// FairPolicy node is used if multiple children with the same priority are attached
         std::unordered_map<String, SelfPtr> children; // basename -> child
 
-        [[nodiscard]] bool empty() const { return children.empty(); }
+        bool empty() const { return children.empty(); }
 
         NodePtr getRoot()
         {
@@ -371,7 +372,7 @@ protected:
         std::unordered_map<Priority::Value, FairnessBranch> branches; /// Branches for different priority values
 
         // Returns true iff there are no workload children attached
-        [[nodiscard]] bool empty() const { return branches.empty(); }
+        bool empty() const { return branches.empty(); }
 
         NodePtr getRoot()
         {
@@ -709,27 +710,27 @@ public:
     /// Sharing-mode specific implementation of scheduling settings propagation
     virtual void propagateUpdateSchedulingSettings() = 0;
 
-    [[nodiscard]] CostUnit getCostUnit() const final
+    CostUnit getCostUnit() const final
     {
         return impl.unit;
     }
 
-    [[nodiscard]] const String & getWorkload() const final
+    const String & getWorkload() const final
     {
         return this->basename;
     }
 
-    [[nodiscard]] const String & getResource() const final
+    const String & getResource() const final
     {
         return impl.resource;
     }
 
-    [[nodiscard]] const WorkloadSettings & getSettings() const final
+    const WorkloadSettings & getSettings() const final
     {
         return impl.settings;
     }
 
-    [[nodiscard]] ResourceLink getLink() const final
+    ResourceLink getLink() const final
     {
         if (impl.branch.queue)
             return Traits::getLink(impl.branch.queue);
@@ -766,7 +767,7 @@ public:
         impl.branch.purgeDroppedQueue();
     }
 
-    [[nodiscard]] bool hasWorkloadChildren() const final
+    bool hasWorkloadChildren() const final
     {
         return impl.branch.queue == nullptr;
     }
@@ -790,7 +791,7 @@ public:
     }
 
 protected: // Hide all the ISchedulerNode interface methods as an implementation details
-    [[nodiscard]] std::string_view getTypeName() const override { return "workload"; }
+    std::string_view getTypeName() const override { return "workload"; }
 
     ConstraintsBranch impl;
 };
@@ -828,8 +829,8 @@ private:
     {
         if (child.get() == child_)
         {
-            // Keep `child_active`: the parent still counts this node active until it dequeues from it.
-            // Resetting it would make the next activation reach the parent twice.
+            child_active = false; // deactivate
+            flushThroughputOnDeactivation();
             child->setParentNode(nullptr); // detach
             child.reset();
         }
@@ -851,7 +852,7 @@ private:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!child_active)
-            incrementCounter(this->busy_periods);
+            this->busy_periods++;
 
         if (request)
         {

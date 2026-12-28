@@ -13,7 +13,6 @@
 #include <atomic>
 #include <set>
 #include <string_view>
-#include <Common/SetWithMemoryTracking.h>
 
 class SipHash;
 
@@ -27,7 +26,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-using IdentifierNameSet = SetWithMemoryTracking<String>;
+using IdentifierNameSet = std::set<String>;
 
 class WriteBuffer;
 
@@ -462,8 +461,7 @@ public:
       */
     String formatForLogging(size_t max_length = 0) const;
     String formatForErrorMessage() const;
-    template <typename StringType = String>
-    StringType formatWithSecretsOneLine() const;
+    String formatWithSecretsOneLine() const;
     String formatWithSecretsMultiLine() const;
 
     /** Same as `formatWithSecretsOneLine`, but the redundant parentheses that the user has written

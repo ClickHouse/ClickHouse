@@ -7,18 +7,15 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/getMostSubtype.h>
-#include <DataTypes/transformTypesRecursively.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/TableJoin.h>
@@ -29,6 +26,8 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/MemoryTracker.h>
 #include <Common/typeid_cast.h>
+
+#include <Core/BlockNameMap.h>
 
 #include <base/FnTraits.h>
 #include <algorithm>
@@ -131,12 +130,13 @@ bool canBeExecutedByEnabledAlgorithm(const JoinSettings & join_settings, JoinKin
             case JoinAlgorithm::DIRECT:
                 /// Only over a key-value right table, and only for the strictness it already has.
                 break;
-            case JoinAlgorithm::INEQUALITY:
+            case JoinAlgorithm::IE_JOIN:
                 /// Only for an inequality `ON` condition, which no rewrite introduces.
                 break;
             case JoinAlgorithm::DEFAULT:
             case JoinAlgorithm::AUTO:
             case JoinAlgorithm::HASH:
+            case JoinAlgorithm::PARALLEL_HASH:
                 /// The hash-based algorithms implement every kind and strictness.
                 return true;
             case JoinAlgorithm::GRACE_HASH:
@@ -222,7 +222,7 @@ void changeLowCardinalityInplace(ColumnWithTypeAndName & column)
     }
     else
     {
-        column.type = make_intrusive<DataTypeLowCardinality>(column.type);
+        column.type = std::make_shared<DataTypeLowCardinality>(column.type);
         MutableColumnPtr lc = column.type->createColumn();
         typeid_cast<ColumnLowCardinality &>(*lc).insertRangeFromFullColumn(*column.column, 0, column.column->size());
         column.column = std::move(lc);
@@ -262,32 +262,27 @@ static bool hasOnlyIntegerLeaves(const DataTypePtr & type)
     return isInteger(removeNullable(type));
 }
 
-DataTypePtr compareBoolKeysAsUInt8(DataTypePtr type, const DataTypePtr & left_type, const DataTypePtr & right_type)
+/// An `accurateCastOrNull` of a `LowCardinality(Nullable(T))` Tuple element to a non-Nullable element throws
+/// instead of reporting the NULL in the null map of the whole Tuple. Only the elements are converted
+/// element-wise, so a `LowCardinality` or `Nullable` wrapper around the whole key is not affected.
+static bool hasNullableLowCardinalityTupleElement(const DataTypePtr & type)
 {
-    auto is_bool = [](const DataTypePtr & t) { return isBool(t) || isSimpleAggregateFunctionOfBool(*t); };
-    for (const auto & key_type : {left_type, right_type})
-    {
-        bool replaced = false;
-        auto result = replaceNestedTypesInPair(type, key_type,
-            [&](const DataTypePtr & leaf, const DataTypePtr & key_leaf) -> DataTypePtr
-            {
-                if (is_bool(leaf) && !is_bool(key_leaf) && leaf->equals(*key_leaf))
-                {
-                    replaced = true;
-                    return make_intrusive<DataTypeUInt8>();
-                }
-                return leaf;
-            },
-            /*left_is_common_type=*/ true);
-        if (replaced && result)
-            type = std::move(result);
-    }
-    return type;
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(type).get());
+    if (!tuple_type)
+        return false;
+
+    return std::ranges::any_of(
+        tuple_type->getElements(),
+        [](const auto & element)
+        { return element->isLowCardinalityNullable() || hasNullableLowCardinalityTupleElement(element); });
 }
 
 DataTypePtr tryGetCommonSubtypeForJoinKeys(
     const DataTypePtr & left_type, const DataTypePtr & right_type, bool force_support_conversion)
 {
+    if (hasNullableLowCardinalityTupleElement(left_type) || hasNullableLowCardinalityTupleElement(right_type))
+        return nullptr;
+
     DataTypes types{
         removeNullable(recursiveRemoveLowCardinality(left_type)),
         removeNullable(recursiveRemoveLowCardinality(right_type))};
@@ -319,8 +314,8 @@ DataTypePtr removeNullableInsideTuple(const DataTypePtr & type)
     /// `accurateCastOrNull` matches the elements of two named Tuples by name and the elements of
     /// unnamed ones by position, so the names have to be carried over.
     if (tuple_type->hasExplicitNames())
-        return make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames());
-    return make_intrusive<DataTypeTuple>(elements);
+        return std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames());
+    return std::make_shared<DataTypeTuple>(elements);
 }
 
 bool keyMatchesValuesEqualsRejects(const DataTypePtr & type)
@@ -355,7 +350,7 @@ DataTypePtr convertTypeToNullable(const DataTypePtr & type)
     {
         const auto & dict_type = low_cardinality_type->getDictionaryType();
         if (dict_type->canBeInsideNullable())
-            return make_intrusive<DataTypeLowCardinality>(makeNullable(dict_type));
+            return std::make_shared<DataTypeLowCardinality>(makeNullable(dict_type));
     }
 
     if (type->canBeInsideNullable())
@@ -441,7 +436,7 @@ void removeColumnNullability(ColumnWithTypeAndName & column)
     {
         /// LowCardinality(Nullable(T)) case
         const auto & dict_type = typeid_cast<const DataTypeLowCardinality *>(column.type.get())->getDictionaryType();
-        column.type = make_intrusive<DataTypeLowCardinality>(removeNullable(dict_type));
+        column.type = std::make_shared<DataTypeLowCardinality>(removeNullable(dict_type));
 
         if (column.column && column.column->lowCardinality())
         {
@@ -707,17 +702,10 @@ void joinTotals(Block left_totals, Block right_totals, const TableJoin & table_j
         else
             col.column = col.type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
 
-        col.column = totalsColumnToSingleRow(col.column, col.type);
+        /// In case of using `arrayJoin` we can get more or less rows than one
+        if (col.column->size() != 1)
+            col.column = col.column->cloneResized(1);
     }
-}
-
-ColumnPtr totalsColumnToSingleRow(const ColumnPtr & column, const DataTypePtr & type)
-{
-    if (column->empty() && !isColumnConst(*column) && !type->isDefaultInsertTrivial())
-        return type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
-    if (column->size() != 1)
-        return column->cloneResized(1);
-    return column;
 }
 
 void addDefaultValues(IColumn & column, const DataTypePtr & type, size_t count)
@@ -730,19 +718,6 @@ bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type)
     DataTypePtr left_type_strict = removeNullable(removeLowCardinality(left_type));
     DataTypePtr right_type_strict = removeNullable(removeLowCardinality(right_type));
     return left_type_strict->equals(*right_type_strict);
-}
-
-bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type)
-{
-    auto left = removeLowCardinalityAndNullable(left_type);
-    auto right = removeLowCardinalityAndNullable(right_type);
-    if (left->equals(*right))
-        return true;
-    if (isNumber(left) && isNumber(right))
-        return true;
-    if (isDateOrDate32OrDateTimeOrDateTime64(left) && isDateOrDate32OrDateTimeOrDateTime64(right))
-        return true;
-    return isFixedString(left) && isFixedString(right);
 }
 
 static ColumnPtr castToBoolColumn(ColumnPtr column)
@@ -820,8 +795,7 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (const auto & key_name : key_columns_names)
     {
-        /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
+        ColumnPtr key_col = materializeColumn(block, key_name);
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     auto selector = hashToSelector(hash, sharder);
@@ -904,29 +878,32 @@ bool hasNonJoinedBlocks(const TableJoin & table_join)
     return hasNonJoinedBlocks(table_join.kind(), table_join.strictness());
 }
 
-ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)
+ColumnPtr filterWithBlanks(ColumnPtr src_column, const IColumn::Filter & filter, bool inverse_filter)
 {
     ColumnPtr column = src_column->convertToFullColumnIfConst();
     MutableColumnPtr mut_column = column->cloneEmpty();
     mut_column->reserve(column->size());
 
-    MutableColumnPtr default_row;
-    if (default_type && !default_type->isDefaultInsertTrivial())
-    {
-        /// `mut_column` keeps the wrapper of `column` (e.g. `ColumnReplicated`), so the type default is built unwrapped.
-        default_row = default_type->createColumn();
-        default_type->insertDefaultInto(*default_row);
-    }
-    else
-    {
-        default_row = column->cloneEmpty();
-        default_row->insertDefault();
-    }
-
     if (inverse_filter)
-        mut_column->insertFromEither(*default_row, true, *column, false, filter);
+    {
+        for (size_t row = 0; row < filter.size(); ++row)
+        {
+            if (filter[row])
+                mut_column->insertDefault();
+            else
+                mut_column->insertFrom(*column, row);
+        }
+    }
     else
-        mut_column->insertFromEither(*column, false, *default_row, true, filter);
+    {
+        for (size_t row = 0; row < filter.size(); ++row)
+        {
+            if (filter[row])
+                mut_column->insertFrom(*column, row);
+            else
+                mut_column->insertDefault();
+        }
+    }
 
     return mut_column;
 }
@@ -958,7 +935,7 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
 
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
+    for (const auto & [right_name, right_pos] : getNamesToIndexesMap(saved_block_sample))
     {
         String column_name(right_name);
         if (table_join.getStorageJoin())
@@ -1021,7 +998,7 @@ void NotJoinedBlocks::correctLowcardAndNullability(Block & block)
         if (added)
         {
             if (!col.type->lowCardinality())
-                col.type = make_intrusive<DataTypeLowCardinality>(col.type);
+                col.type = std::make_shared<DataTypeLowCardinality>(col.type);
             col.column = changeLowCardinality(col.column, col.type->createColumn());
         }
         else

@@ -42,7 +42,6 @@ struct MultiMatchAnyImpl
 
     static constexpr bool FindAny = (Find == MultiMatchTraits::Find::Any);
     static constexpr bool FindAnyIndex = (Find == MultiMatchTraits::Find::AnyIndex);
-    static constexpr bool is_boolean_valued = FindAny;
 
     /// Variable for understanding, if we used offsets for the output, most
     /// likely to determine whether the function returns ColumnVector of ColumnArray.
@@ -51,12 +50,12 @@ struct MultiMatchAnyImpl
 
     static auto getReturnType()
     {
-        return make_intrusive<DataTypeNumber<ResultType>>();
+        return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -70,8 +69,8 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorConstant(
-        [[maybe_unused]] ColumnString::CharsView haystack_data,
-        [[maybe_unused]] ColumnString::OffsetsView haystack_offsets,
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
         [[maybe_unused]] const Array & needles_arr,
         [[maybe_unused]] PaddedPODArray<ResultType> & res,
         [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
@@ -149,10 +148,10 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         bool allow_hyperscan,
@@ -165,10 +164,10 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        [[maybe_unused]] ColumnString::CharsView haystack_data,
-        [[maybe_unused]] ColumnString::OffsetsView haystack_offsets,
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
         [[maybe_unused]] const IColumn & needles_data,
-        [[maybe_unused]] ColumnArray::OffsetsView needles_offsets,
+        [[maybe_unused]] const ColumnArray::Offsets & needles_offsets,
         [[maybe_unused]] PaddedPODArray<ResultType> & res,
         [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
         [[maybe_unused]] std::optional<UInt32> edit_distance,

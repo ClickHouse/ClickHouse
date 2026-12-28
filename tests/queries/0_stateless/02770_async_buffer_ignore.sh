@@ -13,12 +13,13 @@ CREATE TABLE test_s3 (a UInt64, b UInt64)
 ENGINE = MergeTree ORDER BY a
 -- auto_statistics_types = '': otherwise the new materialize_statistics_on_insert default writes a
 -- statistics.packed file per part, which adds S3 reads and changes the profile events this test counts.
-SETTINGS disk = 's3_disk', min_bytes_for_wide_part = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
+SETTINGS disk = 's3_disk', min_bytes_for_wide_part = 0, auto_statistics_types = '';
 
 INSERT INTO test_s3 SELECT number, number FROM numbers(1000000);
 "
 query="SELECT sum(b) FROM test_s3 WHERE a >= 100000 AND a <= 102000"
 query_id=$(${CLICKHOUSE_CLIENT} -nm --query "
+SET read_through_distributed_cache=0;
 SET remote_filesystem_read_method='threadpool';
 select queryID() from ($query) limit 1
 " 2>&1)

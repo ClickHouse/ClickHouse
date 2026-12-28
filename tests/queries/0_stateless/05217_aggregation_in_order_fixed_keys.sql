@@ -1,19 +1,10 @@
--- Tags: long, no-msan
--- Random settings limits: merge_max_block_size=(8192, None)
+-- Tags: long
 -- `long` because the file builds four MergeTree tables of 300000-800000 rows and runs five timed
--- guards, nine `EXPLAIN PIPELINE` mirrors and four identity checks over them: 5.9 s on a debug build
+-- guards, eight `EXPLAIN PIPELINE` mirrors and three identity checks over them: 5.9 s on a debug build
 -- with the CI jemalloc profiler config armed
 -- (tests/config/config.d/jemalloc_enable_global_profiler.yaml), against a 60 s Fast test cap on a
--- runner shared with 24 workers. The slowest single guarded query measured 0.576 s server-side on that
--- same build, so even a 20x sanitizer multiplier stays 10x under 120 s per guard.
--- `no-msan` because the file as a whole is the tail of the MSan job: it averaged 164.6 s (max 401.9 s)
--- over 163 runs of `Stateless tests (amd_msan, parallel, 3/3)` in the 14 days to 2026-10-13
--- (`play.clickhouse.com`, table `checks`). The quadratic blowup it guards is an algorithmic property,
--- not a memory-safety one, so the debug, ASan, TSan and UBSan runs keep the guard; MSan adds nothing
--- here except wall time. Shrinking the tables instead would move the broken-path runtime below the
--- `max_execution_time` limit and make the guards vacuous, see point 3 below.
--- `merge_max_block_size` has a floor because `OPTIMIZE ... FINAL` merges the two 800000-row aggregate
--- projection parts of `t_agg_in_order_fixed_keys_merge` `merge_max_block_size` rows at a time.
+-- runner shared with 24 workers. No sanitizer is excluded: the slowest single guarded query measured
+-- 0.576 s server-side on that same build, so even a 20x sanitizer multiplier stays 10x under 120 s.
 --
 -- Regression test for a quadratic blowup in aggregation in order and DISTINCT in order with a
 -- fixed-size GROUP BY key: a hashing state built per run of the sorting prefix batch-packed the whole
@@ -295,25 +286,3 @@ FROM system.processors_profile_log
 WHERE event_date >= yesterday() AND query_id = id AND name = 'DistinctSortedStreamTransform';
 
 DROP TABLE t_distinct_in_order_fixed_keys;
-
--- Runs of two and one equal rows, read seven rows per chunk, so chunk boundaries split runs: the one-row range
--- that ends a chunk must stay in the set, or the next chunk emits its row again and the LIMIT stops reading early.
-
-DROP TABLE IF EXISTS t_distinct_in_order_split_runs;
-CREATE TABLE t_distinct_in_order_split_runs (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 1024, index_granularity_bytes = 0,
-             min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
-INSERT INTO t_distinct_in_order_split_runs SELECT intDiv(number * 2, 3) AS a, a, a * 7 FROM numbers(1500);
-
-SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT DISTINCT a, b, c FROM t_distinct_in_order_split_runs LIMIT 600
-    SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1,
-             max_block_size = 7, preferred_block_size_bytes = 0,
-             preferred_max_column_in_block_size_bytes = 0, enable_parallel_replicas = 0)
-WHERE explain ILIKE '%DistinctSortedStreamTransform%';
-
-SELECT count() FROM (SELECT DISTINCT a, b, c FROM t_distinct_in_order_split_runs LIMIT 600)
-SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1,
-         max_block_size = 7, preferred_block_size_bytes = 0,
-         preferred_max_column_in_block_size_bytes = 0, enable_parallel_replicas = 0;
-
-DROP TABLE t_distinct_in_order_split_runs;

@@ -1,9 +1,0 @@
-with renderer: encoded the shortcut URL: yes
-with renderer: encoded the bare verification URI: no
-with renderer: QR block header: yes
-with renderer: user code instruction: yes
-without renderer: QR block header: no
-without renderer: user code instruction: yes
-without renderer: shortcut URL: yes
-with renderer: login fails with TIMEOUT_EXCEEDED: yes
-without renderer: login fails with TIMEOUT_EXCEEDED: yes

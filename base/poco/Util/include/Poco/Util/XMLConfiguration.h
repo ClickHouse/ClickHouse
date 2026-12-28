@@ -44,15 +44,7 @@ namespace Util
     /// names is supported to allow full access to the XML document.
     /// XML namespaces are not supported. The name of the root element
     /// of the XML document is not significant and ignored.
-    ///
-    /// The delimiter (a period by default), the opening square bracket and
-    /// the backslash have a special meaning in a property name, so
-    /// if a tag name contains any of them, it must be escaped with a backslash
-    /// to be used in a property name (see escapeKey()). For example,
-    /// the element <a.b> inside <prop> is addressed as "prop.a\.b".
-    /// The names returned by keys() are already escaped, so they can be
-    /// appended to a property name as they are, and unescapeKey()
-    /// gives the tag name back.
+    /// Periods in tag names are not supported.
     ///
     /// Given the following XML document as an example:
     ///
@@ -187,23 +179,6 @@ namespace Util
         /// to the given stream.
         ///
         /// This can be used to use a DOMWriter with custom options.
-
-        static std::string escapeKey(const std::string & name, char delim = '.');
-        /// Escapes a tag name, so that it can be used as a component
-        /// of a property name: puts a backslash before every backslash,
-        /// delimiter and opening square bracket.
-        ///
-        /// The backslash is escaped as well, so the escaping is unambiguous
-        /// for any name: unescapeKey(escapeKey(name)) == name.
-
-        static std::string unescapeKey(const std::string & key);
-        /// The inverse of escapeKey(): removes every escaping backslash,
-        /// keeping the character after it. This is how a property name
-        /// is read when a node is looked up.
-        ///
-        /// A key returned by keys() can end with the index of
-        /// a repeated element ("name[1]"). The index is not a part
-        /// of the tag name, and it is kept as it is.
 
     protected:
         bool getRaw(const std::string & key, std::string & value) const;

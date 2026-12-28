@@ -27,14 +27,9 @@ public:
 
     bool isLast() { return finished.fetch_add(1) + 1 >= total; }
 
-    /// A probe stream whose input ended before the build finished, so it does not need the build side.
-    void addEmptyProbeStream() { empty_probe_streams.fetch_add(1); }
-    bool allProbeStreamsEmpty() const { return empty_probe_streams.load() >= total; }
-
 private:
     const size_t total;
     std::atomic_size_t finished{0};
-    std::atomic_size_t empty_probe_streams{0};
 };
 
 using FinishCounterPtr = std::shared_ptr<FinishCounter>;
@@ -71,7 +66,6 @@ using RightRowsMatchCounterPtr = std::shared_ptr<RightRowsMatchCounter>;
 /// First input is for data from left table.
 /// Second input has empty header and is connected with FillingRightJoinSide.
 /// We can process left table only when Join is filled. Second input is used to signal that FillingRightJoinSide is finished.
-/// An optional third input carries the delayed joined blocks, forwarded after the left table and the non-joined rows.
 class JoiningTransform final : public IProcessor
 {
 public:
@@ -97,8 +91,6 @@ public:
 
     OutputPort & getFinishedSignal();
 
-    InputPort & addDelayedBlocksInput();
-
     Status prepare() override;
     void work() override;
 
@@ -112,13 +104,8 @@ private:
     bool has_virtual_row = false;
     bool stop_reading = false;
     bool process_non_joined = true;
-    bool stream_probe_empty = false;
     bool is_drained = false;
     bool is_last_drained = false;
-
-    InputPort * build_finished_input = nullptr;
-    InputPort * delayed_blocks_input = nullptr;
-    bool delayed_blocks_checked = false;
 
     JoinPtr join;
     SetSpillables set_spillables;
@@ -216,13 +203,7 @@ public:
         : delayed_blocks(std::move(delayed_blocks_)), left_delayed_stream_finish_counter(left_delayed_stream_finish_counter_)
     {
     }
-    explicit DelayedBlocksTask(DelayedBlocksBuildPtr build_)
-        : build(std::move(build_))
-    {
-    }
 
-    /// A task is one of three: a build to take part in, the delayed blocks to join, or, with neither set, the end.
-    DelayedBlocksBuildPtr build;
     IBlocksStreamPtr delayed_blocks;
     FinishCounterPtr left_delayed_stream_finish_counter;
 };
@@ -230,12 +211,7 @@ public:
 using DelayedBlocksTaskPtr = std::shared_ptr<const DelayedBlocksTask>;
 
 
-/// Reads delayed joined blocks from Join.
-///
-/// It gives the same task to every `DelayedJoinedBlocksWorkerTransform` and waits until all of them are idle again
-/// before the next task. When the join has a build that the workers can share (`IJoin::getDelayedBlocksBuild`), the
-/// workers first get that build as a task, and the delayed blocks after it. This way the build runs on the threads
-/// of the pipeline, as many as the executor gives to the workers.
+/// Reads delayed joined blocks from Join
 class DelayedJoinedBlocksTransform final : public IProcessor
 {
 public:
@@ -243,7 +219,6 @@ public:
 
     String getName() const override { return "DelayedJoinedBlocksTransform"; }
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
-    bool requiresAllOutputsPushable() const override { return true; }
 
     Status prepare() override;
     void work() override;
@@ -252,10 +227,6 @@ private:
     JoinPtr join;
     SetSpillables set_spillables;
 
-    /// The build to send to the workers.
-    DelayedBlocksBuildPtr build = nullptr;
-    /// The workers have done the build of the delayed blocks that come next.
-    bool build_done = false;
     IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;
 };
@@ -264,11 +235,9 @@ class DelayedJoinedBlocksWorkerTransform final : public IProcessor
 {
 public:
     using NonJoinedStreamBuilder = std::function<IBlocksStreamPtr()>;
-    /// `stream_` is the number of this worker among the workers of one `DelayedJoinedBlocksTransform`.
     explicit DelayedJoinedBlocksWorkerTransform(
         SharedHeader output_header_,
-        NonJoinedStreamBuilder non_joined_stream_builder_,
-        size_t stream_);
+        NonJoinedStreamBuilder non_joined_stream_builder_);
 
     String getName() const override { return "DelayedJoinedBlocksWorkerTransform"; }
 
@@ -276,7 +245,6 @@ public:
     void work() override;
 
 private:
-    const size_t stream;
     DelayedBlocksTaskPtr task;
     Chunk output_chunk;
     /// For building a block stream to access the non-joined rows.

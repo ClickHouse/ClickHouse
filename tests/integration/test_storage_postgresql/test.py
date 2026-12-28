@@ -91,6 +91,10 @@ def test_postgres_select_insert(started_cluster):
     assert (node1.query(check3)).rstrip() == "5000"
     assert (node1.query(check4)).rstrip() == "1"
 
+    # Triggers issue https://github.com/ClickHouse/ClickHouse/issues/26088
+    # for i in range(1, 1000):
+    #     assert (node1.query(check1)).rstrip() == '10000', f"Failed on {i}"
+
     node1.query(
         f"""
         INSERT INTO TABLE FUNCTION {table}
@@ -986,15 +990,6 @@ def test_limit_pushdown(started_cluster):
         "SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 18446744073709551615 OFFSET 1)"
     )
     assert result == "99"
-    assert len(queries) == 1 and "LIMIT" not in queries[0]
-
-    # A `LIMIT` above the signed 64-bit range is valid in ClickHouse, while the `LIMIT` of PostgreSQL
-    # is a `bigint`. Such a limit cuts off nothing, so it is not sent, instead of failing the query
-    # with `bigint out of range`.
-    result, queries = run(
-        "SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 9223372036854775808)"
-    )
-    assert result == "100"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
     # A real `LIMIT 0` returns nothing and never asks PostgreSQL for a single row.

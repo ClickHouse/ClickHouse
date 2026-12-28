@@ -274,7 +274,7 @@ ConnectionPoolWithFailover::tryGetEntry(
                 0,
                 AsyncEventTimeoutType::NONE,
                 "Connection establisher file descriptor",
-                AsyncEvent::READ | AsyncEvent::ERROR);
+                AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
         }
 
         fail_message = connection_establisher_async.getFailMessage();

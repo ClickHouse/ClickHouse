@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Server/StaticRequestHandler.h>
 #include <Server/IServer.h>
 
@@ -86,7 +85,7 @@ void StaticRequestHandler::writeResponse(WriteBuffer & out)
             file_name = file_name.substr(1);
 
         fs::path user_files_absolute_path = fs::canonical(fs::path(server.context()->getUserFilesPath()));
-        String file_path = pathToGenericString(fs::weakly_canonical(user_files_absolute_path / file_name));
+        String file_path = fs::weakly_canonical(user_files_absolute_path / file_name);
 
         if (!fs::exists(file_path))
             throw Exception(ErrorCodes::INCORRECT_FILE_NAME, "Invalid file name {} for static HTTPHandler. ", file_path);
@@ -102,7 +101,7 @@ void StaticRequestHandler::writeResponse(WriteBuffer & out)
                             "config://config_key");
 
         const auto & config_path = response_expression.substr(config_prefix.size(), response_expression.size() - config_prefix.size());
-        writeString(server.config().getString(config_path, "Ok.\n"), out);
+        writeString(server.config().getRawString(config_path, "Ok.\n"), out);
     }
     else
         writeString(response_expression, out);
@@ -120,7 +119,7 @@ HTTPRequestHandlerFactoryPtr createStaticHandlerFactory(IServer & server,
     std::unordered_map<String, String> & common_headers)
 {
     int status = config.getInt(config_prefix + ".handler.status", 200);
-    std::string response_content = config.getString(config_prefix + ".handler.response_content", "Ok.\n");
+    std::string response_content = config.getRawString(config_prefix + ".handler.response_content", "Ok.\n");
 
     std::unordered_map<String, String> http_response_headers_override
         = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/plain; charset=UTF-8", common_headers);

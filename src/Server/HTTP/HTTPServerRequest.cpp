@@ -13,7 +13,6 @@
 #include <Poco/Net/HTTPHeaderStream.h>
 #include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/String.h>
 
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
@@ -77,6 +76,11 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             /// Writing the error response would start the timed-out TLS handshake over, on the body timeouts.
             if (e.code() != ErrorCodes::SOCKET_TIMEOUT || secureHandshakePending(socket))
                 throw;
+
+            /// A browser may open a spare TLS connection and mistake an unsolicited 400 for the response to its next request.
+            if (socket_in->count() == 0)
+                throw Poco::Net::NoMessageException();
+
             /// `HTTPServerConnection` answers 400 to this; a `DB` exception escapes its handlers.
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
@@ -150,16 +154,6 @@ X509Certificate HTTPServerRequest::peerCertificate() const
 }
 #endif
 
-std::string HTTPServerRequest::getTLSServerNameIndication() const
-{
-#if USE_SSL
-    if (secure)
-        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
-            return secure_socket->getServerNameIndication();
-#endif
-    return {};
-}
-
 void HTTPServerRequest::readRequest(ReadBuffer & in)
 {
     char ch = 0;
@@ -216,17 +210,6 @@ void HTTPServerRequest::readRequest(ReadBuffer & in)
 
 std::string HTTPServerRequest::toStringForLogging() const
 {
-    std::string forwarded_for;
-    for (const auto & header : *this)
-    {
-        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
-        {
-            if (!forwarded_for.empty())
-                forwarded_for += ", ";
-            forwarded_for += header.second;
-        }
-    }
-
     return fmt::format(
         "Method: {}, Address: {}, User-Agent: {}{}, Content Type: {}, Transfer Encoding: {}, X-Forwarded-For: {}",
         getMethod(),
@@ -235,7 +218,7 @@ std::string HTTPServerRequest::toStringForLogging() const
         (hasContentLength() ? fmt::format(", Length: {}", getContentLength()) : ""),
         getContentType(),
         getTransferEncoding(),
-        forwarded_for.empty() ? "(none)" : forwarded_for);
+        get("X-Forwarded-For", "(none)"));
 }
 
 }

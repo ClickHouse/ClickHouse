@@ -19,7 +19,6 @@
 namespace DB
 {
 
-struct StorageID;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -54,8 +53,8 @@ bool isNameOfGlobalInFunction(const std::string & function_name);
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
-/// Add unique suffix to names of duplicate columns in block, and of those that carry a name in `taken_names`
-void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names = {});
+/// Add unique suffix to names of duplicate columns in block
+void makeUniqueColumnNamesInBlock(Block & block);
 
 /// Returns true, if node is allowed to be a part of expression
 bool isExpressionNodeType(QueryTreeNodeType node_type);
@@ -242,7 +241,11 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
+/// A node that carries a window definition stays a window function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
+
+/// Returns the types the arguments of a window function must be cast to before it is resolved.
+DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types);
 
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
@@ -291,9 +294,7 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
-/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.
@@ -349,6 +350,13 @@ bool typeNeedsExactLiteralSerialization(const IDataType & type);
 /// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
 
+/// A cheaper exact form for a value in which `Decimal` is the only type without an exact literal: the whole value
+/// as one `Field` with each `Decimal` as its text, to be cast to `type` as a whole (`String` -> `Decimal` reads the
+/// digits exactly). The rest of the value is represented as in `getFieldFromColumnForASTLiteral`.
+/// Returns false when a type that needs the exact form is anything but a `Decimal` or `Nullable(Decimal)` under
+/// `Array`, `Tuple` or `Map`, or when a `Decimal` value has more digits than its precision, which that cast rejects.
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result);
+
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar
 /// Decimal/DateTime64/Time64 constant), avoiding a redundant identity cast in the serialized AST.
@@ -364,10 +372,5 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     const std::string & cte_name,
     const QueryTreeNodePtr & scope_node,
     bool throw_on_mismatch);
-
-/// Returns true if the table is the data inserted into a table function by `INSERT INTO FUNCTION ... RETURNING`,
-/// which the RETURNING query reads instead of the table function. The access to the table function is checked when it is executed,
-/// and its name is not in the database catalog, so the `SELECT` grants are not checked for it.
-bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context);
 
 }

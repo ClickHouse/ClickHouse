@@ -18,12 +18,6 @@ struct BitNotImpl
 {
     using ResultType = typename NumberTraits::ResultOfBitNot<A>::Type;
     static constexpr bool allow_string_or_fixed_string = true;
-    /// `NativeNumber` does not cover the 128-, 256- and 512-bit integers, but `bitNot` supports them
-    /// (`~` over the whole value), so they are listed explicitly.
-    static constexpr auto signature =
-        "(A : NativeNumber | UInt128 | Int128 | UInt256 | Int256 | UInt512 | Int512) -> nativeNumber(maxBits(A), anySigned(A), 0)"
-        " OR (F : FixedString) -> F"
-        " OR (String) -> String";
 
     static ResultType NO_SANITIZE_UNDEFINED apply(A a)
     {

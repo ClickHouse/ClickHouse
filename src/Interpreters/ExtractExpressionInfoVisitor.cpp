@@ -1,6 +1,10 @@
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
-#include <Functions/UserDefined/FunctionProperties.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -52,13 +56,39 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
         /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
         /// function evaluated twice per row.
         ///
-        /// Skip lambda, tuple and other special functions
-        if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
+        /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the
+        /// configuration instead of instantiating the function: `UserDefinedExecutableFunctionFactory::tryGet`
+        /// builds a `UserDefinedFunction` with an empty `parameters` array, and that constructor throws
+        /// `BAD_ARGUMENTS` for a parametric UDF such as `test_function_parameter_python(1)(k)`, which would
+        /// turn a mere optimizer walk into a query failure.
+        if (auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(ast_function.name, data.getContext()))
         {
-            if (properties->is_stateful)
+            if (!*is_deterministic)
+                data.is_deterministic_function = false;
+            return;
+        }
+
+        FunctionOverloadResolverPtr function;
+
+        {
+            auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(ast_function.name);
+            if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
+            {
+                UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(data.getContext());
+                function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(ast_function.name, data.getContext());
+            }
+        }
+
+        if (!function)
+            function = FunctionFactory::instance().tryGet(ast_function.name, data.getContext());
+
+        /// Skip lambda, tuple and other special functions
+        if (function)
+        {
+            if (function->isStateful())
                 data.is_stateful_function = true;
 
-            if (!properties->is_deterministic_in_scope_of_query)
+            if (!function->isDeterministicInScopeOfQuery())
                 data.is_deterministic_function = false;
         }
     }

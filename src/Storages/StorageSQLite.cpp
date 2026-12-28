@@ -318,8 +318,8 @@ void StorageSQLite::updateExternalDynamicMetadataIfExists(ContextPtr query_conte
 VirtualColumnsDescription StorageSQLite::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -746,7 +746,7 @@ void registerStorageSQLite(StorageFactory & factory)
         /// `user_files` after the rejected DDL. A query-backed source must not create it even with an explicit
         /// column list: it is read-only, so the fabricated empty database could never be written through, and
         /// the first read would only fail against it later.
-        const bool is_create = args.mode == LoadingStrictnessLevel::CREATE;
+        const bool is_create = args.mode <= LoadingStrictnessLevel::CREATE;
         const bool allow_create = is_create && !args.columns.empty() && !table_or_query.isQuery();
         /// Otherwise the connection only infers the schema and reclassifies generated columns, so it is read-only.
         auto sqlite_db = openSQLiteDB(database_path, args.getContext(), /* throw_on_error */ is_create,
@@ -781,6 +781,8 @@ void registerStorageSQLite(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
+import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
+
 # SQLite table engine
 
 <CloudNotSupportedBadge/>
@@ -817,7 +819,7 @@ CREATE TABLE sqlite_table ENGINE = SQLite('sqlite.db', query('SELECT col1, col2 
 
 Passing a query is supported starting from version 26.7. ClickHouse wraps the query into `SELECT ... FROM (<query>)` before sending it to SQLite, so it must not end with a semicolon.
 
-Such a table is read-only: `INSERT` into it is not allowed. The same syntax is supported by the [`sqlite`](/reference/functions/table-functions/sqlite) table function.
+Such a table is read-only: `INSERT` into it is not allowed. The same syntax is supported by the [`sqlite`](/sql-reference/table-functions/sqlite) table function.
 
 <Note>
 The subquery form `(SELECT ...)` is parsed by ClickHouse and re-serialized before being sent to SQLite. It must therefore be valid ClickHouse SQL. To pass SQLite-specific syntax that ClickHouse does not parse, use the `query('...')` form, whose text is sent to SQLite verbatim.
@@ -894,11 +896,11 @@ DataTypePtr typeFromStorageClass(int storage_class)
     switch (storage_class)
     {
         case SQLITE_INTEGER:
-            return make_intrusive<DataTypeInt64>();
+            return std::make_shared<DataTypeInt64>();
         case SQLITE_FLOAT:
-            return make_intrusive<DataTypeFloat64>();
+            return std::make_shared<DataTypeFloat64>();
         default:
-            return make_intrusive<DataTypeString>();
+            return std::make_shared<DataTypeString>();
     }
 }
 
@@ -996,9 +998,9 @@ ColumnsDescription doQueryResultStructure(sqlite3 * sqlite_db, const String & qu
         else if (has_first_row)
             type = typeFromStorageClass(sqlite3_column_type(compiled_stmt, i));
         else
-            type = make_intrusive<DataTypeString>();
+            type = std::make_shared<DataTypeString>();
 
-        columns.emplace_back(String(name), make_intrusive<DataTypeNullable>(type));
+        columns.emplace_back(String(name), std::make_shared<DataTypeNullable>(type));
     }
 
     return ColumnsDescription{columns};

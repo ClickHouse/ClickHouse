@@ -1,6 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 
-#include <base/pathToString.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -14,7 +13,7 @@ namespace ErrorCodes
 [[maybe_unused]] static bool isPathRelative(const std::filesystem::path & path)
 {
     for (const auto & step : path)
-        if (pathToGenericString(step) == "..")
+        if (step.string() == "..")
             return true;
 
     return false;
@@ -27,15 +26,15 @@ NormalizedPath NormalizedPath::parent_path() const
 
 NormalizedPath normalizePath(std::string path)
 {
-    auto lexically_normal = pathFromString(path).lexically_normal();
+    auto lexically_normal = std::filesystem::path(path).lexically_normal();
 
 #ifndef NDEBUG
     if (isPathRelative(lexically_normal))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Path '{}' should not be used in disks", pathToGenericString(lexically_normal));
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Path '{}' should not be used in disks", lexically_normal.string());
 #endif
 
     /// Remove leftovers from the ends
-    auto filtered_path = pathToGenericString(lexically_normal);
+    auto filtered_path = lexically_normal.string();
     std::string_view normalized_path = filtered_path;
     while (normalized_path.ends_with('/') || normalized_path.ends_with('.'))
         normalized_path.remove_suffix(1);
@@ -43,7 +42,7 @@ NormalizedPath normalizePath(std::string path)
     while (normalized_path.starts_with('/') || normalized_path.starts_with('.'))
         normalized_path.remove_prefix(1);
 
-    return NormalizedPath{pathFromString(normalized_path)};
+    return NormalizedPath{normalized_path};
 }
 
 }

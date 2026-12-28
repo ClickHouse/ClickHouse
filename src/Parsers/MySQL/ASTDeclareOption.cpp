@@ -5,7 +5,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -16,8 +15,8 @@ namespace MySQLParser
 template <bool recursive>
 bool ParserDeclareOptionImpl<recursive>::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    UnorderedMapWithMemoryTracking<String, ASTPtr> changes;
-    UnorderedMapWithMemoryTracking<String, std::shared_ptr<IParser>> usage_parsers_cached;
+    std::unordered_map<String, ASTPtr> changes;
+    std::unordered_map<String, std::shared_ptr<IParser>> usage_parsers_cached;
     usage_parsers_cached.reserve(options_collection.size());
 
     const auto & get_parser_from_cache = [&](const char * usage_name)

@@ -10,9 +10,6 @@
 #include <Common/StringUtils.h>
 #include <Common/randomSeed.h>
 #include <pcg_random.hpp>
-#include <IO/WriteHelpers.h>
-#include <Common/Exception.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -28,7 +25,7 @@ namespace ErrorCodes
 namespace
 {
 
-[[clang::no_destroy]] const UnorderedMapWithMemoryTracking<TypeIndex, String> capn_proto_simple_type_names =
+const std::unordered_map<TypeIndex, String> capn_proto_simple_type_names =
 {
     {TypeIndex::Int8, "Int8"},
     {TypeIndex::UInt8, "UInt8"},
@@ -42,15 +39,12 @@ namespace
     {TypeIndex::UInt128, "Data"},
     {TypeIndex::Int256, "Data"},
     {TypeIndex::UInt256, "Data"},
-    {TypeIndex::Int512, "Data"},
-    {TypeIndex::UInt512, "Data"},
     {TypeIndex::Float32, "Float32"},
     {TypeIndex::Float64, "Float64"},
     {TypeIndex::Decimal32, "Int32"},
     {TypeIndex::Decimal64, "Int64"},
     {TypeIndex::Decimal128, "Data"},
     {TypeIndex::Decimal256, "Data"},
-    {TypeIndex::Decimal512, "Data"},
     {TypeIndex::String, "Data"},
     {TypeIndex::FixedString, "Data"},
     {TypeIndex::UUID, "Data"},

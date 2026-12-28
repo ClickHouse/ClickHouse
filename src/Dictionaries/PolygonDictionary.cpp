@@ -17,7 +17,6 @@
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
-#include <Dictionaries/PolygonDictionaryUtils.h>
 
 
 namespace DB
@@ -59,7 +58,7 @@ void IPolygonDictionary::convertKeyColumns(Columns & key_columns, DataTypes & ke
             "Dictionary {} key lookup structure does not match, expected two columns of coordinates with type Float64",
             getFullName());
 
-    auto float_64_type = make_intrusive<DataTypeFloat64>();
+    auto float_64_type = std::make_shared<DataTypeFloat64>();
     size_t key_types_size = key_types.size();
     for (size_t key_type_index = 0; key_type_index < key_types_size; ++key_type_index)
     {
@@ -220,7 +219,7 @@ ColumnPtr IPolygonDictionary::getColumn(
             }
             else
             {
-                const auto & attribute_data = attribute_values_column_typed->getData();
+                auto & attribute_data = attribute_values_column_typed->getData();
                 auto & result_data = result_column_typed.getData();
 
                 if (is_short_circuit)
@@ -357,8 +356,8 @@ void IPolygonDictionary::loadData()
     for (size_t i = 0; i < polygons.size(); ++i)
     {
         auto & polygon = polygons[i];
-        Geo::float32Correct(polygon);
-        areas[i] = Geo::float32Area(polygon);
+        bg::correct(polygon);
+        areas[i] = bg::area(polygon);
         order[i] = i;
     }
 
@@ -392,7 +391,7 @@ void IPolygonDictionary::calculateBytesAllocated()
 
     bytes_allocated += polygons.capacity() * sizeof(Polygon);
     for (const auto & polygon : polygons)
-        bytes_allocated += pointCount(polygon) * sizeof(Point);
+        bytes_allocated += bg::num_points(polygon) * sizeof(Point);
 
     bytes_allocated += polygon_index_to_attribute_value_index.capacity() * sizeof(size_t);
 
@@ -608,7 +607,7 @@ struct Data
     void addPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y)
     {
         auto & last_polygon = dest.back();
-        auto & last_ring = (last_polygon.inners.empty() ? last_polygon.outer : last_polygon.inners.back());
+        auto & last_ring = (last_polygon.inners().empty() ? last_polygon.outer() : last_polygon.inners().back());
         last_ring.emplace_back(x, y);
     }
 };
@@ -633,7 +632,7 @@ void addNewPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y, Data 
              *  This also implies that if we are at this point we have to add an inner ring.
              */
             auto & last_polygon = data.dest.back();
-            last_polygon.inners.emplace_back();
+            last_polygon.inners().emplace_back();
         }
     }
     data.addPoint(x, y);
@@ -645,20 +644,17 @@ const IColumn * unrollMultiPolygons(const ColumnPtr & column, Offset & offset)
     const auto * ptr_multi_polygons = typeid_cast<const ColumnArray*>(column.get());
     if (!ptr_multi_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of polygons");
-    const auto multi_polygon_offsets = ptr_multi_polygons->getOffsets();
-    offset.multi_polygon_offsets.assign(multi_polygon_offsets.begin(), multi_polygon_offsets.end());
+    offset.multi_polygon_offsets.assign(ptr_multi_polygons->getOffsets());
 
     const auto * ptr_polygons = typeid_cast<const ColumnArray*>(&ptr_multi_polygons->getData());
     if (!ptr_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of rings when reading polygons");
-    const auto polygon_offsets = ptr_polygons->getOffsets();
-    offset.polygon_offsets.assign(polygon_offsets.begin(), polygon_offsets.end());
+    offset.polygon_offsets.assign(ptr_polygons->getOffsets());
 
     const auto * ptr_rings = typeid_cast<const ColumnArray*>(&ptr_polygons->getData());
     if (!ptr_rings)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of points when reading rings");
-    const auto ring_offsets = ptr_rings->getOffsets();
-    offset.ring_offsets.assign(ring_offsets.begin(), ring_offsets.end());
+    offset.ring_offsets.assign(ptr_rings->getOffsets());
 
     return ptr_rings->getDataPtr().get();
 }
@@ -668,10 +664,7 @@ const IColumn * unrollSimplePolygons(const ColumnPtr & column, Offset & offset)
     const auto * ptr_polygons = typeid_cast<const ColumnArray*>(column.get());
     if (!ptr_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of points");
-    const auto ring_offsets = ptr_polygons->getOffsets();
-    offset.ring_offsets.assign(ring_offsets.begin(), ring_offsets.end());
-    /// Each row is a polygon with a single ring, and a multipolygon with a single polygon.
-    offset.polygon_offsets.resize(offset.ring_offsets.size());
+    offset.ring_offsets.assign(ptr_polygons->getOffsets());
     iota<IColumn::Offsets::value_type>(offset.polygon_offsets.data(), offset.polygon_offsets.size(), IColumn::Offsets::value_type(1));
     offset.multi_polygon_offsets.assign(offset.polygon_offsets);
 
@@ -741,10 +734,6 @@ void IPolygonDictionary::extractPolygons(const ColumnPtr & column)
     if (!offset.allRingsHaveAPositiveArea())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Every ring included in a polygon or excluded from it should contain at least 3 points");
-
-    /// Polygon ids must follow the attribute rows, so a block without rows adds no polygon.
-    if (column->empty())
-        return;
 
     /** Adding the first empty polygon */
     data.addPolygon(true);

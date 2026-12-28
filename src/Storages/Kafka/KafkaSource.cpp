@@ -9,7 +9,6 @@
 #include <Interpreters/DeadLetterQueue.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
-#include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/KafkaConsumer.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
@@ -48,8 +47,7 @@ KafkaSource::KafkaSource(
     LoggerPtr log_,
     size_t max_block_size_,
     bool commit_in_suffix_,
-    std::optional<UInt64> cancel_epoch_,
-    std::optional<FormatSettings> format_settings_)
+    std::optional<UInt64> cancel_epoch_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -62,7 +60,6 @@ KafkaSource::KafkaSource(
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
     , handle_error_mode(storage.getStreamingHandleErrorMode())
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
-    , format_settings(std::move(format_settings_))
 {
 }
 
@@ -93,6 +90,19 @@ bool KafkaSource::checkTimeLimit() const
 
 Chunk KafkaSource::generateImpl()
 {
+    if (!consumer)
+    {
+        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
+        consumer = storage.popConsumer(timeout);
+
+        if (!consumer)
+            return {};
+
+        consumer->subscribe();
+
+        broken = true;
+    }
+
     if (is_finished)
         return {};
 
@@ -103,18 +113,14 @@ Chunk KafkaSource::generateImpl()
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
-    auto create_format = [&]
-    {
-        return FormatFactory::instance().getInput(
-            storage.getFormatName(),
-            empty_buf,
-            non_virtual_header,
-            context,
-            max_block_size,
-            format_settings,
-            parser_shared_resources);
-    };
+    auto input_format = FormatFactory::instance().getInput(
+        storage.getFormatName(),
+        empty_buf,
+        non_virtual_header,
+        context,
+        max_block_size,
+        std::nullopt,
+        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
 
     std::optional<std::string> exception_message;
     size_t total_rows = 0;
@@ -136,7 +142,7 @@ Chunk KafkaSource::generateImpl()
                     result_columns[i]->rollback(*checkpoints[i]);
 
                     // all data columns will get default value in case of error
-                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
+                    result_columns[i]->insertDefault();
                 }
                 return 1;
             }
@@ -165,37 +171,13 @@ Chunk KafkaSource::generateImpl()
         }
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
-
-    /// Taken after the format is created: a format that cannot be created must not make the consumer rejoin its group.
-    if (!consumer)
-    {
-        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
-        consumer = storage.popConsumer(timeout);
-
-        if (!consumer)
-            return {};
-
-        /// The flag of the cancellation of the query ends the polls of the consumer at once: a poll waits
-        /// for the brokers, for as long as the timeouts of the client when they do not answer, and
-        /// `KILL QUERY` waits for this thread.
-        consumer->subscribe(getCancellationFlag());
-
-        broken = true;
-    }
-
-    const auto storage_id = storage.getStorageID();
-    const Field table_name = storage_id.getTableName();
+    StreamingFormatExecutor executor(non_virtual_header, input_format, std::move(on_error));
 
     bool cancelled = false;
 
-    /// `KILL QUERY` or the client cancels the query through `isCancelled`, `SYSTEM STOP/CANCEL STREAMING`
-    /// through the epoch.
-    auto is_cancelled = [&] { return isCancelled() || storage.isConsumeCancelRequested(cancel_epoch); };
-
     while (true)
     {
-        if (is_cancelled())
+        if (storage.isConsumeCancelRequested(cancel_epoch))
         {
             cancelled = true;
             break;
@@ -205,11 +187,11 @@ Chunk KafkaSource::generateImpl()
         exception_message.reset();
         is_dead_letter = false;
 
-        if (auto buf = consumer->consume(getCancellationFlag()))
+        if (auto buf = consumer->consume())
         {
             /// The cancel may have arrived while consume() was blocked polling; check again so the
             /// just-polled message is dropped with the rest of the block rather than committed.
-            if (is_cancelled())
+            if (storage.isConsumeCancelRequested(cancel_epoch))
             {
                 cancelled = true;
                 break;
@@ -232,11 +214,11 @@ Chunk KafkaSource::generateImpl()
             consumer->storeLastReadMessageOffset();
 
             auto topic = consumer->currentTopic();
-            const auto key = consumer->currentKey();
+            auto key = consumer->currentKey();
             auto offset = consumer->currentOffset();
             auto partition = consumer->currentPartition();
-            const auto timestamp_ms = consumer->currentTimestampMs();
-            const auto & header_list = consumer->currentHeaderList();
+            auto timestamp_raw = consumer->currentTimestamp();
+            auto header_list = consumer->currentHeaderList();
 
             Array headers_names;
             Array headers_values;
@@ -247,21 +229,23 @@ Chunk KafkaSource::generateImpl()
                 headers_values.reserve(header_list.size());
                 for (const auto & header : header_list)
                 {
-                    headers_names.emplace_back(std::string_view(header.key));
-                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
+                    headers_names.emplace_back(header.get_name());
+                    headers_values.emplace_back(static_cast<std::string>(header.get_value()));
                 }
             }
 
             for (size_t i = 0; i < new_rows; ++i)
             {
                 virtual_columns[0]->insert(topic);
-                virtual_columns[1]->insertData(key.data(), key.size());
+                virtual_columns[1]->insert(key);
                 virtual_columns[2]->insert(offset);
                 virtual_columns[3]->insert(partition);
-                if (timestamp_ms)
+                if (timestamp_raw)
                 {
-                    virtual_columns[4]->insert(*timestamp_ms / 1000);
-                    virtual_columns[5]->insert(DecimalField<Decimal64>(*timestamp_ms, 3));
+                    auto ts = timestamp_raw->get_timestamp();
+                    virtual_columns[4]->insert(std::chrono::duration_cast<std::chrono::seconds>(ts).count());
+                    virtual_columns[5]->insert(
+                        DecimalField<Decimal64>(std::chrono::duration_cast<std::chrono::milliseconds>(ts).count(), 3));
                 }
                 else
                 {
@@ -270,13 +254,13 @@ Chunk KafkaSource::generateImpl()
                 }
                 virtual_columns[6]->insert(headers_names);
                 virtual_columns[7]->insert(headers_values);
-                virtual_columns[8]->insert(table_name);
+                virtual_columns[8]->insert(storage.getStorageID().getTableName());
                 if (handle_error_mode == StreamingHandleErrorMode::STREAM)
                 {
                     if (exception_message)
                     {
-                        const auto payload = consumer->currentPayload();
-                        virtual_columns[9]->insertData(payload.data(), payload.size());
+                        const auto & payload = consumer->currentPayload();
+                        virtual_columns[9]->insertData(reinterpret_cast<const char *>(payload.get_data()), payload.get_size());
                         virtual_columns[10]->insertData(exception_message->data(), exception_message->size());
                     }
                     else
@@ -290,6 +274,7 @@ Chunk KafkaSource::generateImpl()
             {
                 chassert(exception_message);
                 const auto time_now = std::chrono::system_clock::now();
+                auto storage_id = storage.getStorageID();
 
                 auto dead_letter_queue = context->getDeadLetterQueue();
                 if (!dead_letter_queue)
@@ -301,13 +286,13 @@ Chunk KafkaSource::generateImpl()
                             .event_time_microseconds = timeInMicroseconds(time_now),
                             .database = storage_id.database_name,
                             .table = storage_id.table_name,
-                            .raw_message = String(consumer->currentPayload()),
+                            .raw_message = consumer->currentPayload(),
                             .error = exception_message.value(),
                             .details = DeadLetterQueueElement::KafkaDetails{
                                 .topic_name = consumer->currentTopic(),
                                 .partition = consumer->currentPartition(),
                                 .offset = consumer->currentOffset(),
-                                .key = String(consumer->currentKey())}}; });
+                                .key = consumer->currentKey()}}; });
             }
 
             total_rows = total_rows + new_rows;
@@ -318,7 +303,7 @@ Chunk KafkaSource::generateImpl()
         }
         else if (consumer->isStalled())
         {
-            failed_poll_attempts += consumer->lastPollAttempts();
+            ++failed_poll_attempts;
         }
         else
         {
@@ -342,15 +327,15 @@ Chunk KafkaSource::generateImpl()
         }
     }
 
-    if (cancelled || is_cancelled())
+    if (cancelled || storage.isConsumeCancelRequested(cancel_epoch))
     {
         try
         {
             consumer->rewindToLastCommitted();
         }
-        catch (const Kafka::Exception & e)
+        catch (const cppkafka::HandleException & e)
         {
-            LOG_WARNING(log, "Failed to rewind to last committed offset on abort: {}", e.message());
+            LOG_WARNING(log, "Failed to rewind to last committed offset on abort: {}", e.what());
             consumer->cleanBlockStartOffsets();
             consumer->markDirty();
         }

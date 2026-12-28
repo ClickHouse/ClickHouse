@@ -36,9 +36,6 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
-#if USE_SILK
-#include <silk/util/tsc.h>
-#endif
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -87,7 +84,6 @@ namespace ProfileEvents
     extern const Event ZooKeeperListWithOptions;
     extern const Event ZooKeeperWaitMicroseconds;
     extern const Event ZooKeeperBytesSent;
-    extern const Event ZooKeeperCoalescedRequests;
     extern const Event ZooKeeperBytesReceived;
     extern const Event ZooKeeperWatchResponse;
     extern const Event ZooKeeperWatchCallbackDurationMicroseconds;
@@ -110,9 +106,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_SCHEDULE_TASK;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace FailPoints
@@ -444,6 +438,17 @@ ReadBuffer & ZooKeeper::getReadBuffer()
     return *in;
 }
 
+static void removeRootPath(String & path, const String & chroot)
+{
+    if (chroot.empty())
+        return;
+
+    if (path.size() <= chroot.size())
+        throw Exception::fromMessage(Error::ZDATAINCONSISTENCY, "Received path is not longer than chroot");
+
+    path = path.substr(chroot.size());
+}
+
 ZooKeeper::~ZooKeeper()
 {
     try
@@ -526,7 +531,7 @@ ZooKeeper::ZooKeeper(
     }
 
     if (!args.auth_scheme.empty())
-        sendAuth(args.auth_scheme, String(args.identity));
+        sendAuth(args.auth_scheme, args.identity);
 
     /// From now on, one thread writes to the socket and another one reads from it.
     if (socket.secure())
@@ -538,9 +543,6 @@ ZooKeeper::ZooKeeper(
         std::chrono::duration_cast<std::chrono::microseconds>(
             clock::now().time_since_epoch()).count(),
         std::memory_order_relaxed);
-#if USE_SILK
-    last_received_cycles.store(silk::Tsc::getCycles(), std::memory_order_relaxed);
-#endif
 
     try
     {
@@ -550,11 +552,6 @@ ZooKeeper::ZooKeeper(
         initFeatureFlags();
         keeper_feature_flags.logFlags(log, DB::LogsLevel::debug);
         initMaxRequestSize();
-
-        /// No other request is in flight here, as the contract of `EnablePipelinedRequests` requires. ZooKeeper has no
-        /// feature flags, so it never gets the request.
-        if (args.pipelined_requests && isFeatureEnabled(KeeperFeatureFlag::PIPELINED_REQUESTS))
-            enablePipelinedRequests();
 
         ProfileEvents::increment(ProfileEvents::ZooKeeperInit);
     }
@@ -583,9 +580,6 @@ ZooKeeper::ZooKeeper(
         send_thread.join();
         receive_thread.join();
 
-        /// Callers retry a session that could not start its threads like any other failed connection.
-        if (DB::getCurrentExceptionCode() == DB::ErrorCodes::CANNOT_SCHEDULE_TASK)
-            throw Exception(Error::ZCONNECTIONLOSS, "Cannot start the ZooKeeper client threads: {}", DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
         throw;
     }
 }
@@ -704,10 +698,7 @@ void ZooKeeper::connect(
                 }
                 catch (DB::Exception & e)
                 {
-                    e.addMessage(
-                        "while receiving handshake from ZooKeeper; if the server closed the connection "
-                        "during session negotiation, check server logs for session-id allocation timeouts "
-                        "(keeper_server.coordination_settings.operation_timeout_ms for ClickHouse Keeper)");
+                    e.addMessage("while receiving handshake from ZooKeeper");
                     throw;
                 }
 
@@ -770,7 +761,7 @@ void ZooKeeper::sendHandshake()
     int32_t handshake_length = 45;
     int32_t timeout = args.session_timeout_ms;
     int64_t previous_session_id = 0;    /// We don't support session restore. So previous session_id is always zero.
-    std::string password(args.password);
+    std::string password = args.password;
     password.resize(Coordination::PASSWORD_LENGTH, '\0');
     bool read_only = true;
 
@@ -844,18 +835,8 @@ void ZooKeeper::receiveHandshake()
 
     read(timeout);
     if (timeout != args.session_timeout_ms)
-    {
-        LOG_INFO(
-            log,
-            "Server adjusted requested session timeout from {} ms to {} ms; the effective value "
-            "is bounded by server-side settings (keeper_server.coordination_settings "
-            "min_session_timeout_ms/session_timeout_ms for ClickHouse Keeper, or "
-            "minSessionTimeout/maxSessionTimeout for Apache ZooKeeper)",
-            args.session_timeout_ms,
-            timeout);
         /// Use timeout from server.
         args.session_timeout_ms = timeout;
-    }
 
     read(session_id);
     read(passwd);
@@ -932,28 +913,6 @@ void ZooKeeper::sendThread()
 
     auto prev_heartbeat_time = clock::now();
 
-    /// With `coalesce_sends`, the requests that are already queued are written one after another and the socket is
-    /// flushed once for all of them. Only an empty batch waits for the queue, so nothing waits for more requests.
-    static constexpr size_t max_requests_per_flush = 64;
-    static constexpr size_t max_bytes_per_flush = 64 * 1024;
-    /// Requests written to the buffers, but not yet flushed to the socket.
-    size_t requests_since_flush = 0;
-
-    const auto account_flushed_requests = [&]
-    {
-        if (requests_since_flush > 1)
-            ProfileEvents::increment(ProfileEvents::ZooKeeperCoalescedRequests, requests_since_flush - 1);
-        requests_since_flush = 0;
-    };
-
-    const auto flush_pending_requests = [&]
-    {
-        if (requests_since_flush == 0)
-            return;
-        flushWriteBuffer();
-        account_flushed_requests();
-    };
-
     try
     {
         while (!requests_queue.isFinished())
@@ -963,36 +922,17 @@ void ZooKeeper::sendThread()
             auto now = clock::now();
             auto next_heartbeat_time = prev_heartbeat_time + std::chrono::milliseconds(args.session_timeout_ms / 3);
 
-            if (requests_since_flush == 0)
-                maybeInjectSendSleep();
+            maybeInjectSendSleep();
 
             if (next_heartbeat_time > now)
             {
+                /// Wait for the next request in queue. No more than operation timeout. No more than until next heartbeat time.
+                UInt64 max_wait = std::min(
+                    static_cast<UInt64>(std::chrono::duration_cast<std::chrono::milliseconds>(next_heartbeat_time - now).count()),
+                    static_cast<UInt64>(args.operation_timeout_ms));
+
                 RequestInfo info;
-                bool popped = false;
-                if (requests_since_flush > 0)
-                {
-                    /// Take only the requests that are queued already. When there are none, or the batch is full, send it.
-                    if (requests_since_flush < max_requests_per_flush && out->offset() < max_bytes_per_flush)
-                        popped = requests_queue.tryPop(info);
-
-                    if (!popped)
-                    {
-                        flush_pending_requests();
-                        continue;
-                    }
-                }
-                else
-                {
-                    /// Wait for the next request in queue. No more than operation timeout. No more than until next heartbeat time.
-                    UInt64 max_wait = std::min(
-                        static_cast<UInt64>(std::chrono::duration_cast<std::chrono::milliseconds>(next_heartbeat_time - now).count()),
-                        static_cast<UInt64>(args.operation_timeout_ms));
-
-                    popped = requests_queue.tryPop(info, max_wait);
-                }
-
-                if (popped)
+                if (requests_queue.tryPop(info, max_wait))
                 {
                     /// After we popped element from the queue, we must register callbacks (even in the case when expired == true right now),
                     ///  because they must not be lost (callbacks must be called because the user will wait for them).
@@ -1103,18 +1043,7 @@ void ZooKeeper::sendThread()
 
                     info.request->probably_sent = true;
                     info.request->write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
-                    if (coalesce_sends.load(std::memory_order_relaxed))
-                    {
-                        /// Keeper reads every whole buffered request, and in a compressed session it checks for whole
-                        /// blocks, so each request ends its own block.
-                        if (compressed_out)
-                            compressed_out->next();
-                        ++requests_since_flush;
-                        if (info.request->xid == close_xid)
-                            flush_pending_requests();
-                    }
-                    else
-                        flushWriteBuffer();
+                    flushWriteBuffer();
 
                     logOperationIfNeeded(info.request);
 
@@ -1132,14 +1061,10 @@ void ZooKeeper::sendThread()
                 request.xid = PING_XID;
                 request.write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
                 flushWriteBuffer();
-                account_flushed_requests();
             }
 
             ProfileEvents::increment(ProfileEvents::ZooKeeperBytesSent, out->count() - prev_bytes_sent);
         }
-
-        /// The queue is finished: send the requests that are written, as they would be without `coalesce_sends`.
-        flush_pending_requests();
     }
     catch (...)
     {
@@ -1203,8 +1128,7 @@ void ZooKeeper::receiveThread()
             {
                 if (now >= idle_deadline)
                     throw Exception(Error::ZOPERATIONTIMEOUT,
-                        "Nothing is received in session timeout of {} ms; note this is the value negotiated "
-                        "with the server, which may have adjusted the client-requested session_timeout_ms",
+                        "Nothing is received in session timeout of {} ms",
                         args.session_timeout_ms);
 
                 chassert(now >= stuck_deadline && stuck_request);
@@ -1219,8 +1143,7 @@ void ZooKeeper::receiveThread()
             auto wait_us = static_cast<UInt64>(
                 std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count());
 
-            /// In a compressed session the decompressed buffer can already hold the next response.
-            if (getReadBuffer().poll(wait_us))
+            if (in->poll(wait_us))
             {
                 if (finalization_started.test())
                     break;
@@ -1235,9 +1158,6 @@ void ZooKeeper::receiveThread()
                     std::chrono::duration_cast<std::chrono::microseconds>(
                         clock::now().time_since_epoch()).count(),
                     std::memory_order_relaxed);
-#if USE_SILK
-                last_received_cycles.store(silk::Tsc::getCycles(), std::memory_order_relaxed);
-#endif
             }
 
             ProfileEvents::increment(ProfileEvents::ZooKeeperBytesReceived,
@@ -1594,15 +1514,6 @@ void ZooKeeper::logDeferredExceptions() noexcept
 }
 
 
-silk::FiberEvent & ZooKeeper::getExpiredEvent()
-{
-#if USE_SILK
-    return expired_event;
-#else
-    throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Waiting for the session to expire requires the silk runtime");
-#endif
-}
-
 void ZooKeeper::finalize(bool error_send, bool error_receive, const String & reason)
 {
     /// If some thread (send/receive) already finalizing session don't try to do it
@@ -1631,9 +1542,6 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
             active_session_metric_increment.destroy();
             /// Notify all subscribers (ReplicatedMergeTree tables) about expired session
             EventNotifier::instance().notify(Error::ZSESSIONEXPIRED);
-#if USE_SILK
-            expired_event.set();
-#endif
         }
     };
 
@@ -1842,11 +1750,7 @@ void ZooKeeper::pushRequest(RequestInfo && info)
 {
     /// Lower-bound pre-check (chroot/tracing added later, exact check in `sendThread`); outside the try below so an oversize fails alone, not the session.
     if (const size_t request_size = info.request->requestSize(use_xid_64); !checkRequestSize(request_size))
-    {
-        String message = formatRequestSizeExceeded(request_size, *info.request);
-        LOG_WARNING(log, "Rejecting request: {}", message);
-        throw Exception::fromMessage(Error::ZBADARGUMENTS, message);
-    }
+        throw Exception::fromMessage(Error::ZBADARGUMENTS, formatRequestSizeExceeded(request_size, *info.request));
 
     try
     {
@@ -1931,7 +1835,7 @@ bool ZooKeeper::isFeatureEnabled(KeeperFeatureFlag feature_flag) const
     return keeper_feature_flags.isEnabled(feature_flag);
 }
 
-std::optional<String> ZooKeeper::tryGetSystemZnode(std::string_view path, const std::string & description)
+std::optional<String> ZooKeeper::tryGetSystemZnode(const std::string & path, const std::string & description)
 {
     auto promise = std::make_shared<std::promise<Coordination::GetResponse>>();
     auto future = promise->get_future();
@@ -1989,28 +1893,6 @@ void ZooKeeper::initFeatureFlags()
     keeper_api_version = static_cast<DB::KeeperApiVersion>(keeper_version);
     LOG_TRACE(log, "Detected server's API version: {}", keeper_api_version);
     keeper_feature_flags.fromApiVersion(keeper_api_version);
-}
-
-void ZooKeeper::enablePipelinedRequests()
-{
-    auto promise = std::make_shared<std::promise<Error>>();
-    auto future = promise->get_future();
-
-    RequestInfo request_info;
-    request_info.request = std::make_shared<ZooKeeperEnablePipelinedRequestsRequest>();
-    request_info.callback = [promise](const Response & response) { promise->set_value(response.error); };
-
-    pushRequest(std::move(request_info));
-
-    if (future.wait_for(std::chrono::milliseconds(args.operation_timeout_ms)) != std::future_status::ready)
-        throw Exception(Error::ZOPERATIONTIMEOUT, "Failed to enable pipelined requests: timeout");
-
-    const auto error = future.get();
-    if (error != Error::ZOK)
-        throw Exception(error, "Failed to enable pipelined requests");
-
-    coalesce_sends.store(true, std::memory_order_relaxed);
-    LOG_DEBUG(log, "Enabled pipelined requests");
 }
 
 void ZooKeeper::initMaxRequestSize()

@@ -5,6 +5,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int BROKEN_PROJECTION;
+}
+
 namespace
 {
 
@@ -68,9 +73,12 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
 {
     std::set<std::string> projection_names;
 
-    /// A broken projection that may hold lightweight-deleted rows still counts: its part has `_row_exists`, so a merge rebuilds or drops it.
+    /// A broken projection that holds lightweight-deleted rows still counts: its part has `_row_exists`, so a merge rebuilds or drops it.
+    /// Such a projection is marked broken when its part is loaded (see `getProjectionPartDeletedRowsReason`) or by `CHECK TABLE`
+    /// (see `checkProjectionContents`), both with the code `BROKEN_PROJECTION`.
     for (auto && [name, projection_part] : part->getProjectionParts())
-        if (!projection_part->is_broken || !part->getProjectionPartDeletedRowsReason(*projection_part).empty())
+        if (!projection_part->is_broken
+            || (part->hasLightweightDelete() && projection_part->getBrokenExceptionCode() == ErrorCodes::BROKEN_PROJECTION))
             projection_names.insert(name);
 
     return projection_names;

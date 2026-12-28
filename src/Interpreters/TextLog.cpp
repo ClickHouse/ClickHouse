@@ -26,7 +26,7 @@ std::shared_ptr<TextLog::Queue> TextLog::getLogQueue(const SystemLogQueueSetting
 
 ColumnsDescription TextLogElement::getColumnsDescription()
 {
-    auto priority_datatype = make_intrusive<DataTypeEnum8>(
+    auto priority_datatype = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
                 {"Fatal",          static_cast<Int8>(Message::PRIO_FATAL)},
@@ -42,37 +42,37 @@ ColumnsDescription TextLogElement::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", make_intrusive<DataTypeDate>(), "Date of the entry."},
-        {"event_time", make_intrusive<DataTypeDateTime>(), "Time of the entry."},
-        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Time of the entry with microseconds precision."},
+        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", std::make_shared<DataTypeDate>(), "Date of the entry."},
+        {"event_time", std::make_shared<DataTypeDateTime>(), "Time of the entry."},
+        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Time of the entry with microseconds precision."},
 
-        {"thread_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Name of the thread from which the logging was done."},
-        {"thread_id", make_intrusive<DataTypeUInt64>(), "OS thread ID."},
+        {"thread_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Name of the thread from which the logging was done."},
+        {"thread_id", std::make_shared<DataTypeUInt64>(), "OS thread ID."},
 
         {"level", std::move(priority_datatype), "Entry level. Possible values: 1 or 'Fatal', 2 or 'Critical', 3 or 'Error', 4 or 'Warning', 5 or 'Notice', 6 or 'Information', 7 or 'Debug', 8 or 'Trace', 9 or 'Test'."},
-        {"query_id", make_intrusive<DataTypeString>(), "ID of the query."},
-        {"logger_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Name of the logger (e.g., DDLWorker)."},
-        {"message", make_intrusive<DataTypeString>(), "The message itself."},
+        {"query_id", std::make_shared<DataTypeString>(), "ID of the query."},
+        {"logger_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Name of the logger (e.g., DDLWorker)."},
+        {"message", std::make_shared<DataTypeString>(), "The message itself."},
 
-        {"revision", make_intrusive<DataTypeUInt32>(), "ClickHouse revision."},
+        {"revision", std::make_shared<DataTypeUInt32>(), "ClickHouse revision."},
 
-        {"source_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Source file from which the logging was done."},
-        {"source_line", make_intrusive<DataTypeUInt64>(), "Source line from which the logging was done."},
+        {"source_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Source file from which the logging was done."},
+        {"source_line", std::make_shared<DataTypeUInt64>(), "Source line from which the logging was done."},
 
-        {"message_format_string", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "A format string that was used to format the message."},
-        {"value1", make_intrusive<DataTypeString>(), "Argument 1 that was used to format the message."},
-        {"value2", make_intrusive<DataTypeString>(), "Argument 2 that was used to format the message."},
-        {"value3", make_intrusive<DataTypeString>(), "Argument 3 that was used to format the message."},
-        {"value4", make_intrusive<DataTypeString>(), "Argument 4 that was used to format the message."},
-        {"value5", make_intrusive<DataTypeString>(), "Argument 5 that was used to format the message."},
-        {"value6", make_intrusive<DataTypeString>(), "Argument 6 that was used to format the message."},
-        {"value7", make_intrusive<DataTypeString>(), "Argument 7 that was used to format the message."},
-        {"value8", make_intrusive<DataTypeString>(), "Argument 8 that was used to format the message."},
-        {"value9", make_intrusive<DataTypeString>(), "Argument 9 that was used to format the message."},
-        {"value10", make_intrusive<DataTypeString>(), "Argument 10 that was used to format the message."},
+        {"message_format_string", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "A format string that was used to format the message."},
+        {"value1", std::make_shared<DataTypeString>(), "Argument 1 that was used to format the message."},
+        {"value2", std::make_shared<DataTypeString>(), "Argument 2 that was used to format the message."},
+        {"value3", std::make_shared<DataTypeString>(), "Argument 3 that was used to format the message."},
+        {"value4", std::make_shared<DataTypeString>(), "Argument 4 that was used to format the message."},
+        {"value5", std::make_shared<DataTypeString>(), "Argument 5 that was used to format the message."},
+        {"value6", std::make_shared<DataTypeString>(), "Argument 6 that was used to format the message."},
+        {"value7", std::make_shared<DataTypeString>(), "Argument 7 that was used to format the message."},
+        {"value8", std::make_shared<DataTypeString>(), "Argument 8 that was used to format the message."},
+        {"value9", std::make_shared<DataTypeString>(), "Argument 9 that was used to format the message."},
+        {"value10", std::make_shared<DataTypeString>(), "Argument 10 that was used to format the message."},
     };
 }
 
@@ -118,11 +118,6 @@ TextLog::TextLog(ContextPtr context_,
                  const SystemLogSettings & settings)
     : SystemLog<TextLogElement>(context_, settings, getLogQueue(settings.queue_settings))
 {
-    /// The queue is process-wide (the logging channel has to reach it without a `Context`), so it outlives the
-    /// `TextLog` that consumes it. `shutdown` marks it as shut down, so in a process that creates the global
-    /// context more than once, every later `TextLog` would see a dead queue: its saving thread would exit at once,
-    /// new messages would be dropped, and `SYSTEM FLUSH LOGS` would fail. This instance is a new consumer.
-    queue->restart();
 }
 
 }

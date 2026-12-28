@@ -16,12 +16,17 @@ EARLY_HINTS_USER = "early_hints_user"
 RETRY_USER = "retry_user"
 # One more than the client accepts before the final response.
 TOO_MANY_INTERIM_RESPONSES = 101
+# The server accepts only this exact pair for this user. The ClickHouse user `prefix_user:segment` with
+# the password `secret` would be sent as the same credentials.
+PREFIX_USER = "prefix_user"
+PREFIX_USER_PASSWORD = "segment:secret"
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
     # Keeps the connections alive, so that the client reuses them.
     protocol_version = "HTTP/1.1"
     retry_users_seen = set()
+    basic_auth_requests = 0
 
     @classmethod
     def decode_basic(cls, data: bytes) -> List[str]:
@@ -58,7 +63,16 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"OK")
 
+        elif self.path == "/basic_auth_requests":
+            body = str(RequestHandler.basic_auth_requests).encode("utf-8")
+            self.send_response(http.HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         elif self.path == "/basic_auth":
+            RequestHandler.basic_auth_requests += 1
             auth_header = self.headers.get("Authorization")
 
             if auth_header is None:
@@ -88,7 +102,10 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 )
                 self.wfile.flush()
 
-            if password == GOOD_PASSWORD:
+            if password == GOOD_PASSWORD or (user_name, password) == (
+                PREFIX_USER,
+                PREFIX_USER_PASSWORD,
+            ):
                 self.do_ACCESS_GRANTED(user_name)
             elif self.headers.get("Custom-Header") == "ok" and not self.headers.get(
                 "User-Agent"
