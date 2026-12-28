@@ -51,8 +51,8 @@ $CLICKHOUSE_CLIENT --user "${restricted_user}" -q "SELECT count() FROM source"
 echo "--- and does not get all of them in a clone of the table"
 run_as "${restricted_user}" "CREATE TABLE clone CLONE AS source"
 run_as "${restricted_user}" "CREATE OR REPLACE TABLE clone CLONE AS source"
-# The table is created before the partitions are attached, and it is left empty.
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM clone"
+# The refused query leaves no table behind.
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE clone"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM source"
 
 echo "--- a table without a row policy"
