@@ -65,6 +65,34 @@ def test_current_user_needs_no_alter_user():
     assert default_roles("other") == "[]"
 
 
+def test_role_hidden_from_a_user_with_alter_user():
+    node.query("CREATE ROLE r ON CLUSTER cluster")
+    node.query("CREATE USER u ON CLUSTER cluster")
+    # `u` may change the default roles of any user, so it does not matter that `u` cannot see `r`.
+    node.query("GRANT ON CLUSTER cluster CLUSTER, ALTER USER ON *.* TO u")
+
+    node.query(
+        "SET DEFAULT ROLE ALL EXCEPT r TO u ON CLUSTER cluster",
+        user="u",
+        settings=ENTRY_VERSION,
+    )
+    assert (
+        node.query("SELECT default_roles_except FROM system.users WHERE name = 'u'")
+        == "['r']\n"
+    )
+
+    # Without `ALTER USER` the initiator gives the same answer for a hidden role and for a missing one.
+    node.query("REVOKE ON CLUSTER cluster ALTER USER ON *.* FROM u")
+    for role in ["r", "missing"]:
+        error = node.query_and_get_error(
+            f"SET DEFAULT ROLE ALL EXCEPT {role} TO CURRENT_USER ON CLUSTER cluster",
+            user="u",
+            settings=ENTRY_VERSION,
+        )
+        assert f"it's necessary to have the role {role} granted" in error
+        assert "ACCESS_DENIED" in error
+
+
 def rows():
     return node.query("SELECT count() FROM t").strip()
 

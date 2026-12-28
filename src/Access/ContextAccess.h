@@ -162,6 +162,25 @@ public:
     /// Throws READONLY if the current session is in readonly mode and so cannot change grants.
     void checkCanChangeGrants() const;
 
+    /// Whether the current user is allowed to know if there is a role, a user, or any of them with this name.
+    /// They are used before the name is resolved, so an error does not tell whether it exists. Add nothing to `used_privileges`.
+    bool isRoleVisible(const String & role_name) const;
+    bool isUserVisible(const String & user_name) const;
+    bool isUserOrRoleVisible(const String & name) const;
+
+    /// Throws the same exception for a role that is not visible and for a role that does not exist.
+    void checkRolesAreVisible(const Strings & role_names) const;
+
+    /// Whether the current user can grant anything in this session: an access right or a role.
+    bool hasAnyGrantOrAdminOption() const;
+
+    /// Whether `GRANTEES` of the current user is not a finite list. `GRANTEES ANY EXCEPT ...` is not one: it allows a name that does not exist.
+    bool canGrantToAnyName() const;
+
+    /// Same as `checkGranteesAreAllowed`, but by names, and only for the names that are not visible to the current user:
+    /// throws the same exception for a name that is not in the list of `GRANTEES` and for a name that does not exist.
+    void checkGranteesAreAllowedByNames(const Strings & names) const;
+
     /// Checks access of grants with parameter where a filter can be applied.
     /// For example, for `GRANT READ ON S3('s3://foo.*') TO user` calling `checkAccess(READ, "S3")` will throw an error
     /// because we are checking for `READ` permissions for all possible URLs.
@@ -387,6 +406,17 @@ public:
     ALWAYS_INLINE void checkCanAdministerDefaultRoles() const { access->checkCanAdministerDefaultRoles(); }
 
     ALWAYS_INLINE void checkCanChangeGrants() const { access->checkCanChangeGrants(); }
+
+    ALWAYS_INLINE bool isRoleVisible(const String & role_name) const { return access->isRoleVisible(role_name); }
+    ALWAYS_INLINE bool isUserVisible(const String & user_name) const { return access->isUserVisible(user_name); }
+    ALWAYS_INLINE bool isUserOrRoleVisible(const String & name) const { return access->isUserOrRoleVisible(name); }
+    ALWAYS_INLINE void checkRolesAreVisible(const Strings & role_names) const { access->checkRolesAreVisible(role_names); }
+    ALWAYS_INLINE bool hasAnyGrantOrAdminOption() const { return access->hasAnyGrantOrAdminOption(); }
+    ALWAYS_INLINE bool canGrantToAnyName() const { return access->canGrantToAnyName(); }
+    ALWAYS_INLINE void checkGranteesAreAllowedByNames(const Strings & names) const { access->checkGranteesAreAllowedByNames(names); }
+
+    /// Same as `checkAdminOption`, but by names: a role that does not exist gets the error of a role that is not granted.
+    void checkAdminOptionByNames(const Strings & role_names) const;
 
     /// Checks access of grants with parameter where a filter can be applied.
     ALWAYS_INLINE void checkAccessWithFilter(const AccessFlags & flags, std::string_view parameter, std::string_view filter) const { access->checkAccessWithFilter(context, flags, parameter, filter); }

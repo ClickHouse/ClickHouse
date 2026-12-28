@@ -4,6 +4,8 @@
 #include <IO/Operators.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
+#include <algorithm>
+#include <iterator>
 #include <unordered_set>
 
 
@@ -141,6 +143,30 @@ AccessRightsElements ASTRolesOrUsersSet::collectRequiredGrants(AccessType access
     if (all)
         res.push_back(AccessRightsElement(access_type));
 
+    return res;
+}
+
+
+Strings ASTRolesOrUsersSet::getNamesToResolve() const
+{
+    if (id_mode)
+        return {};
+
+    Strings res = (names && !all) ? names->toStrings() : Strings{};
+    if (except_names)
+        std::ranges::move(except_names->toStrings(), std::back_inserter(res));
+    return res;
+}
+
+
+Strings ASTRolesOrUsersSet::getNamesWithoutExcept() const
+{
+    if (id_mode || all || !names)
+        return {};
+
+    const Strings except = except_names ? except_names->toStrings() : Strings{};
+    Strings res = names->toStrings();
+    std::erase_if(res, [&](const String & name) { return std::ranges::contains(except, name); });
     return res;
 }
 

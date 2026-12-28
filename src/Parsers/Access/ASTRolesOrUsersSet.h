@@ -38,6 +38,11 @@ public:
     void replaceCurrentUserTag(const String & current_user_name);
     AccessRightsElements collectRequiredGrants(AccessType access_type) const;
 
+    /// All the names that `RolesOrUsersSet` looks up in the access storage, including the names in `EXCEPT`.
+    Strings getNamesToResolve() const;
+    /// The names that are left after `EXCEPT` is applied. Empty if there is `ALL`.
+    Strings getNamesWithoutExcept() const;
+
     String getID(char) const override { return "RolesOrUsersSet"; }
     ASTPtr clone() const override;
 
