@@ -103,6 +103,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TableJoin.h>
@@ -3943,8 +3944,13 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
             "Cannot join table {} with the Join engine because a row policy is applied on it",
             prepared_join.storage_join->getStorageID().getNameForLogs());
 
+    /// Joined as a stream, a storage that cannot be read in full would lose rows that a lookup finds.
+    /// It stays a lookup, and `tryDirectJoin` refuses the filter.
+    bool is_lookup_only = prepared_join.storage_key_value && !prepared_join.storage_key_value->supportsFullRead();
+    prepared_join.has_additional_filter = right_join_tree_query_plan.has_additional_filter;
+
     bool allow_storage_join = !right_table_has_row_policy
-        && !right_join_tree_query_plan.has_additional_filter
+        && (!right_join_tree_query_plan.has_additional_filter || is_lookup_only)
         && right_join_tree_query_plan.stage == QueryProcessingStage::FetchColumns
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)

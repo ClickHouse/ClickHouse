@@ -96,6 +96,9 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
+    /// `read` returns what the source gives without requested keys: a key can be repeated or missing.
+    bool supportsFullRead() const override { return false; }
+
     void applySettings(const Settings & settings);
 
 private:
