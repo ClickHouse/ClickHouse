@@ -17,8 +17,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_enabled = 0, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
 
-# The probes of `wait_for_leader` are in another partition, and nothing is merged, so the part of the block is
-# changed only by the mutation.
+# The probes of `wait_for_leader` are in another partition, and nothing is merged except by `OPTIMIZE`, so the part
+# of the block is changed only by the mutation in the first cases, and by the merge and the mutation in the last one.
 $CLICKHOUSE_CLIENT -m -q "
 DROP TABLE IF EXISTS elected;
 
@@ -68,5 +68,20 @@ echo '-- the same block after its partition was dropped and after a takeover'
 $CLICKHOUSE_CLIENT -q "ALTER TABLE elected DROP PARTITION 0"
 takeover
 insert_block
+
+echo '-- two inserts merged before the deletion of all their rows, retries, a takeover, retries'
+function insert_two_blocks()
+{
+    $CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (10)"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (20)"
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM elected WHERE x >= 10 AND x < 1000"
+}
+insert_two_blocks
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE elected PARTITION 0 FINAL"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active AND partition = '0' AND rows > 0"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE elected DELETE WHERE x < 1000 SETTINGS mutations_sync = 1"
+insert_two_blocks
+takeover
+insert_two_blocks
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE elected"

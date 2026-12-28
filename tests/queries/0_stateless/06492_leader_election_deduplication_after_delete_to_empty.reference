@@ -6,3 +6,8 @@
 0
 -- the same block after its partition was dropped and after a takeover
 3
+-- two inserts merged before the deletion of all their rows, retries, a takeover, retries
+2
+1
+0
+0

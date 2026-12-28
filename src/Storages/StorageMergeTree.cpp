@@ -80,6 +80,7 @@
 #include <fmt/core.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadStatus.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -3178,15 +3179,34 @@ void StorageMergeTree::loadDeduplicationLog()
         /// An active empty part is not always a covering part, though: a mutation that deletes all the rows of a part
         /// (`ALTER TABLE ... DELETE`, or a TTL) produces one too, which is kept with `remove_empty_parts = 0`. Such data was
         /// not dropped, and an ordinary `MergeTree` keeps its block ids, so a retry of the insert is still deduplicated
-        /// within the window. A part produced from the logged part only by mutations has the same block range and level,
-        /// with a newer mutation version. A covering part of `DROP`/`DETACH`/`TRUNCATE`/`REPLACE PARTITION` has a level
-        /// above the level of the part it covers, and a merge has a level above the levels of its sources, so neither of
-        /// them can be taken for a result of mutations of the logged part.
+        /// within the window. The logged part may have been merged with other parts before the mutation, so the empty
+        /// part is kept as a result of a mutation when its mutation version is newer than the data of the logged part:
+        /// the data of the logged part went through a mutation, which an ordinary `MergeTree` does not count as a drop.
+        /// A covering part of `DROP`/`DETACH`/`TRUNCATE`/`REPLACE PARTITION` keeps the mutation version of the part it
+        /// covers, with the level increased by one, so it is not kept unless that part was mutated. In that case the
+        /// covering part is still recognized while the part it covers is present as an outdated part: it has the same
+        /// block range and mutation version and the level below by one, which a result of a mutation never has (a
+        /// mutation keeps the level and increases the mutation version). Only when the covered part was mutated and has
+        /// already been removed, the block ids of a drop not recorded in the log because of a lost leadership are kept,
+        /// as they were before this reconciliation existed.
         if ((*settings)[MergeTreeSetting::leader_election])
         {
             std::unordered_map<String, std::vector<DataPartPtr>> active_parts_by_partition;
             for (const auto & part : getDataPartsVectorForInternalUsage())
                 active_parts_by_partition[part->info.getPartitionId()].push_back(part);
+
+            SetWithMemoryTracking<MergeTreePartInfo> outdated_part_infos;
+            for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
+                outdated_part_infos.insert(part->info);
+
+            auto is_covering_part_of_outdated_part = [&](const MergeTreePartInfo & info)
+            {
+                if (info.level == 0)
+                    return false;
+                MergeTreePartInfo covered = info;
+                covered.level -= 1;
+                return outdated_part_infos.contains(covered);
+            };
 
             for (const auto & logged_part : new_deduplication_log->getPartInfos())
             {
@@ -3199,9 +3219,8 @@ void StorageMergeTree::loadDeduplicationLog()
                             return false;
                         if (part->rows_count != 0)
                             return true;
-                        return part->info.min_block == logged_part.min_block
-                            && part->info.max_block == logged_part.max_block
-                            && part->info.level == logged_part.level;
+                        return part->info.mutation > logged_part.getDataVersion()
+                            && !is_covering_part_of_outdated_part(part->info);
                     });
                 }
 
