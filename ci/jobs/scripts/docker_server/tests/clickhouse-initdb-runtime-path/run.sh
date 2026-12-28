@@ -1,8 +1,7 @@
 #!/bin/bash
 # Verify that the init scripts run only once when the server arguments select the data path (`-- --path=...`):
 # `clickhouse docker-init` must check for an existing database in the path the server uses, not in the one of the
-# configuration file alone, or it initializes again on every restart. `entrypoint.sh` of the Ubuntu image reads the
-# path from the configuration file only, so the test runs only on the `FROM scratch` image.
+# configuration file alone, or it initializes again on every restart.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

@@ -1,8 +1,7 @@
 #!/bin/bash
 # Verify that the initialization completes when the server arguments disable the HTTP interface (`-- --http_port=`):
 # the temporary server gets the same arguments and opens no HTTP listener, so `clickhouse docker-init` must not wait
-# for the HTTP port of the configuration file, but check the readiness on the native port. `entrypoint.sh` of the
-# Ubuntu image starts the temporary server differently, so the test runs only on the `FROM scratch` image.
+# for the HTTP port of the configuration file, but check the readiness on the native port.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

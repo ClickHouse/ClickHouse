@@ -1,8 +1,7 @@
 #!/bin/bash
 # Verify that a `*.sql.gz` init script runs with a read-only root filesystem (`docker run --read-only`) and writable
-# mounts for the data, logs, `/tmp`, and `users.d`: `clickhouse docker-init` decompresses it with `clickhouse local`,
-# which must not create its persistent storage in the read-only home directory. `entrypoint.sh` of the Ubuntu image
-# uses `gunzip`, so the test runs only on the `FROM scratch` image.
+# mounts for the data, logs, `/tmp`, and `users.d`: `clickhouse docker-init` decompresses it by itself, without
+# a program of the image and without writing anything outside these mounts, such as the home directory.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

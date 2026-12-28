@@ -2,8 +2,7 @@
 # Verify that the requested password applies when the configuration selects another users file
 # (`user_directories.users_xml.path`), in a configuration file or in the server arguments after `--`: the server
 # merges `<users file>.d` into it, not `users.d`, so `clickhouse docker-init` has to write the generated user there.
-# Otherwise the shipped `default` user stays open to the network without a password. `entrypoint.sh` of the Ubuntu
-# image always writes to `users.d`, so the test runs only on the `FROM scratch` image.
+# Otherwise the shipped `default` user stays open to the network without a password.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
