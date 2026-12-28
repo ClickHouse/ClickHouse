@@ -2617,8 +2617,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (format_filter_info && (format_filter_info->row_level_filter || format_filter_info->prewhere_info))
             return std::nullopt;
 
-        if (!getMaterializedRowLineageColumns(
-                 *object_info, read_from_format_info, object_info->getFileFormat().value_or(configuration->format)).empty())
+        /// `numRecords` is the number of rows of the `Parquet` file. Other formats over the same file
+        /// (e.g. `ParquetMetadata`) produce a different number of rows.
+        const String object_format = object_info->getFileFormat().value_or(configuration->format);
+        if (object_format != "Parquet")
+            return std::nullopt;
+
+        if (!getMaterializedRowLineageColumns(*object_info, read_from_format_info, object_format).empty())
             return std::nullopt;
 
         return *data_lake_metadata->num_rows;
@@ -2635,12 +2640,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             *num_rows_from_data_lake_metadata,
             object_info->getPath());
 
-        /// Chunks of at most `max_block_size` rows without columns: the schema transform of the object adds the
-        /// partition columns, and the virtual columns are added in `generate`.
+        /// Chunks without columns of at most as many rows as the `Parquet` reader would produce: the schema
+        /// transform of the object adds the partition columns, and the virtual columns are added in `generate`.
+        const UInt64 parquet_max_block_size = format_settings ? format_settings->parquet.max_block_size
+                                                              : getFormatSettings(context_).parquet.max_block_size;
         builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
             std::make_shared<const Block>(read_from_format_info.format_header.cloneEmpty()),
             *num_rows_from_data_lake_metadata,
-            max_block_size)));
+            std::max<size_t>(1, std::min<size_t>(max_block_size, parquet_max_block_size)))));
 
         /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
         auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
