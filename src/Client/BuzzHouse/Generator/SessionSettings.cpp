@@ -2230,15 +2230,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
-    {"output_format_vortex_compression_by_column",
-     CHSetting(
-         [](RandomGenerator & rg, FuzzConfig &)
-         {
-             static const DB::Strings choices = {"{}", "{'c0': 'compact'}", "{'c0': 'default', 'c1': 'compact'}"};
-             return rg.pickRandomly(choices);
-         },
-         {},
-         false)},
+    /// {"output_format_vortex_compression_by_column", ...}, a map value breaks the `SETTINGS` of a dictionary, see issue #132864
     {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
     {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
