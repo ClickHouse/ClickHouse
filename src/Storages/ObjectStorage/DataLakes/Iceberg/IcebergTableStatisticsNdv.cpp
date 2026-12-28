@@ -12,6 +12,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
@@ -465,7 +466,7 @@ std::optional<String> writeIcebergTableStatisticsNdv(
                 sketches_by_field[field_id].push_back(bytes);
         }
 
-        std::map<Int32, String> result;
+        MapWithMemoryTracking<Int32, String> result;
         for (const auto & [field_id, sketches] : sketches_by_field)
             result.emplace(field_id, unionThetaSketches(sketches).bytes);
         return result;

@@ -5,11 +5,11 @@
 #include <IO/SharedThreadPools.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <map>
 #include <optional>
-#include <vector>
 
 namespace DB
 {
@@ -18,7 +18,7 @@ template <typename Sketch, typename Key>
 class PuffinColumnSketches
 {
 public:
-    using Finished = std::optional<std::map<Key, String>>;
+    using Finished = std::optional<MapWithMemoryTracking<Key, String>>;
 
     explicit PuffinColumnSketches(LoggerPtr log_)
         : log(std::move(log_))
@@ -66,7 +66,7 @@ public:
         runner.waitForAllToFinishAndRethrowFirstError();
         if (failed)
             return {};
-        std::map<Key, String> result;
+        MapWithMemoryTracking<Key, String> result;
         for (const auto & column : sketches)
             result.emplace(column.key, column.sketch.serialize().bytes);
         return result;
@@ -81,7 +81,7 @@ private:
     };
 
     const LoggerPtr log;
-    std::vector<ColumnSketch> sketches;
+    VectorWithMemoryTracking<ColumnSketch> sketches;
     bool failed = false;
     /// Declared after `sketches`, so its destructor waits for the tasks updating them first.
     ThreadPoolCallbackRunnerLocal<void> runner;
