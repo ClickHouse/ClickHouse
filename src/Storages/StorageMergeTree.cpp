@@ -2387,7 +2387,8 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
             const auto & earlier_mutation = it->second;
             if (earlier_mutation.tid == mutation_entry.tid)
             {
-                if (++it != current_mutation_it)
+                ++it;
+                if (it != current_mutation_it)
                 {
                     result.latest_failed_part = "";
                     result.latest_fail_reason = fmt::format(
@@ -3651,7 +3652,7 @@ std::pair<UInt32, Int64> StorageMergeTree::getMaxLevelMutationInBetween(const Pa
     UInt32 level = 0;
     Int64 mutation = 0;
 
-    for (auto it = begin++; it != end; ++it)
+    for (auto it = begin; it != end; ++it)
     {
         if (it == data_parts_by_info.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "left and right parts in the wrong order, left part {}, right part {}. It's a bug", left.name, right.name);
@@ -5090,7 +5091,10 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
 {
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, local_context, renamed_parts);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true, /* pending_metadata_mutations_apply */ false);
 
     /// The parts are committed one by one, so check the size limits of a temporary table for all of them
     /// beforehand: an `ATTACH PARTITION` that does not fit is rejected as a whole instead of being half attached.
