@@ -378,15 +378,11 @@ void LocalServer::processError(std::string_view query) const
             message = client_exception->message();
         }
 
-        /// musl defines `stderr` as `(stderr)` which triggers `-Wdisabled-macro-expansion`.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        fmt::print(stderr, "Received exception:\n{}\n", message);
+        error_stream << fmt::format("Received exception:\n{}\n", message) << flush;
         if (is_interactive)
-            fmt::print(stderr, "\n");
+            error_stream << "\n" << flush;
         else
-            fmt::print(stderr, "(query: {})\n", query);
-#pragma clang diagnostic pop
+            error_stream << fmt::format("(query: {})\n", query) << flush;
     }
     else
     {
