@@ -7375,6 +7375,9 @@ void collectMarks(const QueryTreeNodePtr & node, NameSet & column_names)
 /// with the aliases marked: an alias that the expression uses brings the mark into it, and the column that defines the alias is
 /// returned too, as a change of its default can change the alias. The other defaults are left out: two of them can define equal
 /// aliases, which is an error in one list.
+/// The evaluation adds the `ALIAS` columns that the expressions read to the list as `expression AS column`, so their expressions
+/// can use such aliases as well: they are added so too, marked with the column, instead of being expanded by the analyzer in a
+/// scope of their own, which does not see the aliases of the list.
 Names defaultSourceColumns(const String & column_name, const ColumnsDescription & columns, const ContextPtr & context)
 {
     const auto & default_expression = columns.get(column_name).default_desc.expression;
@@ -7387,26 +7390,107 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
     NameSet known_aliases;
     forEachSharedAlias(expression_list->children.front(), [&](const String & alias, ASTPtr &) { known_aliases.insert(alias); });
 
-    /// The aliases that the defaults of the other columns define.
+    /// The aliases that the defaults of the other columns define, and the number of parameters of those that name a lambda,
+    /// directly or by another alias of it: `(v -> v + 1) AS inc`, `arrayMap(inc AS inc2, [id])`.
     std::map<String, NameSet> shared_aliases;
-    NameSet lambda_aliases;
+    std::unordered_map<String, size_t> lambda_arities;
+    std::vector<std::pair<String, String>> identifier_aliases;
     for (const auto & column : columns)
     {
-        if (column.name == column_name || !column.default_desc.expression)
+        if (!column.default_desc.expression)
             continue;
         auto expression = column.default_desc.expression->clone();
         forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
         {
-            shared_aliases[column.name].insert(alias);
+            if (column.name != column_name)
+                shared_aliases[column.name].insert(alias);
             if (isLambda(node))
-                lambda_aliases.insert(alias);
+            {
+                const auto & parameters = node->as<ASTFunction &>().arguments->children[0];
+                lambda_arities.emplace(alias, parameters->children.size());
+            }
+            else if (const auto * identifier = node->as<ASTIdentifier>())
+                identifier_aliases.emplace_back(alias, identifier->name());
         });
     }
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (const auto & [alias, name] : identifier_aliases)
+            if (const auto it = lambda_arities.find(name); it != lambda_arities.end())
+                changed |= lambda_arities.emplace(alias, it->second).second;
+    }
 
-    NameSet added_columns;
+    /// Marks the aliases that the expression of `defining_column` defines.
+    auto mark_shared_aliases = [&](ASTPtr & expression, const String & defining_column)
+    {
+        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
+        {
+            known_aliases.insert(alias);
+            if (isLambda(node))
+            {
+                auto & body = node->as<ASTFunction &>().arguments->children[1];
+                body = markDefinedInDefault(body, defining_column);
+                return;
+            }
+
+            const auto * identifier = node->as<ASTIdentifier>();
+            const auto lambda_arity = identifier ? lambda_arities.find(identifier->name()) : lambda_arities.end();
+            if (lambda_arity != lambda_arities.end())
+            {
+                /// Another name of a lambda is not a value: wrap it into a lambda that calls it, with the marked result.
+                auto parameters = makeASTFunction("tuple");
+                auto call = makeASTFunction(identifier->name());
+                for (size_t i = 0; i < lambda_arity->second; ++i)
+                {
+                    const String parameter = "__shared_alias_parameter_" + toString(i);
+                    parameters->arguments->children.push_back(make_intrusive<ASTIdentifier>(parameter));
+                    call->arguments->children.push_back(make_intrusive<ASTIdentifier>(parameter));
+                }
+                node = makeASTFunction("lambda", std::move(parameters), markDefinedInDefault(std::move(call), defining_column));
+            }
+            else
+            {
+                node->setAlias("");
+                node = markDefinedInDefault(node, defining_column);
+            }
+            node->setAlias(alias);
+        });
+    };
+
+    auto is_alias_column = [&](const String & name)
+    {
+        const auto * column = columns.tryGet(name);
+        return column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression;
+    };
+
+    NameSet added_columns{column_name};
+    auto add_column = [&](const String & defining_column)
+    {
+        if (!added_columns.insert(defining_column).second)
+            return;
+
+        auto expression = columns.get(defining_column).default_desc.expression->clone();
+        mark_shared_aliases(expression, defining_column);
+        if (is_alias_column(defining_column))
+        {
+            const auto & type = columns.get(defining_column).type;
+            expression = makeASTFunction("_CAST", std::move(expression), make_intrusive<ASTLiteral>(type->getName()));
+            expression = markDefinedInDefault(std::move(expression), defining_column);
+            expression->setAlias(defining_column);
+            known_aliases.insert(defining_column);
+        }
+        expression_list->children.push_back(std::move(expression));
+    };
+
     for (size_t i = 0; i < expression_list->children.size(); ++i)
     {
         const auto names = getNamesOfPossibleAliases(expression_list->children[i]);
+
+        for (const auto & name : names)
+            if (!known_aliases.contains(name) && is_alias_column(name))
+                add_column(name);
+
         for (const auto & [defining_column, aliases] : shared_aliases)
         {
             const bool can_be_used = std::ranges::any_of(aliases, [&](const auto & alias)
@@ -7414,27 +7498,8 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
                 return names.contains(alias) && !known_aliases.contains(alias)
                     && !columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, alias) && !columns.hasNested(alias);
             });
-            if (!can_be_used || !added_columns.insert(defining_column).second)
-                continue;
-
-            auto expression = columns.get(defining_column).default_desc.expression->clone();
-            forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
-            {
-                known_aliases.insert(alias);
-                if (isLambda(node))
-                {
-                    auto & body = node->as<ASTFunction &>().arguments->children[1];
-                    body = markDefinedInDefault(body, defining_column);
-                }
-                /// Another name of a lambda is not a value, and the lambda is marked.
-                else if (const auto * identifier = node->as<ASTIdentifier>(); !identifier || !lambda_aliases.contains(identifier->name()))
-                {
-                    node->setAlias("");
-                    node = markDefinedInDefault(node, defining_column);
-                    node->setAlias(alias);
-                }
-            });
-            expression_list->children.push_back(std::move(expression));
+            if (can_be_used)
+                add_column(defining_column);
         }
     }
 

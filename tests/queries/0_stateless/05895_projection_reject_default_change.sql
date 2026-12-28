@@ -228,3 +228,44 @@ ALTER TABLE t_projection_default_forms MODIFY COLUMN i UInt64 DEFAULT ((id + 5 A
 ALTER TABLE t_projection_default_forms MODIFY COLUMN n1 UInt64 DEFAULT ((id + 2 AS inner_alias) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_projection_default_forms MODIFY COLUMN n2 UInt64 DEFAULT ((id + 3 AS outer_alias) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE t_projection_default_forms;
+
+SELECT '--- an alias of another default that the expression reads through an ALIAS column';
+DROP TABLE IF EXISTS t_projection_default_alias_column;
+CREATE TABLE t_projection_default_alias_column
+(
+    id UInt64,
+    x UInt64 DEFAULT ((id + 1 AS shared) * 1),
+    a UInt64 ALIAS shared,
+    y UInt64 DEFAULT a,
+    other UInt64 DEFAULT 1,
+    PROJECTION p (SELECT id, y ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_alias_column (id) VALUES (1);
+SELECT y FROM t_projection_default_alias_column;
+ALTER TABLE t_projection_default_alias_column MODIFY COLUMN other UInt64 DEFAULT 2;
+ALTER TABLE t_projection_default_alias_column MODIFY COLUMN x UInt64 DEFAULT ((id + 2 AS shared) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT y FROM t_projection_default_alias_column;
+DROP TABLE t_projection_default_alias_column;
+
+SELECT '--- a chain of other names of a lambda defined in other defaults';
+DROP TABLE IF EXISTS t_projection_default_lambda_chain;
+CREATE TABLE t_projection_default_lambda_chain
+(
+    id UInt64,
+    f UInt64 DEFAULT arrayMap((v -> v + 1) AS inc, [id])[1],
+    g UInt64 DEFAULT arrayMap(inc AS inc2, [id])[1],
+    h UInt64 DEFAULT arrayMap(inc2 AS inc3, [id])[1],
+    y UInt64 DEFAULT inc3(10),
+    other UInt64 DEFAULT 1,
+    PROJECTION p (SELECT id, y ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_lambda_chain (id) VALUES (1);
+SELECT y FROM t_projection_default_lambda_chain;
+ALTER TABLE t_projection_default_lambda_chain MODIFY COLUMN other UInt64 DEFAULT 2;
+ALTER TABLE t_projection_default_lambda_chain MODIFY COLUMN f UInt64 DEFAULT arrayMap((v -> v + 2) AS inc, [id])[1]; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_lambda_chain MODIFY COLUMN g UInt64 DEFAULT arrayMap((v -> v * 3) AS inc2, [id])[1]; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_lambda_chain MODIFY COLUMN h UInt64 DEFAULT arrayMap((v -> v * 4) AS inc3, [id])[1]; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT y FROM t_projection_default_lambda_chain;
+DROP TABLE t_projection_default_lambda_chain;
