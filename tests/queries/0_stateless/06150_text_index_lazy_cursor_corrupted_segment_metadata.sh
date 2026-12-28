@@ -6,8 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A posting list of more than one segment is applied lazily: PostingListCursor builds one segment at
 # a time and checks the segment metadata of the .pst against the row range the .dct records for that
-# segment before it decodes a block (PostingListCursor::buildPostingSegment in
-# src/Storages/MergeTree/PostingListCursor.cpp). Each of those checks must surface as CORRUPTED_DATA,
+# segment before it decodes a block (PostingListCursor::buildPostingSegment and
+# PostingListCursor::prepareSegment in src/Storages/MergeTree/PostingListCursor.cpp, with
+# TokenPostingsInfo::checkSegmentRowRange). Each of those checks must surface as CORRUPTED_DATA,
 # so corrupted metadata cannot produce a wrong result, a huge allocation or an out-of-bounds read.
 # The two layouts are specified in the format comment of src/Storages/MergeTree/MergeTreeIndexText.h:
 #   .pst, per segment: the codec type, the payload bytes, the cardinality, the first row id, the
@@ -39,8 +40,22 @@ query="SELECT count(), min(n), max(n) FROM t WHERE hasToken(s, 'aaa') SETTINGS
 
 parts=("$data"/store/*/*/all_*)
 part="${parts[0]}"
-cp "$part/skp_idx_idx.pst.idx" "$work/pristine.pst"
-$CLICKHOUSE_COMPRESSOR --decompress < "$part/skp_idx_idx.dct.idx" > "$work/pristine.dctraw"
+
+# On a case-insensitive file system, such as the default one of macOS, a part names every stream by
+# the hash of its name, whatever the value of replace_long_file_name_to_hash.
+function stream_file()
+{
+    if [ -f "$part/$1.idx" ]; then
+        echo "$part/$1.idx"
+    else
+        echo "$part/$($CLICKHOUSE_LOCAL -q "SELECT lower(hex(reverse(sipHash128('$1'))))").idx"
+    fi
+}
+pst_file=$(stream_file skp_idx_idx.pst)
+dct_file=$(stream_file skp_idx_idx.dct)
+
+cp "$pst_file" "$work/pristine.pst"
+$CLICKHOUSE_COMPRESSOR --decompress < "$dct_file" > "$work/pristine.dctraw"
 
 # the posting list decodes to its 500 row ids while both files are untouched
 $CLICKHOUSE_LOCAL --path "$data" -q "$query"
@@ -105,8 +120,8 @@ PY
 
 for f in "$work"/c*.pst; do
     name="${f%.pst}"
-    cp "$f" "$part/skp_idx_idx.pst.idx"
-    $CLICKHOUSE_COMPRESSOR < "$name.dctraw" > "$part/skp_idx_idx.dct.idx"
+    cp "$f" "$pst_file"
+    $CLICKHOUSE_COMPRESSOR < "$name.dctraw" > "$dct_file"
     printf '%s ' "$(basename "$name")"
     $CLICKHOUSE_LOCAL --path "$data" -q "$query" 2>&1 | grep -o -m1 CORRUPTED_DATA || echo 'no error'
 done

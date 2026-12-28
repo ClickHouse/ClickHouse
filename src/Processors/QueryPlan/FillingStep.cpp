@@ -182,11 +182,6 @@ QueryPlanStepPtr FillingStep::clone() const
 
 void FillingStep::serialize(Serialization & ctx) const
 {
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Serialization of FillingStep requires query plan serialization version >= {}; "
-            "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
-
     /// The fill columns are derived from the sort description, so only the latter travels.
     serializeSortDescription(sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
@@ -200,7 +195,7 @@ void FillingStep::serialize(Serialization & ctx) const
     if (!interpolate_description)
         return;
 
-    interpolate_description->actions.serialize(ctx.out, ctx.registry, ctx.input_header);
+    interpolate_description->actions.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
 
     /// The reader rebuilds `result_columns_order` from the DAG's outputs, which is exactly how
     /// `InterpolateDescription` built it - unless the query's aliases renamed an output. Only the analyzer
@@ -241,18 +236,11 @@ void FillingStep::serialize(Serialization & ctx) const
 
 QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
 {
-    /// The registry dispatches by step name, so a stream that predates this step can still name it.
-    /// Fail closed at the version boundary instead of building a step the stream cannot describe.
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "FillingStep is not part of query plan serialization version {}; the first version that "
-            "carries it is {}", ctx.version, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
-
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "FillingStep must have one input stream");
 
     SortDescription sort_description;
-    deserializeSortDescription(sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(sort_description, ctx.in, ctx.max_type_complexity);
 
     /// The planners add this step only when there is something to fill, and `FillingTransform` reads the
     /// first fill column unconditionally, so a description without one would take it out of range.
@@ -269,7 +257,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
     InterpolateDescriptionPtr interpolate_description;
     if (flags & 2)
     {
-        auto actions = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        auto actions = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
 
         /// `FillingTransform` executes the expression on a single row and copies row 0 of each result,
         /// but `ARRAY JOIN` changes the number of rows (an empty array leaves none). The analyzer rejects

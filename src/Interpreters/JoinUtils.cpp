@@ -11,14 +11,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/getMostSubtype.h>
-#include <DataTypes/transformTypesRecursively.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/TableJoin.h>
@@ -51,7 +49,7 @@ namespace
 void insertFromNullableOrDefault(MutableColumnPtr & dst, const ColumnNullable * nullable_col)
 {
     const auto & nested = nullable_col->getNestedColumn();
-    const auto & nullmap = nullable_col->getNullMapColumn().getData();
+    const UInt8 * nullmap = nullable_col->getNullMapRawDataOrZeros();
     if (auto * lc = typeid_cast<ColumnLowCardinality *>(dst.get()); lc && !nested.lowCardinality())
     {
         for (size_t i = 0; i < nullable_col->size(); ++i)
@@ -260,29 +258,6 @@ static bool hasOnlyIntegerLeaves(const DataTypePtr & type)
     }
 
     return isInteger(removeNullable(type));
-}
-
-DataTypePtr compareBoolKeysAsUInt8(DataTypePtr type, const DataTypePtr & left_type, const DataTypePtr & right_type)
-{
-    auto is_bool = [](const DataTypePtr & t) { return isBool(t) || isSimpleAggregateFunctionOfBool(*t); };
-    for (const auto & key_type : {left_type, right_type})
-    {
-        bool replaced = false;
-        auto result = replaceNestedTypesInPair(type, key_type,
-            [&](const DataTypePtr & leaf, const DataTypePtr & key_leaf) -> DataTypePtr
-            {
-                if (is_bool(leaf) && !is_bool(key_leaf) && leaf->equals(*key_leaf))
-                {
-                    replaced = true;
-                    return make_intrusive<DataTypeUInt8>();
-                }
-                return leaf;
-            },
-            /*left_is_common_type=*/ true);
-        if (replaced && result)
-            type = std::move(result);
-    }
-    return type;
 }
 
 DataTypePtr tryGetCommonSubtypeForJoinKeys(
@@ -501,7 +476,7 @@ void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_co
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*src_column))
             {
                 dst_column = makeNullable(changeLowCardinality(nullable->getNestedColumnPtr(), dst_not_null));
-                assert_cast<ColumnNullable &>(*dst_column->assumeMutable()).applyNullMap(nullable->getNullMapColumn());
+                assert_cast<ColumnNullable &>(*dst_column->assumeMutable()).applyNullMap(*nullable);
             }
             else
                 dst_column = changeLowCardinality(src_column, dst_not_null);
@@ -781,9 +756,14 @@ JoinMask getColumnAsMask(const Block & block, const String & column_name)
             return JoinMask(false, block.rows());
 
         auto nested_column = castToBoolColumn(nullable_col->getNestedColumnPtr());
+
+        /// A column without a null map has no NULLs.
+        if (!nullable_col->hasNullMap())
+            return JoinMask(std::move(nested_column));
+
         /// Return nested column with NULL set to false
         const auto & nest_col = assert_cast<const ColumnUInt8 &>(*nested_column);
-        const auto & null_map = nullable_col->getNullMapColumn();
+        const auto & null_map = *nullable_col->tryGetNullMapColumn();
 
         auto res = ColumnUInt8::create(nullable_col->size(), static_cast<UInt8>(0));
         for (size_t i = 0, sz = nullable_col->size(); i < sz; ++i)

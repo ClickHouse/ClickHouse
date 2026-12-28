@@ -602,8 +602,12 @@ void lookupAllOfConst(
             {
                 /// The lookup searches this value too.
                 work.search = search_before;
-                if (all && ++num_found == num_searched_values)
-                    work.table += LastRows<T>::lookup_work * row_size;
+                if (all)
+                {
+                    ++num_found;
+                    if (num_found == num_searched_values)
+                        work.table += LastRows<T>::lookup_work * row_size;
+                }
             }
         }
         result[row] = all;
@@ -633,7 +637,8 @@ void lookupAllOfConst(
             if (num_searched < num_searched_values)
             {
                 searched_keys[num_searched] = key;
-                searched_values[num_searched++] = array.data[i];
+                searched_values[num_searched] = array.data[i];
+                ++num_searched;
             }
             else
                 last_rows.insert(key);
@@ -680,7 +685,7 @@ template <typename T>
 Elements<T> getElements(const NumericArraySource<T> & source, bool is_nullable)
 {
     const UInt8 * null_map
-        = is_nullable ? static_cast<const NullableArraySource<NumericArraySource<T>> &>(source).null_map.data() : nullptr;
+        = is_nullable ? static_cast<const NullableArraySource<NumericArraySource<T>> &>(source).null_map : nullptr;
     return {source.elements.data(), null_map, source.elements.size()};
 }
 

@@ -205,21 +205,21 @@ def test_series_rejects_an_invalid_selector_in_a_repeated_request():
 
 
 def test_series_time_range():
-    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket (0, 86400] of the tags table.
     # The time range selects time series by their buckets (a superset is allowed by Prometheus).
     path = "/api/v1/series?match[]=cpu_usage"
     assert len(get_json_from_api(f"{path}&start=990&end=1040")["data"]) == 2
     assert len(get_json_from_api(f"{path}&start=2000&end=3000")["data"]) == 2
-    assert get_json_from_api(f"{path}&start=86400&end=90000")["data"] == []
+    assert get_json_from_api(f"{path}&start=86401&end=90000")["data"] == []
 
 
 def test_series_time_range_is_inclusive_and_supports_one_sided_bounds():
     path = "/api/v1/series?match[]=cpu_usage"
-    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
-    assert len(get_json_from_api(f"{path}&start=86399")["data"]) == 2
-    assert len(get_json_from_api(f"{path}&end=0")["data"]) == 2
-    assert get_json_from_api(f"{path}&start=86400")["data"] == []
-    assert get_json_from_api(f"{path}&end=-1")["data"] == []
+    # The range [end of the bucket, ...) and (..., first second of the bucket] both overlap the bucket of the series.
+    assert len(get_json_from_api(f"{path}&start=86400")["data"]) == 2
+    assert len(get_json_from_api(f"{path}&end=1")["data"]) == 2
+    assert get_json_from_api(f"{path}&start=86401")["data"] == []
+    assert get_json_from_api(f"{path}&end=0")["data"] == []
 
 
 def test_series_rejects_inverted_time_range():

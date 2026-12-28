@@ -102,12 +102,12 @@ public:
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(ids_data))
         {
             ids_data = &nullable->getNestedColumn();
-            ids_null_map = nullable->getNullMapData();
+            ids_null_map = nullable->tryGetNullMapData();
         }
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(parents_data))
         {
             parents_data = &nullable->getNestedColumn();
-            parents_null_map = nullable->getNullMapData();
+            parents_null_map = nullable->tryGetNullMapData();
         }
 
         Result result(ids_data->size());
@@ -322,7 +322,11 @@ private:
         buffers.children.resize(n);
         buffers.stack.assign(buffers.child_offsets.begin(), buffers.child_offsets.end() - 1); /// Used as the fill cursors.
         for (size_t i = 0; i < n; ++i)
-            buffers.children[buffers.stack[tree_parent(i)]++] = static_cast<UInt32>(i);
+        {
+            UInt32 & cursor = buffers.stack[tree_parent(i)];
+            buffers.children[cursor] = static_cast<UInt32>(i);
+            ++cursor;
+        }
 
         UInt32 * order = &result.order->getData()[offset];
         UInt32 * size = &result.size->getData()[offset];
