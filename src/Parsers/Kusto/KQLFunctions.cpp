@@ -151,10 +151,22 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     if (next_period)
         out_of_range = makeASTFunction("or", out_of_range, not_after());
     /// Either truncation can narrow to `DateTime`, depending on the type and on compatibility settings. The
-    /// result is then on another day, so the next one is tried.
+    /// result is then on another day, so the next one is tried. Setting the time of day to zero does not depend
+    /// on settings, but is slower, and falls back by an hour in a DST gap. It narrows a `Date`, but that has no
+    /// time zone to keep.
     const auto target = [] { return make_intrusive<ASTIdentifier>("kql_day"); };
     const auto by_interval = [&] { return makeASTFunction("toStartOfInterval", target(), makeASTFunction("toIntervalDay", litI(1))); };
     const auto by_trunc = [&] { return makeASTFunction("dateTrunc", litS("day"), target()); };
+    const auto midnight = [&]
+    {
+        ASTPtr hour = makeASTFunction("changeHour", target(), litI(0));
+        return makeASTFunction("changeSecond", makeASTFunction("changeMinute", hour, litI(0)), litI(0));
+    };
+    const auto by_change = [&]
+    {
+        ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", midnight()), makeASTFunction("toDate32", target()));
+        return makeASTFunction("plus", midnight(), makeASTFunction("toIntervalHour", in_gap));
+    };
     const auto same_day = [&](const ASTPtr & start)
     {
         return makeASTFunction("equals", makeASTFunction("toDate32", start), makeASTFunction("toDate32", target()));
@@ -166,6 +178,8 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         widen(by_interval()),
         same_day(by_trunc()),
         widen(by_trunc()),
+        same_day(by_change()),
+        widen(makeASTFunction("toDateTime64", by_change(), lit(static_cast<UInt64>(0)))),
         widen(makeASTFunction("toDate32", target())));
     ASTPtr moved = makeASTFunction(
         "arrayElement",

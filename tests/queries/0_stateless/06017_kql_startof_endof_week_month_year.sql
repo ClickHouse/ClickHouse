@@ -105,7 +105,8 @@ INSERT INTO t_kql_start_end_of_last_datetime VALUES ('2106-02-01');
 CREATE TABLE t_kql_start_end_of_far_dynamic (id UInt8, d Dynamic, v Variant(String, DateTime64(7, 'Asia/Tokyo'))) ENGINE = Memory;
 INSERT INTO t_kql_start_end_of_far_dynamic VALUES
     (1, toDateTime64('2110-06-15', 7, 'Asia/Tokyo'), toDateTime64('2110-06-15', 7, 'Asia/Tokyo')),
-    (2, toDate('2110-06-15'), toDateTime64('2140-12-31 23:30:00', 7, 'Asia/Tokyo'));
+    (2, toDate('2110-06-15'), toDateTime64('2140-12-31 23:30:00', 7, 'Asia/Tokyo')),
+    (3, toDateTime64('2110-03-12 12:00:00', 7, 'America/Havana'), toDateTime64('2110-06-01 00:30:00', 7, 'Asia/Tokyo'));
 
 SET dialect = 'kusto';
 
@@ -116,6 +117,11 @@ t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
 print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
 t_kql_start_end_of_far_dynamic | project id, startofmonth(d), startofyear(d), endofmonth(d) | sort by id asc;
 t_kql_start_end_of_far_dynamic | project id, startofmonth(v), startofyear(v), endofmonth(v) | sort by id asc;
+-- both compatibility settings narrow the truncated value; the week of the third `d` starts in a DST gap
+SET function_date_trunc_return_type_behavior = 1;
+t_kql_start_end_of_far_dynamic | project id, startofweek(d), startofmonth(d), startofyear(d), endofmonth(d), endofyear(d) | sort by id asc;
+t_kql_start_end_of_far_dynamic | project id, startofweek(v), startofmonth(v), startofyear(v), endofmonth(v), endofyear(v) | sort by id asc;
+SET function_date_trunc_return_type_behavior = 0;
 SET to_start_of_interval_preserves_argument_type = 1;
 -- the next period is past the range of the argument type
 t_kql_start_end_of_last_date | project endofmonth(d);
