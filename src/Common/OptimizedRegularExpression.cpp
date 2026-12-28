@@ -149,9 +149,15 @@ const char * skipUnsupportedEscape(const char * pos, const char * end)
 /// class, and returns the position right after its closing `:]`. `pos` points at the `[`.
 /// When this is not a named class, re2 reads the `[` as a literal member of the enclosing class,
 /// and the returned position is just the next character.
-const char * skipPosixNamedClass(const char * pos, const char * end)
+/// `last_close` is the start of the last `:]` in the regexp, or nullptr if there is none.
+const char * skipPosixNamedClass(const char * pos, const char * end, const char * last_close)
 {
     if (end - pos <= 2 || pos[1] != ':')
+        return pos + 1;
+
+    /// No `:]` left, so the scan below would fail. Checking this first keeps a pattern with many `[:`
+    /// and no `:]` linear: otherwise each `[:` rescans the rest of the regexp.
+    if (last_close == nullptr || last_close < pos + 2)
         return pos + 1;
 
     /// re2 looks for the closing `:]` in the whole rest of the regexp, not only up to the `]` that
@@ -165,7 +171,8 @@ const char * skipPosixNamedClass(const char * pos, const char * end)
 
 /// Returns the `]` that ends the class whose body starts at `pos`, or `end`. As in re2's `ParseCharClass`, a `]` first
 /// in the body is a member and a range's upper bound is one character: the `[` in `[!-[:]` is not a named class.
-const char * findCharacterClassEnd(const char * pos, const char * end, bool is_utf8)
+/// `last_close` is as in `skipPosixNamedClass`.
+const char * findCharacterClassEnd(const char * pos, const char * end, bool is_utf8, const char * last_close)
 {
     auto skip_character = [end, is_utf8](const char * p)
     {
@@ -184,7 +191,7 @@ const char * findCharacterClassEnd(const char * pos, const char * end, bool is_u
     {
         if (*pos == '[')
         {
-            const char * named_class_end = skipPosixNamedClass(pos, end);
+            const char * named_class_end = skipPosixNamedClass(pos, end, last_close);
             if (named_class_end != pos + 1)
             {
                 pos = named_class_end;
@@ -309,6 +316,7 @@ const char * analyzeImpl(
     bool & has_capture,
     Literals & global_alternatives,
     bool is_utf8,
+    const char * last_posix_close,
     bool has_case_insensitive_flag = false)
 {
     checkStackSize();
@@ -541,7 +549,16 @@ const char * analyzeImpl(
                     bool group_is_trival = true;
                     bool group_has_capture = false;
                     Literals group_alters;
-                    pos = analyzeImpl(regexp, pos + 1, group_required_substr, group_is_trival, group_has_capture, group_alters, is_utf8, group_has_case_insensitive_flag);
+                    pos = analyzeImpl(
+                        regexp,
+                        pos + 1,
+                        group_required_substr,
+                        group_is_trival,
+                        group_has_capture,
+                        group_alters,
+                        is_utf8,
+                        last_posix_close,
+                        group_has_case_insensitive_flag);
                     /// pos should be ')', if not, then it is not a valid regular expression
                     if (pos == end)
                         return pos;
@@ -573,7 +590,7 @@ const char * analyzeImpl(
 
                 in_square_braces = true;
                 ++depth;
-                square_braces_end = findCharacterClassEnd(pos + 1, end, is_utf8);
+                square_braces_end = findCharacterClassEnd(pos + 1, end, is_utf8, last_posix_close);
                 finish_non_trivial_char();
                 ++pos;
                 break;
@@ -706,7 +723,8 @@ finish:
         Literals next_alternatives;
         bool next_is_trivial = true;
         bool next_has_capture = false;
-        pos = analyzeImpl(regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, is_utf8, has_case_insensitive_flag);
+        pos = analyzeImpl(
+            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, is_utf8, last_posix_close, has_case_insensitive_flag);
 
         /// has_capture is true when all alternatives have captures
         has_capture &= next_has_capture;
@@ -750,7 +768,10 @@ try
     RegexpAnalysisResult r;
     Literals alternative_literals;
     Literal required_literal;
-    analyzeImpl(regexp_, regexp_.data(), required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_)); // NOLINT
+    const char * begin = regexp_.data(); // NOLINT(bugprone-suspicious-stringview-data-usage)
+    const size_t last_posix_close = regexp_.rfind(":]");
+    const char * last_close = last_posix_close == std::string_view::npos ? nullptr : begin + last_posix_close;
+    analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close);
     r.required_substring = std::move(required_literal.literal);
     r.required_substring_is_prefix = required_literal.prefix;
     for (auto & lit : alternative_literals)
