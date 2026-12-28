@@ -66,17 +66,14 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     const auto & header = getPort().getHeader();
     MutableColumns columns = header.cloneEmptyColumns(serializations);
 
-    /// It is possible to display detailed diagnostics only if the last and next to last rows are still in the read buffer.
-    /// The first row has no previous row, so only its own start-of-buffer position has to match.
-    const bool has_previous_row = offset_of_prev_row != std::numeric_limits<size_t>::max();
-    const size_t expected_bytes_read_at_start_of_buffer = has_previous_row
-        ? bytes_read_at_start_of_buffer_on_prev_row
-        : bytes_read_at_start_of_buffer_on_current_row;
+    /// It is possible to display detailed diagnostics only if the row with error is still in the read buffer.
+    /// The previous row may already have fallen out of the buffer (e.g. if the row with error is the first
+    /// row after a buffer refill, or the first row of the input), it is printed only if it is still in the buffer.
     size_t bytes_read_at_start_of_buffer = in->count() - in->offset();
-    if (bytes_read_at_start_of_buffer != expected_bytes_read_at_start_of_buffer)
+    if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_current_row)
     {
-        out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
-        out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";
+        out_diag << "Could not print diagnostic info because the row with error is no longer in the read buffer (rare case)\n";
+        out_data << "Could not collect raw data because the row with error is no longer in the read buffer (rare case)\n";
         return std::make_pair(out_diag.str(), out_data.str());
     }
 
@@ -90,7 +87,9 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
 
     /// Roll back the cursor to the beginning of the previous or current row and parse all over again. But now we derive detailed information.
 
-    if (!is_errors_record && offset_of_prev_row <= in->buffer().size())
+    /// No previous row: `offset_of_prev_row` is max, so only the current row is printed even if byte counts match.
+    const bool previous_row_in_buffer = bytes_read_at_start_of_buffer_on_prev_row == bytes_read_at_start_of_buffer;
+    if (!is_errors_record && previous_row_in_buffer && offset_of_prev_row <= in->buffer().size())
     {
         in->position() = in->buffer().begin() + offset_of_prev_row;
 
