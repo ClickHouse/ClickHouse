@@ -1,0 +1,43 @@
+<!-- 50 `DELETE` statements on a `UNIQUE KEY` table of 1000000 rows, by the number of rows per `DELETE`.
+     Every run fills a new table, and each `DELETE` takes rows of its own, so all runs do the same work. -->
+<test iceberg="0">
+    <!-- 1 row -->
+    <query type="shell"><![CDATA[
+        {
+            echo "DROP TABLE IF EXISTS unique_key_delete_1_row SYNC;"
+            echo "CREATE TABLE unique_key_delete_1_row (id UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0;"
+            echo "INSERT INTO unique_key_delete_1_row SELECT number FROM numbers(1000000);"
+            for i in {0..49}; do
+                echo "DELETE FROM unique_key_delete_1_row WHERE id = ${i}0000;"
+            done
+        } | ${CLICKHOUSE_CLIENT} --enable_unique_key 1
+    ]]></query>
+
+    <!-- 1000 rows, next to each other -->
+    <query type="shell"><![CDATA[
+        {
+            echo "DROP TABLE IF EXISTS unique_key_delete_1000_rows SYNC;"
+            echo "CREATE TABLE unique_key_delete_1000_rows (id UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0;"
+            echo "INSERT INTO unique_key_delete_1000_rows SELECT number FROM numbers(1000000);"
+            for i in {0..49}; do
+                echo "DELETE FROM unique_key_delete_1000_rows WHERE id BETWEEN ${i}0000 AND ${i}0999;"
+            done
+        } | ${CLICKHOUSE_CLIENT} --enable_unique_key 1
+    ]]></query>
+
+    <!-- 10000 rows, 1% of every granule -->
+    <query type="shell"><![CDATA[
+        {
+            echo "DROP TABLE IF EXISTS unique_key_delete_10000_rows SYNC;"
+            echo "CREATE TABLE unique_key_delete_10000_rows (id UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0;"
+            echo "INSERT INTO unique_key_delete_10000_rows SELECT number FROM numbers(1000000);"
+            for i in {0..49}; do
+                echo "DELETE FROM unique_key_delete_10000_rows WHERE id % 100 = $i;"
+            done
+        } | ${CLICKHOUSE_CLIENT} --enable_unique_key 1
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS unique_key_delete_1_row</drop_query>
+    <drop_query>DROP TABLE IF EXISTS unique_key_delete_1000_rows</drop_query>
+    <drop_query>DROP TABLE IF EXISTS unique_key_delete_10000_rows</drop_query>
+</test>
