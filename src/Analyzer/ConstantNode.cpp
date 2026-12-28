@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <Analyzer/ConstantNode.h>
 
@@ -10,6 +11,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeDateTime64.h>
 
@@ -25,6 +27,9 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -541,11 +546,35 @@ void ConstantNode::convertToNullable()
     cached_tree_hash.reset();
 }
 
+namespace
+{
+
+/// The explicit time zones of the `DateTime` and `DateTime64` types in `type`, in the order of the type tree, with an
+/// empty string for a type without one. Looks into the argument types of `AggregateFunction`, a leaf for `forEachInTypeTree`.
+std::vector<std::string_view> getExplicitTimeZones(const IDataType & type)
+{
+    std::vector<std::string_view> result;
+    forEachInTypeTree(type, [&](const IDataType & t)
+    {
+        if (const auto * mixin = dynamic_cast<const TimezoneMixin *>(&t))
+            result.push_back(mixin->hasExplicitTimeZone() ? std::string_view(mixin->getTimeZone().getTimeZone()) : std::string_view());
+        else if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&t))
+            for (const auto & argument_type : aggregate_function_type->getArgumentsDataTypes())
+                std::ranges::copy(getExplicitTimeZones(*argument_type), std::back_inserter(result));
+    });
+    return result;
+}
+
+}
+
 bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*compare_options*/) const
 {
     const auto & rhs_typed = assert_cast<const ConstantNode &>(rhs);
 
-    if (!getResultType()->equals(*rhs_typed.getResultType()))
+    /// `equals` ignores the time zone of `DateTime` and `DateTime64`.
+    const auto type = getResultType();
+    const auto rhs_type = rhs_typed.getResultType();
+    if (!type->equals(*rhs_type) || getExplicitTimeZones(*type) != getExplicitTimeZones(*rhs_type))
         return false;
 
     const auto values = tryGetDeferredValues();
@@ -581,6 +610,20 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
         getColumn()->updateHashFast(hash_state);
 
     type->updateHash(hash_state);
+
+    /// `updateHash` ignores the time zone of `DateTime` and `DateTime64`, but `isEqualImpl` tells apart constants
+    /// whose types differ only in an explicit time zone, so add the time zones for those types.
+    /// The other types keep exactly the previous hash: it is a part of the names of the sets (`__set_...`) and of
+    /// the expressions built over them, which a coordinator and a shard of different versions must agree on.
+    const auto time_zones = getExplicitTimeZones(*type);
+    if (std::ranges::any_of(time_zones, [](const auto & time_zone) { return !time_zone.empty(); }))
+    {
+        for (const auto & time_zone : time_zones)
+        {
+            hash_state.update(time_zone.size());
+            hash_state.update(time_zone);
+        }
+    }
 }
 
 QueryTreeNodePtr ConstantNode::cloneImpl() const

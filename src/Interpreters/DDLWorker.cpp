@@ -850,7 +850,9 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
             if (retriable && !is_replicated_database_task && !task.execute_on_single_replica)
             {
                 std::lock_guard lock(failed_attempts_mutex);
-                retriable = ++failed_attempts[task.entry_name] <= MAX_TRIES_TO_EXECUTE;
+                size_t & attempts = failed_attempts[task.entry_name];
+                ++attempts;
+                retriable = attempts <= MAX_TRIES_TO_EXECUTE;
                 if (!retriable)
                     LOG_WARNING(log, "Maximum retries count for task {} exceeded, finishing it with the last error", task.entry_name);
             }

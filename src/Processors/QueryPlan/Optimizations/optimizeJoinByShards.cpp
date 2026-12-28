@@ -1002,7 +1002,10 @@ static bool partsFollowPartitionKey(const ReadFromMergeTree & reading, const Ran
     Block block;
     size_t column_index = 0;
     for (const auto & column : minmax_columns)
-        block.insert({std::move(columns[column_index++]), column.type, column.name});
+    {
+        block.insert({std::move(columns[column_index]), column.type, column.name});
+        ++column_index;
+    }
 
     const auto partition_columns = MergeTreePartition::executePartitionByExpression(metadata, block, reading.getContext());
 
@@ -1018,7 +1021,10 @@ static bool partsFollowPartitionKey(const ReadFromMergeTree & reading, const Ran
             Row value(partition_columns.size());
             size_t position = 0;
             for (const auto & column : partition_columns)
-                block.getByName(column.name).column->get(row, value[position++]);
+            {
+                block.getByName(column.name).column->get(row, value[position]);
+                ++position;
+            }
 
             if (MergeTreePartition(std::move(value)).getID(partition_key_sample) != part.data_part->info.getPartitionId())
                 return false;

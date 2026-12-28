@@ -177,7 +177,8 @@ bool tryParseSimpleJSONPath(const ASTPtr & ast, ASTs & parts)
     {
         if (path[pos] == '.')
         {
-            size_t key_begin = ++pos;
+            ++pos;
+            size_t key_begin = pos;
             while (pos < path.size() && (isWordCharASCII(path[pos])))
                 ++pos;
             if (pos == key_begin)
@@ -191,7 +192,8 @@ bool tryParseSimpleJSONPath(const ASTPtr & ast, ASTs & parts)
             {
                 /// A bracket-quoted member key: ["key"] or ['key'].
                 const char quote = path[pos];
-                size_t key_begin = ++pos;
+                ++pos;
+                size_t key_begin = pos;
                 while (pos < path.size() && path[pos] != quote && path[pos] != '\\')
                     ++pos;
                 if (pos + 1 >= path.size() || path[pos] != quote || path[pos + 1] != ']')

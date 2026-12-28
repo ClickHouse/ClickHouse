@@ -1750,6 +1750,13 @@ private:
         if (!parseLiteralAsText(pos, literal))
             return;
 
+        /// The text keeps every round bracket inside it, while the expression parser reads a round bracket around a
+        /// single element as a parenthesized expression: `[(1)]` and `((1))` are `[1]` and `1`. None of the types that
+        /// read the text reads a tuple, so the text is taken from the parsed literal instead, as for `(0.1)` - see
+        /// `exactCastArgument`.
+        if (literal.has_round_bracket)
+            return;
+
         /// An `Expected` of its own: this only looks ahead, and what it finds is not what the query
         /// is expected to hold at that position.
         Expected lookahead;
@@ -2581,6 +2588,18 @@ private:
     String function_name;
 };
 
+/// The unit of `dateAdd(second, 1, d)` and `dateDiff(second, a, b)` is a bare interval kind followed by a comma.
+/// Otherwise the first argument is an ordinary expression, such as the column `d.x` of the table `d` or `s + 1`.
+static bool parseIntervalKindArgument(IParser::Pos & pos, Expected & expected, IntervalKind & interval_kind)
+{
+    IParser::Pos begin = pos;
+    if (parseIntervalKind(pos, expected, interval_kind) && ParserToken(TokenType::Comma).ignore(pos, expected))
+        return true;
+
+    pos = begin;
+    return false;
+}
+
 class DateAddLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2596,11 +2615,8 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
+            if (parseIntervalKindArgument(pos, expected, interval_kind))
             {
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-
                 action = Action::OPERAND;
                 parsed_interval_kind = true;
             }
@@ -2639,6 +2655,12 @@ private:
     bool parsed_interval_kind = false;
 };
 
+bool isDateDiffFunctionName(std::string_view name)
+{
+    return equalsCaseInsensitive(name, "datediff") || equalsCaseInsensitive(name, "date_diff")
+        || equalsCaseInsensitive(name, "timestampdiff") || equalsCaseInsensitive(name, "timestamp_diff");
+}
+
 class DateDiffLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2651,14 +2673,7 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
-            {
-                parsed_interval_kind = true;
-
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-            }
-
+            parsed_interval_kind = parseIntervalKindArgument(pos, expected, interval_kind);
             state = 1;
         }
 
@@ -3379,8 +3394,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "datesub" || function_name_lowercase == "date_sub" || function_name_lowercase == "timestampsub"
         || function_name_lowercase == "timestamp_sub")
         return std::make_unique<DateAddLayer>("minus");
-    if (function_name_lowercase == "datediff" || function_name_lowercase == "date_diff" || function_name_lowercase == "timestampdiff"
-        || function_name_lowercase == "timestamp_diff")
+    if (isDateDiffFunctionName(function_name_lowercase))
         return std::make_unique<DateDiffLayer>();
     if (function_name_lowercase == "grouping")
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_);

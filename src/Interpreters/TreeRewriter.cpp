@@ -841,7 +841,7 @@ void expandGroupByAll(ASTSelectQuery * select_query)
     select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, group_expression_list);
 }
 
-void expandOrderByAll(ASTSelectQuery * select_query, [[maybe_unused]] const TablesWithColumns & tables_with_columns)
+void expandOrderByAll(ASTSelectQuery * select_query, const TablesWithColumns & tables_with_columns)
 {
     const auto & order_by = select_query->orderBy();
     if (!order_by || order_by->children.empty())

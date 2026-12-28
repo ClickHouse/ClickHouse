@@ -1255,13 +1255,13 @@ void StorageObjectStorage::checkOptimizeModifiers(const ASTPtr & partition, bool
 
 bool StorageObjectStorage::optimize(
     const ASTPtr & /*query*/,
-    [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool /*final*/,
     bool deduplicate,
     const Names & /* deduplicate_by_columns */,
     bool cleanup,
-    [[maybe_unused]] ContextPtr context)
+    ContextPtr context)
 {
     checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     checkSessionMayUseServerIdentity(*object_storage, context);
@@ -1409,7 +1409,7 @@ std::string StorageObjectStorage::resolveFormatFromData(
 {
     ObjectInfos read_keys;
     auto iterator = createReadBufferIterator(object_storage, configuration, format_settings, read_keys, context);
-    auto format_and_schema = detectFormatAndReadSchema(format_settings, *iterator, context).second;
+    auto format_and_schema = detectFormatAndReadSchema(format_settings, *iterator, context, /*structure_is_required=*/false).second;
     sample_path = iterator->getLastFilePath();
     return format_and_schema;
 }
@@ -1536,7 +1536,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported storage type: {}", storage_engine_name);
 }
 
-void StorageObjectStorage::mutate([[maybe_unused]] const MutationCommands & commands, [[maybe_unused]] ContextPtr context_)
+void StorageObjectStorage::mutate(const MutationCommands & commands, ContextPtr context_)
 {
     checkSessionMayUseServerIdentity(*object_storage, context_);
 
