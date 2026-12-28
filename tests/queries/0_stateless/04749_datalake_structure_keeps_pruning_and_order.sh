@@ -240,5 +240,18 @@ SELECT countIf(f_date = toDate('1970-01-01')) FROM paimonLocal('${PAIMONP}', 'Pa
 SELECT '-- paimon: names are matched in any case also in a file written before a schema change';
 SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}', 'Parquet', 'F_INT Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
 SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}_renamed', 'Parquet', 'F_INT Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
+SELECT count(), sum(F_INT), sum(f_int) FROM paimonLocal('${PAIMONP}', 'Parquet', 'F_INT Nullable(Int32), f_int Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
+SELECT count(), sum(F_INT), sum(f_int) FROM paimonLocal('${PAIMONP}_renamed', 'Parquet', 'F_INT Nullable(Int32), f_int Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
 SQL
+
+# The manifest has identity partition values for the integer field `address.geo.code`, which the file of row 7 does not
+# store. The table location is relative, so the queries run from the directory that has this path.
+MIXED=data/persistent/partition_values_missing_edge_cases/default/mixed
+DECLARED="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country Nullable(String), city Nullable(String), geo Tuple(code Nullable(String), label Nullable(String)))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+cd "${CUR_DIR}/data_iceberg/duckdb" && ${CLICKHOUSE_LOCAL} -q "
+SELECT '-- iceberg: a partition value of a struct field is converted to the declared type of the field';
+SELECT id, address.geo.code, address.geo FROM ${DECLARED} WHERE id IN (4, 5, 7) ORDER BY id;
+SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+"
 rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28"

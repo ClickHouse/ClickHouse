@@ -55,3 +55,11 @@
 -- paimon: names are matched in any case also in a file written before a schema change
 10	25
 10	25
+10	25	25
+10	25	25
+-- iceberg: a partition value of a struct field is converted to the declared type of the field
+4	\N	(NULL,'null-code')
+5	9	('9','d')
+7	84	('84','unknown-label')
+7
+7
