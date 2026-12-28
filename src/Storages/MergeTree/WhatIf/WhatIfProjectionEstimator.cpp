@@ -382,7 +382,7 @@ Block mergeGroups(const ProjectionDescription & projection, const Blocks & block
 
     MergeTreeData::MergingParams merging_params;
     merging_params.mode = MergeTreeData::MergingParams::Aggregating;
-    return MergeTreeDataWriter::mergeBlock(std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+    return MergeTreeDataWriter::mergeBlock(std::move(block), projection.metadata, sort_description, permutation_ptr, merging_params);
 }
 
 /// read only the key columns, returns why the estimate is unsupported or an empty string
