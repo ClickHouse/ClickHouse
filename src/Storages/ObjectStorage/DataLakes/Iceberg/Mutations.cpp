@@ -831,7 +831,7 @@ static DeletionVectorPlan planDeletionVectors(
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
             matched_file.entry, path_resolver.resolve(data_file_path), current_schema_id,
-            std::vector<std::pair<String, Field>>{});
+            PartitionColumnValues{});
         auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
@@ -1444,7 +1444,7 @@ void mutate(
         common_path = "/" + common_path;
 
     int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (--max_retries; max_retries > 0; --max_retries)
     {
         auto log = getLogger("IcebergMutations");
 

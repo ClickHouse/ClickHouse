@@ -38,11 +38,8 @@ struct FunctionDetectLanguageImpl
 {
     static std::string_view codeISO(std::string_view code_string)
     {
-        if (code_string.ends_with("-Latn"))
-            code_string.remove_suffix(code_string.size() - 5);
-
-        if (code_string.ends_with("-Hant"))
-            code_string.remove_suffix(code_string.size() - 5);
+        if (code_string.ends_with("-Latn") || code_string.ends_with("-Hant"))
+            code_string.remove_suffix(5);
 
         // Old deprecated codes
         if (code_string == "iw")
@@ -119,7 +116,7 @@ public:
     {
         if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is experimental. "
+                            "Natural language processing function '{}' is in Beta. "
                             "Set `allow_experimental_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionDetectLanguageMixed>();
@@ -224,13 +221,13 @@ using FunctionDetectLanguage = FunctionTextClassificationString<FunctionDetectLa
 REGISTER_FUNCTION(DetectLanguage)
 {
     FunctionDocumentation::Description description_detect = R"(
-<ExperimentalBadge/>
+<BetaBadge/>
 <CloudNotSupportedBadge/>
 
-<Warning>
-This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
+<Note>
+This function is in Beta.
 Set `allow_experimental_nlp_functions = 1` to enable it.
-</Warning>
+</Note>
 
 Detects the language of the UTF8-encoded input string.
 The function uses the [CLD2 library](https://github.com/CLD2Owners/cld2) for detection and returns the 2-letter ISO language code.
@@ -252,13 +249,13 @@ The longer the input, the more precise the language detection will be.
     factory.registerFunction<FunctionDetectLanguage>(documentation_detect);
 
     FunctionDocumentation::Description description_mixed = R"(
-<ExperimentalBadge/>
+<BetaBadge/>
 <CloudNotSupportedBadge/>
 
-<Warning>
-This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
+<Note>
+This function is in Beta.
 Set `allow_experimental_nlp_functions = 1` to enable it.
-</Warning>
+</Note>
 
 Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguageMixed` returns a `Map` of 2-letter language codes that are mapped to the percentage of the certain language in the text.
 )";
