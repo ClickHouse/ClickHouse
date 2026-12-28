@@ -115,7 +115,6 @@ PatchParts PatchPartIndex::getPatchParts(
                 .part = patch_part,
                 .source_parts = {}, // source part names are not needed for MergeOnKey
                 .source_data_version = original_part.getDataVersion(),
-                .perform_alter_conversions = true,
                 .sorting_key = std::move(effective_sorting_key),
                 .sorted_by_identity_within_keys = sorted_by_identity_within_keys,
                 .stored_sorting_key_columns = std::move(stored_sorting_key_columns),
@@ -143,7 +142,6 @@ PatchParts PatchPartIndex::getPatchParts(
             .part = patch_part,
             .source_parts = {part_name},
             .source_data_version = original_part.getDataVersion(),
-            .perform_alter_conversions = true,
             .sorting_key = nullptr,
             .sorted_by_identity_within_keys = false,
             .stored_sorting_key_columns = {},
@@ -158,7 +156,6 @@ PatchParts PatchPartIndex::getPatchParts(
             .part = patch_part,
             .source_parts = Names(names_for_join.begin(), names_for_join.end()),
             .source_data_version = original_part.getDataVersion(),
-            .perform_alter_conversions = true,
             .sorting_key = nullptr,
             .sorted_by_identity_within_keys = false,
             .stored_sorting_key_columns = {},

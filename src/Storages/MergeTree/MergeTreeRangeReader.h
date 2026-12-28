@@ -41,15 +41,6 @@ struct PrewhereExprStep
     bool remove_filter_column = false;
     bool need_filter = false;
 
-    /// Some PREWHERE steps should be executed without conversions (e.g. early mutation steps)
-    /// A step without alter conversion cannot be executed after step with alter conversions.
-    bool perform_alter_conversions = false;
-
-    /// Columns the on-fly mutation chain will overwrite. They are exempt from
-    /// per-step alter conversion. See `MergeTreeReadersChain::executeActionsBeforePrewhere`
-    /// for usage. Empty when `perform_alter_conversions == true`.
-    NameSet columns_overwritten_by_chain;
-
     /// Version of mutation if step is a part of on-fly mutation.
     std::optional<UInt64> mutation_version;
 

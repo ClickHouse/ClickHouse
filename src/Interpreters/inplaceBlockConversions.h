@@ -4,6 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
+#include <Common/PODArray_fwd.h>
 #include <Storages/ColumnDefault.h>
 
 #include <functional>
@@ -13,6 +14,7 @@ namespace DB
 {
 
 class Block;
+struct ColumnWithTypeAndName;
 class NamesAndTypesList;
 struct NameAndTypePair;
 class ColumnsDescription;
@@ -36,6 +38,12 @@ QueryTreeNodePtr resolveMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool null_as_default = false);
+
+/// A block may have only some of the values of a column. The other rows are set in the `UInt8` column with this name,
+/// and `evaluateMissingDefaults` fills them from the `DEFAULT` of the column.
+String getRowsToFillColumnName(const String & column_name);
+/// Replaces the rows to fill of the column in the block with such columns.
+void setRowsToFill(Block & rows_to_fill, const String & column_name, PaddedPODArray<UInt8> && rows);
 
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
@@ -68,6 +76,10 @@ void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnsDescription & columns, bool forbid_default_defaults = false);
+
+/// Converts to @type the values of @column in the rows set in @rows, the other rows of the result are unspecified.
+/// A row with a NULL that @type cannot hold has no value to convert, it is reset in @rows.
+ColumnPtr convertColumnInRows(ColumnWithTypeAndName column, const DataTypePtr & type, PaddedPODArray<UInt8> & rows);
 
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with

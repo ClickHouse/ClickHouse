@@ -1,0 +1,54 @@
+-- A column of a block may have values only in some rows: the rows of a column missing in the part have only the values written
+-- by patches, and a NULL written before `ALTER MODIFY COLUMN` to a type without NULLs is not a value of the column.
+-- The other rows are filled from the `DEFAULT` after the patches are applied to all columns that it reads.
+
+SET enable_lightweight_update = 1, alter_sync = 0, mutations_sync = 0;
+
+{% for version in ['v1', 'v2'] -%}
+
+SELECT '{{ version }}';
+
+DROP TABLE IF EXISTS t_lwu_rows SYNC;
+
+CREATE TABLE t_lwu_rows (id UInt64, s Nullable(String), u UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, patch_parts_version = '{{ version }}';
+
+SYSTEM STOP MERGES t_lwu_rows;
+INSERT INTO t_lwu_rows VALUES (1, '10', 1), (2, NULL, 2), (3, '30', 3), (4, 'bad', 4);
+
+SELECT 'both columns are missing';
+ALTER TABLE t_lwu_rows ADD COLUMN a UInt32 DEFAULT u * 100;
+ALTER TABLE t_lwu_rows ADD COLUMN z UInt32 DEFAULT a + 1000;
+UPDATE t_lwu_rows SET a = 5 WHERE id = 1;
+SELECT id, a, z FROM t_lwu_rows ORDER BY id;
+SELECT id, z FROM t_lwu_rows WHERE z != 1200 ORDER BY id;
+SELECT id, z FROM t_lwu_rows PREWHERE a = 5;
+
+SELECT 'the dependent column is patched in other rows';
+UPDATE t_lwu_rows SET z = 7 WHERE id = 2;
+UPDATE t_lwu_rows SET a = 6 WHERE id IN (2, 3);
+SELECT id, a, z FROM t_lwu_rows ORDER BY id;
+
+SELECT 'the default is not evaluated in the rows with values';
+ALTER TABLE t_lwu_rows ADD COLUMN t UInt32 DEFAULT throwIf(id = 3, 'evaluated in a row with a value') + a;
+SELECT t FROM t_lwu_rows ORDER BY id; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+UPDATE t_lwu_rows SET t = 33 WHERE id = 3;
+SELECT id, t FROM t_lwu_rows ORDER BY id;
+
+SELECT 'nulls and values written before the change of the type';
+UPDATE t_lwu_rows SET s = NULL WHERE id = 3;
+UPDATE t_lwu_rows SET s = '40' WHERE id = 4;
+ALTER TABLE t_lwu_rows MODIFY COLUMN s UInt64 DEFAULT a + 1;
+SELECT id, s, toTypeName(s) FROM t_lwu_rows ORDER BY id;
+UPDATE t_lwu_rows SET s = 50 WHERE id = 2;
+SELECT id, s, a, z, t FROM t_lwu_rows ORDER BY id;
+
+SELECT 'materialized';
+SYSTEM START MERGES t_lwu_rows;
+ALTER TABLE t_lwu_rows DELETE WHERE id = 0 SETTINGS mutations_sync = 2;
+SELECT id, s, a, z, t FROM t_lwu_rows ORDER BY id SETTINGS apply_patch_parts = 0;
+
+DROP TABLE t_lwu_rows SYNC;
+
+{% endfor -%}

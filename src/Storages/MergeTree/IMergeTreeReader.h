@@ -88,13 +88,22 @@ public:
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
     void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
+    /// Adds to the block the missing `requested_columns` and fills the missing rows of the others, see `getRowsToFillColumnName`.
+    void evaluateMissingDefaults(Block & block, const NamesAndTypesList & requested_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
-    void performRequiredConversions(Columns & res_columns) const;
+    /// The rows with NULLs that have to be replaced by the `DEFAULT` of the column are added to `rows_to_fill`.
+    void performRequiredConversions(Columns & res_columns, Block & rows_to_fill) const;
+
+    /// The types of the result columns before `performRequiredConversions`.
+    [[nodiscard]] DataTypes getTypesBeforeConversions() const;
+
+    /// Whether the column of the table has to be read as a whole, and its subcolumns taken from it: see `isPatchedInAnotherType`.
+    [[nodiscard]] bool isPatchedInAnotherType(const String & name_in_storage) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }

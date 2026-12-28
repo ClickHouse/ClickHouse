@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
@@ -497,7 +498,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
         auto columns_list = storage_snapshot->getColumnsByNames(options, mutation_column_names);
         auto mutation_steps
-            = read_task_info.alter_conversions->getMutationSteps(part_info, columns_list, storage_snapshot->metadata, getContext());
+            = read_task_info.alter_conversions->getMutationSteps(part_info, columns_list, storage_snapshot, getContext());
         read_task_info.has_on_fly_mutation_steps = !mutation_steps.empty();
         std::move(mutation_steps.begin(), mutation_steps.end(), std::back_inserter(read_task_info.mutation_steps));
     }
@@ -516,9 +517,18 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
     if (read_task_info.alter_conversions->hasPatches())
     {
-        auto all_read_columns = read_task_info.task_columns.getAllColumnNames();
-        auto all_read_columns_list = storage_snapshot->getColumnsByNames(options, all_read_columns);
-        read_task_info.patch_parts = read_task_info.alter_conversions->getPatchesForColumns(all_read_columns_list, reader_settings.apply_deleted_mask);
+        auto columns_to_patch = read_task_info.task_columns.getAllColumnNames();
+        NameSet columns_to_patch_set(columns_to_patch.begin(), columns_to_patch.end());
+
+        /// The old values of a column that an on-fly mutation updates may be not read, but the patches are applied to the new ones.
+        for (const auto & step : read_task_info.mutation_steps)
+            if (step->actions)
+                for (const auto & column : step->actions->getSampleBlock())
+                    if (storage_snapshot->metadata->getColumns().hasPhysical(column.name) && columns_to_patch_set.insert(column.name).second)
+                        columns_to_patch.push_back(column.name);
+
+        auto columns_to_patch_list = storage_snapshot->getColumnsByNames(options, columns_to_patch);
+        read_task_info.patch_parts = read_task_info.alter_conversions->getPatchesForColumns(columns_to_patch_list, reader_settings.apply_deleted_mask);
 
         addPatchPartsColumns(
             read_task_info.task_columns,
@@ -527,7 +537,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
             index_read_tasks,
             options,
             read_task_info.patch_parts,
-            all_read_columns,
+            columns_to_patch,
             has_lightweight_delete);
     }
 

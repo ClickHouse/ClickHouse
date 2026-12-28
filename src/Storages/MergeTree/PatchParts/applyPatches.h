@@ -91,6 +91,8 @@ void applyPatchesToBlock(
 PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name);
 PaddedPODArray<UInt64> & getColumnUInt64Data(Block & block, const String & column_name);
 bool canApplyPatchInplace(const IColumn & column);
+/// The versions of the values of a column are kept in the column with this name.
+String getDataVersionColumnName(const String & column_name);
 IColumn::Versions & addDataVersionForColumn(Block & block, const String & column_name, UInt64 num_rows, UInt64 data_version);
 /// If `updated_columns` is set, the header has only these columns.
 Block getUpdatedHeader(const PatchesIndices & patches, const NameSet * updated_columns = nullptr);

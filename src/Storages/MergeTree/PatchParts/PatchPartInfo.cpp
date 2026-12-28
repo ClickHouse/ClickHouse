@@ -8,22 +8,20 @@ namespace DB
 
 template<> String PatchPartInfo::describe() const
 {
-    return fmt::format("PatchPartInfo(mode: {}, name: {}, source parts: [{}], source_data_version: {}, perform_alter_conversions: {})",
+    return fmt::format("PatchPartInfo(mode: {}, name: {}, source parts: [{}], source_data_version: {})",
         mode,
         part->name,
         fmt::join(source_parts, ", "),
-        source_data_version,
-        perform_alter_conversions);
+        source_data_version);
 }
 
 template<> String PatchPartInfoForReader::describe() const
 {
-    return fmt::format("PatchPartInfoForReader(mode: {}, name: {}, source parts: [{}], source_data_version: {}, perform_alter_conversions: {})",
+    return fmt::format("PatchPartInfoForReader(mode: {}, name: {}, source parts: [{}], source_data_version: {})",
         mode,
         part->getPartName(),
         fmt::join(source_parts, ", "),
-        source_data_version,
-        perform_alter_conversions);
+        source_data_version);
 }
 
 }

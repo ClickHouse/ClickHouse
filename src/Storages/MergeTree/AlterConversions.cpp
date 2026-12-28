@@ -1,10 +1,12 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MutationCommands.h>
+#include <Storages/StorageSnapshot.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
@@ -14,6 +16,7 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <queue>
 #include <ranges>
@@ -266,7 +269,6 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
     else if (command.type == READ_COLUMN)
     {
         ++number_of_alter_mutations;
-        version_of_alter_mutation = command.mutation_version;
         addUpdatedColumns(command, all_updated_columns);
     }
     else if (command.type == UPDATE || command.type == DELETE)
@@ -306,14 +308,26 @@ void AlterConversions::addPatchPart(PatchPartInfoForReader patch_part)
         all_updated_columns.insert(updated_column_name);
         value_updated_columns.insert(updated_column_name);
         columns_updated_in_patches.insert(updated_column_name);
+
+        auto & types = types_in_patches[updated_column_name];
+        if (std::ranges::none_of(types, [&](const auto & type) { return type->equals(*column.type); }))
+            types.push_back(column.type);
     }
 
-    /// For patches before ALTER MODIFY we should not apply conversions
-    /// because correctness of ALTER MODIFY may depend on the data in patch part (the result of UPDATE).
-    if (version_of_alter_mutation && !patchHasHigherDataVersion(*patch_part.part, *version_of_alter_mutation))
-        patch_part.perform_alter_conversions = false;
-
     patch_parts.push_back(std::move(patch_part));
+}
+
+bool AlterConversions::isPatchedInAnotherType(const String & column_name, const DataTypePtr & type_in_part) const
+{
+    auto it = types_in_patches.find(column_name);
+    return it != types_in_patches.end()
+        && std::ranges::any_of(it->second, [&](const auto & type) { return !type_in_part || !type->equals(*type_in_part); });
+}
+
+bool AlterConversions::isNullableInPatches(const String & column_name) const
+{
+    auto it = types_in_patches.find(column_name);
+    return it != types_in_patches.end() && std::ranges::any_of(it->second, isNullableOrLowCardinalityNullable);
 }
 
 bool AlterConversions::columnHasNewName(const std::string & old_name) const
@@ -396,61 +410,26 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
 PrewhereExprSteps AlterConversions::getMutationSteps(
     const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
-    const StorageMetadataPtr & metadata_snapshot,
+    const StorageSnapshotPtr & storage_snapshot,
     const ContextPtr & context) const
 {
     if (mutation_commands.empty())
         return {};
 
-    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, context);
+    const auto & metadata_snapshot = storage_snapshot->metadata;
+    auto chain = buildMutationChainForRead(part_info, read_columns, storage_snapshot, context);
     auto settings = ExpressionActionsSettings(context);
 
-    /// Columns the surviving on-fly chain will overwrite. Attached to every
-    /// pre-`MODIFY` step so `MergeTreeReadersChain::executeActionsBeforePrewhere`
-    /// can skip `performRequiredConversions` for them: their on-disk value is
-    /// about to be replaced and pre-casting it could fail on values the chain
-    /// will discard (for example, `_CAST('x', UInt64)` before `UPDATE v = '100'`).
-    ///
-    /// The set is built from the chain that `filterMutationCommands` actually
-    /// returns for this `read_columns`. Commands the query does not need are
-    /// dropped there, otherwise an earlier surviving step that reads one of
-    /// those columns as a source would see the on-disk type while the block
-    /// already advertises the post-`MODIFY` type.
-    ///
-    /// `MutationActions::dag.getOutputs()` would give a superset (it lists
-    /// passthrough columns too), so we read the assignment targets directly
-    /// from the surviving commands.
-    ///
-    /// The skip is keyed on storage column names downstream
-    /// (`MergeTreeReadersChain::executeActionsBeforePrewhere` calls
-    /// `getNameInStorage()`). Assignment targets are top-level columns today;
-    /// if per-subcolumn assignments to `Nested` columns ever become
-    /// supported, the reader-side key has to switch accordingly.
-    NameSet columns_overwritten_by_chain;
-    for (const auto & command : chain.commands)
+    /// The columns with rows that are evaluated from the values of other columns.
+    NameSet derived_columns;
+    for (const auto & column : chain.read_columns)
     {
-        auto ast = command.ast();
-        if (!ast)
-        {
+        if (!metadata_snapshot->getColumns().getDefault(column))
             continue;
-        }
-        if (command.type == MutationCommand::UPDATE)
-        {
-            for (const auto & [column, _] : getColumnToUpdateExpression(*ast))
-            {
-                columns_overwritten_by_chain.insert(column);
-            }
-        }
-        else if (command.type == MutationCommand::DELETE)
-        {
-            /// Inserted for any chained `DELETE`. Lightweight delete
-            /// arrives as a `DELETE`-typed command without the original
-            /// `_row_exists = 0` assignment, so the explicit insert is
-            /// the only way to keep it skipped. Plain `ALTER DELETE` does
-            /// not have an on-disk `_row_exists`, so the insert is a
-            /// no-op for `performRequiredConversions`.
-            columns_overwritten_by_chain.insert(RowExistsColumn::name);
-        }
+
+        auto type_in_part = tryGetStoredColumnType(part_info, *this, column, /*share_nested_offsets=*/ true);
+        if (!type_in_part || mayHaveNullsToFill(metadata_snapshot->getColumns().get(column).type, type_in_part, this, column))
+            derived_columns.insert(column);
     }
 
     auto actions_chain = getMutationActions(part_info, std::move(chain), metadata_snapshot, context);
@@ -471,9 +450,22 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
                 "_sample_factor", ColumnWithTypeAndName{column->getPtr(), type, "_sample_factor"});
         }
 
-        /// For mutations before ALTER MODIFY we should not apply conversions
-        /// because correctness of ALTER MODIFY may depend on the result of mutation.
-        bool perform_alter_conversions = !version_of_alter_mutation || actions.mutation_version > version_of_alter_mutation;
+        /// A derived column is valid only for the data version of the step, so the step does not pass it on,
+        /// and every step that needs the column evaluates it again. A column that a mutation updates is not derived any more.
+        auto & outputs = actions.dag.getOutputs();
+        std::erase_if(outputs, [&](const auto * output)
+        {
+            return output->type == ActionsDAG::ActionType::INPUT && derived_columns.contains(output->result_name)
+                && output->result_name != actions.filter_column_name;
+        });
+        for (const auto * output : outputs)
+            derived_columns.erase(output->result_name);
+        actions.dag.removeUnusedActions(/*allow_remove_inputs=*/ true, /*allow_constant_folding=*/ false);
+
+        /// The step only reads derived columns for the next steps, which read them themselves.
+        if (outputs.empty())
+            continue;
+
         bool is_filter = !actions.filter_column_name.empty();
 
         PrewhereExprStep step
@@ -483,8 +475,6 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .filter_column_name = actions.filter_column_name,
             .remove_filter_column = false,
             .need_filter = is_filter,
-            .perform_alter_conversions = perform_alter_conversions,
-            .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
             .is_mutation_step = true,
         };
@@ -591,10 +581,12 @@ static void addColumnsRequiredForMaterialized(
 }
 
 AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRead(
+    const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
-    const StorageMetadataPtr & metadata_snapshot,
+    const StorageSnapshotPtr & storage_snapshot,
     const ContextPtr & context) const
 {
+    const auto & metadata_snapshot = storage_snapshot->metadata;
     MutationChainForRead chain;
     NameSet read_columns_set;
 
@@ -607,7 +599,7 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
 
     MaterializedColumnDependencies dependencies(metadata_snapshot->getColumns(), context);
 
-    /// Adding what a MATERIALIZED recalculation needs and filtering the commands feed each other: the
+    /// Adding what a `DEFAULT` or a MATERIALIZED recalculation needs and filtering the commands feed each other: the
     /// filter keeps a command only if it touches the read set, and adds what that command reads —
     /// possibly a MATERIALIZED column (`DELETE WHERE m2 > 100`) whose own dependencies the next round
     /// adds in turn.
@@ -615,6 +607,11 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     do
     {
         old_read_columns_size = chain.read_columns.size();
+        /// The columns that are read to evaluate a `DEFAULT` must be mutated as well.
+        for (const auto & column : getColumnsRequiredForDefaults(part_info, storage_snapshot, chain.read_columns))
+            if (read_columns_set.emplace(column).second)
+                chain.read_columns.push_back(column);
+
         addColumnsRequiredForMaterialized(chain.read_columns, read_columns_set, dependencies, all_updated_columns);
         chain.commands = filterMutationCommands(chain.read_columns, read_columns_set, metadata_snapshot);
     } while (old_read_columns_size != chain.read_columns.size());

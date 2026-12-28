@@ -1,6 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
 
@@ -9,26 +10,18 @@ namespace DB
 
 using RangeReaders = std::vector<MergeTreeRangeReader>;
 
-struct ColumnForPatch
+/// A column of the block that a patch part updates.
+struct ColumnToPatch
 {
-    enum class Order
-    {
-        /// Apply patch before converting the column to actual type.
-        BeforeConversions,
-        /// Apply patch after converting the column to actual type.
-        AfterConversions,
-        /// Apply patch after evaluating missing defaults for the column.
-        AfterEvaluatingDefaults,
-    };
-
-    ColumnForPatch(const String & column_name_, Order order_) : column_name(column_name_), order(order_) {}
-
-    String column_name;
-    Order order;
+    String name;
+    DataTypePtr type_in_patch;
+    /// The column of the patch with the new values: another column if the patch lacks the subcolumn `name`.
+    String source_name;
 };
 
-using ColumnsForPatch = std::vector<ColumnForPatch>;
-using ColumnsForPatches = std::vector<ColumnsForPatch>;
+using ColumnsToPatch = VectorWithMemoryTracking<ColumnToPatch>;
+/// The patches that are not applied to the block yet: the columns to update for each patch reader.
+using PendingPatches = VectorWithMemoryTracking<ColumnsToPatch>;
 
 /// Cached for the same reason as `getMergeTreeRangeReaderLogger`: a readers chain is built for every
 /// read task, and `getLogger` would take a process-global mutex each time.
@@ -64,17 +57,20 @@ private:
     void executeActionsBeforePrewhere(
         ReadResult & result,
         Columns & read_columns,
-        MergeTreeRangeReader & range_reader,
+        size_t reader_index,
         const Block & previous_header,
-        const NameSet & previous_step_columns,
         size_t num_read_rows) const;
 
-    /// Evaluates default expressions for columns that are absent in part.
+    /// Evaluates default expressions for columns that are absent in part, and for `rows_to_fill` of the other columns.
     void evaluateMissingDefaults(
-        MergeTreeRangeReader & range_reader,
+        const MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
+        const Block & rows_to_fill,
         Columns & columns) const;
+
+    /// Whether the later readers may need the columns that the step of the reader projects out.
+    [[nodiscard]] bool keepsProjectedColumns(size_t reader_index) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -92,17 +88,21 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns, const NameSet & previous_step_columns) const;
 
+    /// The patches with the data versions in (min_version, max_version] that update the columns of the block.
+    [[nodiscard]] PendingPatches getPendingPatches(
+        const Block & block, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const;
+
+    /// Applies the pending patches to the columns that the block has in the same type as the patch.
+    void applyPatchesInPlace(
+        Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version, PendingPatches & pending_patches) const;
+
+    /// Applies all pending patches. A column missing in the part has only the values written by patches after that,
+    /// and a NULL written before `ALTER MODIFY COLUMN` to a type without NULLs is not a value of the column.
+    /// The rows without values are added to `rows_to_fill`, they have to be filled from the `DEFAULT` of the column.
     void applyPatches(
-        const Block & result_header,
-        Columns & result_columns,
-        Block & versions_block,
-        std::optional<UInt64> min_version,
-        std::optional<UInt64> max_version,
-        const ColumnsForPatches & columns_for_patches,
-        const std::set<ColumnForPatch::Order> & suitable_orders,
-        const Block & additional_columns) const;
+        Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version,
+        size_t num_rows, PendingPatches & pending_patches, Block & rows_to_fill) const;
 
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
@@ -118,19 +118,13 @@ private:
     /// Only the steps before it keep the columns they project out.
     size_t last_reader_evaluating_defaults = 0;
 
-    /// Storage names of overwritten columns that an on-fly MUTATION step genuinely consumes
-    /// as a function input before any step overwrites them. They must still be converted to
-    /// the post-`MODIFY` metadata type, otherwise the consuming action sees a type/storage
-    /// mismatch. The keep-old fallback of an `UPDATE` (`if(cond, expr, col)`'s third argument)
-    /// counts as a genuine consume too; it is ignored ONLY when `cond` is a compile-time
-    /// constant-true, because then `FunctionIf` never reads the on-disk `col`. A real same-step
-    /// read such as `UPDATE col = f(col)` always forces conversion. Columns whose sole reference
-    /// is a constant-true fallback stay skipped; query PREWHERE steps are excluded (they convert
-    /// at their own turn).
-    /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
-    NameSet columns_consumed_by_chain_actions;
+    /// For every reader, the columns whose values are not needed, see `collectOverwrittenColumns`.
+    VectorWithMemoryTracking<NameSet> overwritten_columns;
 
     NameSet columns_computed_by_mutation_steps;
+
+    /// Data version of the part, the same for all patches.
+    UInt64 source_data_version = 0;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user

@@ -1,0 +1,57 @@
+v1
+an input that is missing in the part is patched
+0	0	5	6	1
+1	100	100	101	101
+2	2	5	6	3
+0	5	6
+1	100	101
+2	5	0
+an old patch with NULL and with a value that is overwritten
+1	[5,6]
+2	[8]
+3	[8]
+1	[5,6]
+2	[7]
+the part and the patch store different types
+1	42
+2	2
+an update between an on-fly mutation and a change of the type
+0	0	0
+1	10	1
+2	10	0
+3	0	0
+v2
+an input that is missing in the part is patched
+0	0	5	6	1
+1	100	100	101	101
+2	2	5	6	3
+0	5	6
+1	100	101
+2	5	0
+an old patch with NULL and with a value that is overwritten
+1	[5,6]
+2	[8]
+3	[8]
+1	[5,6]
+2	[7]
+the part and the patch store different types
+1	42
+2	2
+an update between an on-fly mutation and a change of the type
+0	0	0
+1	10	1
+2	10	0
+3	0	0
+the default that replaces NULL reads another column
+a
+d0
+0
+a default reads a column updated on the fly
+6
+5	6
+a step reads no columns
+5
+a subcolumn is read by a mutation and by the query
+1	3	abc
+overwritten values of a column with a dotted name are not converted
+['a','b']

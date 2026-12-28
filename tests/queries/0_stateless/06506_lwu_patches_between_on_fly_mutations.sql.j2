@@ -1,0 +1,54 @@
+-- An on-fly mutation sees the patches that are older than the mutation, and the newer patches are applied to its result.
+
+SET enable_lightweight_update = 1, alter_sync = 0, mutations_sync = 0, apply_mutations_on_fly = 1;
+
+{% for version in ['v1', 'v2'] -%}
+
+SELECT '{{ version }}';
+
+DROP TABLE IF EXISTS t_lwu_order SYNC;
+
+CREATE TABLE t_lwu_order (id UInt64, a UInt64, b UInt64, v String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, patch_parts_version = '{{ version }}';
+
+SYSTEM STOP MERGES t_lwu_order;
+INSERT INTO t_lwu_order VALUES (1, 10, 20, 'x'), (2, 11, 21, '7'), (3, 12, 22, 'x'), (4, 13, 23, '8');
+
+SELECT 'the step that reads the deletion mask has no version';
+DELETE FROM t_lwu_order WHERE id = 4 SETTINGS lightweight_delete_mode = 'lightweight_update_force';
+UPDATE t_lwu_order SET b = 30 WHERE id = 1;
+ALTER TABLE t_lwu_order UPDATE a = b + 1 WHERE id != 3;
+UPDATE t_lwu_order SET b = 17 WHERE 1;
+SELECT id, a, b FROM t_lwu_order ORDER BY id;
+SELECT id, a FROM t_lwu_order ORDER BY id;
+
+SELECT 'the default of a missing column is evaluated for the version of each mutation';
+ALTER TABLE t_lwu_order ADD COLUMN d UInt64 DEFAULT b * 2;
+ALTER TABLE t_lwu_order UPDATE a = d WHERE id = 3;
+UPDATE t_lwu_order SET b = 18 WHERE id != 2;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id;
+
+SELECT 'the old values of the column are not read';
+ALTER TABLE t_lwu_order UPDATE d = 28 WHERE 1;
+UPDATE t_lwu_order SET d = 5 WHERE id = 2;
+ALTER TABLE t_lwu_order UPDATE a = d + 1 WHERE id != 1;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id;
+SELECT id, a FROM t_lwu_order ORDER BY id;
+
+SELECT 'materialized';
+SYSTEM START MERGES t_lwu_order;
+ALTER TABLE t_lwu_order DELETE WHERE id = 0 SETTINGS mutations_sync = 2;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id SETTINGS apply_mutations_on_fly = 0, apply_patch_parts = 0;
+
+SELECT 'overwritten values are not converted';
+SYSTEM STOP MERGES t_lwu_order;
+UPDATE t_lwu_order SET v = 'y' WHERE id = 2;
+ALTER TABLE t_lwu_order UPDATE v = '100' WHERE 1;
+UPDATE t_lwu_order SET v = '200' WHERE id = 3;
+ALTER TABLE t_lwu_order MODIFY COLUMN v UInt64;
+SELECT id, v, toTypeName(v) FROM t_lwu_order ORDER BY id;
+
+DROP TABLE t_lwu_order SYNC;
+
+{% endfor -%}

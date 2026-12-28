@@ -116,6 +116,8 @@ public:
     [[nodiscard]] const ActionsDAG & getActionsDAG() const { return actions_dag; }
     [[nodiscard]] const ColumnNumbers & getResultPositions() const { return result_positions; }
     [[nodiscard]] const ExpressionActionsSettings & getSettings() const { return settings; }
+    /// Whether `execute` leaves in the block only the result columns.
+    [[nodiscard]] bool projectsInputs() const { return project_inputs; }
 
     /// Get a list of input columns.
     [[nodiscard]] Names getRequiredColumns() const;
