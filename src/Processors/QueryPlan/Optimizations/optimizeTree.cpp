@@ -1025,7 +1025,7 @@ void optimizeTreeSecondPass(
                         [&](QueryPlan::Node &)
                         {
                             if (optimization_settings.optimize_lazy_final)
-                                optimizeLazyFinal(sub_stack, query_plan, nodes, optimization_settings);
+                                optimizeLazyFinal(sub_stack, query_plan, optimization_settings);
                         });
 
                     stack.pop_back();
@@ -1043,7 +1043,7 @@ void optimizeTreeSecondPass(
             }
 
             if (optimization_settings.optimize_lazy_final)
-                optimizeLazyFinal(stack, query_plan, nodes, optimization_settings);
+                optimizeLazyFinal(stack, query_plan, optimization_settings);
 
             stack.pop_back();
         }
@@ -1063,6 +1063,10 @@ void optimizeTreeSecondPass(
                     while (tryMergeExpressions(&frame_node, nodes, extra_settings))
                     {
                     }
+
+                /// A merge in this pass can put nested calls into one expression, after the first pass looked for them.
+                if (optimization_settings.simplify_nested_functions)
+                    trySimplifyNestedFunctions(&frame_node, nodes, extra_settings);
             });
     }
 

@@ -105,7 +105,8 @@ public:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
-        bool check_redirect_access = false);
+        bool check_redirect_access = false,
+        bool structure_is_required = true);
 
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
@@ -136,7 +137,7 @@ protected:
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
         bool check_redirect_access_ = false,
-        bool is_replayed_definition_ = false);
+        bool may_keep_format_unresolved_ = false);
 
     /// A stored definition loads with the format `auto` when its detection fails. Throws for such a table.
     void checkFormatResolved(const ContextPtr & context) const;
@@ -203,7 +204,8 @@ private:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller,
-        bool check_redirect_access);
+        bool check_redirect_access,
+        bool structure_is_required = true);
 
     virtual Block getHeaderBlock(const Names & column_names, const StorageSnapshotPtr & storage_snapshot) const = 0;
 };
@@ -458,7 +460,8 @@ public:
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
         bool is_replayed_definition_ = false,
-        bool check_redirect_access_ = false);
+        bool check_redirect_access_ = false,
+        bool may_keep_format_unresolved_ = false);
 
     String getName() const override
     {

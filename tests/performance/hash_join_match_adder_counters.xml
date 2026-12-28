@@ -1,0 +1,37 @@
+<test>
+    <settings>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <join_algorithm>hash</join_algorithm>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <enable_amac_in_hash_join>off</enable_amac_in_hash_join>
+    </settings>
+
+    <!--
+        Targeted benchmark for MatchAdder counter bookkeeping in hash join probing
+        (see #146849): covers key-only probes (record_row_refs = false) and probes
+        selecting a right-side payload (record_row_refs = true) across ALL INNER,
+        LEFT SEMI, and LEFT ANTI with mixed hits and misses.
+    -->
+
+    <create_query>CREATE TABLE ma_u_build (k UInt64, w UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE ma_u_probe (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE ma_lc_build (k LowCardinality(String), w UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE ma_lc_probe (k LowCardinality(String), v UInt64) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO ma_u_build SELECT number * 1000003, number FROM numbers_mt(8192)</fill_query>
+    <fill_query>INSERT INTO ma_u_probe SELECT (intHash64(number) % 16384) * 1000003, number FROM numbers_mt(30000000)</fill_query>
+    <fill_query>INSERT INTO ma_lc_build SELECT toString(number), number FROM numbers_mt(1000)</fill_query>
+    <fill_query>INSERT INTO ma_lc_probe SELECT toString(number % 2000), number FROM numbers_mt(30000000)</fill_query>
+
+    <query>SELECT sum(l.v) FROM ma_lc_probe AS l ALL INNER JOIN ma_lc_build AS r ON l.k = r.k FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM ma_lc_probe AS l ALL INNER JOIN ma_lc_build AS r ON l.k = r.k FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM ma_u_probe AS l ALL INNER JOIN ma_u_build AS r ON l.k = r.k FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM ma_u_probe AS l SEMI LEFT JOIN ma_u_build AS r ON l.k = r.k FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM ma_u_probe AS l LEFT ANTI JOIN ma_u_build AS r ON l.k = r.k SETTINGS anti_join_include_columns_from_both_sides = 1 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS ma_u_build</drop_query>
+    <drop_query>DROP TABLE IF EXISTS ma_u_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS ma_lc_build</drop_query>
+    <drop_query>DROP TABLE IF EXISTS ma_lc_probe</drop_query>
+</test>
