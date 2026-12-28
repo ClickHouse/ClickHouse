@@ -17,7 +17,7 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     CREATE USER ${user} NOT IDENTIFIED;
     CREATE TABLE ${db}.ts ENGINE = TimeSeries;
     INSERT INTO ${db}.ts (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDateTime64(140, 3), 7)]);
-    CREATE TABLE ${db}.saved AS timeSeriesSelector(${db}.ts, 'm', 0, 140, 'timestamp_and_value');
+    CREATE TABLE ${db}.saved AS timeSeriesSelector(${db}.ts, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value');
     GRANT SELECT ON ${db}.saved TO ${user};
 "
 for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner%'"); do
@@ -63,7 +63,7 @@ function run()
     if out=$(${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()'; fi
 }
 
-selector="timeSeriesSelector(${db}.ts_alias, 'm', 0, 140, 'timestamp_and_value')"
+selector="timeSeriesSelector(${db}.ts_alias, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value')"
 echo "describe without the grant on the table the alias points to: $(run "DESCRIBE TABLE ${selector}")"
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW COLUMNS ON ${db}.tags_private TO ${user}"
 echo "describe: $(run "DESCRIBE TABLE ${selector}")"
