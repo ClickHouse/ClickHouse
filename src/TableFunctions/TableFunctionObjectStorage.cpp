@@ -380,9 +380,7 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// materialized from one reader's missing-value bitmask, so it exists only where that reader does.
     const bool preserve_structure_for_reads = configuration->structure != "auto" && !is_insert_query
         && configuration->schemaReloadIgnoresExplicitStructure() && !columns.hasDefaults();
-    /// On the last condition `ITableFunction::execute` builds the storage now, else `StorageTableFunctionProxy` builds it on first use.
-    configuration->may_keep_format_unresolved = arguments_from_stored_definition && !replays_new_definition
-        && (!isTableDefinition(cached_columns) || (hasStaticStructure() && cached_columns == columns));
+    configuration->may_keep_format_unresolved = mayKeepFormatUnresolved(cached_columns, columns);
 
     StoragePtr storage;
     const auto & query_settings = context->getSettingsRef();
