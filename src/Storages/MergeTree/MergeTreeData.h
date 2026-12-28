@@ -2578,6 +2578,8 @@ protected:
     BackgroundSchedulePoolTaskHolder outdated_data_parts_loading_task;
     PartLoadingTreeNodes outdated_unloaded_data_parts TSA_GUARDED_BY(outdated_data_parts_mutex);
     bool outdated_data_parts_loading_canceled TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
+    /// The load starts after a delay and takes one part per run of the task, until a query waits for the parts.
+    mutable bool outdated_data_parts_loading_postponed TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
 
     mutable std::mutex unexpected_data_parts_mutex;
     mutable std::condition_variable unexpected_data_parts_cv;
@@ -2611,7 +2613,7 @@ protected:
     std::atomic_bool storage_is_writable = false;
 
     void loadOutdatedDataParts(bool is_async);
-    void startOutdatedAndUnexpectedDataPartsLoadingTask();
+    void startOutdatedAndUnexpectedDataPartsLoadingTask(UInt64 outdated_parts_delay_ms = 0);
     void stopOutdatedAndUnexpectedDataPartsLoadingTask();
 
     BackgroundSchedulePoolTaskHolder refresh_parts_task;

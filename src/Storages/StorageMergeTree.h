@@ -545,6 +545,7 @@ private:
         bool moves = false;
     };
     void startBackgroundWorkers(StartedBackgroundWorkers * started = nullptr);
+    UInt64 getOutdatedPartsLoadingDelayMs() const;
     void finishBackgroundWorkers(const StartedBackgroundWorkers & started) noexcept;
     /// Stops every background task of the table: the periodic refresh tasks, the part loaders, the cleanup
     /// thread and all assignees. Idempotent. Used after `shutdown_called` is set, both by `shutdown` and by a

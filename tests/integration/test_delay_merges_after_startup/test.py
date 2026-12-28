@@ -1,10 +1,25 @@
+from datetime import datetime
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry, assert_logs_contain_with_retry
 
 cluster = ClickHouseCluster(__file__)
-node = cluster.add_instance("node", with_zookeeper=True, stay_alive=True)
+node = cluster.add_instance(
+    "node",
+    with_zookeeper=True,
+    stay_alive=True,
+    # A table with a unique key uses transactions, which need these Keeper features.
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+        "create_if_not_exists",
+        "try_remove",
+    ],
+)
 
 
 @pytest.fixture(scope="module")
@@ -270,4 +285,93 @@ def test_delay_merges_after_startup(started_cluster):
         "t_partitions",
         "t_new",
     ] + replicated:
+        node.query(f"DROP TABLE {table} SYNC")
+
+
+OUTDATED_PARTS = "SELECT count() FROM system.parts WHERE database = 'default' AND table = '{}' AND NOT active"
+
+
+def outdated_parts(table):
+    return node.query(OUTDATED_PARTS.format(table))
+
+
+def wait_outdated_parts(table, expected):
+    assert_eq_with_retry(
+        node,
+        OUTDATED_PARTS.format(table),
+        expected,
+        retry_count=240,
+        sleep_time=0.5,
+    )
+
+
+def wait_log_time(table, message):
+    # The table UUID in the logger name matches only this instance of the table.
+    uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = 'default' AND name = '{table}'"
+    ).strip()
+    pattern = f"{uuid}).*{message}"
+    assert_logs_contain_with_retry(node, pattern, retry_count=240, sleep_time=0.5)
+    line = node.grep_in_log(pattern, only_latest=True).splitlines()[-1]
+    return datetime.strptime(line[:26], "%Y.%m.%d %H:%M:%S.%f")
+
+
+def test_outdated_parts_are_loaded_later(started_cluster):
+    delays = {
+        "o_control": 0,
+        "o_unique": 3600,
+        "o_expire": 5,
+        "o_insert": 3600,
+        "o_wait": 3600,
+        "o_check": 3600,
+    }
+    outdated = {}
+    for table, delay in delays.items():
+        node.query(
+            f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY x "
+            f"{'UNIQUE KEY x' if table == 'o_unique' else ''} "
+            f"SETTINGS old_parts_lifetime = 3600, delay_merges_after_startup_seconds = {delay}",
+            settings={"enable_unique_key": 1},
+        )
+        insert_parts(table)
+        node.query(f"OPTIMIZE TABLE {table} FINAL")
+        outdated[table] = outdated_parts(table)
+        assert int(outdated[table]) >= 3
+    outdated_part = node.query(
+        "SELECT name FROM system.parts WHERE database = 'default' AND table = 'o_check' AND NOT active LIMIT 1"
+    ).strip()
+
+    node.restart_clickhouse()
+
+    # An INSERT does not start the load. A merge would add its own outdated parts.
+    node.query("SYSTEM STOP MERGES o_insert")
+    node.query("INSERT INTO o_insert VALUES (100)")
+
+    # The load is not postponed without the delay and for a table with a unique key.
+    wait_outdated_parts("o_control", outdated["o_control"])
+    wait_outdated_parts("o_unique", outdated["o_unique"])
+
+    # It starts on its own after the delay.
+    wait_outdated_parts("o_expire", outdated["o_expire"])
+    assert outdated_parts("o_insert") == "0\n"
+    assert outdated_parts("o_wait") == "0\n"
+    postponed = wait_log_time("o_expire", "outdated data parts is postponed")
+    loaded = wait_log_time("o_expire", "Loaded 1 outdated data parts")
+    assert (loaded - postponed).total_seconds() >= 5
+
+    # A query that waits for the parts starts the load at once.
+    node.query("SYSTEM WAIT LOADING PARTS o_wait", timeout=120)
+    assert outdated_parts("o_wait") == outdated["o_wait"]
+
+    # CHECK of an active part does not need the outdated ones, CHECK of an outdated part loads them.
+    active_part = node.query(
+        "SELECT name FROM system.parts WHERE database = 'default' AND table = 'o_check' AND active"
+    ).strip()
+    check = "CHECK TABLE o_check PART '{}' SETTINGS check_query_single_value_result = 1"
+    assert node.query(check.format(active_part)) == "1\n"
+    assert outdated_parts("o_check") == "0\n"
+    assert node.query(check.format(outdated_part), timeout=120) == "1\n"
+    assert outdated_parts("o_check") == outdated["o_check"]
+
+    for table in delays:
         node.query(f"DROP TABLE {table} SYNC")

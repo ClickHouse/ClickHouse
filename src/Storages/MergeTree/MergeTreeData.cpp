@@ -5255,9 +5255,10 @@ try
             return;
         }
 
-        LOG_DEBUG(log, "Loading {} outdated data parts {}",
-            outdated_unloaded_data_parts.size(),
-            is_async ? "asynchronously" : "synchronously");
+        if (!outdated_data_parts_loading_postponed)
+            LOG_DEBUG(log, "Loading {} outdated data parts {}",
+                outdated_unloaded_data_parts.size(),
+                is_async ? "asynchronously" : "synchronously");
     }
 
     /// Stops at table shutdown like the loading below, so a long testing sleep does not delay the shutdown.
@@ -5325,6 +5326,8 @@ try
         Canceled,
         /// The background workers were disabled, see `StorageMergeTree::alter`.
         Suspended,
+        /// One part of a postponed load was handed to the pool, the next run of the task loads the next one.
+        Postponed,
         /// Every part was handed to the pool.
         Drained,
     };
@@ -5363,6 +5366,9 @@ try
 
             part = outdated_unloaded_data_parts.back();
             outdated_unloaded_data_parts.pop_back();
+
+            if (is_async && outdated_data_parts_loading_postponed && !outdated_unloaded_data_parts.empty())
+                stop_reason = StopReason::Postponed;
         }
 
         /// The captured locals will outlive runner, so capturing by reference is ok
@@ -5459,6 +5465,9 @@ try
             has_retryable_exception = true;
             break;
         }
+
+        if (stop_reason == StopReason::Postponed)
+            break;
     }
 
     /// Wait for every queued load without holding `outdated_data_parts_mutex`: a load that found the
@@ -5496,6 +5505,12 @@ try
             getExceptionMessage(retryable_exception, /*with_stacktrace=*/ false));
 
         outdated_data_parts_loading_task->scheduleAfter(loading_parts_max_backoff_ms);
+        return;
+    }
+
+    if (stop_reason == StopReason::Postponed)
+    {
+        outdated_data_parts_loading_task->schedule();
         return;
     }
 
@@ -5558,6 +5573,12 @@ void MergeTreeData::waitForOutdatedPartsToBeLoaded() const TSA_NO_THREAD_SAFETY_
         query_status = query_context->getProcessListElementSafe();
 
     std::unique_lock lock(outdated_data_parts_mutex);
+
+    if (outdated_data_parts_loading_postponed)
+    {
+        outdated_data_parts_loading_task.getTaskInfoPtr()->schedule();
+        outdated_data_parts_loading_postponed = false;
+    }
 
     /// Nothing notifies the condition variable on `KILL QUERY` or `max_execution_time`, so wait in slices to notice them.
     /// The query is checked after the last slice too, because the caller changes the table right after the wait.
@@ -5626,10 +5647,22 @@ void MergeTreeData::waitForUnexpectedPartsToBeLoaded() const TSA_NO_THREAD_SAFET
     LOG_TRACE(log, "Finished waiting for unexpected data parts to be loaded");
 }
 
-void MergeTreeData::startOutdatedAndUnexpectedDataPartsLoadingTask()
+void MergeTreeData::startOutdatedAndUnexpectedDataPartsLoadingTask(UInt64 outdated_parts_delay_ms)
 {
     if (outdated_data_parts_loading_task)
-        outdated_data_parts_loading_task->activateAndSchedule();
+    {
+        std::lock_guard lock(outdated_data_parts_mutex);
+        outdated_data_parts_loading_postponed = outdated_parts_delay_ms != 0;
+        outdated_data_parts_loading_task->activate();
+        if (outdated_data_parts_loading_postponed)
+        {
+            LOG_DEBUG(log, "Loading of {} outdated data parts is postponed by {} ms",
+                outdated_unloaded_data_parts.size(), outdated_parts_delay_ms);
+            outdated_data_parts_loading_task->scheduleAfter(outdated_parts_delay_ms);
+        }
+        else
+            outdated_data_parts_loading_task->schedule();
+    }
     if (unexpected_data_parts_loading_task)
         unexpected_data_parts_loading_task->activateAndSchedule();
 }
