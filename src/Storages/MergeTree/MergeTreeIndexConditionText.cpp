@@ -2275,7 +2275,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         /// The function is rewritten even when the index is not used, so these cases return a query without patterns.
-        auto rewrite_only = [&]
+        /// Named `rewrite_only_query` to avoid shadowing the `rewrite_only` flag above (map-element default-value case).
+        auto rewrite_only_query = [&]
         {
             out.function = RPNElement::FUNCTION_UNKNOWN;
             out.text_search_queries.emplace_back(
@@ -2323,7 +2324,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         const bool has_empty_needle = std::ranges::any_of(needles, [](const String & needle) { return needle.empty(); });
         if ((has_preprocessor && !applies_preprocessor) || has_postprocessor || needles.empty() || has_empty_needle
             || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
-            return rewrite_only();
+            return rewrite_only_query();
 
         /// Direct read returns UInt8 and loses a NULL result, which `NOT` would turn into true.
         auto pattern_read_mode = affix_patterns_allowed ? direct_read_mode : TextIndexDirectReadMode::None;
