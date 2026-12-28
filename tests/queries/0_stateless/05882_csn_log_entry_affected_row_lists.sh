@@ -58,13 +58,11 @@ NODE=$(printf 'csn-%010d' "$CSN")
 # only way it can reach it is through deserialize accepting this entry.
 $CLICKHOUSE_CLIENT -q "SELECT 'snapshot_behind_crafted_csn', transactionLatestSnapshot() < $CSN"
 
-# The entry is system-global, so it is removed again on every exit path, before the assertions can
-# fail. Should deserialize ever reject the payload - the regression this test is here to catch - the
-# thread that loads new entries would retry that same entry forever and every later SYSTEM SYNC
-# TRANSACTION LOG on this server would time out. system.zookeeper only writes, so the node is
-# removed through Keeper, the way 05229_fetch_entry_for_local_part_missing_in_zookeeper.sh removes a
-# part node by hand. Registered before the insert, so an interrupt in between is covered too.
+# A rejected entry would be retried forever and block every later test, so it is removed on exit.
+# A loaded entry stays: the server does not expect the newest log entry to disappear.
+absorbed=0
 cleanup() {
+    [ "$absorbed" = 1 ] && return
     $CLICKHOUSE_KEEPER_CLIENT -q "rm '$LOG_PATH/$NODE'" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -75,7 +73,7 @@ $CLICKHOUSE_CLIENT -q \
 # Bounded: the create fires the watch that the loading thread keeps on /log, so one iteration is
 # the normal case. The bound is what turns a rejected payload into a failure instead of a hang.
 for ((i = 0; i < POLL_TRIES; i++)); do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT transactionLatestSnapshot() >= $CSN")" = "1" ] && break
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT transactionLatestSnapshot() >= $CSN")" = "1" ] && { absorbed=1; break; }
     sleep "$POLL_INTERVAL"
 done
 

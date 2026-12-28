@@ -936,7 +936,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         ContextPtr query_context,
         bool allow_attach_while_readonly,
-        bool deduplicate_part);
+        bool deduplicate_part,
+        bool check_simple_aggregate_functions);
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr query_context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context) override;
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;
@@ -1048,7 +1049,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override
