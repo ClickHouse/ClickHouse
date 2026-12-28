@@ -2258,7 +2258,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         /// The function is rewritten even when the index is not used, so these cases return a query without patterns.
-        auto rewrite_only = [&]
+        auto rewrite_without_index = [&]
         {
             out.function = RPNElement::FUNCTION_UNKNOWN;
             out.text_search_queries.emplace_back(
@@ -2282,7 +2282,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// An empty needle matches everything, so the index does not help.
         if (has_preprocessor || has_postprocessor || needle.empty()
             || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
-            return rewrite_only();
+            return rewrite_without_index();
 
         /// Direct read returns UInt8 and loses a NULL result, which `NOT` would turn into true.
         /// Its row fallback cannot rebuild a lambda, so an expression with one is not read directly.
