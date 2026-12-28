@@ -17162,8 +17162,9 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
                     while (!parts_mover.moves_blocker.isCancelled() && plan->claim(first, last))
                     {
                         const auto outcome = movePartsRange(moving_tagger, read_settings, write_settings, false, first, last);
+                        /// Preserve delayed rescheduling if a later range is postponed.
                         if (outcome != MovePartsOutcome::PartsMoved)
-                            break;
+                            return false;
                         moved = true;
                     }
                     return moved;
