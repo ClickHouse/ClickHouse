@@ -422,7 +422,7 @@ private:
             return nullptr;
 
         auto gcs_object_storage = std::dynamic_pointer_cast<GCSObjectStorage>(getInnermostObjectStorage(disk->getObjectStorage()));
-        if (!gcs_object_storage || !gcs_object_storage->isSameEndpoint(s3_uri.endpoint))
+        if (!gcs_object_storage || !gcs_object_storage->canCopyBetweenBucketsAt(s3_uri.endpoint))
             return nullptr;
         return gcs_object_storage;
     }

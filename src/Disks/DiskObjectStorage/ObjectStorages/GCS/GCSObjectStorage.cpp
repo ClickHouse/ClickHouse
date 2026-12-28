@@ -594,11 +594,17 @@ bool isSameGCSEndpoint(const String & endpoint_override, const String & endpoint
         && !has_path(ours) && !has_path(other);
 }
 
+/// The custom headers of a client go with every request, so a rewrite would apply them to the copy outside of the disk as well.
+bool canCopyBetweenBucketsAtEndpoint(const GCSObjectStorageSettings & settings, const String & endpoint)
+{
+    return settings.headers.empty() && isSameGCSEndpoint(settings.endpoint_override, endpoint);
 }
 
-bool GCSObjectStorage::isSameEndpoint(const String & endpoint) const
+}
+
+bool GCSObjectStorage::canCopyBetweenBucketsAt(const String & endpoint) const
 {
-    return isSameGCSEndpoint(getClientWithSettings()->settings.endpoint_override, endpoint);
+    return canCopyBetweenBucketsAtEndpoint(getClientWithSettings()->settings, endpoint);
 }
 
 std::optional<String> GCSObjectStorage::tryGetDefaultStorageClass(
@@ -638,10 +644,10 @@ bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
     /// the request timeout. The limit does not apply to the other copies, which are a single request of any size.
     static constexpr std::int64_t max_bytes_per_request = 256 * 1024 * 1024;
 
-    /// The endpoint is checked on the same client that copies, so a reload of the disk in between cannot send the copy
-    /// to a same-named bucket of another service.
+    /// The endpoint and the headers are checked on the same client that copies, so a reload of the disk in between cannot
+    /// send the copy to a same-named bucket of another service or with the headers of the disk.
     auto snapshot = getClientWithSettings();
-    if (!isSameGCSEndpoint(snapshot->settings.endpoint_override, endpoint))
+    if (!canCopyBetweenBucketsAtEndpoint(snapshot->settings, endpoint))
         return false;
 
     /// A rewrite inherits the storage class of the source unless it is given.

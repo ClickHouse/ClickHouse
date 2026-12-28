@@ -99,10 +99,12 @@ public:
         IObjectStorage & object_storage_to,
         std::optional<ObjectAttributes> object_to_attributes = {}) override;
 
-    /// Whether the requests of this storage go to `endpoint` (scheme, host and port, without a bucket), so that an
-    /// object of a bucket addressed through that endpoint, e.g. by the S3-compatible API, can be copied server-side.
-    /// Only an early exit: `tryCopyObjectBetweenBuckets` checks it again on the client it copies with.
-    bool isSameEndpoint(const String & endpoint) const;
+    /// Whether an object of a bucket addressed through `endpoint` (scheme, host and port, without a bucket), e.g. by the
+    /// S3-compatible API, can be copied server-side by this storage: its requests go to that endpoint, and it has no
+    /// custom headers, which would apply to an object outside of this storage too (e.g. `x-goog-encryption-*` would encrypt
+    /// a copy in a backup with the key of the disk). Only an early exit: `tryCopyObjectBetweenBuckets` checks it again
+    /// on the client it copies with.
+    bool canCopyBetweenBucketsAt(const String & endpoint) const;
 
     /// The storage class that a regular upload to `bucket` gets, for `tryCopyObjectBetweenBuckets`. Null if it cannot be
     /// told: the credentials of this storage may not read the metadata of the bucket (`storage.buckets.get`, which the
@@ -113,7 +115,7 @@ public:
     /// of this storage, but neither its bucket nor its key prefix. For a bucket that is not behind an `IObjectStorage`,
     /// e.g. a backup destination accessed through the S3-compatible API. `storage_class` must not be empty: a rewrite
     /// would inherit the class of the source otherwise. `request_options` override the retry policy of this storage.
-    /// Returns false if the requests of this storage do not go to `endpoint`, or the service refuses the copy to these
+    /// Returns false if `canCopyBetweenBucketsAt` is false for `endpoint`, or the service refuses the copy to these
     /// credentials.
     bool tryCopyObjectBetweenBuckets(
         const String & endpoint,
