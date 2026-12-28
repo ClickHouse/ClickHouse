@@ -4715,6 +4715,12 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
     /// otherwise a concurrently appearing covering part makes us report, undelay and detach a part
     /// that is still active.
     DataPartsVector removed_parts;
+    /// Collected here, because the rollback releases the parts.
+    NameSet disks_to_sync_after_rollback;
+    if (force_sync)
+        for (const auto & part : new_parts)
+            disks_to_sync_after_rollback.insert(part->getDataPartStorage().getDiskName());
+
     try
     {
         transaction.renameParts();
@@ -4735,6 +4741,13 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
     }
     catch (...)
     {
+        /// The renames may already be durable. If the rollback were not, a power loss would bring the empty parts back
+        /// and apply the failed operation. The destructor of the guard syncs, and only logs a failure.
+        SCOPE_EXIT_SAFE({
+            for (const auto & disk_name : disks_to_sync_after_rollback)
+                SyncGuardPtr guard = getStoragePolicy()->getDiskByName(disk_name)->getDirectorySyncGuard(relative_data_path);
+        });
+
         /// Ok: the function rethrows the current exception.
         removeRolledBackEmptyPartsAndRethrow(new_parts, transaction);
     }
