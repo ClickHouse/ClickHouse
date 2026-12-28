@@ -20,6 +20,7 @@ printf '{"a":1,"%s":1}' "$U" | $CLICKHOUSE_GRPC_CLIENT --port "${CLICKHOUSE_PORT
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), countIf(position(message, ' in format JSONEachRow ') > 0) FROM system.text_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND level = 'Warning'
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND level = 'Warning'
       AND position(message, 'Field \`${U}\` ') > 0"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM t_grpc"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_grpc"

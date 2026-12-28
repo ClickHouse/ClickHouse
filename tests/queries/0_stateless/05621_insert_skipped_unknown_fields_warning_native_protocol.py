@@ -230,7 +230,7 @@ def main():
     print(
         http_query(
             "SELECT count(), countIf(position(message, 'of the input data of query {} in format Native ') > 0) "
-            "FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND level = 'Warning' "
+            "FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND level = 'Warning' "
             "AND position(message, 'Field `{}` ') > 0".format(query_id, unknown)
         ),
         end="",

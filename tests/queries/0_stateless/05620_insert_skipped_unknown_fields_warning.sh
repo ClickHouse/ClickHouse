@@ -65,7 +65,7 @@ function warnings()
 {
     $CLICKHOUSE_CLIENT -q "
         SELECT count() FROM system.text_log
-        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND level = 'Warning' AND $1"
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND level = 'Warning' AND $1"
 }
 
 for _ in {1..30}; do
@@ -104,8 +104,9 @@ $CLICKHOUSE_CLIENT -q "
     FROM
     (
         SELECT [$(IFS=,; echo "${CHECKS[*]}")] AS checks FROM system.text_log
-        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND level = 'Warning'
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND level = 'Warning'
     )
     ARRAY JOIN checks AS c"
 
 $CLICKHOUSE_CLIENT -q "SELECT * FROM t ORDER BY a, b; SELECT k, sumMerge(s) FROM t_agg GROUP BY k; SELECT * FROM t_case"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t, t_agg, t_null, t_case"
