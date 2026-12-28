@@ -18987,11 +18987,13 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     out.finalizeIndexGranularity();
     out.finalizePart(new_data_part, IMergedBlockOutputStream::GatheredData{}, sync_on_insert);
 
+    new_data_part_storage->precommitTransaction();
+
     /// The destructor of the guard only logs a failed sync. A forced sync must not be acknowledged if it failed.
+    /// It follows the precommit, which creates the `data.packed` file of a part in packed storage.
     if (force_sync && sync_guard)
         sync_guard->sync();
 
-    new_data_part_storage->precommitTransaction();
     return std::make_pair(std::move(new_data_part), std::move(tmp_dir_holder));
 }
 

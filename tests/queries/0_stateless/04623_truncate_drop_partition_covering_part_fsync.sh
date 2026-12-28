@@ -6,14 +6,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# TRUNCATE / ALTER DROP PARTITION / ALTER DROP PART commit one empty covering part per removed part
-# and then unlink the covered parts before acknowledging. The covering part is the operation's only
-# on-disk commit record, so it must be durable before the ack -- otherwise a power loss right after
-# the acknowledgement rolls back the covering-part rename and the covered parts (still on disk)
-# reappear, resurrecting acked-deleted data (issue #111348). Unlike a plain INSERT these ops also
-# set remove_time=0 on the covered parts, bypassing the old_parts_lifetime retention that would
-# otherwise keep them recoverable, so the durability must not depend on the default-off
-# fsync_after_insert / fsync_part_directory settings.
+# TRUNCATE / ALTER DROP PARTITION / ALTER DROP PART commit one empty covering part per removed part.
+# The covering part is the operation's only on-disk commit record, so it must be durable before the
+# ack -- otherwise a power loss right after the acknowledgement rolls back the covering-part rename
+# and the covered parts (still on disk) reappear, resurrecting acked-deleted data (issue #111348).
+# The durability must not depend on the default-off fsync_after_insert / fsync_part_directory settings.
 #
 # We assert the durability at DEFAULT settings via ProfileEvents in query_log:
 #  - FileSync > 0: the covering part's files were fsync'd (createEmptyPart force_sync).
