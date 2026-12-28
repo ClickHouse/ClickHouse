@@ -149,14 +149,18 @@ def test_inner_iceberg_table_is_kept(started_cluster):
     node.query(f"DROP DATABASE {db} SYNC")
 
 
-@pytest.mark.parametrize("is_view", [False, True], ids=["table", "view"])
-def test_existing_table_disk_data_is_kept(started_cluster, is_view):
-    db = create_database()
-    disk = (
+def table_disk_engine(db):
+    return (
+        "ENGINE = MergeTree ORDER BY x SETTINGS table_disk = 1, "
         f"disk = disk(name = '{db}', type = object_storage, object_storage_type = local, "
         f"metadata_type = plain_rewritable, path = '/var/lib/clickhouse/custom_disks/{db}/')"
     )
-    engine = f"ENGINE = MergeTree ORDER BY x SETTINGS table_disk = 1, {disk}"
+
+
+@pytest.mark.parametrize("is_view", [False, True], ids=["table", "view"])
+def test_existing_table_disk_data_is_kept(started_cluster, is_view):
+    db = create_database()
+    engine = table_disk_engine(db)
     node.query(f"CREATE TABLE {db}.src (x Int32) ENGINE = MergeTree ORDER BY x")
     node.query(f"CREATE TABLE {db}.a (x Int32) {engine}")
     node.query(f"INSERT INTO {db}.a VALUES (1), (2), (3)")
@@ -184,6 +188,42 @@ def test_existing_table_disk_data_is_kept(started_cluster, is_view):
 
     node.query(f"ATTACH TABLE {db}.a")
     assert node.query(f"SELECT count() FROM {db}.a") == "3\n"
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_existing_detached_parts_are_kept(started_cluster):
+    db = create_database()
+    engine = f"{table_disk_engine(db)}, old_parts_lifetime = 0"
+    node.query(f"CREATE TABLE {db}.a (x Int32) {engine}")
+    node.query(f"INSERT INTO {db}.a VALUES (1), (2), (3)")
+    # A writable CREATE is refused over the parts of a table, but not over detached ones.
+    node.query(f"ALTER TABLE {db}.a DETACH PARTITION ALL")
+    assert_eq_with_retry(
+        node,
+        f"SELECT count() FROM system.parts WHERE database = '{db}' AND table = 'a'",
+        "0",
+        retry_count=120,
+        sleep_time=0.5,
+    )
+    node.query(f"DETACH TABLE {db}.a SYNC")
+
+    check_create_fails(db, "b", f"CREATE TABLE {db}.b (x Int32) {engine}")
+
+    node.query(f"ATTACH TABLE {db}.a")
+    assert (
+        node.query(
+            f"SELECT count() FROM system.detached_parts WHERE database = '{db}' AND table = 'a'"
+        )
+        == "1\n"
+    )
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_time_series_with_readonly_inner_table_is_kept(started_cluster):
+    db = create_database()
+    create_query = f"CREATE TABLE {db}.t ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree SETTINGS table_readonly = 1"
+    check_create_fails(db, "t", create_query)
+    assert len(get_inner_tables(db)) == 4
     node.query(f"DROP DATABASE {db} SYNC")
 
 
