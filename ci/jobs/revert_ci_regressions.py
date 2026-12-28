@@ -1705,9 +1705,10 @@ What you have:
   This is your main tool. `git log --first-parent --oneline <a>..<b>` gives the range, every merge
   commit message carries `Merge pull request #N` and the branch name, and
   `git show --first-parent <sha>` gives the diff. Keep `--first-parent` in both: without it `git log`
-  also lists the separate commits of the branches of the pull requests, and `git show` compares a
-  merge commit with both of its parents, which prints next to nothing and needs the branch of the
-  pull request, which is not here.
+  also lists the separate commits of the branches of the pull requests, and `git show` of a merge
+  commit also reads the tree of the pull request's branch, which is not here, and fails with
+  `unable to read tree`. When that happens on a commit of the range below, the commit can be read:
+  run it again as `git show --first-parent`.
   The history has every commit, but the trees and the files only of the `{BASE_BRANCH}` commits of
   the last {READABLE_HISTORY_DAYS} days, the ones `git log --first-parent {readable_commits}`
   lists. Among them `git show --first-parent <sha>`, `git diff <a> <b>` and `git show <sha>:<path>`
