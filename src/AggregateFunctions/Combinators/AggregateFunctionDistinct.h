@@ -82,12 +82,13 @@ struct AggregateFunctionDistinctSingleNumericOrderedData : AggregateFunctionDist
 
     bool add(const IColumn ** columns, size_t, size_t row_num, Arena *)
     {
-        return add(*columns[0], row_num);
+        return add(this->getValues(*columns[0]), row_num);
     }
 
-    bool add(const IColumn & column, size_t row_num)
+    /// Hides `add` of the base struct: the batch loops of `AggregateFunctionDistinct` call it
+    /// through `rowAdder` when `Data::getValues` exists, and the insertion order must be recorded.
+    bool add(const T * values, size_t row_num)
     {
-        const auto & values = assert_cast<const ColumnVector<T> &>(column).getData();
         const T value = values[row_num];
         if (!this->history.insert(value).second)
             return false;
