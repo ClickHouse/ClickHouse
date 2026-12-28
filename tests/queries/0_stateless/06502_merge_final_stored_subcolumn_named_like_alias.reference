@@ -37,6 +37,24 @@ prewhere_string: FINAL PREWHERE	1	new
 prewhere_string: FINAL PREWHERE	2	new
 prewhere_ephemeral: FINAL PREWHERE	1	new
 prewhere_ephemeral: FINAL PREWHERE	2	new
+default_same_type: FINAL	1	new	22	23	22
+default_same_type: FINAL	2	new	22	23	22
+default_same_type: FINAL PREWHERE	1	new	23	22
+default_same_type: FINAL PREWHERE	2	new	23	22
+default_same_type: merged	1	new	22	23	22	1000
+default_same_type: merged	2	new	22	23	22	1000
+default_string: FINAL	1	new	22	2	22
+default_string: FINAL	2	new	22	2	22
+default_string: FINAL PREWHERE	1	new	2	22
+default_string: FINAL PREWHERE	2	new	2	22
+default_string: merged	1	new	22	2	22	1000
+default_string: merged	2	new	22	2	22	1000
+default_ephemeral: FINAL	1	new	22	56	55
+default_ephemeral: FINAL	2	new	22	56	55
+default_ephemeral: FINAL PREWHERE	1	new	56	55
+default_ephemeral: FINAL PREWHERE	2	new	56	55
+default_ephemeral: merged	1	new	22	56	55	1000
+default_ephemeral: merged	2	new	22	56	55	1000
 json_version: FINAL	1	1	new
 json_version: FINAL	2	1	new
 json_version: merged	1	1	new
@@ -111,6 +129,24 @@ prewhere_string: FINAL PREWHERE	1	new
 prewhere_string: FINAL PREWHERE	2	new
 prewhere_ephemeral: FINAL PREWHERE	1	new
 prewhere_ephemeral: FINAL PREWHERE	2	new
+default_same_type: FINAL	1	new	22	23	22
+default_same_type: FINAL	2	new	22	23	22
+default_same_type: FINAL PREWHERE	1	new	23	22
+default_same_type: FINAL PREWHERE	2	new	23	22
+default_same_type: merged	1	new	22	23	22	1000
+default_same_type: merged	2	new	22	23	22	1000
+default_string: FINAL	1	new	22	2	22
+default_string: FINAL	2	new	22	2	22
+default_string: FINAL PREWHERE	1	new	2	22
+default_string: FINAL PREWHERE	2	new	2	22
+default_string: merged	1	new	22	2	22	1000
+default_string: merged	2	new	22	2	22	1000
+default_ephemeral: FINAL	1	new	22	56	55
+default_ephemeral: FINAL	2	new	22	56	55
+default_ephemeral: FINAL PREWHERE	1	new	56	55
+default_ephemeral: FINAL PREWHERE	2	new	56	55
+default_ephemeral: merged	1	new	22	56	55	1000
+default_ephemeral: merged	2	new	22	56	55	1000
 json_version: FINAL	1	1	new
 json_version: FINAL	2	1	new
 json_version: merged	1	1	new

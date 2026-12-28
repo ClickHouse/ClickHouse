@@ -51,6 +51,29 @@ DROP TABLE {{ name }};
 
 {% endfor -%}
 
+-- In a DEFAULT, `tup.f` still means the ALIAS or EPHEMERAL column when the merge reads the stored subcolumn under the same name.
+-- A vertical merge does not read `public` for `d` (#147580).
+{% for name, alias, default in [
+    ('default_same_type', '`tup.f` UInt64 ALIAS public', '`tup.f` + 1'),
+    ('default_string', '`tup.f` String ALIAS toString(public)', 'length(`tup.f`)'),
+    ('default_ephemeral', '`tup.f` UInt64 EPHEMERAL 55', '`tup.f` + 1')] -%}
+
+CREATE TABLE {{ name }} (id UInt64, public UInt64, s String, tup Tuple(f UInt64))
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }}, enable_vertical_merge_algorithm = 0;
+SYSTEM STOP MERGES {{ name }};
+INSERT INTO {{ name }} (id, public, s, tup) VALUES (1, 22, 'new', tuple(1000)), (2, 333, 'old', tuple(767));
+INSERT INTO {{ name }} (id, public, s, tup) VALUES (1, 333, 'old', tuple(767)), (2, 22, 'new', tuple(1000));
+ALTER TABLE {{ name }} ADD COLUMN {{ alias }};
+ALTER TABLE {{ name }} ADD COLUMN d UInt64 DEFAULT {{ default }}, ADD COLUMN e String DEFAULT toString(`tup.f`);
+SELECT '{{ name }}: FINAL', id, s, public, d, e FROM {{ name }} FINAL ORDER BY id;
+SELECT '{{ name }}: FINAL PREWHERE', id, s, d, e FROM {{ name }} FINAL PREWHERE public > 0 AND d > 0 ORDER BY id;
+SYSTEM START MERGES {{ name }};
+OPTIMIZE TABLE {{ name }} FINAL;
+SELECT '{{ name }}: merged', id, s, public, d, e, tupleElement(tup, 'f') FROM {{ name }} ORDER BY id;
+DROP TABLE {{ name }};
+
+{% endfor -%}
+
 CREATE TABLE json_version (id UInt64, public UInt64, s String, j JSON(f UInt64), `j.f` UInt64 ALIAS public)
 ENGINE = ReplacingMergeTree(j.f) ORDER BY id SETTINGS {{ layout_settings }};
 SYSTEM STOP MERGES json_version;
