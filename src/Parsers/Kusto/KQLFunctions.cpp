@@ -105,13 +105,14 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     std::function<void(const IAST &)> inspect = [&](const IAST & node)
     {
         ++moment_size;
-        if (node.as<ASTIdentifier>())
+        if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() != "kql_day")
             moment_is_constant = false;
         for (const auto & child : node.children)
             inspect(*child);
     };
     inspect(*moment);
-    const bool inline_moment = moment_is_constant && moment_size <= 500 && name != "toStartOfDay";
+    /// A bare column is repeated too: the lambda is a large part of the cost per row.
+    const bool inline_moment = moment->as<ASTIdentifier>() || (moment_is_constant && moment_size <= 500);
 
     if (name == "toStartOfDay")
     {
@@ -150,10 +151,30 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     ASTPtr out_of_range = makeASTFunction("notEquals", makeASTFunction("toDate32", day()), date());
     if (next_period)
         out_of_range = makeASTFunction("or", out_of_range, not_after());
+    /// Either truncation can narrow to `DateTime`, depending on the type and on compatibility settings. The
+    /// result is then on another day, so the next one is tried.
+    const auto target = [] { return make_intrusive<ASTIdentifier>("kql_day"); };
+    const auto by_interval = [&] { return makeASTFunction("toStartOfInterval", target(), makeASTFunction("toIntervalDay", litI(1))); };
+    const auto by_trunc = [&] { return makeASTFunction("dateTrunc", litS("day"), target()); };
+    const auto same_day = [&](const ASTPtr & start)
+    {
+        return makeASTFunction("equals", makeASTFunction("toDate32", start), makeASTFunction("toDate32", target()));
+    };
+    const auto widen = [&](const ASTPtr & start) { return makeASTFunction("toDateTime64", start, lit(static_cast<UInt64>(7))); };
+    ASTPtr truncated = makeASTFunction(
+        "multiIf",
+        same_day(by_interval()),
+        widen(by_interval()),
+        same_day(by_trunc()),
+        widen(by_trunc()),
+        widen(makeASTFunction("toDate32", target())));
     ASTPtr moved = makeASTFunction(
-        "toDateTime64",
-        makeASTFunction("toStartOfInterval", checked(day(), out_of_range), makeASTFunction("toIntervalDay", litI(1))),
-        lit(static_cast<UInt64>(7)));
+        "arrayElement",
+        makeASTFunction(
+            "arrayMap",
+            makeASTFunction("lambda", makeASTFunction("tuple", target()), truncated),
+            makeASTFunction("array", checked(day(), out_of_range))),
+        litI(1));
     ASTPtr epoch = makeASTFunction("toDateTime64", litI(0), lit(static_cast<UInt64>(7)), litS("UTC"));
     ASTPtr time_zone = makeASTFunction(
         "timeZoneOf", makeASTFunction("ifNull", makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7))), epoch));

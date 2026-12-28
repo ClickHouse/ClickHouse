@@ -19,6 +19,8 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -76,7 +78,7 @@ ASTPtr asteriskExcept(const std::vector<String> & names)
 /// returns the `toStartOfMonth(argument)` this stands for.
 ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
 {
-    /// A constant argument is repeated in the tree instead of going through the lambda, giving
+    /// A constant or a bare column is repeated in the tree instead of going through the lambda, giving
     /// `if(isNull(m), NULL, if(..., ..., toDateTime64(toDate32(toStartOfMonth(m)), 7, ...)))`. Follow that path
     /// to the `toStartOfMonth(m)`.
     const auto step = [](const IAST * node, const char * name, size_t index) -> const IAST *
@@ -116,6 +118,14 @@ ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
     if (!parameter || !parameter->name().starts_with("kql_toStartOf"))
         return expression;
     return makeASTFunction(parameter->name().substr(4), array->arguments->children[0]);
+}
+
+/// Whether `startofweek`, `startofmonth`, `startofyear` or their `endof` counterparts are used in the expression.
+bool hasPeriodFunction(const IAST & node)
+{
+    if (const auto * function = node.as<ASTFunction>(); function && function->name == "timeZoneOf")
+        return true;
+    return std::ranges::any_of(node.children, [](const auto & child) { return hasPeriodFunction(*child); });
 }
 
 /// Kusto's default name for an aggregate result: `count()` becomes `count_`,
@@ -248,7 +258,10 @@ public:
 
     void setOrderBy(ASTs order_by)
     {
-        if (stage >= Stage::Order)
+        /// A sort key can name an aggregate of the same select, and then the time zone that a period function
+        /// takes from it does not fold into a constant.
+        const bool has_period_function = std::ranges::any_of(order_by, [](const auto & key) { return hasPeriodFunction(*key); });
+        if (stage >= Stage::Order || (stage == Stage::Project && has_period_function))
             nest();
         select->setExpression(ASTSelectQuery::Expression::ORDER_BY, expressionList(std::move(order_by)));
         stage = Stage::Order;

@@ -61,6 +61,9 @@ print startofmonth(datetime(2024-01-13), null);
 -- default column names
 print dt = datetime(2024-01-13) | summarize count() by startofmonth(dt) | project dt;
 print dt = datetime(2024-01-13) | summarize startofmonth(max(dt)), startofyear(max(dt)) | project toStartOfMonth_, toStartOfYear_;
+-- a sort key over an aggregate of the previous step
+print dt = datetime(2024-01-13) | summarize m = max(dt) | sort by startofmonth(m) asc;
+print dt = datetime(2024-01-13) | summarize m = max(dt) | top 1 by endofmonth(m) asc;
 
 SET dialect = 'clickhouse';
 
@@ -96,6 +99,10 @@ CREATE TABLE t_kql_start_end_of_last_date (d Date) ENGINE = Memory;
 INSERT INTO t_kql_start_end_of_last_date VALUES ('2149-06-01');
 CREATE TABLE t_kql_start_end_of_last_datetime (dt DateTime('UTC')) ENGINE = Memory;
 INSERT INTO t_kql_start_end_of_last_datetime VALUES ('2106-02-01');
+CREATE TABLE t_kql_start_end_of_far_dynamic (id UInt8, d Dynamic, v Variant(String, DateTime64(7, 'Asia/Tokyo'))) ENGINE = Memory;
+INSERT INTO t_kql_start_end_of_far_dynamic VALUES
+    (1, toDateTime64('2110-06-15', 7, 'Asia/Tokyo'), toDateTime64('2110-06-15', 7, 'Asia/Tokyo')),
+    (2, toDate('2110-06-15'), toDateTime64('2140-12-31 23:30:00', 7, 'Asia/Tokyo'));
 
 SET dialect = 'kusto';
 
@@ -104,6 +111,8 @@ print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
 SET to_start_of_interval_preserves_argument_type = 0;
 t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
 print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
+t_kql_start_end_of_far_dynamic | project id, startofmonth(d), startofyear(d), endofmonth(d) | sort by id asc;
+t_kql_start_end_of_far_dynamic | project id, startofmonth(v), startofyear(v), endofmonth(v) | sort by id asc;
 SET to_start_of_interval_preserves_argument_type = 1;
 -- the next period is past the range of the argument type
 t_kql_start_end_of_last_date | project endofmonth(d);
@@ -126,5 +135,6 @@ print startofweek(datetime(2024-06-15)), startofmonth(datetime(2024-06-15)), end
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of_far;
+DROP TABLE t_kql_start_end_of_far_dynamic;
 DROP TABLE t_kql_start_end_of_last_date;
 DROP TABLE t_kql_start_end_of_last_datetime;
