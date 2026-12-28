@@ -12,6 +12,7 @@
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SSLManager.h>
 #include <IO/HTTP/HTTPClientIO.h>
+#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Poco/URI.h>
 #include <Poco/JSON/Parser.h>
@@ -25,7 +26,6 @@
 #include <thread>
 #include <chrono>
 #include <cstdlib>
-#include <iostream>
 #include <jwt-cpp/jwt.h>
 
 
@@ -78,8 +78,8 @@ const CloudJWTProvider::AuthEndpoints * CloudJWTProvider::getAuthEndpoints(const
 CloudJWTProvider::CloudJWTProvider(
     JWTProviderOptions options,
     std::string host,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
     : JWTProvider(std::move(options), out, err)
     , host_str(std::move(host))
 {
@@ -148,7 +148,7 @@ void CloudJWTProvider::exchangeIdPTokenForClickHouseJWT(bool show_messages)
     Poco::URI exchange_url = Poco::URI(endpoints->api_host + "/.api/auth/tokenExchange");
 
     if (show_messages)
-        output_stream << "Authenticating access to " << host_str << "." << std::endl;
+        output_stream << "Authenticating access to " << host_str << ".\n" << flush;
 
     auto session = createHTTPSession(exchange_url);
     Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, exchange_url.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
@@ -181,7 +181,7 @@ void CloudJWTProvider::exchangeIdPTokenForClickHouseJWT(bool show_messages)
     clickhouse_jwt_expires_at = Poco::Timestamp::fromEpochTime(jwt::decode(clickhouse_jwt).get_payload_claim("exp").as_integer());
 
     if (show_messages)
-        output_stream << "Authenticated with ClickHouse Cloud.\n" << std::endl;
+        output_stream << "Authenticated with ClickHouse Cloud.\n\n" << flush;
 }
 
 }
