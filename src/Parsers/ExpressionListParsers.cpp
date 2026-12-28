@@ -3953,7 +3953,6 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 /// Existing subquery path: leave `is_subquery = true`.
             }
             else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket
-                /// A failed array form is read again as a function call, so without the memo the readings double per nesting level.
                 && !hasFailedKeywordReading(expected, /*is_table_function=*/ false, pos->begin))
             {
                 auto pos_at_open = pos;
@@ -3973,9 +3972,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             }
             else
             {
-                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` whose
-                /// brackets are known not to hold one expression; rewind (below) so the function call
-                /// is parsed normally.
+                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` that does not
+                /// hold one expression; rewind (below) so the function call is parsed normally.
                 subquery_function_type = SubqueryFunctionType::NONE;
             }
         }
