@@ -36,6 +36,7 @@ namespace Setting
 {
     extern const SettingsUInt64 alter_sync;
     extern const SettingsUInt64Auto insert_quorum;
+    extern const SettingsBool insert_quorum_parallel;
     extern const SettingsMilliseconds insert_quorum_timeout;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsInt64 replication_wait_for_inactive_replica_timeout;
@@ -94,6 +95,13 @@ size_t StorageSimpleReplicatedMergeTree::getInsertQuorum(const zkutil::ZooKeeper
 
     if (quorum > 1)
     {
+        /// The quorum inserts are not serialized: there is no record of a pending quorum that another `INSERT` could check.
+        /// The query is rejected before anything is written, instead of committing the data that the setting promises to reject.
+        if (!query_context->getSettingsRef()[Setting::insert_quorum_parallel])
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "An INSERT with a quorum and `insert_quorum_parallel = 0` is not supported by the table engine {}, "
+                "the quorum inserts are always parallel", getName());
+
         size_t active_replicas = getActiveReplicas(zookeeper).size();
         if (active_replicas < quorum)
             throw Exception(ErrorCodes::TOO_FEW_LIVE_REPLICAS,
