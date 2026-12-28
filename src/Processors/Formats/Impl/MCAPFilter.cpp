@@ -62,33 +62,18 @@ void MCAPFilter::initKeyCondition(const Block & header, FormatFilterInfo & filte
 {
     filter_info.initKeyConditionOnce(header);
     const auto & condition = filter_info.key_condition;
-    if (!condition || condition->alwaysUnknownOrTrue())
-        return;
-
     const auto & [log_time_name, log_time_type] = getMCAPColumn(MCAPColumn::LogTime);
-    DataTypes types(condition->getNumKeyColumns());
-    bool has_log_time = false;
-    for (const auto & [name, position] : condition->getKeyColumns())
-    {
-        const auto * column = header.findByName(name);
-        if (!column)
-            column = filter_info.additional_columns.findByName(name);
-        if (!column)
-            return;
-
-        types[position] = column->type;
-        /// The condition gets the times of a chunk in the type of the format.
-        if (name == log_time_name && column->type->equals(*log_time_type))
-        {
-            log_time_key = position;
-            has_log_time = true;
-        }
-    }
-    if (!has_log_time)
+    const auto * log_time = header.findByName(log_time_name);
+    /// The condition gets the times of a chunk in the type of the format.
+    if (!condition || condition->alwaysUnknownOrTrue() || !log_time || !log_time->type->equals(*log_time_type))
         return;
 
-    key_types = std::move(types);
     key_condition = condition;
+    log_time_key = header.getPositionByName(log_time_name);
+    /// The keys are the columns of the header and then the additional columns.
+    key_types = header.getDataTypes();
+    for (const auto & column : filter_info.additional_columns)
+        key_types.push_back(column.type);
 }
 
 void MCAPFilter::checkNewChannels(const MCAPChannels & channels)
