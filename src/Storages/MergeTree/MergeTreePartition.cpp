@@ -8,6 +8,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitors.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -534,12 +535,14 @@ void MergeTreePartition::create(const StorageMetadataPtr & metadata_snapshot, Bl
         if (element.name.starts_with(modulo_legacy_function_name))
             partition_column.name = "modulo" + partition_column.name.substr(std::strlen(modulo_legacy_function_name));
 
-        partition_column.column->get(row, value[i++]);
+        partition_column.column->get(row, value[i]);
+        ++i;
     }
 }
 
 NamesAndTypesList MergeTreePartition::executePartitionByExpression(const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context)
 {
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto adjusted_partition_key = adjustPartitionKey(metadata_snapshot, context);
     /// Materialize subcolumns that the partition key expression needs.
     /// The block may contain only parent columns (e.g. a Tuple or JSON column),
@@ -555,7 +558,16 @@ NamesAndTypesList MergeTreePartition::executePartitionByExpression(const Storage
 
 KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr & metadata_snapshot, ContextPtr context)
 {
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
+    return adjustPartitionKey(
+        metadata_snapshot->getPartitionKey(), metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+}
+
+KeyDescription MergeTreePartition::adjustPartitionKey(
+    const KeyDescription & partition_key,
+    const ColumnsDescription & columns,
+    const VirtualColumnsDescription & virtuals,
+    const ContextPtr & context)
+{
     if (!partition_key.definition_ast)
         return partition_key;
 
@@ -565,7 +577,7 @@ KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr &
     /// calculated according to previous version - `moduloLegacy`.
     if (KeyDescription::moduloToModuloLegacyRecursive(ast_copy))
     {
-        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, columns, virtuals, context);
         return adjusted_partition_key;
     }
 

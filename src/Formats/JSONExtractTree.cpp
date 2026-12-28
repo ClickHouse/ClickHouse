@@ -1730,9 +1730,9 @@ public:
             auto array = element.getArray();
             auto it = array.begin();
 
-            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index)
+            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index, ++it)
             {
-                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it++, insert_settings, format_settings, error))
+                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it, insert_settings, format_settings, error))
                 {
                     were_valid_elements = true;
                     note_inserted_element(index);
@@ -1760,9 +1760,9 @@ public:
             if (name_to_index_map.empty())
             {
                 auto it = object.begin();
-                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index)
+                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index, ++it)
                 {
-                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it++).second, insert_settings, format_settings, error))
+                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it).second, insert_settings, format_settings, error))
                     {
                         were_valid_elements = true;
                         note_inserted_element(index);
@@ -2211,6 +2211,9 @@ public:
         }
 
         auto element_type_name = element_type->getName();
+        if (!variant_info.variant_name_to_discriminator.contains(element_type_name) && !checkTypeNameDepth(element_type_name, element, format_settings, error))
+            return false;
+
         if (column_dynamic.addNewVariant(element_type, element_type_name))
         {
             auto it = json_extract_nodes_cache.find(element_type_name);
@@ -2247,6 +2250,18 @@ public:
         if (format_settings.schema_inference_make_columns_nullable && type->haveSubtypes())
             type = makeNullableRecursively(type, format_settings);
         return type;
+    }
+
+    bool checkTypeNameDepth(const String & type_name, const typename JSONParser::Element & element, const FormatSettings & format_settings, String & error) const
+    {
+        if (!DataTypeFactory::isTypeNameTooDeep(type_name))
+            return true;
+
+        error = fmt::format(
+            "The type of JSON element {} is nested too deep: the data type parser would not read its name back (maximum depth {})",
+            jsonElementToStringForError<JSONParser>(element, format_settings),
+            DataTypeFactory::data_type_max_parse_depth);
+        return false;
     }
 
 private:
@@ -2739,7 +2754,7 @@ private:
         if (!is_root)
             path += '.';
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return parent_size;
@@ -2752,7 +2767,7 @@ private:
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;
@@ -2823,6 +2838,9 @@ private:
         auto builder_it = shared_data_value_builders.find(type_name);
         if (builder_it == shared_data_value_builders.end())
         {
+            if (!dynamic_node->checkTypeNameDepth(type_name, element, format_settings, error))
+                return false;
+
             /// Cap the cache so inputs with many distinct types cannot grow it without bound.
             if (shared_data_value_builders.size() >= MAX_SHARED_DATA_VALUE_BUILDERS)
                 shared_data_value_builders.clear();

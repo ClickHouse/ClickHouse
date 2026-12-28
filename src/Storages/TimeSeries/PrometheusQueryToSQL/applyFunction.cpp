@@ -14,7 +14,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMinMaxOfFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
@@ -70,8 +69,8 @@ SQLQueryPiece applyFunction(
     if (isFunctionPi(function_name))
         return fromFunctionPi(function_node, std::move(arguments), context);
 
-    if (isLabelManipulationFunction(function_name))
-        return applyLabelManipulationFunction(function_node, std::move(arguments), context);
+    /// The functions `label_replace` and `label_join` aren't handled here: the converter applies a chain of such functions
+    /// at once by calling `applyLabelManipulationFunction`.
 
     if (isFunctionPredictLinear(function_name))
         return applyFunctionPredictLinear(function_node, std::move(arguments), context);

@@ -1,0 +1,17 @@
+--- without a grant on the table: denied before the fetch, whatever the URL returns
+Values: ACCESS_DENIED, canary: 0
+CSV: ACCESS_DENIED, canary: 0
+JSONEachRow: ACCESS_DENIED, canary: 0
+DESCRIBE: ACCESS_DENIED, canary: 0
+--- a grant on the table, also on a single column or for DESCRIBE only, still resolves it
+CANARY_ROW
+CANARY_ROW
+c1
+--- the provider got no request for the user without a grant, and got one for the reader
+0	1
+--- the user inserting into the source of a materialized view needs no grant on its TO table
+definer: seed "7" 
+none: seed "7" 
+empty: seed "7" 
+--- a definer without a grant on the TO table is refused before any request
+denied as the definer: yes, requests: 0
