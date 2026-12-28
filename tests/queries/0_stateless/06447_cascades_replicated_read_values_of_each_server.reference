@@ -1,0 +1,46 @@
+-- in `PREWHERE`
+[20]	1
+[20]	1
+-- in a row policy
+[20]	1
+[20]	1
+-- in `WHERE`
+[20]	1
+[20]	1
+-- in the condition of a join below the broadcast join
+[20]	1
+[20]	1
+-- in a lambda
+[20]	1
+-- a random default of a column that the part does not have: each row of the right table has one value
+0	1
+-- the rows are read once and broadcast
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Broadcast HashJoin )
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ParallelRead default.server_values_left)
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              BroadcastExchange
+                Filter ((WHERE + Change column names to column identifiers))
+                  ReadFromMergeTree (default.server_values_right)
+-- a runtime filter does not stop the replicated read
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Broadcast HashJoin )
+            Expression (((Apply runtime join filter + Calculate left join keys) + Change column names to column identifiers))
+              ReadFromMergeTree (ParallelRead default.server_values_left)
+            BuildRuntimeFilter (Build runtime join filter on __table2.y)
+              Expression (Calculate right join keys)
+                JoinLogical (Replicated  swapped)
+                  BuildRuntimeFilter (Build runtime join filter on __table4.y)
+                    Expression (Change column names to column identifiers)
+                      ReadFromMergeTree (ReplicatedRead default.server_values_right)
+                  Filter ((Apply runtime join filter + Change column names to column identifiers))
+                    ReadFromMergeTree (ReplicatedRead default.server_values_right)
