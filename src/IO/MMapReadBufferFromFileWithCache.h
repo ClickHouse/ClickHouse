@@ -11,9 +11,8 @@ namespace DB
 class MMapReadBufferFromFileWithCache : public ReadBufferFromFileBase
 {
 public:
-    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length);
-
-    /// Map till end of file.
+    /// Both constructors map till end of file. `length_hint` only distinguishes the entries of the cache.
+    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length_hint);
     MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name, size_t offset);
 
     off_t getPosition() override;
