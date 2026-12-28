@@ -19,7 +19,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <base/range.h>
 #include <filesystem>
 #include <memory>
@@ -273,10 +273,7 @@ String DiskAccessStorage::getStorageParamsJSON() const
     bool readonly_loaded = readonly;
     if (readonly_loaded)
         json.set("readonly", Poco::Dynamic::Var{true});
-    std::ostringstream oss;         // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 

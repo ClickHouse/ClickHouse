@@ -89,7 +89,7 @@ ORDER BY id;
 SELECT 'JSONStringsEachRow';
 SELECT id, v, variantType(v), n
 FROM format(JSONStringsEachRow, 'id Int32, v Variant(String, UInt64) DEFAULT \'d\', n Int32 DEFAULT 7',
-    '{"id":"1","v":"NULL","n":"NULL"}')
+    '{"id":"1","v":"ᴺᵁᴸᴸ","n":"NULL"}')
 ORDER BY id;
 
 SELECT 'Freeform';

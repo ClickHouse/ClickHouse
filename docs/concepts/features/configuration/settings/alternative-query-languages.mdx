@@ -1,5 +1,4 @@
 ---
-slug: /guides/developer/alternative-query-languages
 sidebarTitle: 'Alternative query languages'
 title: 'Alternative query languages'
 description: 'Use alternative query languages in ClickHouse'
@@ -14,12 +13,13 @@ Besides standard SQL, ClickHouse supports various alternative query languages fo
 
 The currently supported dialects are:
 - `clickhouse`: The default [SQL dialect](/chdb/reference/sql-reference) of ClickHouse
-- `prql`: [Pipelined Relational Query Language (PRQL)](https://prql-lang.org/)
 - `kusto`: [Kusto Query Language (KQL)](https://learn.microsoft.com/en-us/azure/data-explorer/kusto/query)
 - `logsql`: [LogsQL](https://docs.victoriametrics.com/victorialogs/logsql/), the query language of VictoriaLogs
 - `trino`: [Trino SQL](https://trino.io/docs/current/language.html)
 
 Which query language is used is controlled by setting `dialect`.
+
+The `prql` dialect was removed in version 27.1. Since version 26.8, ClickHouse SQL has [pipe operators](/reference/statements/select/pipe-operators).
 
 ## Standard SQL {#standard-sql}
 
@@ -28,29 +28,6 @@ Standard SQL is the default query language of ClickHouse.
 ```sql
 SET dialect = 'clickhouse'
 ```
-
-## Pipelined relational query language (PRQL) {#pipelined-relational-query-language-prql}
-
-<ExperimentalBadge/>
-
-To enable PRQL:
-
-```sql
-SET enable_prql_dialect = 1; -- before ClickHouse 26.11 the setting is named `allow_experimental_prql_dialect` (since 25.1)
-SET dialect = 'prql'
-```
-
-Example PRQL query:
-
-```prql
-from trips
-aggregate {
-    ct = count this
-    total_days = sum days
-}
-```
-
-Under the hood, ClickHouse uses transpilation from PRQL to SQL to run PRQL queries.
 
 ## Kusto query language (KQL) {#kusto-query-language-kql}
 

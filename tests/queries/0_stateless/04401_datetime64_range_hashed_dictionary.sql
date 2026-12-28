@@ -171,8 +171,8 @@ SELECT dictGet('04401_range_dict_float', 'value', toUInt64(1), toFloat64(1000.0)
 SELECT 'Unsupported range argument types are rejected with a clean error';
 -- A variable-size type such as String must produce ILLEGAL_COLUMN, not a LOGICAL_ERROR.
 SELECT dictGet('04401_range_dict_float', 'value', toUInt64(1), 'not a number'); -- { serverError ILLEGAL_COLUMN }
--- A wider-than-Int64 numeric argument is rejected, since the range value is compared as Int64.
-SELECT dictGet('04401_range_dict_float', 'value', toUInt64(1), toInt128(5)); -- { serverError ILLEGAL_COLUMN }
+-- A numeric argument of more than 256 bits is rejected, like a range of such a type.
+SELECT dictGet('04401_range_dict_float', 'value', toUInt64(1), toInt512(5)); -- { serverError ILLEGAL_COLUMN }
 
 DROP DICTIONARY 04401_range_dict_float;
 DROP TABLE 04401_range_source_float;
