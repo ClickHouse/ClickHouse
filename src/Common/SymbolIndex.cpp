@@ -737,7 +737,7 @@ bool collectSymbolsFromELF(
         {
             object.elf = std::make_unique<Elf>(path);
         }
-        catch (const ErrnoException &) // Ok: the symbols of the binary itself are used instead
+        catch (const ErrnoException &)
         {
             return false;
         }
