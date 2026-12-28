@@ -17,10 +17,22 @@ SELECT count() OVER (ORDER BY number RANGE BETWEEN 2147483647 PRECEDING AND CURR
 SELECT count() OVER (ORDER BY number GROUPS BETWEEN 2147483647 PRECEDING AND CURRENT ROW) FROM numbers(3); -- { serverError BAD_ARGUMENTS }
 SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY number ROWS BETWEEN 2147483646 PRECEDING AND 2147483646 FOLLOWING) AS c FROM numbers(3));
 
-SELECT '-- IGNORE NULLS is silently accepted on functions that do not pick a value, while RESPECT NULLS is rejected for them';
-SELECT number,
-    row_number() IGNORE NULLS OVER w AS rn, rank() IGNORE NULLS OVER w AS r, dense_rank() IGNORE NULLS OVER w AS dr,
-    lag(number) IGNORE NULLS OVER w AS l, lead(number) IGNORE NULLS OVER w AS ld, nth_value(number, 1) IGNORE NULLS OVER w AS nv, ntile(2) IGNORE NULLS OVER w AS nt
-FROM numbers(3) WINDOW w AS (ORDER BY number) ORDER BY number;
+SELECT '-- IGNORE NULLS and RESPECT NULLS are rejected on window functions that are not aggregate functions';
+SELECT row_number() IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT rank() IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT dense_rank() IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT ntile(2) IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT nonNegativeDerivative(number, toDateTime(number)) IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
 SELECT row_number() RESPECT NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
 SELECT lag(number) RESPECT NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT lag(x) IGNORE NULLS OVER (ORDER BY id) FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)); -- { serverError NOT_IMPLEMENTED }
+SELECT lead(x) IGNORE NULLS OVER (ORDER BY id) FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)); -- { serverError NOT_IMPLEMENTED }
+SELECT lagInFrame(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)); -- { serverError NOT_IMPLEMENTED }
+SELECT leadInFrame(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)); -- { serverError NOT_IMPLEMENTED }
+SELECT nth_value(x, 2) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)); -- { serverError NOT_IMPLEMENTED }
+SELECT LAG(x) ignore nulls OVER w FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30)) WINDOW w AS (ORDER BY id); -- { serverError NOT_IMPLEMENTED }
+SELECT lag(number) IGNORE NULLS OVER (ORDER BY number) FROM numbers(3); -- { serverError NOT_IMPLEMENTED }
+SELECT id, x, lag(x) OVER w, lead(x) OVER w, nth_value(x, 2) OVER w,
+    last_value(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS last_non_null_before
+FROM VALUES('id Int64, x Nullable(Int64)', (1, 10), (2, NULL), (3, 30))
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY id;

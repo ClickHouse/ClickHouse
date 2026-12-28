@@ -1,5 +1,7 @@
 import logging
 import shlex
+import time
+import uuid
 
 import pytest
 
@@ -27,6 +29,37 @@ node = cluster.add_instance(
     # The tests operate on local part/metadata files directly; with the remote
     # database disk ("db disk" CI flavor) the table metadata .sql lives in S3
     # and the metadata edit below would have nothing to sed.
+    with_remote_database_disk=False,
+)
+
+# The default `storage_policy` has a disk without append support, so `RESET SETTING storage_policy` switches to it.
+node_plain_rewritable_default = cluster.add_instance(
+    "node_plain_rewritable_default",
+    main_configs=[
+        "configs/config.d/storage_policy.xml",
+        "configs/config.d/merge_tree_default_policy.xml",
+    ],
+    with_minio=True,
+    with_zookeeper=True,
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+    ],
+)
+
+# The default profile limits reads, and the dense-index rebuild must not inherit that.
+node_read_limits = cluster.add_instance(
+    "node_read_limits",
+    user_configs=["configs/users.d/read_limits.xml"],
+    with_zookeeper=True,
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+    ],
     with_remote_database_disk=False,
 )
 
@@ -183,6 +216,64 @@ def test_unique_key_switch_policy_to_s3(started_cluster):
     node.query("DROP TABLE uk_local SYNC")
 
 
+def test_unique_key_switch_policy_to_plain_rewritable_is_rejected(started_cluster):
+    # A `plain_rewritable` disk does not support writing with append, which a UNIQUE KEY table
+    # needs, so a policy that adds one is rejected like a CREATE on that disk.
+    node.query("DROP TABLE IF EXISTS uk_local_pr SYNC")
+    node.query(
+        """
+        CREATE TABLE uk_local_pr (id UInt64, v String)
+        ENGINE = MergeTree
+        UNIQUE KEY (id)
+        ORDER BY (id)
+        SETTINGS min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1,
+                 max_bytes_to_merge_at_max_space_in_pool = 1
+        """,
+        settings=UK_SETTINGS,
+    )
+    node.query(
+        "INSERT INTO uk_local_pr VALUES (10, 'a'), (20, 'b'), (30, 'c')",
+        settings=UK_SETTINGS,
+    )
+
+    assert "SUPPORT_IS_DISABLED" in node.query_and_get_error(
+        "ALTER TABLE uk_local_pr MODIFY SETTING storage_policy = 'plain_rewritable_extending'",
+        settings=UK_SETTINGS,
+    )
+
+    assert node.query("SELECT id, v FROM uk_local_pr ORDER BY id") == EXPECTED_ROWS
+
+    node.query("DROP TABLE uk_local_pr SYNC")
+
+
+def test_unique_key_reset_policy_to_plain_rewritable_is_rejected(started_cluster):
+    n = node_plain_rewritable_default
+    n.query("DROP TABLE IF EXISTS uk_reset_pr SYNC")
+    n.query(
+        """
+        CREATE TABLE uk_reset_pr (id UInt64, v String)
+        ENGINE = MergeTree
+        UNIQUE KEY (id)
+        ORDER BY (id)
+        SETTINGS storage_policy = 'default'
+        """,
+        settings=UK_SETTINGS,
+    )
+    n.query(
+        "INSERT INTO uk_reset_pr VALUES (10, 'a'), (20, 'b'), (30, 'c')",
+        settings=UK_SETTINGS,
+    )
+
+    assert "SUPPORT_IS_DISABLED" in n.query_and_get_error(
+        "ALTER TABLE uk_reset_pr RESET SETTING storage_policy",
+        settings=UK_SETTINGS,
+    )
+
+    assert n.query("SELECT id, v FROM uk_reset_pr ORDER BY id") == EXPECTED_ROWS
+
+    n.query("DROP TABLE uk_reset_pr SYNC")
+
+
 def test_unique_key_sst_checksums(started_cluster):
     # Converted from stateless test 04836_unique_key_sst_checksums.sh (stateless
     # tests must not modify the server's data on disk).
@@ -191,7 +282,7 @@ def test_unique_key_sst_checksums(started_cluster):
     # `unique_key_index.sst` is recorded in `checksums.txt`:
     # 1. Normal round-trip: a valid SST survives DETACH + ATTACH.
     # 2. Size-preserving corruption: passes the load-time size check (hashes are not
-    #    verified at load), caught by the SST validation, rebuilt.
+    #    verified at load), caught when the SST is opened, rebuilt.
     # 3. Missing SST with a checksum entry: rejected by the size check, part
     #    detached as broken (fail closed; no rebuild - the entry makes it a plain
     #    consistency failure).
@@ -246,23 +337,26 @@ def test_unique_key_sst_checksums(started_cluster):
     assert node.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_sst_checksums' AND active") == "1\n"
     assert node.query("SELECT count(), sum(id) FROM uk_sst_checksums") == "500\t124750\n"
 
-    # --- Size-preserving corruption: overwrite bytes in the middle without changing
-    # the length, so the load-time size check passes and the SST validation detects
-    # the damage and rebuilds the file.
+    # --- Size-preserving corruption: overwrite the end of the footer without changing
+    # the length. The load-time size check passes, so the open detects the
+    # damage and the load rebuilds the file.
     part_path = get_active_part_path(node, "uk_sst_checksums")
     full_size = file_size(node, part_path + "unique_key_index.sst")
     sst_path = shlex.quote(part_path + "unique_key_index.sst")
     node.query("DETACH TABLE uk_sst_checksums")
-    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={sst_path} bs=1 seek={full_size // 2} conv=notrunc status=none")
+    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={sst_path} bs=1 seek={full_size - 16} conv=notrunc status=none")
 
     # sst_size_unchanged_after_damage
     assert file_size(node, part_path + "unique_key_index.sst") == full_size
 
-    node.query("ATTACH TABLE uk_sst_checksums", settings={"send_logs_level": "error"})
+    node.query("ATTACH TABLE uk_sst_checksums", settings={"send_logs_level": "none"})
 
     # active_parts_after_corrupt_rebuild / rows_after_corrupt_rebuild
     assert node.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_sst_checksums' AND active") == "1\n"
     assert node.query("SELECT count(), sum(id) FROM uk_sst_checksums") == "500\t124750\n"
+
+    # damaged_bytes_rewritten
+    assert "XXXXXXXXXXXXXXXX" not in bash(node, f"tail -c 16 {sst_path} | tr -cd 'X'")
 
     # --- Missing SST: the checksum entry turns it into a plain consistency failure.
     part_path = get_active_part_path(node, "uk_sst_checksums")
@@ -339,7 +433,7 @@ def test_unique_key_sst_checksums(started_cluster):
     ro_sst_keep = shlex.quote(ro_path + "unique_key_index.sst.keep")
     node.query("DETACH TABLE uk_sst_ro")
     bash(node, f"cp {ro_sst} {ro_sst_keep}")
-    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={ro_sst} bs=1 seek={ro_full_size // 2} conv=notrunc status=none")
+    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={ro_sst} bs=1 seek={ro_full_size - 16} conv=notrunc status=none")
 
     # readonly_attach_with_corrupt_sst_fails
     assert "UNIQUE_KEY_DENSE_INDEX_UNREADABLE" in node.query_and_get_error("ATTACH TABLE uk_sst_ro")
@@ -358,8 +452,8 @@ def test_unique_key_sst_checksums(started_cluster):
 
 
 def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
-    # CHECK TABLE re-hashes a delete bitmap through its `checksums.txt` entry: the bitmap is listed,
-    # CHECK passes, then fails once a byte of the bitmap is flipped.
+    # CHECK TABLE re-hashes the delete bitmap pack through its `checksums.txt` entry: the pack is listed,
+    # CHECK passes, then fails once a byte of the pack is flipped.
     node.query("DROP TABLE IF EXISTS uk_bitmap_check SYNC")
     node.query(
         """
@@ -377,22 +471,19 @@ def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
         "SELECT path FROM system.parts WHERE database = 'default' AND table = 'uk_bitmap_check'"
         " AND active AND name = 'all_2_2_0'"
     ).strip()
-    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap_*.rbm'").split()
+    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap*'").split()
 
     # bitmap_written
-    assert len(bitmaps) == 1, f"Expected one bitmap in {holder}, got {bitmaps}"
+    assert bitmaps == [f"{holder}delete_bitmaps.packed"], f"Expected the pack in {holder}, got {bitmaps}"
     bitmap = bitmaps[0]
 
-    # check_before: red if the bitmap is not listed in `checksums.txt` (an unlisted file fails CHECK)
+    # check_before: red if the pack is not listed in `checksums.txt` (an unlisted file fails CHECK)
     check_settings = {"check_query_single_value_result": 1, "send_logs_level": "none"}
     assert node.query("CHECK TABLE uk_bitmap_check", settings=check_settings) == "1\n"
 
     # Flip the last byte, covered by the trailing CRC and by the checksum entry.
     size = file_size(node, bitmap)
     bash(node, f"printf '\\xff' | dd of={shlex.quote(bitmap)} bs=1 seek={size - 1} count=1 conv=notrunc status=none")
-
-    node.query("DETACH TABLE uk_bitmap_check")
-    node.query("ATTACH TABLE uk_bitmap_check")
 
     # corrupt_detected
     answer, error = node.query_and_get_answer_with_error("CHECK TABLE uk_bitmap_check", settings=check_settings)
@@ -444,6 +535,149 @@ def test_unique_key_on_a_non_plain_engine_still_loads(started_cluster):
     )
 
     node.query("DROP TABLE uk_old_engine SYNC")
+
+
+def wait_for(condition, description, retries=120, sleep_time=0.5):
+    for _ in range(retries):
+        if condition():
+            return
+        time.sleep(sleep_time)
+    assert condition(), f"Timed out waiting for {description}"
+
+
+# `async_insert` is on by default; it would run the probe in a background flush with another
+# query_id, hiding its cache events from the INSERT's query_log row.
+SYNC_UK_SETTINGS = {**UK_SETTINGS, "async_insert": 0}
+
+
+def cache_events(qid):
+    hits, misses = node.query(
+        f"""
+        SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'], ProfileEvents['UniqueKeySSTReaderCacheMisses']
+        FROM system.query_log WHERE query_id = '{qid}' AND type = 'QueryFinish'
+        """
+    ).strip().split("\t")
+    return int(hits), int(misses)
+
+
+def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
+    # A background move keeps the part name, UUID and SST checksum, but the part now lives
+    # on another disk, and the old copy is removed. The reader cache must not hand the moved
+    # part the reader opened on the old location, so the first probe after the move is a miss.
+    node.query("DROP TABLE IF EXISTS uk_move SYNC")
+    node.query(
+        """
+        CREATE TABLE uk_move (id UInt64, v String)
+        ENGINE = MergeTree
+        UNIQUE KEY (id)
+        ORDER BY (id)
+        SETTINGS storage_policy = 'uk_local_to_s3', assign_part_uuids = 1,
+                 min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1
+        """,
+        settings=UK_SETTINGS,
+    )
+    node.query("SYSTEM STOP MOVES uk_move")
+    node.query("SYSTEM STOP MERGES uk_move")
+    node.query("INSERT INTO uk_move VALUES (10, 'a'), (20, 'b'), (30, 'c')", settings=UK_SETTINGS)
+    base_name, base_uuid = node.query(
+        "SELECT name, toString(uuid) FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active"
+    ).strip().split("\t")
+    assert base_uuid != "00000000-0000-0000-0000-000000000000"
+
+    # Probe the still-local part while the move is paused before the swap: this caches a
+    # reader on the location that is about to go away. The old copy is removed, and its cache
+    # entry with it, when its last reference drops; a running SELECT keeps it alive past the
+    # swap, so the probe after the move would find that entry if the key ignored the location.
+    holder_query_id = f"uk_move_holder_{uuid.uuid4().hex}"
+    pre_move_query_id = f"uk_move_pre_{uuid.uuid4().hex}"
+    holder = None
+    node.query("SYSTEM ENABLE FAILPOINT stop_moving_part_before_swap_with_active")
+    try:
+        try:
+            node.query("SYSTEM START MOVES uk_move")
+            node.query("SYSTEM WAIT FAILPOINT stop_moving_part_before_swap_with_active PAUSE", timeout=120)
+            holder = node.get_query_request(
+                "SELECT sleepEachRow(60) FROM uk_move SETTINGS function_sleep_max_microseconds_per_block = 0",
+                query_id=holder_query_id,
+                timeout=600,
+            )
+            wait_for(
+                lambda: node.query(
+                    f"SELECT read_rows > 0 FROM system.processes WHERE query_id = '{holder_query_id}'"
+                ) == "1\n",
+                "the holder SELECT to read the old copy",
+            )
+            node.query("INSERT INTO uk_move VALUES (10, 'x')", settings=SYNC_UK_SETTINGS, query_id=pre_move_query_id)
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT stop_moving_part_before_swap_with_active")
+
+        wait_for(
+            lambda: node.query(
+                f"SELECT disk_name, toString(uuid) FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active AND name = '{base_name}'"
+            ) == f"s3_disk\t{base_uuid}\n",
+            "the base part to move to S3",
+        )
+
+        # Probe the moved parts: the reader must be opened on S3, never reused from the old location.
+        query_id = f"uk_move_probe_{uuid.uuid4().hex}"
+        node.query("INSERT INTO uk_move VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
+    finally:
+        if holder is not None:
+            node.query(f"KILL QUERY WHERE query_id = '{holder_query_id}' SYNC")
+            holder.wait_and_read_output()
+    node.query("SYSTEM FLUSH LOGS query_log")
+
+    # The pre-move probe did populate the cache with the local-location reader.
+    assert cache_events(pre_move_query_id)[1] > 0
+
+    hits, misses = cache_events(query_id)
+    assert hits == 0, f"probe after move reused a cached reader (hits={hits})"
+    assert misses > 0
+
+    assert node.query("SELECT id, v FROM uk_move ORDER BY id") == "10\tx\n20\ty\n30\tc\n"
+
+    node.query("DROP TABLE uk_move SYNC")
+
+
+SST_READER_CACHE_CONFIG = "/etc/clickhouse-server/config.d/uk_sst_reader_cache_size.xml"
+
+
+def test_unique_key_sst_reader_cache_reload_to_zero_disables_it(started_cluster):
+    # Reload with size 0 drops the cache, as startup with size 0 does: probes open readers
+    # directly instead of missing in an empty cache. A non-zero reload brings it back.
+    node.query("DROP TABLE IF EXISTS uk_reload SYNC")
+    node.query(
+        "CREATE TABLE uk_reload (id UInt64, v String) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY (id)",
+        settings=UK_SETTINGS,
+    )
+    node.query("INSERT INTO uk_reload VALUES (10, 'a'), (20, 'b'), (30, 'c')", settings=UK_SETTINGS)
+    node.query("INSERT INTO uk_reload VALUES (10, 'x')", settings=SYNC_UK_SETTINGS)
+
+    def probe():
+        query_id = f"uk_reload_{uuid.uuid4().hex}"
+        node.query("INSERT INTO uk_reload VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
+        node.query("SYSTEM FLUSH LOGS query_log")
+        return cache_events(query_id)
+
+    try:
+        node.replace_config(
+            SST_READER_CACHE_CONFIG,
+            "<clickhouse><unique_key_sst_reader_cache_size_bytes>0</unique_key_sst_reader_cache_size_bytes></clickhouse>",
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+        assert node.query(
+            "SELECT value FROM system.server_settings WHERE name = 'unique_key_sst_reader_cache_size_bytes'"
+        ) == "0\n"
+        assert probe() == (0, 0)
+    finally:
+        bash(node, f"rm -f {SST_READER_CACHE_CONFIG}")
+        node.query("SYSTEM RELOAD CONFIG")
+
+    assert probe()[1] > 0
+
+    node.query("DROP TABLE uk_reload SYNC")
+
+
 def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     # UNIQUE KEY on an encrypted local disk: the load-time SST validation reads
     # `unique_key_index.sst` through `ReadBufferFromEncryptedFile`, whose
@@ -465,8 +699,8 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     )
     assert node.query("SELECT id, v FROM uk_encrypted ORDER BY id") == EXPECTED_ROWS
 
-    # DETACH + ATTACH: load-time validation opens and checksum-verifies the
-    # encrypted SST through positional reads.
+    # DETACH + ATTACH: load-time validation opens the encrypted SST
+    # through positional reads.
     node.query("DETACH TABLE uk_encrypted SYNC")
     node.query("ATTACH TABLE uk_encrypted", settings=UK_SETTINGS)
     assert (
@@ -481,3 +715,49 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     assert node.query("SELECT id, v FROM uk_encrypted ORDER BY id") == EXPECTED_ROWS
 
     node.query("DROP TABLE uk_encrypted SYNC")
+
+
+def test_unique_key_rebuild_ignores_profile_read_limits(started_cluster):
+    # The default profile of this node sets read limits and forces the primary key, the partition
+    # key, a skipping index and a projection. The rebuild of a missing SST on ATTACH reads the whole
+    # part, and must not fail on those settings and detach the healthy part as broken.
+    no_limits = {
+        "max_rows_to_read": 0,
+        "force_primary_key": 0,
+        "force_index_by_date": 0,
+        "force_optimize_projection": 0,
+        "force_optimize_projection_name": "",
+    }
+    node_read_limits.query("DROP TABLE IF EXISTS uk_read_limits SYNC")
+    node_read_limits.query(
+        """
+        CREATE TABLE uk_read_limits (id UInt64, v String, INDEX id_idx id TYPE minmax GRANULARITY 1)
+        ENGINE = MergeTree
+        PARTITION BY id % 2
+        ORDER BY (id)
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
+        """
+    )
+    node_read_limits.query(
+        "INSERT INTO uk_read_limits SELECT number, toString(number) FROM numbers(4096)",
+        settings=no_limits,
+    )
+
+    metadata_sql = "/var/lib/clickhouse/" + node_read_limits.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'uk_read_limits'"
+    ).strip()
+    node_read_limits.query("DETACH TABLE uk_read_limits")
+    bash(node_read_limits, f"sed -i 's/^ORDER BY/UNIQUE KEY (id)\\nORDER BY/' {shlex.quote(metadata_sql)}")
+    node_read_limits.query("ATTACH TABLE uk_read_limits", settings=UK_SETTINGS)
+
+    assert node_read_limits.query(
+        "SELECT count() FROM system.detached_parts WHERE database = 'default' AND table = 'uk_read_limits'"
+    ) == "0\n"
+    assert node_read_limits.query(
+        "SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_read_limits' AND active"
+    ) == "2\n"
+    assert node_read_limits.query(
+        "SELECT count(), sum(id) FROM uk_read_limits WHERE id < 100000", settings=no_limits
+    ) == "4096\t8386560\n"
+
+    node_read_limits.query("DROP TABLE uk_read_limits SYNC")

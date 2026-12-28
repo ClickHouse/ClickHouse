@@ -1,7 +1,8 @@
 set(ENABLE_CHDIG_DEFAULT ${ENABLE_RUST})
 # SANITIZE            - Some issues with undefined symbols
 # OS_FREEBSD          - linking issues (undefined reference to `getrandom' and CityHash128())
-if (ENABLE_CHDIG_DEFAULT AND (SANITIZE OR OS_FREEBSD))
+# OS_WINDOWS          - the crates compile for Windows, but nothing has run it there
+if (ENABLE_CHDIG_DEFAULT AND (SANITIZE OR OS_FREEBSD OR OS_WINDOWS))
     message(STATUS "Environment is not compatible with chdig. Disabling.")
     set(ENABLE_CHDIG_DEFAULT OFF)
 endif()
@@ -16,10 +17,9 @@ if (NOT ENABLE_CHDIG OR NOT ENABLE_RUST)
     return()
 endif()
 
-clickhouse_import_crate(MANIFEST_PATH ../chdig/Cargo.toml FEATURES tls)
-clickhouse_config_crate_flags(chdig)
-add_library(ch_rust::chdig ALIAS chdig)
+clickhouse_add_rust_member(_ch_rust_chdig FEATURE chdig)
+add_library(ch_rust::chdig ALIAS _ch_rust_chdig)
 
 if (OS_DARWIN)
-    target_link_libraries(chdig INTERFACE "-framework AppKit")
+    target_link_libraries(_ch_rust_chdig INTERFACE "-framework AppKit")
 endif()

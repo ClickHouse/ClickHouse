@@ -1,10 +1,13 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/JoinExpressionActions.h>
 
 #include <QueryPipeline/SizeLimits.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -16,6 +19,17 @@ struct SharedRuntimeFilterDescriptor
     String filter_key;
     String build_key_name;
     DataTypePtr common_type;
+    /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
+    DataTypePtr filter_type;
+    /// Zero keeps the stream filter. The join Bloom filter of `grace_hash` uses this as its minimum initial allocation.
+    UInt64 stream_bloom_filter_bytes_if_left_to_join = 0;
+    std::optional<UInt64> probe_rows_estimate;
+    std::optional<UInt64> build_rows_estimate;
+    /// Estimated share of probe rows whose key value occurs on the build side.
+    std::optional<Float64> estimated_pass_ratio;
+    /// The filter checks the join's probe input, so the join can use its probe counts to decide whether to build it.
+    bool checks_probed_rows = false;
+    bool build_without_cost_check = false;
 };
 
 struct JoinOperator
@@ -29,33 +43,36 @@ struct JoinOperator
     /// The locality of the join (e.g., LOCAL, GLOBAL)
     JoinLocality locality;
 
+    /// The set operation (`INTERSECT` or `EXCEPT`) this join executes on all columns of its inputs, compared with `<=>`.
+    /// The join removes duplicate rows itself.
+    JoinSetOperation set_operation = JoinSetOperation::None;
+
     /// An expression in ON/USING clause of a JOIN statement
-    std::vector<JoinActionRef> expression = {};
+    VectorWithMemoryTracking<JoinActionRef> expression = {};
     /// Additional filter after join (e.g. from WHERE clause)
     /// Difference is for OUTER JOINs, where expression used to match row or return NULL
     /// but residual filter is used to filter rows after join.
     /// For INNER JOINs, residual filter is the same as expression
-    std::vector<JoinActionRef> residual_filter = {};
+    VectorWithMemoryTracking<JoinActionRef> residual_filter = {};
 
-    /// Runtime filters that `HashJoin` should publish as shared `FixedHashMap` runtime filters.
-    /// Set by the `joinRuntimeFilter` optimizer pass.
-    std::vector<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
+    /// Runtime filters the join may replace under their original lookup keys.
+    VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
 
     explicit JoinOperator(
         JoinKind kind_ = JoinKind::Cross,
         JoinStrictness strictness_ = JoinStrictness::All,
         JoinLocality locality_ = JoinLocality::Unspecified,
-        std::vector<JoinActionRef> expression_ = {})
+        VectorWithMemoryTracking<JoinActionRef> expression_ = {})
         : kind(kind_)
         , strictness(strictness_)
         , locality(locality_)
         , expression(std::move(expression_))
     {}
 
-    void serialize(WriteBuffer & out, const ActionsDAG * actions_dag_) const;
-    static JoinOperator deserialize(ReadBuffer & in, JoinExpressionActions & expression_actions);
+    void serialize(WriteBuffer & out, const ActionsDAG * actions_dag_, UInt64 step_version) const;
+    static JoinOperator deserialize(ReadBuffer & in, JoinExpressionActions & expression_actions, UInt64 step_version);
 
-    String dump() const;
+    [[nodiscard]] String dump() const;
 };
 
 
@@ -113,6 +130,7 @@ struct JoinSettings
     bool collect_hash_table_stats_during_joins;
     UInt64 max_size_to_preallocate_for_joins;
     UInt64 parallel_hash_join_threshold;
+    HashJoinLayout hash_join_layout;
     UInt64 join_output_by_rowlist_perkey_rows_threshold;
     bool allow_experimental_join_right_table_sorting;
     UInt64 join_to_sort_minimum_perkey_rows;
@@ -122,14 +140,23 @@ struct JoinSettings
     bool use_join_disjunctions_push_down;
     bool enable_lazy_columns_replication;
     bool enable_software_prefetch_in_join;
+    HashJoinAmacMode enable_amac_in_hash_join;
     bool legacy_join_size_limits_trigger_spilling;
     bool use_hash_table_stats_for_join_reordering;
     bool enable_hash_join_row_store;
     Float64 min_rows_ratio_for_hash_join_row_store;
+    UInt64 min_string_column_bytes_for_hash_join_row_store;
 
     bool enable_join_fixed_hash_table_conversion;
     bool enable_join_key_only_hash_tables;
+    bool enable_robin_hood_hash_for_joins;
+    bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
+    /// Deserialized join steps keep Bloom filter construction in the build streams.
+    JoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join = JoinRuntimeBloomFilterBuiltByJoin::OFF;
+    /// A deserialized plan without these names compares `String` keys exactly.
+    bool enable_packed_string_keys_in_hash_join;
+    UInt64 min_rows_for_packed_string_keys_in_hash_join;
 
     /// Which statistics the join must collect for EXPLAIN ANALYZE
     JoinAnalyzeMode join_analyze_mode = JoinAnalyzeMode::None;
@@ -137,22 +164,11 @@ struct JoinSettings
     explicit JoinSettings(const Settings & query_settings, JoinAnalyzeMode join_analyze_mode_ = JoinAnalyzeMode::None);
     JoinSettings(const QueryPlanSerializationSettings & settings, UInt64 version);
 
-    /// `join_operator` is the step the settings are serialized for: whether a downgraded plan can be
-    /// handed to an older peer depends on which algorithm of the preference list that step reaches.
-    void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version, const JoinOperator & join_operator) const;
+    /// Whether `join_algorithms` is the built-in default of `join_algorithm`, whose algorithm the join order optimizer may
+    /// choose per join. Any other list is a priority list the user chose, used as it is.
+    [[nodiscard]] bool hasDefaultJoinAlgorithms() const;
 
-    /// Whether these settings make `join_operator` behave differently from a peer that still treats
-    /// `max_rows_in_join` / `max_bytes_in_join` as the spill trigger, and still runs `grace_hash`
-    /// without a spill threshold. Such a plan must not be serialized for a peer that predates
-    /// `legacy_join_size_limits_trigger_spilling`. Only a `grace_hash` that this step reaches counts:
-    /// `join_algorithm` is an ordered preference list, and an entry before it that produces a join for
-    /// this step - always for the hash family, for the kind and strictness of a plain equi-join for the
-    /// merge algorithms - is what both sides run instead. Where the step's `ON` clause could make an
-    /// earlier merge algorithm decline it, the answer stays on the safe side and the plan is refused.
-    /// The size limits count only where the older peer spills on them: a hash-family entry the step
-    /// reaches, with a spill threshold, for a step `grace_hash` can run. Elsewhere - no threshold, a step
-    /// `GraceHashJoin` declines, a merge algorithm, a CROSS join - they are hard caps on both sides.
-    bool spillBehaviorDiffersFromLegacy(const JoinOperator & join_operator) const;
+    void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
 
     /// Returns the effective threshold for converting a hash join into a grace hash join (spilling to disk),
     /// combining the absolute `max_bytes_before_external_join` and the ratio `max_bytes_ratio_before_external_join`
@@ -166,11 +182,11 @@ struct JoinSettings
     /// limits, and one without them resolves it to 0, so the answer here would depend on the node.
     /// Neither does `grace_hash` on a server without temporary storage (`tmp_path` / `tmp_policy`): there the
     /// join pickers refuse it instead of passing it over.
-    bool canRunGraceHash() const;
+    [[nodiscard]] bool canRunGraceHash() const;
 
     /// Combines the stored raw absolute and ratio settings using local memory limits.
     /// Recomputed on every executor so distributed queries pick up per-node memory.
-    UInt64 getEffectiveMaxBytesBeforeExternalJoin() const
+    [[nodiscard]] UInt64 getEffectiveMaxBytesBeforeExternalJoin() const
     {
         return getMaxBytesBeforeExternalJoin(max_bytes_before_external_join, max_bytes_ratio_before_external_join);
     }

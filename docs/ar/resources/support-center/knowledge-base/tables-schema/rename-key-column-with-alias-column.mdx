@@ -1,0 +1,124 @@
+---
+title: 'كيفية إعادة تسمية عمود يُعد جزءًا من مفتاح الفرز أو المفتاح الأساسي'
+sidebarTitle: 'إعادة تسمية عمود مفتاح باستخدام عمود ALIAS'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
+description: 'لا يمكن إعادة تسمية عمود مُستخدَم في ORDER BY أو PRIMARY KEY أو PARTITION BY. أضِف عمود ALIAS للاستعلام عنه باسم جديد دون إعادة كتابة البيانات، مع الاستمرار في الاستفادة من الفهرس الأساسي.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Data Modelling', 'Errors and Exceptions']
+keywords: ['RENAME COLUMN', 'ALIAS', 'ORDER BY', 'PRIMARY KEY', 'ALTER_OF_COLUMN_IS_FORBIDDEN', 'sorting key']
+---
+
+لا يمكن إعادة تسمية عمود مُستخدَم في تعبير `ORDER BY` أو `PRIMARY KEY` أو `PARTITION BY` لجدول `MergeTree`. وإذا كنت تحتاج فقط إلى الاستعلام عنه باسم مختلف، فأضِف عمود [`ALIAS`](/ar/reference/statements/create/table#alias) يشير إليه. هذا تغيير في البيانات الوصفية فقط: فلا تُعاد كتابة أي بيانات، ولا يُعاد إنشاء الجدول، وتستفيد عوامل التصفية المطبَّقة على الاسم البديل من الفهرس الأساسي تمامًا كما تستفيد منه عوامل التصفية المطبَّقة على العمود الأصلي.
+
+## القيد {#the-restriction}
+
+```sql
+CREATE TABLE app_logs
+(
+    svc String,
+    ts DateTime('UTC'),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (svc, ts);
+
+INSERT INTO app_logs
+SELECT
+    ['auth', 'billing', 'checkout', 'search'][number % 4 + 1],
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number,
+    concat('message ', toString(number))
+FROM numbers(100000);
+
+ALTER TABLE app_logs RENAME COLUMN svc TO service_name;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER RENAME key svc column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+تشير صفحة مرجع [`RENAME COLUMN`](/ar/reference/statements/alter/column#rename-column) إلى هذا القيد.
+
+## إضافة عمود ALIAS {#add-an-alias-column}
+
+```sql
+ALTER TABLE app_logs ADD COLUMN service_name String ALIAS svc;
+```
+
+يمكن استخدام الاسم الجديد في أي موضع من الاستعلام:
+
+```sql
+SELECT service_name, count() AS rows, max(ts) AS last_ts
+FROM app_logs
+WHERE service_name = 'search'
+GROUP BY service_name;
+```
+
+```text
+   ┌─service_name─┬──rows─┬─────────────last_ts─┐
+1. │ search       │ 25000 │ 2026-01-02 03:46:39 │
+   └──────────────┴───────┴─────────────────────┘
+```
+
+## عوامل التصفية على العمود ذي الاسم البديل تستخدم الفهرس الأساسي {#filters-on-the-alias-use-the-primary-index}
+
+يستبدل ClickHouse العمود ذا الاسم البديل بالتعبير المقابل له قبل وضع خطة الاستعلام. ويُظهر `EXPLAIN indexes = 1` أن الشرط المفروض على `service_name` يُطبَّق على عمود المفتاح `svc`:
+
+```sql
+EXPLAIN indexes = 1
+SELECT ts, message
+FROM app_logs
+WHERE service_name = 'search';
+```
+
+```text
+Output: ts, message
+
+ReadFromMergeTree (default.app_logs)
+   Read type: Default
+   Parts: 1 | Granules: 3
+   Output: ts, message
+   Prewhere filter
+   Prewhere filter column:  svc = 'search'
+   Indexes:
+     PrimaryKey
+       Keys:
+         svc
+       Condition: (svc in ['search', 'search'])
+       Parts: 1/1
+       Granules: 3/12
+       Search Algorithm: binary search
+     Ranges: 1
+```
+
+تتطابق الخطة مع خطة الاستعلام نفسه عند استخدام `WHERE svc = 'search'`: إذ تُقرأ 3 من أصل 12 من حبيبات البيانات. وينطبق الأمر ذاته على استبعاد الأقسام عندما يشير الاسم البديل إلى عمود مفتاح التقسيم، وعلى `ORDER BY service_name, ts`، الذي يقرأ البيانات وفق ترتيب مفتاح الفرز.
+
+## ما الذي لا يغيّره الاسم البديل {#what-the-alias-does-not-change}
+
+يحتفظ العمود المخزَّن باسمه، إذ يظل `svc` عمود المفتاح في تعريف الجدول، أما الاسم الجديد فهو تعبير مبني عليه:
+
+```sql
+SELECT name, type, default_kind, default_expression, is_in_sorting_key
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'app_logs';
+```
+
+```text
+   ┌─name─────────┬─type────────────┬─default_kind─┬─default_expression─┬─is_in_sorting_key─┐
+1. │ svc          │ String          │              │                    │                 1 │
+2. │ ts           │ DateTime('UTC') │              │                    │                 1 │
+3. │ message      │ String          │              │                    │                 0 │
+4. │ service_name │ String          │ ALIAS        │ svc                │                 0 │
+   └──────────────┴─────────────────┴──────────────┴────────────────────┴───────────────────┘
+```
+
+يترتب على ذلك بعض النتائج:
+
+* يعمل كلا الاسمين في الاستعلامات، لذا لا تتأثر الاستعلامات الحالية التي تستخدم `svc`.
+* لا يُرجع `SELECT *` الأعمدة من نوع اسم بديل. اذكر اسم العمود صراحةً في الاستعلام، أو فعّل الإعداد [`asterisk_include_alias_columns`](/ar/reference/settings/session-settings/asterisk-include#asterisk_include_alias_columns)، الذي يجعل `SELECT *` يُرجع كلاً من `svc` و`service_name`.
+* لا يمكن إدراج بيانات في عمود من نوع اسم بديل. إذ يفشل `INSERT INTO app_logs (service_name, ts, message) ...` بالخطأ `No such column service_name in table default.app_logs` (`NO_SUCH_COLUMN_IN_TABLE`). وتواصل عمليات الكتابة استخدام `svc`.
+* يمكن إزالة الاسم البديل في أي وقت باستخدام `ALTER TABLE app_logs DROP COLUMN service_name`، وهو أمر لا يمس البيانات هو الآخر.
+
+## إذا كان لا بد أن يحمل العمود المخزَّن الاسم الجديد {#if-the-stored-column-must-have-the-new-name}
+
+تتطلب إعادة تسمية عمود المفتاح المخزَّن إنشاء جدول جديد. أنشئه بأسماء الأعمدة التي تريدها، ثم انسخ البيانات باستخدام `INSERT INTO ... SELECT`، وبدّل الجدولين باستخدام [`EXCHANGE TABLES`](/ar/reference/statements/exchange). أوقف عمليات الكتابة إلى الجدول قبل بدء النسخ، ولا تستأنفها إلا بعد إتمام التبديل، لأن الصفوف المُدرَجة في الجدول القديم خلال هذه الفترة لن تنتقل إلى الجدول الجديد.

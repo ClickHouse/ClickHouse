@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/scatterByPartition.h>
@@ -38,11 +39,15 @@ QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pi
     if (pipeline.getNumStreams() > max_scatter_streams)
         pipeline.resize(max_scatter_streams);
 
+    /// Combine small chunks: every chunk becomes at least one packet for each destination. This is ahead of the
+    /// scatter, so a destination that does not read cannot hold back the rows that the transform keeps.
+    ProgressiveSquashingChunksTransform::addToPipeline(pipeline, settings.max_block_size);
+
     /// Serialize on every stream ahead of the merge into the one sink of a bucket; otherwise that
     /// sink would serialize its whole bucket alone.
     auto serializer = [&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, exchange_id);
+        return settings.exchange_lookup->createSerializer(header, exchange_id, /*advisory=*/ false);
     };
 
     if (key_names.empty())
@@ -92,9 +97,9 @@ void deserializeNames(Names & names, ReadBuffer & in)
 {
     size_t size = 0;
     readVarUInt(size, in);
-    names.resize(size);
+    names.clear();
     for (size_t i = 0; i < size; ++i)
-        readStringBinary(names[i], in);
+        readStringBinary(names.emplace_back(), in);
 }
 
 }
@@ -124,7 +129,6 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
     size_t hash_cast_count = 0;
     readVarUInt(hash_cast_count, ctx.in);
     DataTypes hash_cast_types;
-    hash_cast_types.reserve(hash_cast_count);
     for (size_t i = 0; i < hash_cast_count; ++i)
     {
         String type_name;

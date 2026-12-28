@@ -46,6 +46,13 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+ColumnData getMutableColumnData(IColumn * column, size_t skip_rows)
+{
+    if (auto * nullable = typeid_cast<ColumnNullable *>(column))
+        nullable->materializeNullMap();
+    return getColumnData(column, skip_rows);
+}
+
 ColumnData getColumnData(const IColumn * column, size_t skip_rows)
 {
     const bool is_const = isColumnConst(*column);
@@ -57,7 +64,7 @@ ColumnData getColumnData(const IColumn * column, size_t skip_rows)
 
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
     {
-        result.null_data = nullable->getNullMapColumn().getDataAt(skip_rows).data();
+        result.null_data = reinterpret_cast<const char *>(nullable->getNullMapRawDataOrZeros() + skip_rows);
         column = &nullable->getNestedColumn();
     }
     /// skip null key data for one nullable key optimization
@@ -117,9 +124,12 @@ static void compileFunction(llvm::Module & module, const IFunctionBase & functio
     /// Create function in module
 
     auto * func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, function.getName(), module);
+    setJITFunctionType<JITCompiledFunction>(*func);
     auto * args = func->args().begin();
-    llvm::Value * rows_count_arg = args++;
-    llvm::Value * columns_arg = args++;
+    llvm::Value * rows_count_arg = args;
+    ++args;
+    llvm::Value * columns_arg = args;
+    ++args;
 
     /// Initialize ColumnDataPlaceholder llvm representation of ColumnData
 
@@ -240,6 +250,7 @@ static void compileCreateAggregateStatesFunctions(llvm::Module & module, const s
     auto * aggregate_data_places_type = b.getInt8Ty()->getPointerTo();
     auto * create_aggregate_states_function_type = llvm::FunctionType::get(b.getVoidTy(), { aggregate_data_places_type }, false);
     auto * create_aggregate_states_function = llvm::Function::Create(create_aggregate_states_function_type, llvm::Function::ExternalLinkage, name, module);
+    setJITFunctionType<JITCreateAggregateStatesFunction>(*create_aggregate_states_function);
 
     auto * arguments = create_aggregate_states_function->args().begin();
     llvm::Value * aggregate_data_place_arg = arguments;
@@ -286,12 +297,20 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
 
     auto * add_into_aggregate_states_func_declaration = llvm::FunctionType::get(b.getVoidTy(), { size_type, size_type, column_type->getPointerTo(), places_type }, false);
     auto * add_into_aggregate_states_func = llvm::Function::Create(add_into_aggregate_states_func_declaration, llvm::Function::ExternalLinkage, name, module);
+    if (places_argument_type == AddIntoAggregateStatesPlacesArgumentType::MultiplePlaces)
+        setJITFunctionType<JITAddIntoAggregateStatesFunction>(*add_into_aggregate_states_func);
+    else
+        setJITFunctionType<JITAddIntoAggregateStatesFunctionSinglePlace>(*add_into_aggregate_states_func);
 
     auto * arguments = add_into_aggregate_states_func->args().begin();
-    llvm::Value * row_start_arg = arguments++;
-    llvm::Value * row_end_arg = arguments++;
-    llvm::Value * columns_arg = arguments++;
-    llvm::Value * places_arg = arguments++;
+    llvm::Value * row_start_arg = arguments;
+    ++arguments;
+    llvm::Value * row_end_arg = arguments;
+    ++arguments;
+    llvm::Value * columns_arg = arguments;
+    ++arguments;
+    llvm::Value * places_arg = arguments;
+    ++arguments;
 
     /// Initialize ColumnDataPlaceholder LLVM representation of ColumnData
 
@@ -340,9 +359,18 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
     counter_phi->addIncoming(row_start_arg, entry);
 
     llvm::Value * aggregation_place = nullptr;
+    llvm::BasicBlock * next = nullptr;
 
     if (places_argument_type == AddIntoAggregateStatesPlacesArgumentType::MultiplePlaces)
+    {
         aggregation_place = b.CreateLoad(b.getInt8Ty()->getPointerTo(), b.CreateGEP(b.getInt8Ty()->getPointerTo(), places_arg, counter_phi));
+
+        /// A row with a null place is not aggregated.
+        auto * add = llvm::BasicBlock::Create(b.getContext(), "add", add_into_aggregate_states_func);
+        next = llvm::BasicBlock::Create(b.getContext(), "next", add_into_aggregate_states_func);
+        b.CreateCondBr(b.CreateIsNull(aggregation_place), next, add);
+        b.SetInsertPoint(add);
+    }
     else
         aggregation_place = places_arg;
 
@@ -388,6 +416,12 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
 
     /// End of loop
 
+    if (next)
+    {
+        b.CreateBr(next);
+        b.SetInsertPoint(next);
+    }
+
     auto * current_block = b.GetInsertBlock();
     auto * value = b.CreateAdd(counter_phi, llvm::ConstantInt::get(size_type, 1));
     counter_phi->addIncoming(value, current_block);
@@ -410,11 +444,15 @@ static void compileMergeAggregatesStates(llvm::Module & module, const std::vecto
         = llvm::FunctionType::get(b.getVoidTy(), {aggregate_data_places_type, aggregate_data_places_type, size_type}, false);
     auto * merge_aggregates_states_func
         = llvm::Function::Create(merge_aggregates_states_func_declaration, llvm::Function::ExternalLinkage, name, module);
+        setJITFunctionType<JITMergeAggregateStatesFunction>(*merge_aggregates_states_func);
 
     auto * arguments = merge_aggregates_states_func->args().begin();
-    llvm::Value * aggregate_data_places_dst_arg = arguments++;
-    llvm::Value * aggregate_data_places_src_arg = arguments++;
-    llvm::Value * aggregate_places_size_arg = arguments++;
+    llvm::Value * aggregate_data_places_dst_arg = arguments;
+    ++arguments;
+    llvm::Value * aggregate_data_places_src_arg = arguments;
+    ++arguments;
+    llvm::Value * aggregate_places_size_arg = arguments;
+    ++arguments;
 
     auto * entry = llvm::BasicBlock::Create(b.getContext(), "entry", merge_aggregates_states_func);
     b.SetInsertPoint(entry);
@@ -471,12 +509,17 @@ static void compileInsertAggregatesIntoResultColumns(llvm::Module & module, cons
     auto * aggregate_data_places_type = b.getInt8Ty()->getPointerTo()->getPointerTo();
     auto * insert_aggregates_into_result_func_declaration = llvm::FunctionType::get(b.getVoidTy(), { size_type, size_type, column_type->getPointerTo(), aggregate_data_places_type }, false);
     auto * insert_aggregates_into_result_func = llvm::Function::Create(insert_aggregates_into_result_func_declaration, llvm::Function::ExternalLinkage, name, module);
+    setJITFunctionType<JITInsertAggregateStatesIntoColumnsFunction>(*insert_aggregates_into_result_func);
 
     auto * arguments = insert_aggregates_into_result_func->args().begin();
-    llvm::Value * row_start_arg = arguments++;
-    llvm::Value * row_end_arg = arguments++;
-    llvm::Value * columns_arg = arguments++;
-    llvm::Value * aggregate_data_places_arg = arguments++;
+    llvm::Value * row_start_arg = arguments;
+    ++arguments;
+    llvm::Value * row_end_arg = arguments;
+    ++arguments;
+    llvm::Value * columns_arg = arguments;
+    ++arguments;
+    llvm::Value * aggregate_data_places_arg = arguments;
+    ++arguments;
 
     auto * entry = llvm::BasicBlock::Create(b.getContext(), "entry", insert_aggregates_into_result_func);
     b.SetInsertPoint(entry);
@@ -541,7 +584,7 @@ static void compileInsertAggregatesIntoResultColumns(llvm::Module & module, cons
     b.CreateRetVoid();
 }
 
-CompiledAggregateFunctions compileAggregateFunctions(CHJIT & jit, const std::vector<AggregateFunctionWithOffset> & functions, std::string functions_dump_name)
+CompiledAggregateFunctions compileAggregateFunctions(CHJIT & jit, const std::vector<AggregateFunctionWithOffset> & functions, const std::string & functions_dump_name)
 {
     Stopwatch watch;
 
@@ -605,6 +648,7 @@ static void compileSortDescription(llvm::Module & module,
     std::vector<llvm::Type *> function_argument_types = {size_type, size_type, column_data_type->getPointerTo(), column_data_type->getPointerTo()};
     auto * comparator_func_declaration = llvm::FunctionType::get(b.getInt8Ty(), function_argument_types, false);
     auto * comparator_func = llvm::Function::Create(comparator_func_declaration, llvm::Function::ExternalLinkage, sort_description_dump, module);
+    setJITFunctionType<JITSortDescriptionFunc>(*comparator_func);
     /// The result is read back through an `int8_t (*)(...)` function pointer, so the i8 return
     /// must obey the C `int8_t` calling convention. This matters only on Darwin/Apple arm64:
     /// Apple's arm64 ABI makes the *callee* sign-extend sub-word return values and the caller
@@ -615,10 +659,14 @@ static void compileSortDescription(llvm::Module & module,
     comparator_func->addRetAttr(llvm::Attribute::SExt);
 
     auto * arguments = comparator_func->args().begin();
-    llvm::Value * lhs_index_arg = arguments++;
-    llvm::Value * rhs_index_arg = arguments++;
-    llvm::Value * columns_lhs_arg = arguments++;
-    llvm::Value * columns_rhs_arg = arguments++;
+    llvm::Value * lhs_index_arg = arguments;
+    ++arguments;
+    llvm::Value * rhs_index_arg = arguments;
+    ++arguments;
+    llvm::Value * columns_lhs_arg = arguments;
+    ++arguments;
+    llvm::Value * columns_rhs_arg = arguments;
+    ++arguments;
 
     size_t columns_size = description.size();
 

@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <Disks/WriteMode.h>
 #include <IO/WriteSettings.h>
@@ -31,7 +32,6 @@ public:
     virtual ~IBackup() = default;
 
     /// Name of the backup.
-    //virtual const String & getName() const = 0;
     virtual const String & getNameForLogging() const = 0;
 
     enum class OpenMode : uint8_t
@@ -56,6 +56,10 @@ public:
     /// The backup's operation id (the `id` setting, else the UUID), as recorded in the manifest.
     /// Empty for backups written before this field existed.
     virtual const String & getBackupId() const = 0;
+
+    /// The SHA-256 of the metadata (`.backup`) of a backup opened for reading, in lowercase hex. The metadata holds
+    /// the UUIDs, the base backup and every file, so a backup with other contents has another digest even with the same UUID.
+    virtual const String & getMetadataSHA256() const = 0;
 
     /// Returns the base backup or null if there is no base backup.
     virtual std::shared_ptr<const IBackup> getBaseBackup() const = 0;
@@ -158,6 +162,16 @@ public:
     /// Used for lightweight snapshot backups.
     /// object_key is the remote storage path (e.g., S3 key) where the file is located.
     virtual std::unique_ptr<ReadBufferFromFileBase> readRemoteFile(const String & object_key) const;
+
+    /// Reads a file of the backup, resolving the reference when the backup only references its data: a
+    /// lightweight snapshot leaves its objects where they were. `destination_disk` is where they already
+    /// are when the snapshot was taken on this service, which a caller cannot tell apart on its own.
+    virtual std::unique_ptr<ReadBufferFromFileBase>
+    readFileResolvingReference(const String & file_name, const DiskPtr & destination_disk) const;
+
+    /// Whether any part of this backup is carried as its `blobs.list` rather than as the files held
+    /// inside it. A backup that cannot carry one answers `false`.
+    [[nodiscard]] virtual bool carriesBlobsListContainers() const { return false; }
 #endif
 
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
@@ -169,6 +183,12 @@ public:
 
     /// Puts a new entry to the backup.
     virtual void writeFile(const BackupFileInfo & file_info, BackupEntryPtr entry) = 0;
+
+    /// Writes one pack object bundling several small data files.
+    /// `members` are the pack's unique data files (already deduplicated); each writes its physical suffix.
+    /// Called once per pack; calls for different packs and per-entry `writeFile` calls may run concurrently.
+    using PackMembers = VectorWithMemoryTracking<std::pair<const BackupFileInfo *, BackupEntryPtr>>;
+    virtual void writeFilePack(size_t pack_id, const PackMembers & members) = 0;
 
     virtual void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept = 0;
 
@@ -185,6 +205,9 @@ public:
 
     /// Try to remove all files copied to the backup. Could be used after setIsCorrupted().
     virtual bool tryRemoveAllFiles() noexcept = 0;
+
+    /// Try to remove the lock file of a backup which wrote nothing else. Could be used after setIsCorrupted().
+    virtual bool tryRemoveLockFileIfNothingWritten() noexcept = 0;
 };
 
 using BackupPtr = std::shared_ptr<const IBackup>;
