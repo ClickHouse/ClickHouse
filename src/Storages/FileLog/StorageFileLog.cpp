@@ -43,6 +43,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -361,9 +362,12 @@ void StorageFileLog::loadFiles()
                 struct stat file_stat{};
                 if (fileNameMatches(file_name))
                 {
-                    const auto inode = getInode(dir_entry.path());
-                    found_files.emplace_back(std::move(file_name), inode);
-                    listed_inodes.insert(inode);
+                    /// If it was renamed or removed after its name was read, the second listing or the events cover it.
+                    if (const auto inode = tryGetInode(dir_entry.path()))
+                    {
+                        found_files.emplace_back(std::move(file_name), *inode);
+                        listed_inodes.insert(*inode);
+                    }
                 }
                 else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
                 {
@@ -536,12 +540,19 @@ void StorageFileLog::deserialize()
 
 UInt64 StorageFileLog::getInode(const String & file_name)
 {
+    if (const auto inode = tryGetInode(file_name))
+        return *inode;
+    throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
+}
+
+std::optional<UInt64> StorageFileLog::tryGetInode(const String & file_name)
+{
     struct stat file_stat{};
-    if (stat(file_name.c_str(), &file_stat))
-    {
-        throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
-    }
-    return file_stat.st_ino;
+    if (stat(file_name.c_str(), &file_stat) == 0)
+        return file_stat.st_ino;
+    if (errno == ENOENT)
+        return std::nullopt;
+    throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
 }
 
 void StorageFileLog::read(
@@ -1385,8 +1396,8 @@ bool StorageFileLog::updateFileInfos()
                     break;
                 /// Check if it is a regular file, and new file may be renamed or removed.
                 /// Another name of a file that is still read here (a hard link) is not read again.
-                if (!std::filesystem::is_regular_file(file_path) || !fileNameMatches(file_name)
-                    || isReadUnderOtherName(file_name, getInode(file_path)))
+                const auto inode = std::filesystem::is_regular_file(file_path) ? tryGetInode(file_path) : std::nullopt;
+                if (!inode || !fileNameMatches(file_name) || isReadUnderOtherName(file_name, *inode))
                 {
                     name_is_read[file_name] = false;
                     /// The file read under this name, if any, was replaced by one that is not read, e.g. a file moved in
@@ -1396,9 +1407,7 @@ bool StorageFileLog::updateFileInfos()
                 }
                 else
                 {
-                    auto inode = getInode(file_path);
-
-                    onFileAppeared(file_name, inode);
+                    onFileAppeared(file_name, *inode);
 
                     /// An added file is read from offset 0, so any on-disk meta
                     /// under this name is stale. Drop it to stay consistent with
@@ -1406,10 +1415,10 @@ bool StorageFileLog::updateFileInfos()
                     /// stored offset and raises LOGICAL_ERROR.
                     disk->removeFileIfExists(getFullMetaPath(file_name));
 
-                    if (auto it = file_infos.meta_by_inode.find(inode); it != file_infos.meta_by_inode.end())
+                    if (auto it = file_infos.meta_by_inode.find(*inode); it != file_infos.meta_by_inode.end())
                         it->second = FileMeta{.file_name = file_name};
                     else
-                        file_infos.meta_by_inode.emplace(inode, FileMeta{.file_name = file_name});
+                        file_infos.meta_by_inode.emplace(*inode, FileMeta{.file_name = file_name});
                 }
                 break;
             }
@@ -1446,13 +1455,12 @@ bool StorageFileLog::updateFileInfos()
                     break;
                 /// Similar to DW_ITEM_ADDED, but if it removed from an old file
                 /// should obtain old meta file and rename meta file
-                if (std::filesystem::is_regular_file(file_path))
+                const auto inode = std::filesystem::is_regular_file(file_path) ? tryGetInode(file_path) : std::nullopt;
+                if (inode)
                 {
-                    auto inode = getInode(file_path);
-
                     /// Another name of a file that is still read here (a hard link) is not read again.
-                    if (isReadUnderOtherName(file_name, inode)
-                        || (!fileNameMatches(file_name) && !file_infos.meta_by_inode.contains(inode) && !renamed_from_read))
+                    if (isReadUnderOtherName(file_name, *inode)
+                        || (!fileNameMatches(file_name) && !file_infos.meta_by_inode.contains(*inode) && !renamed_from_read))
                     {
                         /// The file read under this name, if any, was replaced by one that is not read.
                         if (auto it = file_infos.context_by_name.find(file_name); it != file_infos.context_by_name.end())
@@ -1460,10 +1468,10 @@ bool StorageFileLog::updateFileInfos()
                         break;
                     }
 
-                    onFileAppeared(file_name, inode);
+                    onFileAppeared(file_name, *inode);
 
                     /// File has been renamed, we should also rename meta file
-                    if (auto it = file_infos.meta_by_inode.find(inode); it != file_infos.meta_by_inode.end())
+                    if (auto it = file_infos.meta_by_inode.find(*inode); it != file_infos.meta_by_inode.end())
                     {
                         auto old_name = it->second.file_name;
                         it->second.file_name = file_name;
@@ -1477,7 +1485,7 @@ bool StorageFileLog::updateFileInfos()
                     }
                     /// The rename source was not tracked, e.g. it was created and renamed within one batch
                     else
-                        file_infos.meta_by_inode.emplace(inode, FileMeta{.file_name = file_name});
+                        file_infos.meta_by_inode.emplace(*inode, FileMeta{.file_name = file_name});
                 }
                 break;
             }

@@ -13,7 +13,6 @@
 #include <Common/logger_useful.h>
 
 #if defined(OS_LINUX)
-#include <base/sleep.h>
 #include <algorithm>
 #include <deque>
 #include <sys/inotify.h>
@@ -201,13 +200,8 @@ void DirectoryWatcherBase::onPairingTimeout()
 
 void DirectoryWatcherBase::flushEvents()
 {
-    if (!registered || reactor->flush(*this))
-        return;
-
-    /// The second half of a rename is queued right after the first one, unless the file left the directory. Until it
-    /// comes, or the reactor gives up waiting for it, the events are held back.
-    sleepForMilliseconds(pairing_timeout.count());
-    reactor->flush(*this);
+    if (registered)
+        reactor->flush(*this);
 }
 
 void DirectoryWatcherBase::onWatchRemoved()

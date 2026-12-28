@@ -62,15 +62,15 @@ void DirectoryWatchReactor::remove(DirectoryWatcherBase & watcher)
 }
 
 #if defined(OS_LINUX)
-bool DirectoryWatchReactor::flush(DirectoryWatcherBase & watcher)
+void DirectoryWatchReactor::flush(DirectoryWatcherBase & watcher)
 {
-    return submit(Command{&watcher, Command::Type::Flush, {}});
+    submit(Command{&watcher, Command::Type::Flush, {}});
 }
 #endif
 
-bool DirectoryWatchReactor::submit(Command command)
+void DirectoryWatchReactor::submit(Command command)
 {
-    std::future<bool> result = command.done.get_future();
+    std::future<void> result = command.done.get_future();
     {
         std::lock_guard lock(mutex);
         if (stopped)
@@ -81,7 +81,7 @@ bool DirectoryWatchReactor::submit(Command command)
     wakeUp();
 
     /// Rethrows the failure of the command, if any.
-    return result.get();
+    result.get();
 }
 
 void DirectoryWatchReactor::wakeUp()
@@ -101,7 +101,7 @@ void DirectoryWatchReactor::run()
     catch (...)
     {
         /// The loop fails only if `epoll` itself does, and there is nothing to continue with then. Do not leave the
-        /// callers of `add` and `remove` waiting for a thread that is gone.
+        /// callers of `add`, `remove` and `flush` waiting for a thread that is gone.
         tryLogCurrentException(log, "The directory watch reactor stopped");
 
         std::deque<Command> pending;
@@ -112,6 +112,10 @@ void DirectoryWatchReactor::run()
         }
         for (auto & command : pending)
             command.done.set_exception(std::current_exception());
+#if defined(OS_LINUX)
+        for (auto & command : pending_flushes)
+            command.done.set_exception(std::current_exception());
+#endif
     }
 }
 
@@ -142,7 +146,6 @@ void DirectoryWatchReactor::processCommands()
     {
         try
         {
-            bool result = true;
             switch (command.type)
             {
                 case Command::Type::Add:
@@ -153,11 +156,14 @@ void DirectoryWatchReactor::processCommands()
                     break;
 #if defined(OS_LINUX)
                 case Command::Type::Flush:
-                    result = flushWatcher(*command.watcher);
-                    break;
+                    if (auto it = registrations.find(command.watcher); it != registrations.end())
+                        dispatchQueuedEvents(it->second->inotify_fd);
+                    /// `completeFlushes` completes it.
+                    pending_flushes.push_back(std::move(command));
+                    continue;
 #endif
             }
-            command.done.set_value(result);
+            command.done.set_value();
         }
         catch (...)
         {
@@ -295,6 +301,8 @@ void DirectoryWatchReactor::runLoop()
         if (!waiting_for_pairing.empty())
             flushExpiredPairings(std::chrono::steady_clock::now());
 
+        completeFlushes();
+
         /// Once `stopped` is set no command is submitted, so the queue stays empty and nothing is lost by leaving.
         std::lock_guard lock(mutex);
         if (stopped && commands.empty())
@@ -379,18 +387,21 @@ void DirectoryWatchReactor::detachWatcher(WatcherRegistration & registration)
         throw ErrnoException(ErrorCodes::IO_SETUP_ERROR, "Cannot stop watching directory {}", registration.watcher->path);
 }
 
-bool DirectoryWatchReactor::flushWatcher(DirectoryWatcherBase & watcher)
+void DirectoryWatchReactor::completeFlushes()
 {
-    auto it = registrations.find(&watcher);
-    if (it == registrations.end())
-        return true;
+    for (auto command = pending_flushes.begin(); command != pending_flushes.end();)
+    {
+        /// A watcher whose callback failed is not registered anymore.
+        auto it = registrations.find(command->watcher);
+        if (it != registrations.end() && waiting_for_pairing.contains(it->second.get()))
+        {
+            ++command;
+            continue;
+        }
 
-    dispatchQueuedEvents(it->second->inotify_fd);
-    flushExpiredPairings(std::chrono::steady_clock::now());
-
-    /// Both drop a watcher whose callback fails.
-    it = registrations.find(&watcher);
-    return it == registrations.end() || !waiting_for_pairing.contains(it->second.get());
+        command->done.set_value();
+        command = pending_flushes.erase(command);
+    }
 }
 
 void DirectoryWatchReactor::dispatchEvents(int inotify_fd)

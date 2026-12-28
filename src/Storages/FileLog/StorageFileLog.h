@@ -117,6 +117,8 @@ public:
     String getFullDataPath(const String & file_name) const { return std::filesystem::path(root_data_path) / file_name; }
 
     static UInt64 getInode(const String & file_name);
+    /// `nullopt` if the file does not exist.
+    static std::optional<UInt64> tryGetInode(const String & file_name);
 
     void openFilesAndSetPos();
 

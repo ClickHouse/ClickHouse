@@ -73,9 +73,9 @@ public:
     void remove(DirectoryWatcherBase & watcher);
 
 #if defined(OS_LINUX)
-    /// Hands the events queued before the call to the watchers. Returns false if `watcher` holds them back, because the
-    /// second half of a rename has not come yet.
-    bool flush(DirectoryWatcherBase & watcher);
+    /// Returns once the events queued before the call have been handed to the owner of `watcher`. If a rename is split,
+    /// that is after its second half has come or the reactor has stopped waiting for it.
+    void flush(DirectoryWatcherBase & watcher);
 #endif
 
 private:
@@ -94,15 +94,14 @@ private:
 
         DirectoryWatcherBase * watcher;
         Type type;
-        /// The result of `flush`, true for the other commands.
-        std::promise<bool> done;
+        std::promise<void> done;
     };
 
     /// The registration of a watcher, the user data of its descriptors. Defined below, as it differs per platform.
     struct WatcherRegistration;
 
-    /// Waits until the reactor thread has run the command, and returns its result or throws what it failed with.
-    bool submit(Command command);
+    /// Waits until the reactor thread has run the command, and throws what it failed with.
+    void submit(Command command);
     void wakeUp();
     /// Makes the reactor thread leave `runLoop` and joins it.
     void stop();
@@ -153,7 +152,8 @@ private:
     void closeInotifyDescriptors();
     void attachWatcher(DirectoryWatcherBase & watcher, std::unique_ptr<WatcherRegistration> registration);
     void detachWatcher(WatcherRegistration & registration);
-    bool flushWatcher(DirectoryWatcherBase & watcher);
+    /// Completes the commands of `pending_flushes` whose watcher does not hold its events back anymore.
+    void completeFlushes();
     /// Reads the events of `inotify_fd` and hands them to the watchers.
     void dispatchEvents(int inotify_fd);
     /// Reads exactly the events that are in the queue of `inotify_fd` right now and hands them to the watchers, so
@@ -181,6 +181,8 @@ private:
     /// deadline while decoding, and the loop scans all of them for the earliest and the expired ones. On expiry the
     /// watcher is committed as it is.
     std::unordered_set<WatcherRegistration *> waiting_for_pairing;
+    /// The `Flush` commands whose watcher may still hold its events back. Used only by the reactor thread.
+    std::vector<Command> pending_flushes;
     /// The events are read here and decoded at once, so one buffer serves all the watchers.
     std::string buffer;
     /// The watchers that got events in the current read, to commit their events once per read. It is empty between
