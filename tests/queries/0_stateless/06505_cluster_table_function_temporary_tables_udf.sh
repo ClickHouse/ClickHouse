@@ -51,6 +51,44 @@ DROP VIEW v_over_path;
 DROP VIEW \`ns.v\`;
 SQL
 
+# The bytes sent do not tell a user without the grant whether the definition of a view names some table.
+echo 'no grant'
+USER="user_06505_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT <<SQL
+DROP USER IF EXISTS $USER;
+CREATE USER $USER;
+GRANT CREATE TEMPORARY TABLE ON *.* TO $USER;
+GRANT READ ON FILE TO $USER;
+CREATE TEMPORARY TABLE guess (v UInt64);
+CREATE VIEW v_names_guess AS SELECT v FROM guess;
+CREATE VIEW v_other AS SELECT 1 AS v;
+CREATE TABLE alias_names_guess ENGINE = Alias(currentDatabase(), 'v_names_guess');
+CREATE TABLE alias_other ENGINE = Alias(currentDatabase(), 'v_other');
+CREATE TABLE plain (v UInt64) ENGINE = MergeTree ORDER BY v;
+CREATE TABLE alias_plain ENGINE = Alias(currentDatabase(), 'plain');
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_names_guess TO $USER;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_other TO $USER;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_plain TO $USER;
+SQL
+{
+    echo "CREATE TEMPORARY TABLE guess (v UInt64) AS SELECT rand64() FROM numbers(200000);"
+    for table in v_names_guess v_other alias_names_guess alias_other alias_plain; do
+        echo "SELECT count() $FROM SETTINGS log_comment = '06505_no_grant', additional_table_filters = {'unread_table': 'n IN (SELECT v FROM ${CLICKHOUSE_DATABASE}.$table)'};"
+    done
+} | $CLICKHOUSE_CLIENT --user "$USER"
+$CLICKHOUSE_CLIENT <<SQL
+SYSTEM FLUSH LOGS query_log;
+SELECT count(), countIf(ProfileEvents['NetworkSendBytes'] > 500000) FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '06505_no_grant' AND type = 'QueryFinish' AND is_initial_query;
+DROP TABLE alias_plain;
+DROP TABLE plain;
+DROP TABLE alias_other;
+DROP TABLE alias_names_guess;
+DROP VIEW v_other;
+DROP VIEW v_names_guess;
+DROP USER $USER;
+SQL
+
 # The bodies of a chain of functions can be nested much deeper than one query, and that must not overflow the stack.
 # The query does not read `unread_table`, so nothing else expands the functions in its filter.
 echo 'deep chain'

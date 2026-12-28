@@ -26,7 +26,7 @@ SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_l
 CREATE TEMPORARY TABLE unused (v UInt64) AS SELECT rand64() FROM numbers(200000);
 SELECT 'parser limits';
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64')
-WHERE n IN (SELECT number FROM numbers(4) SETTINGS max_parser_depth = 1000, additional_table_filters = {'_table_function.numbers': 'number IN (SELECT id FROM tmp) AND ((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))'})
+WHERE n IN (SELECT number FROM numbers(4) SETTINGS max_parser_depth = 50, max_parser_depth = 1000, additional_table_filters = {'_table_function.numbers': 'number IN (SELECT id FROM tmp) AND ((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))'})
 SETTINGS max_parser_depth = 60, log_comment = '06415_parser_limits';
 -- The filter parses with these limits, so only the temporary table that it reads is sent.
 SYSTEM FLUSH LOGS query_log;

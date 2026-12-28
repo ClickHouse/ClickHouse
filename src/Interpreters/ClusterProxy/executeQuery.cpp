@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <memory>
 #include <optional>
+#include <Access/ContextAccess.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
@@ -403,8 +404,8 @@ bool canReadUnnamedTables(const ITableFunction & table_function)
         return *source == AccessTypeObjects::Source::REMOTE;
 
     static const NameSet generators{
-        "numbers", "numbers_mt", "zeros", "zeros_mt", "generateSeries", "generate_series", "generateRandom", "values",
-        "SQLStandardValues", "null"};
+        "numbers", "numbers_mt", "zeros", "zeros_mt", "primes", "generateSeries", "generate_series", "generateRandom",
+        "values", "SQLStandardValues", "null"};
     return !generators.contains(table_function.getName());
 }
 
@@ -515,12 +516,15 @@ private:
 
     static void applyParserLimits(const SettingsChanges & changes, ParserLimits & limits)
     {
-        if (const auto * value = changes.tryGet("max_query_size"))
-            limits.max_query_size = SettingFieldUInt64(*value).value;
-        if (const auto * value = changes.tryGet("max_parser_depth"))
-            limits.max_parser_depth = SettingFieldUInt64(*value).value;
-        if (const auto * value = changes.tryGet("max_parser_backtracks"))
-            limits.max_parser_backtracks = SettingFieldUInt64(*value).value;
+        for (const auto & change : changes)
+        {
+            if (change.name == "max_query_size")
+                limits.max_query_size = SettingFieldUInt64(change.value).value;
+            else if (change.name == "max_parser_depth")
+                limits.max_parser_depth = SettingFieldUInt64(change.value).value;
+            else if (change.name == "max_parser_backtracks")
+                limits.max_parser_backtracks = SettingFieldUInt64(change.value).value;
+        }
     }
 
     void visitTable(const ASTIdentifier & table, ParserLimits limits)
@@ -539,6 +543,12 @@ private:
         storage_id = context->tryResolveStorageID(storage_id);
         if (!storage_id)
             return;
+        /// The amount of data that is sent must not tell anything about a table that the user cannot read.
+        if (!canSelect(storage_id))
+        {
+            needs_all_tables = true;
+            return;
+        }
         auto storage = unwrapStorageProxy(DatabaseCatalog::instance().tryGetTable(storage_id, context));
         /// An `Alias` and a materialized view read their target.
         if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
@@ -546,13 +556,19 @@ private:
         if (const auto * materialized_view = storage ? storage->as<StorageMaterializedView>() : nullptr)
             storage = unwrapStorageProxy(materialized_view->tryGetTargetTable());
         /// The tables that e.g. a `Merge` or a `Distributed` table reads may be views.
-        if (storage && (storage->readsFromOtherTables() || storage->as<StorageMaterializedView>()))
+        if (storage && (storage->readsFromOtherTables() || storage->as<StorageMaterializedView>()
+                        || !canSelect(storage->getStorageID())))
             needs_all_tables = true;
-        if (!storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
+        if (needs_all_tables || !storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
             return;
         const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
         if (const auto & inner_query = metadata->getSelectQuery().inner_query)
             pending.emplace_back(inner_query, limits);
+    }
+
+    [[nodiscard]] bool canSelect(const StorageID & storage_id) const
+    {
+        return context->getAccess()->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name);
     }
 
     ContextPtr context;
