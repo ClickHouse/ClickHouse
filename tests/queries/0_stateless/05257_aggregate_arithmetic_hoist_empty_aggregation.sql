@@ -2,8 +2,10 @@
 -- optimize_arithmetic_operations_in_aggregate_functions must not change it, so every query runs with the setting on and off.
 
 SET empty_result_for_aggregation_by_empty_set = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
--- Turns `min` into `minOrNull`, which the optimization does not rewrite.
+-- With 1, `min` becomes `minOrNull`, which the optimization does not rewrite.
 SET aggregate_functions_null_for_empty = 0;
+-- With 1, the key of the totals row is NULL.
+SET group_by_use_nulls = 0;
 SET allow_suspicious_low_cardinality_types = 1;
 
 DROP TABLE IF EXISTS t_empty;

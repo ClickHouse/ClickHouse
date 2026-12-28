@@ -5,6 +5,10 @@
 SET optimize_arithmetic_operations_in_aggregate_functions = 1, optimize_use_projections = 1;
 -- Without a local plan, parallel replicas do not use projections.
 SET parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1;
+-- With 1, `min` becomes `minOrNull`, which the optimization does not rewrite.
+SET aggregate_functions_null_for_empty = 0;
+-- With 1, the key of the totals row is NULL.
+SET group_by_use_nulls = 0;
 
 DROP TABLE IF EXISTS t_min_max;
 DROP TABLE IF EXISTS t_min_max_count;
