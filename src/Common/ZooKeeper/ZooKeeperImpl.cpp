@@ -1110,7 +1110,7 @@ void ZooKeeper::sendThread()
                     callback_registered = true;
 
                     /// keeper could apply it after we reconnect, so only close still goes out
-                    if (finalization_started.test() && info.request->xid != close_xid)
+                    if (isExpired() && info.request->xid != close_xid)
                         continue;
 
                     info.request->probably_sent = true;
@@ -1855,8 +1855,8 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
 void ZooKeeper::pushRequest(RequestInfo && info)
 {
-    /// a request queued before close is still sent, keeper can apply it after we reconnect
-    if (finalization_started.test())
+    /// the queue itself stays open until close gets a place in it
+    if (isExpired())
         throw Exception::fromMessage(Error::ZSESSIONEXPIRED, "Session expired");
 
     /// Lower-bound pre-check (chroot/tracing added later, exact check in `sendThread`); outside the try below so an oversize fails alone, not the session.
