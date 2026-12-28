@@ -105,6 +105,16 @@ SELECT countIf(explain LIKE '%Optimized trivial%') FROM (EXPLAIN SELECT count(p)
 -- The same declaration with the metadata's own nullability still answers from the manifests.
 SELECT count(p), min(p), max(p) FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d String') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT countIf(explain LIKE '%Optimized trivial%') FROM (EXPLAIN SELECT count(p), min(p), max(p) FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d String') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0);
+SELECT '-- iceberg: a nullable column declared non-nullable reads the same from a file written before a schema change';
+-- The bounds 5..7 of the row group leave the NULL out, although it reads as the 0 that the filter looks for.
+CREATE TABLE ice28 (p Nullable(Int64), arr Array(Nullable(Int64)), d String) ENGINE = IcebergLocal('${ICE}28/', 'Parquet');
+INSERT INTO ice28 VALUES (NULL, [NULL, 1], 'n'), (5, [5], 'v5'), (7, [7], 'v7');
+ALTER TABLE ice28 ADD COLUMN extra Nullable(String);
+SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d String') WHERE p = 0 SETTINGS input_format_parquet_filter_push_down = 1, input_format_null_as_default = 1;
+SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d String') PREWHERE p = 0 SETTINGS input_format_parquet_filter_push_down = 1, input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
+SELECT arraySort(groupArray((p, arr))) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, arr Array(Int64)') SETTINGS input_format_null_as_default = 1;
+-- The filter column is not returned here, and the NULL is an error all the same.
+SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d String') PREWHERE p = 0 SETTINGS input_format_null_as_default = 0, parallel_replicas_for_cluster_engines = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 SQL
 
 # Withholding manifest pruning is invisible in the values, so the only oracle for keeping it is the
@@ -221,4 +231,4 @@ SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') WHERE f_
 SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') WHERE f_date = toDate('1970-01-01') SETTINGS use_paimon_partition_pruning = 0, input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT countIf(f_date = toDate('1970-01-01')) FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') SETTINGS input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
 SQL
-rm -rf "${PAIMONP}" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27"
+rm -rf "${PAIMONP}" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28"

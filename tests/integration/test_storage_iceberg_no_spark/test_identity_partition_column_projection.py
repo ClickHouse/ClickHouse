@@ -1790,6 +1790,10 @@ def test_identity_partition_column_retyped_and_absent_from_data_file(
         == expected
     )
     assert (
+        instance.query(f"SELECT DISTINCT toTypeName(n) FROM {retyped}").strip()
+        == "String"
+    )
+    assert (
         instance.query(f"SELECT id, toString(d), n FROM {base} ORDER BY id").strip()
         == expected
     )

@@ -24,6 +24,7 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Functions/indexHint.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/createArchiveReader.h>
@@ -48,6 +49,7 @@
 #include <Processors/QueryPlan/LazilyReadFromObjectStorage.h>
 #include <Processors/Sources/ConstChunkGenerator.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/ExtractColumnsTransform.h>
@@ -741,8 +743,9 @@ static DataTypePtr tryGetColumnOrSubcolumnType(const Block & header, const Strin
 
 /// True when `dag` cannot be turned into pruning against this file's statistics. A bound is compared against the type
 /// the lake gives the column now (`current_types`), so one planned on a type that orders values differently can discard
-/// data holding matching rows; nullability and low-cardinality do not reorder values, and only evaluation
-/// (`filtersReadRetypedColumns`) needs the exact planned type. A column the lake no longer types is unsafe only while
+/// data holding matching rows; low-cardinality and added nullability do not reorder values, and only evaluation
+/// (`filtersReadRetypedColumns`) needs the exact planned type. A NULL read as the default of a non-nullable type is not
+/// covered by the bounds, which leave NULLs out. A column the lake no longer types is unsafe only while
 /// the reader can still bind it, which is what `file_types` records; a name in neither has statistics to prune with.
 static bool filterCannotPruneAgainst(const Block & current_types, const Block & file_types, const ActionsDAG & dag)
 {
@@ -751,7 +754,8 @@ static bool filterCannotPruneAgainst(const Block & current_types, const Block & 
     {
         if (const auto current_type = tryGetColumnOrSubcolumnType(current_types, required.name))
         {
-            if (!comparable_type(current_type)->equals(*comparable_type(required.type)))
+            if (!comparable_type(current_type)->equals(*comparable_type(required.type))
+                || (canContainNull(*current_type) && !canContainNull(*required.type)))
                 return true;
         }
         else if (tryGetColumnOrSubcolumnType(file_types, required.name))
@@ -759,6 +763,44 @@ static bool filterCannotPruneAgainst(const Block & current_types, const Block & 
     }
     return false;
 }
+
+/// Converts the columns whose type differs in `output_header`, by the rules of the format readers.
+class CastToRequestedTypesTransform final : public ISimpleTransform
+{
+public:
+    CastToRequestedTypesTransform(SharedHeader input_header, SharedHeader output_header, const FormatSettings & format_settings_)
+        : ISimpleTransform(std::move(input_header), std::move(output_header), false)
+        , format_settings(format_settings_)
+    {
+    }
+
+    String getName() const override { return "CastToRequestedTypesTransform"; }
+
+protected:
+    void transform(Chunk & chunk) override
+    {
+        const auto & from = getInputPort().getHeader();
+        const auto & to = getOutputPort().getHeader();
+        const size_t num_rows = chunk.getNumRows();
+        auto columns = chunk.detachColumns();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & requested_type = to.getByPosition(i).type;
+            ColumnWithTypeAndName column{columns[i]->convertToFullColumnIfConst(), from.getByPosition(i).type, from.getByPosition(i).name};
+            if (column.type->equals(*requested_type))
+                continue;
+            castColumnToRequestedType(
+                column,
+                requested_type,
+                {.null_as_default = format_settings.null_as_default, .format_settings = &format_settings});
+            columns[i] = std::move(column.column);
+        }
+        chunk.setColumns(std::move(columns), num_rows);
+    }
+
+private:
+    const FormatSettings format_settings;
+};
 
 /// A partition value is extracted from the manifest at the type the lake gives the column, so a read
 /// planned on a different type has to convert it rather than reinterpret it: a `Date` partition value
@@ -2803,11 +2845,29 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// unless the file predates a schema change; `initial_header` holds it only in the latter case,
         /// and a declared `structure` replaces it in the former, so it is looked up rather than reused.
         NamesAndTypesList identity_partition_lake_types;
+        /// The current types of the lake. The output of a schema transform does not tell them: it leaves a column
+        /// nullable if the file has it optional, even when the current schema requires it.
+        Block current_lake_header;
+        if (schema_changed)
+            current_lake_header = reads_file_under_own_names
+                ? Block(object_info->data_lake_metadata->schema_transform->getResultColumns())
+                : initial_header;
 #if USE_AVRO
         if (const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(object_info.get()))
         {
             identity_partition_columns = iceberg_info->info.identity_partition_columns;
             const auto iceberg_metadata = std::dynamic_pointer_cast<const IcebergMetadata>(configuration->getExternalMetadata());
+            if (schema_changed && iceberg_metadata)
+            {
+                const auto & schema_processor = iceberg_metadata->getPersistentComponents().schema_processor;
+                const auto schema_id = iceberg_info->info.schema_id_relevant_to_iterator;
+                if (schema_processor->hasClickHouseTableSchemaById(schema_id))
+                {
+                    current_lake_header.clear();
+                    for (const auto & [name, type] : *schema_processor->getClickHouseTableSchemaById(schema_id))
+                        current_lake_header.insertUnique({type->createColumn(), type, name});
+                }
+            }
             if (!identity_partition_columns.empty() && iceberg_metadata)
             {
                 const auto & schema_processor = iceberg_metadata->getPersistentComponents().schema_processor;
@@ -2844,9 +2904,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// later in the pipeline when the file format doesn't support PREWHERE.
         FilterDAGInfoPtr stripped_row_level_filter;
         PrewhereInfoPtr stripped_prewhere_info;
-        /// Set when a filter was stripped because the reader retypes an input of it, so the
-        /// conversion below must land on the exact type it was planned on.
-        bool filter_inputs_retyped = false;
 
         auto filter_info = [&]() -> FormatFilterInfoPtr
         {
@@ -2885,21 +2942,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
             /// Pruning built from this DAG runs before anything downstream can correct types, so it is
             /// measured against the type the lake gives a column now, never the one this file stored.
-            /// The two coincide for a file written under the current schema; where they do not, the
-            /// transform's outputs carry the current types. The native ORC reader builds such pruning
-            /// without supporting PREWHERE, so this does not test `format_supports_prewhere`.
-            bool pruning_dag_retyped = false;
-            if (schema_changed && format_filter_info->filter_actions_dag)
-            {
-                Block transform_outputs;
-                if (has_schema_transform)
-                    for (const auto & column : schema_transformer->getResultColumns())
-                        transform_outputs.insertUnique({column.type->createColumn(), column.type, column.name});
-                pruning_dag_retyped = filterCannotPruneAgainst(
-                    has_schema_transform ? transform_outputs : initial_header,
-                    initial_header,
-                    *format_filter_info->filter_actions_dag);
-            }
+            /// The native ORC reader builds such pruning without supporting PREWHERE, so this does not
+            /// test `format_supports_prewhere`.
+            const bool pruning_dag_retyped = schema_changed && format_filter_info->filter_actions_dag
+                && filterCannotPruneAgainst(current_lake_header, initial_header, *format_filter_info->filter_actions_dag);
 
             /// The reader of a schema-evolved file sees the file's own columns, so it gets the filter over them.
             std::shared_ptr<const ActionsDAG> filter_actions_dag
@@ -2961,7 +3007,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                         if (format_filter_info->prewhere_info)
                             stripped_prewhere_info = format_filter_info->prewhere_info;
                     }
-                    filter_inputs_retyped = format_supports_prewhere && !has_schema_transform
+                    const bool filter_inputs_retyped = format_supports_prewhere && !has_schema_transform
                         && filtersReadRetypedColumns(initial_header, row_level_filter, prewhere_info);
                     if (filter_inputs_retyped)
                     {
@@ -3554,14 +3600,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// The inputs of a stripped filter are not in `requested_columns`, which is
             /// post-`PREWHERE`, yet the fallback filters below evaluate against them.
             NamesAndTypesList wanted_columns = read_from_format_info.requested_columns;
-            NamesAndTypesList filter_input_columns;
             auto add_filter_inputs = [&](const ActionsDAG & dag)
             {
                 for (const auto & required : dag.getRequiredColumns())
-                {
                     wanted_columns.push_back(required);
-                    filter_input_columns.push_back(required);
-                }
             };
             if (stripped_row_level_filter)
                 add_filter_inputs(stripped_row_level_filter->actions);
@@ -3588,70 +3630,52 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     has_synthesized_columns = true;
             }
 
-            /// The transform emits the lake's own types, but a fallback filter below was planned
-            /// against the declared ones, so its function would return a differently-nullable
-            /// result than the plan states. Only what those filters read needs converting; the
-            /// columns merely being returned are converted after extraction as before.
-            NamesAndTypesList columns_to_align;
-            NameSet aligned_names;
-            for (const auto & filter_input : filter_input_columns)
+            /// The transform emits the lake's own types, so a column declared with another type is converted as the
+            /// reader of a current file converts it. A type taken from the lake is left alone: an older file may hold
+            /// the column as optional although the current schema requires it.
+            Block requested_header = header_after_transform;
+            bool has_columns_to_cast = false;
+            for (const auto & wanted_column : wanted_columns)
             {
-                auto name_in_storage = filter_input.getNameInStorage();
-                if (!header_after_transform.has(name_in_storage))
+                const auto name_in_storage = wanted_column.getNameInStorage();
+                const auto requested_type = wanted_column.getTypeInStorage();
+                const auto lake_type = tryGetColumnOrSubcolumnType(current_lake_header, name_in_storage);
+                if (!lake_type || lake_type->equals(*requested_type) || !requested_header.has(name_in_storage))
                     continue;
-                const auto & type_in_block = header_after_transform.getByName(name_in_storage).type;
-                /// A file written under an older schema may hold a column as optional that the current
-                /// schema declares required, so its target keeps the column's own nullability: dropping
-                /// the null map would fail on such a row. A file written under the current schema
-                /// cannot disagree that way, and `filter_inputs_retyped` is set only for those.
-                auto type_to_align_to = filter_input.getTypeInStorage();
-                if (!filter_inputs_retyped && isNullableOrLowCardinalityNullable(type_in_block))
-                    type_to_align_to = makeNullableOrLowCardinalityNullableSafe(type_to_align_to);
-                if (type_in_block->equals(*type_to_align_to))
+                auto & column = requested_header.getByName(name_in_storage);
+                if (column.type->equals(*requested_type))
                     continue;
-                if (aligned_names.emplace(name_in_storage).second)
-                    columns_to_align.emplace_back(name_in_storage, type_to_align_to);
+                column.type = requested_type;
+                column.column = requested_type->createColumn();
+                has_columns_to_cast = true;
             }
 
-            if (has_synthesized_columns || !columns_to_align.empty())
+            if (has_columns_to_cast)
             {
-                Block header_to_synthesize_from = header_after_transform;
-                if (!columns_to_align.empty())
+                builder.addSimpleTransform([&](const SharedHeader & header)
                 {
-                    ActionsDAG align_dag(header_after_transform.getColumnsWithTypeAndName());
-                    for (const auto & column : columns_to_align)
-                    {
-                        const auto & cast_node
-                            = align_dag.addCast(align_dag.findInOutputs(column.name), column.type, column.name, context_);
-                        for (auto & output : align_dag.getOutputs())
-                            if (output->result_name == column.name)
-                                output = &cast_node;
-                    }
-                    header_to_synthesize_from = Block(align_dag.getResultColumns());
+                    return std::make_shared<CastToRequestedTypesTransform>(
+                        header,
+                        std::make_shared<const Block>(requested_header),
+                        format_settings ? *format_settings : getFormatSettings(context_));
+                });
+            }
 
-                    auto align_actions = std::make_shared<ExpressionActions>(std::move(align_dag));
-                    builder.addSimpleTransform([&](const SharedHeader & header)
-                    {
-                        return std::make_shared<ExpressionTransform>(header, align_actions);
-                    });
-                }
+            if (has_synthesized_columns)
+            {
+                for (const auto & column : requested_header)
+                    if (seen_names.emplace(column.name).second)
+                        columns_with_synthesized.emplace_back(column.name, column.type);
 
-                if (has_synthesized_columns)
+                auto synthesize_actions = std::make_shared<ExpressionActions>(addMissingDefaults(
+                    requested_header,
+                    columns_with_synthesized,
+                    read_from_format_info.columns_description,
+                    context_));
+                builder.addSimpleTransform([&](const SharedHeader & header)
                 {
-                    for (const auto & column : header_to_synthesize_from)
-                        if (seen_names.emplace(column.name).second)
-                            columns_with_synthesized.emplace_back(column.name, column.type);
-
-                    auto synthesize_actions = std::make_shared<ExpressionActions>(addMissingDefaults(
-                        header_to_synthesize_from,
-                        columns_with_synthesized,
-                        read_from_format_info.columns_description,
-                        context_));
-                    builder.addSimpleTransform([&](const SharedHeader & header)
-                    {
-                        return std::make_shared<ExpressionTransform>(header, synthesize_actions);
-                    });
-                }
+                    return std::make_shared<ExpressionTransform>(header, synthesize_actions);
+                });
             }
         }
 
