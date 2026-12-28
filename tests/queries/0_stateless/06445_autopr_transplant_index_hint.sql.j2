@@ -68,6 +68,16 @@ WHERE (hint_a AND o.k < '00') OR (if(to_b, hint_b, hint_a) AND o.k < '08') OR (h
 SETTINGS log_comment = 'shared_{{ i }}';
 {% endfor %}
 
+-- The arguments of a hint in `PREWHERE` are named after the table, `__tableN`, which the second analysis numbers on its
+-- own when it sends the subquery to the replicas as a query (`parallel_replicas_plan_based = 0`). The plan is adopted.
+-- The subquery reads the granules with `k < '50'`, so the groups `10` to `49` and at most two more.
+{% for i in range(3) -%}
+SELECT count() BETWEEN 4000 AND 4200
+FROM (SELECT left(k, 2) AS p, count() AS c FROM t_autopr_hint_outer PREWHERE indexHint(k < '50') AND j < '90' GROUP BY p) AS a
+JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
+SETTINGS parallel_replicas_plan_based = 0, log_comment = 'prewhere_{{ i }}';
+{% endfor %}
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -77,7 +87,7 @@ SELECT splitByChar('_', log_comment)[1] AS group, sum(ProfileEvents['AutoParalle
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%')
+  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%' OR log_comment LIKE 'prewhere\\_%')
   AND query_id = initial_query_id
 GROUP BY group
 ORDER BY group;

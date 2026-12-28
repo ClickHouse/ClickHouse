@@ -559,13 +559,20 @@ void ActionsDAG::Node::updateOwnHash(
         /// part of what the node computes, also for a build-independent hash: two hints with other predicates select
         /// other granules.
         if (const auto * index_hint = FunctionIndexHint::tryGet(function_base))
+        {
+            /// The inputs of a hint are named as the planner names columns, `__tableN.x`, also in a DAG at a read, which
+            /// has no header and whose other inputs are the columns of the table: `PREWHERE` builds the arguments of a
+            /// hint with column identifiers. An empty header has their index erased like that of any composed name, and
+            /// merges no two of them: at a read, all of them are columns of the one table.
+            static const Block empty_header;
             index_hint->getActions().updateHash(
                 hash_state,
                 build_independent,
-                input_header,
+                build_independent && !input_header ? &empty_header : input_header,
                 with_variable_size_constant_values,
                 for_autopr_plan_matching,
                 folded_constants);
+        }
     }
 
     if (function)
