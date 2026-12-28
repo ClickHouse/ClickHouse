@@ -1964,6 +1964,11 @@ void StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart(const zkutil:
     InterruptedInsertedPartsByPartition candidates;
     size_t num_candidates = 0;
 
+    /// A temporary directory is held by its name, and the name has a number of this server, which is counted from zero
+    /// when the table is loaded. So the names can repeat: on another disk, and in the queries that will run now.
+    NameSet directory_names;
+    Int64 max_number_in_names = 0;
+
     String prefix = "tmp_insert_";
     if (const String postfix = getPostfixForTempPartName(); !postfix.empty())
         prefix += postfix + "_";
@@ -1984,6 +1989,15 @@ void StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart(const zkutil:
             const auto temporary_info = MergeTreePartInfo::tryParsePartName(temporary_name, format_version);
             if (!temporary_info)
                 continue;
+
+            max_number_in_names = std::max(max_number_in_names, temporary_info->max_block);
+
+            if (!directory_names.insert(directory).second)
+            {
+                LOG_WARNING(log, "The temporary directory {} is on more than one disk, the one on disk {} is not looked at",
+                    directory, disk->getName());
+                continue;
+            }
 
             InterruptedInsertedPart candidate;
             candidate.directory = directory;
@@ -2022,6 +2036,10 @@ void StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart(const zkutil:
             ++num_candidates;
         }
     }
+
+    /// The directories can be kept for a while, see below, and a new `INSERT` must not get the name of a directory that is kept.
+    if (max_number_in_names > 0)
+        insert_increment.set(static_cast<UInt64>(max_number_in_names));
 
     if (num_candidates)
         LOG_INFO(log, "Found {} temporary directories of the INSERT queries that were interrupted. "
