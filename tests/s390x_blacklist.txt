@@ -206,6 +206,7 @@
 06186_regexp_bitstream_case_fold
 06322_group_by_overflow_any_unseen_constant_key
 06373_adaptive_aggregator_frozen_compiled_functions
+06373_adaptive_aggregator_top_k_pruning_sum
 06492_expression_step_header_after_constant_folding
 
     Limits of QEMU user-mode emulation: 32 POSIX timers per process (the query profiler; 01473 fails in some runs only),
