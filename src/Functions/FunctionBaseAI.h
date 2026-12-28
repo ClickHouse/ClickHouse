@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
@@ -21,7 +22,8 @@ class SipHash;
 namespace DB
 {
 
-static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 1024;
+/// Many older models reject values above 4096, which is why it was chosen.
+static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
 /// value arrives as a `String`; the kind tells the resolver how to parse each one into its real type
@@ -55,7 +57,14 @@ using AIParamValues = std::map<String, Field, std::less<>>; // STYLE_CHECK_ALLOW
 class FunctionBaseAI : public IFunction
 {
 public:
-    explicit FunctionBaseAI(ContextPtr context_) : context(context_) { throwIfNotAllowed(context); }
+    FunctionBaseAI(ContextPtr context_, AccessType access_type_) : context(context_), access_check(context_), access_type(access_type_) {}
+
+    /// The privilege first: a user without it gets `ACCESS_DENIED` also where `throwIfNotAllowed` would throw.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(access_type);
+        throwIfNotAllowed(context, getName());
+    }
 
     [[nodiscard]] bool isStateful() const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -97,9 +106,12 @@ public:
         String endpoint;
         SecretString api_key;
         String api_version;
+        HTTPHeaderEntries headers;
+        /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
+        bool use_max_completion_tokens = false;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
-        /// and API key. The collection name is left out, so collections with the same connection share responses.
+        /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
         void updateHash(SipHash & hash) const;
     };
 
@@ -152,7 +164,8 @@ public:
 
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
-    static void throwIfNotAllowed(const ContextPtr & context);
+    /// Otherwise records the function as a `DistributedPlanLocalObject`, because a worker task of `make_distributed_plan` has no user.
+    static void throwIfNotAllowed(const ContextPtr & context, std::string_view function_name);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with
@@ -225,6 +238,9 @@ protected:
 private:
     /// Full parameter spec for this function: `commonParams` followed by `functionParams`.
     [[nodiscard]] AIParamSpecs allParams() const;
+
+    FunctionAccessCheck access_check;
+    AccessType access_type;
 };
 
 }

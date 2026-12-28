@@ -286,12 +286,12 @@ ClickHouse は、x 秒ごとに組み込みDictionaryを再読み込みします
 </encryption_codecs>
 ```
 
-あるいは、16進数で設定することもできます。
+あるいは、24桁の16進数で設定することもできます。
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```

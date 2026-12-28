@@ -1,0 +1,12 @@
+t_compact_packed_off	MergeParts	1	none
+t_compact_packed_off	MutatePart	1	none
+t_wide_full_off	MergeParts	1	none
+t_wide_full_off	MutatePart	1	none
+t_wide_full_on	MergeParts	1	all
+t_wide_full_on	MutatePart	1	all
+200
+200
+200
+200
+200
+200

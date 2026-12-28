@@ -95,9 +95,8 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
     else if (!structure_hint.empty())
         columns = structure_hint;
 
-    const bool is_table_definition = isTableDefinition(cached_columns);
     StoragePtr storage = getStorage(
-        filename, format, columns, context, table_name, compression_method, is_insert_query, is_table_definition);
+        filename, format, columns, context, table_name, compression_method, is_insert_query, cached_columns);
 
     /// Without a structure argument, a table reads its stored columns by name from the inferred ones (see
     /// `StorageTableFunctionProxy`). If it has none of them, as `CREATE TABLE t (id UInt32, s String) AS file('data.csv', 'CSV')`
@@ -223,7 +222,7 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
         {
             auto storage_with_stored_columns = getStorage(
                 filename, detected_format, stored_columns, context, table_name, compression_method, is_insert_query,
-                is_table_definition);
+                cached_columns);
             /// The data of a file descriptor, such as `stdin`, that the first storage has read to infer the columns cannot be
             /// read again.
             if (storage_file)

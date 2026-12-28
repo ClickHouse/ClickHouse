@@ -1508,7 +1508,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` e `rows` indicam o que a leitura da própria projeção acessaria, não uma parcela da leitura da tabela base, pois um grânulo da projeção contém linhas diferentes das de um grânulo da tabela base. `read_ratio` é a razão entre essas marcas e as marcas da tabela base: `0.02x` significa cinquenta vezes menos trabalho, enquanto `15x` significa quinze vezes mais. `verdict` segue a regra do próprio otimizador — menos marcas do que na tabela base, ou o mesmo número quando a projeção atende ao `ORDER BY` da consulta —, por isso um candidato pode ser `applicable` e, ainda assim, não ser escolhido.
+`marks` e `rows` indicam o que a leitura da própria projeção acessaria, não uma parcela da leitura da tabela base, pois um grânulo da projeção contém linhas diferentes das de um grânulo da tabela base. `read_ratio` é a razão entre essas marcas e as marcas da tabela base com as quais o otimizador compara a projeção: `0.02x` significa cinquenta vezes menos trabalho, enquanto `15x` significa quinze vezes mais. A leitura de referência pode mostrar menos marcas do que isso: ela conta as marcas após a aplicação dos índices de salto da tabela e, com `use_skip_indexes_on_data_read = 1`, o otimizador pode comparar a projeção antes de aplicá-los. `verdict` segue a regra do próprio otimizador — menos marcas do que na tabela base, ou o mesmo número quando a projeção atende ao `ORDER BY` da consulta —, por isso um candidato pode ser `applicable` e, ainda assim, não ser escolhido.
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 
