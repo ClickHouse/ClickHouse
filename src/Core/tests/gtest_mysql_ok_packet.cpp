@@ -38,6 +38,34 @@ TEST(MySQLOKPacket, LargeLastInsertIdFitsTheDeclaredPayload)
     EXPECT_EQ(wire.size(), expected_payload + 4);
 }
 
+TEST(MySQLOKPacket, LittleEndianWireFormat)
+{
+    /// Header, sequence id, OK, 24-bit row count, 64-bit insert id, status, warnings, empty info.
+    const String wire(
+        "\x13\x00\x00\x07\x00"
+        "\xfd\x56\x34\x12"
+        "\xfe\x08\x07\x06\x05\x04\x03\x02\x01"
+        "\x02\x01\x04\x03\x00", 23);
+
+    OKPacket packet(0, CLIENT_PROTOCOL_41, 0x123456, 0x0102, 0x0304);
+    packet.last_insert_id = 0x0102030405060708ULL;
+    WriteBufferFromOwnString out;
+    uint8_t sequence_id = 7;
+    packet.writePayload(out, sequence_id);
+    EXPECT_EQ(out.str(), wire);
+    EXPECT_EQ(sequence_id, 8);
+
+    ReadBufferFromString in(wire);
+    OKPacket parsed(CLIENT_PROTOCOL_41);
+    sequence_id = 7;
+    parsed.readPayload(in, sequence_id);
+    EXPECT_EQ(sequence_id, 8);
+    EXPECT_EQ(parsed.affected_rows, packet.affected_rows);
+    EXPECT_EQ(parsed.last_insert_id, packet.last_insert_id);
+    EXPECT_EQ(parsed.status_flags, packet.status_flags);
+    EXPECT_EQ(parsed.warnings, packet.warnings);
+}
+
 /// Some servers omit the optional `info` field when there is nothing to report. Reading such
 /// a packet must not try to parse a length-encoded string from the now-empty buffer.
 TEST(MySQLOKPacket, ReadsPacketWithoutInfoField)
