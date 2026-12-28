@@ -442,9 +442,10 @@ public:
                 continue;
             }
 
+            auto & data = getDataVariant<Method>(*source).data;
             for (size_t b = bucket; b < bucket + buckets; ++b)
             {
-                forEachCellOfBucket<Method>(*source, layout, b, [&](const auto & key, [[maybe_unused]] auto && mapped, size_t hash)
+                forEachBucketCell(data.impls[b], [&](const auto & key, [[maybe_unused]] auto && mapped, size_t hash)
                 {
                     const size_t partition = layout.partitionOf(hash);
                     chassert(layout.bucketOf(partition) == b);
@@ -887,7 +888,8 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     places.push_back(it->getMapped());
                     if (records_end == records.size()) [[unlikely]]
                         records.resize(std::max<size_t>(2 * records_end, 4096));
-                    records[records_end++] = record;
+                    records[records_end] = record;
+                    ++records_end;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -1237,8 +1239,8 @@ void Aggregator::executeStagedArgumentRecords(
     /// The arguments are rebuilt into dense columns while the records are hot, so the
     /// ordinary batch executor, and the compiled functions, apply to them as to a block.
     Columns arguments(argument_layout.num_positions);
-    /// Only a single numeric key, a fixed-width one, is an argument too (see `AdaptiveArgumentLayout::key_field`). Its
-    /// records store all of its bytes, from which the argument is read.
+    /// The argument of `AdaptiveArgumentLayout::key_field` is the key itself, whose bytes the records of a
+    /// fixed-width key store whole.
     if constexpr (Record::fixed_width_key)
     {
         if (const auto & field = argument_layout.key_field)
@@ -1421,6 +1423,10 @@ size_t Aggregator::collectAdaptiveTableStatistics(
     size_t work = 0;
     if constexpr (MapAggregationMethod<Method>)
     {
+        /// A positive-sum rank adds the magnitude of the cell's sum, and its bins that the producer gave up take nothing.
+        const bool positive_sum = bucket_top_k_rank == BucketTopKRank::PositiveSum;
+        if (bins && positive_sum && bins->positiveSumsGivenUp())
+            bins = nullptr;
         const bool ranks_groups = bins || max_rank_per_bucket || table_threshold;
 
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
@@ -1480,14 +1486,17 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 
                 for (size_t i = 0; i < batch_size; ++i)
                 {
+                    const UInt64 bound = positive_sum ? positiveSumMagnitude(batch_ranks[i], *scratch, i) : batch_ranks[i];
                     if (extremum_bins)
                         bins->addExtreme(batch[i].hash, batch_ranks[i]);
+                    else if (bins && positive_sum)
+                        bins->addSum(batch[i].hash, bound);
                     else if (bins)
                         bins->add(batch[i].hash, batch_ranks[i]);
                     if (max_rank_per_bucket)
                     {
                         UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
-                        maximum = std::max(maximum, batch_ranks[i]);
+                        maximum = std::max(maximum, bound);
                     }
                 }
 
@@ -1511,7 +1520,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 {
                     for (size_t offset : read_offsets)
                         __builtin_prefetch(mapped + offset);
-                    batch[batch_size++] = {mapped, reads_hashes ? hash_of() : 0};
+                    batch[batch_size] = {mapped, reads_hashes ? hash_of() : 0};
+                    ++batch_size;
                     if (batch_size == batch.size())
                         read_batch();
                 });
@@ -1557,18 +1567,22 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
                 continue;
             if (!scratch && bucketTopKRankNeedsFinalization())
                 scratch = createBucketTopKRankScratch();
-            forEachCellOfBucket<Method>(
-                *source,
-                layout,
-                bucket,
-                [&](const auto &, AggregateDataPtr & mapped, size_t hash)
-                {
-                    const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
-                    if (extremum)
-                        AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
-                    else
-                        AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
-                });
+
+            const auto add_to_bounds = [&](const auto &, AggregateDataPtr & mapped, size_t hash)
+            {
+                const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
+                if (extremum)
+                    AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
+                else if (pruning.isPositiveSum())
+                    AdaptiveTopKPruning::addToBounds(bounds, hash, positiveSumMagnitude(rank, *scratch));
+                else
+                    AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
+            };
+            if (source->isTwoLevel())
+                forEachBucketCell(getDataVariant<Method>(*source).data.impls[bucket], add_to_bounds);
+            else
+                source->cellIndex().forEachCell<AdaptiveBucketTable<Method>>(
+                    layout.firstPartition(bucket), layout.firstPartition(bucket + 1), add_to_bounds);
         }
     }
 }
@@ -1708,9 +1722,11 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     auto & arena_slot = dest.adaptive_merge_bucket_arenas[bucket];
     const size_t rows_per_chunk = adaptiveMergeRowsPerChunk(session);
 
+    /// Every bucket merge of a top-K has a threshold but that of a positive-sum rank without the pruning (see
+    /// `prepareAdaptiveMerge`).
     const auto * threshold = session.top_k_threshold.get();
     const auto * pruning = session.top_k_pruning.get();
-    chassert(threshold || !params.bucket_top_k);
+    chassert(threshold || !params.bucket_top_k || bucket_top_k_rank == BucketTopKRank::PositiveSum);
     chassert(!pruning || threshold);
     chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);
     chassert(buckets == 1 || (final && !threshold && !updater));
@@ -1725,6 +1741,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     {
         bin_bounds = pruning->boundsForBucket(bucket);
         addMergeCountedTablesToBounds<Method>(sources, session.layout, bucket, *pruning, bin_bounds, arena_slot.get());
+        pruning->boundsToKeys(bin_bounds);
     }
 
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
