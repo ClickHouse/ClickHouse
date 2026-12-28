@@ -1,5 +1,6 @@
 #include <Interpreters/LogicalExpressionsOptimizer.h>
 #include <Interpreters/IdentifierSemantic.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Core/Settings.h>
 
@@ -202,44 +203,38 @@ inline ASTs & getFunctionOperands(const ASTFunction * or_function)
 
 }
 
-bool LogicalExpressionsOptimizer::isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const
+DataTypePtr LogicalExpressionsOptimizer::getEqualityChainColumnType(const std::vector<ASTFunction *> & functions) const
 {
-    if (functions.size() <= 1)
-        return false;
+    if (functions.empty() || !functions[0])
+        return nullptr;
 
-    if (!functions[0])
-        return false;
-
-    /// Check if the identifier has LowCardinality type.
+    /// Find the type of the identifier.
     auto & first_operands = getFunctionOperands(functions.at(0));
 
     if (first_operands.empty())
-        return false;
+        return nullptr;
 
     if (!first_operands[0])
-        return false;
+        return nullptr;
 
     const auto * identifier = first_operands.at(0)->as<ASTIdentifier>();
     if (!identifier)
-        return false;
+        return nullptr;
 
     auto pos = IdentifierSemantic::getMembership(*identifier);
     if (!pos)
         pos = IdentifierSemantic::chooseTableColumnMatch(*identifier, tables_with_columns, true);
 
     if (!pos)
-        return false;
+        return nullptr;
 
     if (*pos >= tables_with_columns.size())
-        return false;
+        return nullptr;
 
     if (auto data_type_and_name = tables_with_columns.at(*pos).columns.tryGetByName(identifier->shortName()))
-    {
-        if (typeid_cast<const DataTypeLowCardinality *>(data_type_and_name->type.get()))
-            return true;
-    }
+        return data_type_and_name->type;
 
-    return false;
+    return nullptr;
 }
 
 bool LogicalExpressionsOptimizer::mayOptimizeDisjunctiveEqualityChain(const DisjunctiveEqualityChain & chain) const
@@ -253,8 +248,13 @@ bool LogicalExpressionsOptimizer::mayOptimizeDisjunctiveEqualityChain(const Disj
     /// For LowCardinality column, the dict is usually smaller and the index is relatively large.
     /// In most cases, merging OR-chain as IN is better than converting each LowCardinality into full column individually.
     /// For non-LowCardinality, we need to eliminate too short chains.
-    if (equality_functions.size() < settings.optimize_min_equality_disjunction_chain_length &&
-            !isLowCardinalityEqualityChain(equality_functions))
+    const auto column_type = getEqualityChainColumnType(equality_functions);
+    const bool is_low_cardinality_chain = equality_functions.size() > 1 && column_type && column_type->lowCardinality();
+    if (equality_functions.size() < settings.optimize_min_equality_disjunction_chain_length && !is_low_cardinality_chain)
+        return false;
+
+    /// `IN` matches every nonzero value with `true`, while `=` compares the stored byte.
+    if (column_type && isSimpleAggregateFunctionOfBool(*column_type))
         return false;
 
     /// We check that the right-hand sides of all equalities have the same type.

@@ -80,8 +80,8 @@ private:
       */
     [[nodiscard]] bool mayOptimizeDisjunctiveEqualityChain(const DisjunctiveEqualityChain & chain) const;
 
-    /// Check if is LowCardinality OR chain
-    [[nodiscard]] bool isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const;
+    /// The type of the column that the OR chain compares, or nullptr if the left side is not a column.
+    [[nodiscard]] DataTypePtr getEqualityChainColumnType(const std::vector<ASTFunction *> & functions) const;
 
     /// Insert the IN expression into the OR chain.
     static void addInExpression(const DisjunctiveEqualityChain & chain);

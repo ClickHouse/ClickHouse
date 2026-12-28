@@ -5,6 +5,7 @@
 #include <Columns/ColumnSet.h>
 #include <Core/Block.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeSet.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -286,6 +287,10 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         /// `IN` casts the probe key to the type of the set, so `toFixedString('a', 3) IN ('a\0\0')` is false
         /// while the JOIN matches these keys.
         if (!JoinCommon::isExactJoinKeyEquality(lhs.getType(), rhs.getType()))
+            return 0;
+
+        /// `IN` matches every nonzero value with `true`, while the JOIN compares the stored byte.
+        if (isSimpleAggregateFunctionOfBool(*rhs.getType()))
             return 0;
 
         if (lhs.fromLeft() && rhs.fromRight())
