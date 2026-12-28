@@ -1,0 +1,8 @@
+-- `y` is the alias: the query, then the document
+0	5
+0	5
+-- `y` is the column: the query, then the document
+1	0
+1	0
+-- a name in an expression of a node is a column of its input, whatever the setting is
+11	100

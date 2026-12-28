@@ -1,9 +1,11 @@
 #include <Interpreters/PlanDocumentImporter.h>
 
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -105,6 +107,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
+    extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsBool query_plan_enable_multithreading_after_window_functions;
 }
 
@@ -180,6 +183,8 @@ String backQuotedColumns(const Names & names)
     return commaSeparated(quoted);
 }
 
+/// `node` is a table expression of `FROM`. The expressions of a join and of `ARRAY JOIN` are not visited: a column can have
+/// the name of an input table.
 void replaceInputTables(
     QueryTreeNodePtr & node, const VectorWithMemoryTracking<StoragePtr> & input_storages, const ContextPtr & context, size_t & replaced)
 {
@@ -197,9 +202,20 @@ void replaceInputTables(
         return;
     }
 
-    for (auto & child : node->getChildren())
-        if (child)
-            replaceInputTables(child, input_storages, context, replaced);
+    if (auto * join = node->as<JoinNode>())
+    {
+        replaceInputTables(join->getLeftTableExpressionNode(), input_storages, context, replaced);
+        replaceInputTables(join->getRightTableExpressionNode(), input_storages, context, replaced);
+    }
+    else if (auto * cross_join = node->as<CrossJoinNode>())
+    {
+        for (auto & table_expression : cross_join->getTableExpressions())
+            replaceInputTables(table_expression, input_storages, context, replaced);
+    }
+    else if (auto * array_join = node->as<ArrayJoinNode>())
+    {
+        replaceInputTables(array_join->getTableExpressionNode(), input_storages, context, replaced);
+    }
 }
 
 /// Puts the table of a set in each place where the id of the root node of the set's plan is the right side of an `IN`.
@@ -1155,6 +1171,12 @@ private:
         auto node_context = Context::createCopy(context);
         node_context->setSetting("group_by_use_nulls", node.use_nulls);
 
+        /// Each task would count only its own groups.
+        if (is_partial && tasks_of_node[index] > 1 && context->getSettingsRef()[Setting::max_rows_to_group_by])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the aggregate node '{}' has the phase 'partial' and runs in {} tasks. The setting `max_rows_to_group_by` "
+                "limits the groups of all tasks, so it needs an aggregation in one task", node.id, tasks_of_node[index]);
+
         auto plan = planSelect(index, select, makeInputs(std::move(input)), node_context);
         if (is_partial)
             takeRestOfAggregation(plan, index, keys);
@@ -1754,6 +1776,11 @@ private:
         size_t index, const String & select, VectorWithMemoryTracking<QueryPlan> inputs, const ContextMutablePtr & node_context)
     {
         const auto & node = document.nodes[index];
+        /// A name in an expression of a node is a column of the node's input. Without this, a column that the node
+        /// returns under the same name would be used, as in the `SELECT` list of a query. It is not for a `read` node: it
+        /// would also change the meaning of the row policies of its table and of the query of a view.
+        if (!inputs.empty())
+            node_context->setSetting("prefer_column_name_to_alias", true);
         return planSelect(node, select, std::move(inputs), importSets(node), node_context);
     }
 
@@ -1777,17 +1804,10 @@ private:
     {
         const auto & settings = context->getSettingsRef();
 
-        /// These settings are not for a `read` node: they would also change the meaning of the row policies of its table
-        /// and of the query of a view.
+        /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
+        /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
         if (!inputs.empty())
-        {
-            /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
-            /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
             node_context->setSetting("optimize_functions_to_subcolumns", false);
-            /// A name in an expression of a node is a column of the node's input. Without this, a column that the node
-            /// returns under the same name would be used, as in the `SELECT` list of a query.
-            node_context->setSetting("prefer_column_name_to_alias", true);
-        }
 
         ParserSelectWithUnionQuery parser;
         ASTPtr ast = parseQuery(

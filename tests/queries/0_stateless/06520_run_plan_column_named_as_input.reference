@@ -1,0 +1,10 @@
+-- key of a join
+1	1	1
+-- another condition of a join, with a column of each input
+7	2	2	6
+-- argument of a lambda function in the condition of a join
+2	2
+-- `ARRAY JOIN`
+5	1
+6	1
+-- an input table in an expression is an error of the user
