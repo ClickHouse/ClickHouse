@@ -33,6 +33,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/Exception.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 
 namespace DB
 {
@@ -589,6 +590,8 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     expression_list_ast = expr_list->clone();
 
+    /// The index is computed in the time zone of background merges, so its `DateTime` types have this time zone, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     expression = analyzeExpressionToActions(
         expr_list,
         columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),

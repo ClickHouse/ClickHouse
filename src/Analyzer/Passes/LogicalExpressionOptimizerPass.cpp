@@ -14,6 +14,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
@@ -53,7 +54,9 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
+    extern const int SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY;
 }
 
 using namespace std::literals;
@@ -2158,6 +2161,9 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
+    /// The constants that `and` functions were replaced with.
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> folded_ands;
+
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
     /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
@@ -2339,10 +2345,70 @@ public:
         if (function_node->getFunctionName() == "and")
         {
             tryOptimizeAndCompareNotEqualsChain(node);
+            if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
+                folded_ands.insert(node);
             return;
         }
 
         tryOptimizeOutRedundantEquals(node);
+    }
+
+    /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
+    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard gets a folded `and` as a constant
+    /// from the start and can find another type, so a conversion keeps the type found here. Returns whether the node has a folded `and`.
+    bool keepTypesOfInArguments(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
+    {
+        if (!node || isQueryOrUnionNode(node))
+            return false;
+        if (auto it = visited.find(node.get()); it != visited.end())
+            return it->second;
+
+        bool has_folded_and = folded_ands.contains(node);
+        for (const auto & child : node->getChildren())
+            has_folded_and |= keepTypesOfInArguments(child, visited);
+        visited.emplace(node.get(), has_folded_and);
+
+        auto * function_node = node->as<FunctionNode>();
+        if (!has_folded_and || !function_node || !isNameOfInFunction(function_node->getFunctionName()))
+            return has_folded_and;
+
+        auto & arguments = function_node->getArguments().getNodes();
+        if (arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT)
+            return true;
+
+        const auto type = arguments[0]->getResultType();
+        if (type->lowCardinality())
+        {
+            arguments[0] = createResolvedFunction(getContext(), "toLowCardinality", {arguments[0]});
+            return true;
+        }
+
+        try
+        {
+            auto type_name = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
+            arguments[0] = createResolvedFunction(getContext(), "CAST", {arguments[0], std::move(type_name)});
+        }
+        catch (const Exception & e)
+        {
+            /// The settings can forbid `CAST` to a type that other functions return, for example `FixedString(300)`.
+            if (e.code() != ErrorCodes::SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY && e.code() != ErrorCodes::ILLEGAL_COLUMN)
+                throw;
+        }
+        return true;
+    }
+
+    void keepTypesOfInArguments(QueryNode & query_node) const
+    {
+        if (folded_ands.empty() || !getContext()->isDistributed())
+            return;
+
+        /// The header of a shard does not depend on a filter, and a conversion there can hide the primary key.
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+
+        UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> visited;
+        for (const auto & child : query_node.getChildren())
+            if (&child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+                keepTypesOfInArguments(child, visited);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
@@ -2364,7 +2430,11 @@ public:
             original_node = node;
 
         if (mode == Mode::OTHER_REWRITES)
+        {
             rewriteFunction(node);
+            if (auto * query_node = node->as<QueryNode>())
+                keepTypesOfInArguments(*query_node);
+        }
 
         if (original_node)
             visited_nodes.emplace(std::move(original_node), node);
@@ -2868,9 +2938,12 @@ private:
             /// AND operator can have UInt8 or bool as its type.
             /// bool is used if a bool constant is at least one operand.
 
-            auto operand_type = and_operands[0]->getResultType();
             auto function_type = function_node.getResultType();
             chassert(!function_type->isNullable());
+
+            /// A value of type `Nothing` cannot be constructed, so an AND of that type is left as it is.
+            if (isNothing(function_type))
+                return;
 
             /// The sole remaining operand may be a bare numeric constant (e.g. `256`).
             /// A plain cast to UInt8 would silently truncate (e.g. 256 → 0),
@@ -2896,37 +2969,21 @@ private:
                 }
             }
 
-            if (!function_type->equals(*operand_type))
+            /// An operand standing in for the whole `AND` must yield 0 or 1, because `AND` would have
+            /// evaluated it as a boolean. A boolean function already does; anything else keeps the
+            /// `AND` and gains its identity operand, which booleanizes without a truncating cast.
+            const auto * operand_function = and_operands[0]->as<FunctionNode>();
+            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
+            if (operand_function_base && operand_function_base->isBooleanValued())
             {
-                if (WhichDataType(removeLowCardinality(operand_type)).isUInt8())
-                {
-                    /// Result of equality operator can be low cardinality, while AND always returns UInt8.
-                    /// In that case we replace `(lc = 1) AND (lc = 1)` with `(lc = 1) AS UInt8`.
-                    node = createCastFunction(std::move(and_operands[0]), function_type, getContext());
-                }
-                else
-                {
-                    /// The sole survivor can be an arbitrary numeric operand (e.g. `x` in
-                    /// `x AND i < 300` after the always-true comparison is pruned). `AND` evaluates
-                    /// operands as booleans, and a plain cast would truncate (`256::UInt32` -> 0),
-                    /// so rewrite to `operand != 0` instead.
-                    auto not_equals_node = std::make_shared<FunctionNode>("notEquals");
-                    not_equals_node->markAsOperator();
-                    not_equals_node->getArguments().getNodes().push_back(std::move(and_operands[0]));
-                    not_equals_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(0u));
-                    resolveOrdinaryFunctionNodeByName(*not_equals_node, "notEquals", getContext());
+                auto new_node = std::move(and_operands[0]);
+                if (!function_type->equals(*new_node->getResultType()))
+                    new_node = createCastFunction(std::move(new_node), function_type, getContext());
+                node = std::move(new_node);
+                return;
+            }
 
-                    QueryTreeNodePtr new_node = std::move(not_equals_node);
-                    if (!function_type->equals(*new_node->getResultType()))
-                        new_node = createCastFunction(std::move(new_node), function_type, getContext());
-                    node = std::move(new_node);
-                }
-            }
-            else
-            {
-                node = std::move(and_operands[0]);
-            }
-            return;
+            and_operands.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), function_type));
         }
 
         auto and_function_resolver = FunctionFactory::instance().get("and", getContext());
@@ -3253,8 +3310,8 @@ private:
         }
 
         /// Step 2: populate from constants, to generate new comparing pair with constant in one side
-        std::function<void(const ComparePairs &, QueryTreeNodePtr, const ConstantNode *, CompareType, ComparisonOrderDomain)> find_pairs
-            = [&](const ComparePairs & pairs,
+        auto find_pairs
+            = [&](this const auto & self, const ComparePairs & pairs,
                   QueryTreeNodePtr current,
                   const ConstantNode * constant,
                   CompareType type,
@@ -3352,7 +3409,7 @@ private:
                     /// 10 > y > 3 > x, and chaining through constant 3 would add `x < 10`
                     /// which is strictly weaker than the existing `x < 3`.
                     if (!left.node->as<ConstantNode>())
-                        find_pairs(pairs, left.node, constant ? constant : current->as<ConstantNode>(), compare_type, path_domain);
+                        self(pairs, left.node, constant ? constant : current->as<ConstantNode>(), compare_type, path_domain);
                 }
             }
         };
