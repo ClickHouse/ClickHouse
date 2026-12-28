@@ -229,20 +229,6 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
-            else if (typeid_cast<const UnionStep *>(step))
-            {
-                /// UNION keeps the order inside each input block, so stateful functions above it still depend on it
-                continue;
-            }
-            else
-            {
-                const auto * trans = dynamic_cast<const ITransformingStep *>(step);
-                if (!trans)
-                    break;
-
-                if (!trans->getDataStreamTraits().preserves_sorting)
-                    break;
-            }
         }
 
         /// check steps on stack if there are some which can prevent from removing SortingStep
