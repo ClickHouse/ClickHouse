@@ -15,6 +15,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/FailPoint.h>
+#include <Common/LocalDateTime.h>
 #include <Common/ProfileEvents.h>
 
 #include <Poco/AutoPtr.h>
@@ -58,6 +59,8 @@ namespace ErrorCodes
 
 namespace CoordinationSetting
 {
+    extern const CoordinationSettingsUInt64 disk_move_retries_during_init;
+    extern const CoordinationSettingsUInt64 disk_move_retries_wait_ms;
     extern const CoordinationSettingsUInt64 log_readahead_commit_window_bytes;
 }
 }
@@ -557,6 +560,9 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFlushThrottling)
 /// without holding the writer lock, and the next append dereferenced the destroyed file buffer.
 TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFailure)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -602,11 +608,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     ASSERT_EQ(changelog_reader.next_slot(), 3);
     EXPECT_EQ(changelog_reader.entry_at(1)->get_term(), 78);
     EXPECT_EQ(changelog_reader.entry_at(2)->get_term(), 77);
+#endif
 }
 
 /// A compaction that covers a failed entry, as after a snapshot install, makes later entries durable again.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -628,10 +638,14 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
     EXPECT_EQ(changelog.append(entry), 8);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 8);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEntriesNotDurable)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -662,11 +676,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEnt
     changelog.write_at(3, entry);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 3);
+#endif
 }
 
 /// `discard_all` removes every file, so an earlier failed append must not block the appends of the new log.
 TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -690,11 +708,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend
     EXPECT_EQ(changelog.append(entry), 6);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 6);
+#endif
 }
 
 /// The failed entry is the first one appended to a file continued after a restart, so the file holds entries before it.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppendInContinuedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -748,11 +770,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppen
     EXPECT_EQ(changelog_reader.start_index(), 8);
     ASSERT_EQ(changelog_reader.next_slot(), 9);
     EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 78);
+#endif
 }
 
 /// The failed entry is the first one of a file started by rotation, so a compaction up to the entry before it keeps that file.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppendInRotatedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -791,6 +817,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppen
     ASSERT_EQ(changelog_reader.next_slot(), 7);
     EXPECT_EQ(changelog_reader.start_index(), 6);
     EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 78);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
@@ -1895,6 +1922,178 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
 
     EXPECT_EQ(changelog_reader.size(), 20);
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 7777);
+}
+
+namespace
+{
+
+/// A log disk whose detach of a changelog file never removes the source file: the rename is reported
+/// unsupported (so `removeExistingLogs` copies into `detached/` through `moveFileBetweenDisks`), and the
+/// delete of the original `changelog_*` file always throws. Temporaries (`tmp_*`) and the `detached/`
+/// copy are left alone, so the copy itself still succeeds and only the source removal fails.
+class DetachFailingDisk : public DB::DiskLocal
+{
+public:
+    using DB::DiskLocal::DiskLocal;
+
+    static bool isLiveChangelog(const String & path)
+    {
+        const auto name = fs::path(path).filename().string();
+        return name.starts_with("changelog_") && !path.contains("detached");
+    }
+
+    void moveFile(const String & from_path, const String & to_path) override
+    {
+        if (isLiveChangelog(from_path))
+            throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Injected: rename unsupported for {}", from_path);
+        DB::DiskLocal::moveFile(from_path, to_path);
+    }
+
+    void removeFile(const String & path) override
+    {
+        if (isLiveChangelog(path))
+            throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Injected: cannot remove source changelog {}", path);
+        DB::DiskLocal::removeFile(path);
+    }
+
+    void removeFileIfExists(const String & path) override
+    {
+        if (isLiveChangelog(path))
+            throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Injected: cannot remove source changelog {}", path);
+        DB::DiskLocal::removeFileIfExists(path);
+    }
+};
+
+}
+
+/// Regression for issue #133725: when detaching changelogs after a broken tail fails to remove the
+/// source file, `removeExistingLogs` must keep the changelog registered and fail, so that new entries
+/// are not written over a range a forgotten stale file still covers (which a restart would replay).
+///
+/// Not parameterized by compression: only the uncompressed read reaches `removeAllLogsAfter` for a
+/// broken middle segment; the compressed read stops earlier on a gap check and never attempts the detach.
+TEST(CoordinationChangelogDetach, FailedDetachKeepsChangelogRegistered)
+{
+    static const fs::path log_folder{"./logs"};
+    ChangelogDirTest test(log_folder);
+
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    /// Exhaust the move retries immediately, so a failed detach returns at once instead of after the
+    /// default 100 retries spaced one second apart.
+    (*settings)[DB::CoordinationSetting::disk_move_retries_during_init] = 1;
+    (*settings)[DB::CoordinationSetting::disk_move_retries_wait_ms] = 0;
+    auto keeper_context = makeKeeperContext(/*use_lsmt_storage=*/false, settings);
+    keeper_context->setLocalLogsPreprocessed();
+    auto disk = std::make_shared<DetachFailingDisk>("LogDisk", log_folder.generic_string());
+    keeper_context->setLogDisk(disk);
+
+    const DB::LogFileSettings log_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
+    {
+        DB::KeeperLogStore changelog(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 35; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", (i + 1) * 10);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    /// Break the tail of a middle segment so reading stops there and the later segments become
+    /// "logs after a broken entry" that removeAllLogsAfter detaches.
+    DB::WriteBufferFromFile plain_buf(
+        "./logs/changelog_11_15.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+    plain_buf.truncate(plain_buf.size() - 30);
+    plain_buf.finalize();
+
+    const std::string trailing = "./logs/changelog_16_20.bin";
+    ASSERT_TRUE(fs::exists(trailing));
+
+    DB::KeeperLogStore changelog_reader(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+
+    /// The detach of the trailing segments fails at the source-removal step. Before the fix, init
+    /// swallowed that failure and erased the changelog, so it returned leaving the stale file on disk
+    /// (a restart would replay it); now init must fail and leave the file registered.
+    ASSERT_THROW(changelog_reader.init(0, 0), DB::Exception);
+    EXPECT_TRUE(fs::exists(trailing));
+}
+
+/// When a changelog with the same name is already in the `detached/{timestamp}` folder, the new copy goes into
+/// a numbered subfolder with the file name unchanged. Appending a suffix to the name instead (e.g.
+/// `changelog_1_1.bin.zstd.1`) would hide the log index range and the compression method from the readers.
+TEST(CoordinationChangelogDetach, DetachCollisionKeepsFileName)
+{
+    ChangelogDirTest test("./logs");
+    auto keeper_context = makeKeeperContext(/*use_lsmt_storage=*/false);
+    keeper_context->setLocalLogsPreprocessed();
+    keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs"));
+
+    const DB::LogFileSettings log_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 20};
+    {
+        DB::KeeperLogStore changelog(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 35; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", (i + 44) * 10);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    const std::string detached_name = "changelog_21_40.bin";
+    const auto read_file = [](const fs::path & path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string original_content = read_file(fs::path("./logs") / detached_name);
+    ASSERT_FALSE(original_content.empty());
+
+    /// Occupy the name in the timestamp folders of the next seconds, so the detach collides whenever it happens.
+    const std::string placeholder = "placeholder";
+    const auto now = std::time(nullptr);
+    for (time_t offset = 0; offset < 60; ++offset)
+    {
+        const auto timestamp = LocalDateTime{now + offset};
+        const auto folder = fs::path("./logs/detached") / fmt::format(
+            "{:02}{:02}{:02}T{:02}{:02}{:02}",
+            timestamp.year(), timestamp.month(), timestamp.day(),
+            timestamp.hour(), timestamp.minute(), timestamp.second());
+        fs::create_directories(folder);
+        std::ofstream(folder / detached_name, std::ios::binary) << placeholder;
+    }
+
+    DB::WriteBufferFromFile plain_buf("./logs/changelog_1_20.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+    plain_buf.truncate(plain_buf.size() - 30);
+    plain_buf.finalize();
+
+    DB::KeeperLogStore changelog_reader(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+    changelog_reader.init(0, 0);
+    EXPECT_EQ(changelog_reader.size(), 19);
+    EXPECT_FALSE(fs::exists(fs::path("./logs") / detached_name));
+
+    size_t copies = 0;
+    size_t placeholders = 0;
+    for (const auto & entry : fs::recursive_directory_iterator("./logs/detached"))
+    {
+        if (!entry.is_regular_file())
+            continue;
+        /// Every file keeps the original name, no suffix is appended.
+        EXPECT_EQ(entry.path().filename().string(), detached_name);
+        const auto content = read_file(entry.path());
+        if (content == placeholder)
+            ++placeholders;
+        else
+        {
+            EXPECT_EQ(content, original_content);
+            EXPECT_EQ(entry.path().parent_path().filename().string(), "1");
+            ++copies;
+        }
+    }
+    EXPECT_EQ(copies, 1);
+    EXPECT_EQ(placeholders, 60);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
@@ -3565,6 +3764,50 @@ TYPED_TEST(CoordinationChangelogTest, DirectPathEvictedReadsAndByteHints)
     ASSERT_EQ(hint_max->size(), 20u); // a huge hint must not truncate
 }
 
+// Entries appended to a changelog continued after a restart must be read back from their own position
+// once evicted from the cache, also on a disk whose write buffer has no file descriptor.
+TYPED_TEST(CoordinationChangelogTest, EvictedEntriesOfContinuedChangelogOnObjectStorage)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Compressed logs not supported in the read by position";
+
+    ChangelogDirTest metadata_dir("./logs_metadata");
+    ChangelogDirTest objects_dir("./logs_objects");
+    this->keeper_context->setLogDisk(createLocalObjectStorageDisk("./logs_metadata", "./logs_objects").first);
+
+    const DB::LogFileSettings settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 10,
+        .latest_logs_cache_size_threshold = 1,
+    };
+
+    {
+        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.readChangelogAndInitWriter(0, 0);
+        for (uint64_t i = 1; i <= 5; ++i)
+            writer.appendEntry(i, getLogEntry("entry", i));
+        writer.flush();
+    }
+
+    /// Continues changelog_1_10.bin in append mode, index 11 rotates it.
+    DB::Changelog changelog(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.readChangelogAndInitWriter(0, 0);
+    for (uint64_t i = 6; i <= 11; ++i)
+        changelog.appendEntry(i, getLogEntry("entry", i));
+    changelog.flush();
+    /// Applies the locations written by the first flush, which evicts 6..10 from the cache.
+    changelog.flush();
+
+    const uint64_t reads_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
+    for (uint64_t i = 6; i <= 10; ++i)
+    {
+        auto entry = changelog.entryAt(i);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_EQ(entry->get_term(), i) << "Wrong entry read at index " << i;
+    }
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile] - reads_before, 5u);
+}
 
 
 // Stress: concurrent appends and disk reads detect races under TSan.
@@ -5095,7 +5338,8 @@ TYPED_TEST(CoordinationChangelogTest, ReadAheadPoolSaturationFallsBackToDirectRe
             EXPECT_EQ(commit_entry->get_term(), 1u);
             continue;
         }
-        auto peer_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id++);
+        auto peer_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id);
+        ++next_peer_id;
         ASSERT_NE(peer_batch, nullptr);
         EXPECT_EQ(peer_batch->size(), 5u);
     }
