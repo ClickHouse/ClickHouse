@@ -295,7 +295,7 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
         }
         break;
         case LitOp::LitDecimal: {
-            const auto tp_base = randomDecimalType(rg, std::numeric_limits<uint32_t>::max(), nullptr);
+            const auto tp_base = randomDecimalType(rg, nullptr);
             const DecimalType * tp = static_cast<const DecimalType *>(tp_base.get());
 
             lv->set_no_quote_str(DecimalType::appendDecimalValue(rg, complex && rg.nextSmallNumber() < 9, tp));
