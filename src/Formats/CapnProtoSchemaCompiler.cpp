@@ -688,7 +688,8 @@ public:
     MeaningPtr resolve(const Expression & expression, Node & scope)
     {
         checkSchemaStackSize();
-        if (++resolution_depth > max_schema_nesting_depth)
+        ++resolution_depth;
+        if (resolution_depth > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --resolution_depth; });
 
@@ -1214,7 +1215,10 @@ private:
         member.declaration = &declaration;
         member.is_in_union = is_in_union;
         if (declaration.kind != Declaration::Kind::Field)
-            member.group = group_count++;
+        {
+            member.group = group_count;
+            ++group_count;
+        }
         return member;
     }
 
@@ -1332,7 +1336,8 @@ private:
         {
             if (parent.union_discriminant_count > std::numeric_limits<UInt16>::max())
                 throwError(file, member.declaration->line, "Too many members in a union.");
-            member.discriminant = static_cast<UInt16>(parent.union_discriminant_count++);
+            member.discriminant = static_cast<UInt16>(parent.union_discriminant_count);
+            ++parent.union_discriminant_count;
         }
     }
 
