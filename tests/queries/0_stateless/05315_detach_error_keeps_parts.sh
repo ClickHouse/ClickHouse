@@ -64,6 +64,6 @@ echo "some DETACH failed $some_failed"
 
 # Nor may it leave the objects of its empty parts behind. A removed empty part leaves zero-length objects, so only the
 # other objects are counted, once every table is dropped. The disk removes them in the background, hence the wait.
-query "DROP TABLE $(seq -s ', ' -f 't_detach_failure_%g' 0 19) SYNC"
+query "DROP TABLE parts_before, $(seq -s ', ' -f 't_detach_failure_%g' 0 19) SYNC"
 query "SYSTEM WAIT BLOBS CLEANUP '$disk'"
 echo "objects left $(find "$objects/" -type f -size +0 | wc -l)"
