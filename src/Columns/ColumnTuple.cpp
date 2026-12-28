@@ -759,6 +759,13 @@ size_t ColumnTuple::capacity() const
 void ColumnTuple::prepareForSquashing(const Columns & source_columns, size_t factor)
 {
     const size_t tuple_size = columns.size();
+    for (const auto & source_column : source_columns)
+    {
+        const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
+        if (!source_tuple || source_tuple->tupleSize() != tuple_size)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not a Tuple of the same size, but {}", getName(), source_column->getName());
+    }
+
     for (size_t i = 0; i < tuple_size; ++i)
     {
         Columns nested_columns;
@@ -924,7 +931,11 @@ void ColumnTuple::chooseDynamicStructureForMerge(const Columns & source_columns,
 
     for (const auto & source_column : source_columns)
     {
-        const auto & nsource_columns = assert_cast<const ColumnTuple &>(*source_column).getColumns();
+        const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
+        if (!source_tuple || source_tuple->tupleSize() != columns.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for merge of {} is not a Tuple of the same size, but {}", getName(), source_column->getName());
+
+        const auto & nsource_columns = source_tuple->getColumns();
         for (size_t i = 0; i != nsource_columns.size(); ++i)
             nested_source_columns[i].push_back(nsource_columns[i]);
     }
@@ -935,9 +946,12 @@ void ColumnTuple::chooseDynamicStructureForMerge(const Columns & source_columns,
 
 void ColumnTuple::takeExactDynamicStructureFrom(const IColumn & source)
 {
-    const auto & source_tuple = assert_cast<const ColumnTuple &>(source);
+    const auto * source_tuple = typeid_cast<const ColumnTuple *>(&source);
+    if (!source_tuple || source_tuple->tupleSize() != columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot take dynamic structure for {} from {}: it is not a Tuple of the same size", getName(), source.getName());
+
     for (size_t i = 0; i != columns.size(); ++i)
-        columns[i]->takeExactDynamicStructureFrom(*source_tuple.getColumnPtr(i));
+        columns[i]->takeExactDynamicStructureFrom(*source_tuple->getColumnPtr(i));
 }
 
 
@@ -958,7 +972,20 @@ void ColumnTuple::takeOrCalculateStatisticsFrom(const Columns & source_columns)
         Columns elem_source_columns;
         elem_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
-            elem_source_columns.push_back(assert_cast<const ColumnTuple &>(*source_column).columns[i]);
+        {
+            if (!source_column)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is invalid");
+
+            const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
+            if (!source_tuple || source_tuple->tupleSize() != columns.size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is not a Tuple of the same size, but {}", source_column->getName());
+
+            elem_source_columns.push_back(source_tuple->columns[i]);
+        }
+
+        if (!columns[i])
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of tuple is invalid", i);
+
         columns[i]->takeOrCalculateStatisticsFrom(elem_source_columns);
     }
 }
