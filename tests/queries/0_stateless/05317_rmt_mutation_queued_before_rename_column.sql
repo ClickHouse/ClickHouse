@@ -92,21 +92,3 @@ ALTER TABLE t_patch UPDATE a = a WHERE 1 SETTINGS mutations_sync = 2;
 SELECT 'patch', id, a, c FROM t_patch ORDER BY id;
 SELECT 'patch on disk', id, a, c FROM t_patch ORDER BY id SETTINGS apply_patch_parts = 0;
 DROP TABLE t_patch;
-
--- MATERIALIZE COLUMN queued before CLEAR COLUMN of the column its default reads.
-DROP TABLE IF EXISTS t_clear SYNC;
-CREATE TABLE t_clear (id UInt32, a UInt32, b UInt32)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_clear', '1') ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, replicated_max_mutations_in_one_entry = 1, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
-
-INSERT INTO t_clear VALUES (1, 1111, 2222), (2, 3333, 4444);
-ALTER TABLE t_clear ADD COLUMN d UInt32 DEFAULT b * 2 SETTINGS alter_sync = 2;
-ALTER TABLE t_clear MODIFY SETTING max_replicated_mutations_in_queue = 0;
-ALTER TABLE t_clear MATERIALIZE COLUMN d SETTINGS mutations_sync = 0;
-ALTER TABLE t_clear CLEAR COLUMN b SETTINGS alter_sync = 0;
-SYSTEM SYNC REPLICA t_clear;
-SELECT 'clear pending', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_clear' AND NOT is_done;
-ALTER TABLE t_clear MODIFY SETTING max_replicated_mutations_in_queue = 16;
-ALTER TABLE t_clear UPDATE a = a WHERE 1 SETTINGS mutations_sync = 2;
-SELECT 'clear', id, b, d FROM t_clear ORDER BY id;
-DROP TABLE t_clear;

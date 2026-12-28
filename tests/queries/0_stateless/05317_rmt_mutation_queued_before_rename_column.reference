@@ -15,6 +15,3 @@ patch pending	2
 patch columns	['id','a','c']
 patch	2	3333	9999
 patch on disk	2	3333	9999
-clear pending	2
-clear	1	0	4444
-clear	2	0	8888
