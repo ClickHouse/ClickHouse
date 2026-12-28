@@ -2751,34 +2751,38 @@ def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
     node.query(f"DROP TABLE {dst_table_name} SYNC")
 
 
+@pytest.mark.parametrize("error_on_open", [True, False])
 @pytest.mark.parametrize(
     "processing_threads, parallel_inserts", [(1, 0), (4, 0), (4, 1)]
 )
-def test_unordered_files_which_cannot_be_opened_respect_batch_limit(
-    started_cluster, processing_threads, parallel_inserts
+def test_unordered_files_which_cannot_be_loaded_respect_batch_limit(
+    started_cluster, processing_threads, parallel_inserts, error_on_open
 ):
     """
-    A file which cannot be opened takes a place in the batch, the same as a file
-    which is processed: no commit has more files than `max_processed_files_before_commit`.
+    A file which cannot be opened, or cannot be read from its first row, takes a place
+    in the batch, the same as a file which is processed: no commit has more files than
+    `max_processed_files_before_commit`.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
 
-    table_name = f"test_unordered_open_{generate_random_string()}"
+    table_name = f"test_unordered_bad_{generate_random_string()}"
     dst_table_name = f"{table_name}_dst"
     keeper_path = f"/clickhouse/test_{table_name}"
     files_path = f"{table_name}_data"
     files_num = 20
     max_files = 5
 
-    # Every fourth file is good. The others are not gzip files,
-    # so their headers cannot be read.
+    # Every fourth file is good. The others are either not gzip files, so their
+    # headers cannot be read, or gzip files with a value which cannot be parsed.
     good_values = []
     for i in range(files_num):
         if i % 4 == 1:
             content = gzip.compress(f'{{"value": {i}}}\n'.encode())
             good_values.append(i)
-        else:
+        elif error_on_open:
             content = b"not gzip"
+        else:
+            content = gzip.compress(b'{"value": "not a number"}\n')
         put_s3_file_content(
             started_cluster, f"{files_path}/file_{i:02}.json.gz", content
         )
@@ -2840,10 +2844,20 @@ def test_unordered_files_which_cannot_be_opened_respect_batch_limit(
     assert len(get_failed_nodes()) == bad_files_num
     assert get_values() == good_values
 
-    # The files failed while they were opened, not while they were read.
-    assert bad_files_num == int(
+    # The files failed at the expected place. A file which waits for a place
+    # in the batch is opened again, so it can have several lines.
+    open_errors = int(
         node.count_in_log(f"Got an error while opening file {files_path}/")
     )
+    read_errors = int(
+        node.count_in_log(f"Will set file {files_path}/.* as failed (processed rows: 0)")
+    )
+    if error_on_open:
+        assert open_errors >= bad_files_num
+        assert read_errors == 0
+    else:
+        assert open_errors == 0
+        assert read_errors == bad_files_num
 
     node.query("SYSTEM FLUSH LOGS s3queue_log")
     batch_sizes = [
