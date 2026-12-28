@@ -1,7 +1,7 @@
 #include <cstddef>
-#include <Formats/FormatSettings.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <IO/ConcatReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -9,7 +9,7 @@
 #include <IO/EmptyReadBuffer.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
-#include <Storages/ColumnsDescription.h>
+#include <Storages/IStorage.h>
 #include <QueryPipeline/Pipe.h>
 #include <IO/CompressionMethod.h>
 #include <Core/Settings.h>
@@ -24,9 +24,6 @@ namespace Setting
     extern const SettingsUInt64 max_insert_block_size_bytes;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
-    extern const SettingsString format;
-    extern const SettingsString input_format;
-    extern const SettingsSnappyMode snappy_mode;
 }
 
 namespace ErrorCodes
@@ -52,16 +49,7 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
     if (ast_insert_query->infile && context->getApplicationType() == Context::ApplicationType::SERVER)
         throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_QUERY, "Query has infile and was send directly to server");
 
-    const Settings & settings = context->getSettingsRef();
-
-    /// Allow `format` / `input_format` settings to override the FORMAT specified in the INSERT query.
-    String resolved_format = ast_insert_query->format;
-    if (!settings[Setting::input_format].value.empty())
-        resolved_format = settings[Setting::input_format].value;
-    else if (!settings[Setting::format].value.empty())
-        resolved_format = settings[Setting::format].value;
-
-    if (resolved_format.empty())
+    if (ast_insert_query->format.empty())
     {
         if (input_function)
             throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "FORMAT must be specified for function input()");
@@ -72,8 +60,10 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
         ? getReadBufferFromASTInsertQuery(ast, context)
         : std::make_unique<EmptyReadBuffer>();
 
+    const Settings & settings = context->getSettingsRef();
+
     /// Create a source from input buffer using format from query
-    auto format = context->getInputFormat(resolved_format, *input_buffer, header,
+    auto format = context->getInputFormat(ast_insert_query->format, *input_buffer, header,
                                           settings[Setting::max_insert_block_size], std::nullopt,
                                           settings[Setting::max_insert_block_size_bytes],
                                           settings[Setting::min_insert_block_size_rows],
@@ -83,20 +73,24 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 }
 
 Pipe getSourceFromInputFormat(
+    const ASTPtr & ast,
     InputFormatPtr format,
-    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function)
 {
     Pipe pipe(format);
 
-    if (context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields] && !input_function)
+    const auto * ast_insert_query = ast->as<ASTInsertQuery>();
+    if (context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields] && ast_insert_query->table_id && !input_function)
     {
-        if (columns && columns->hasDefaults())
+        StoragePtr storage = DatabaseCatalog::instance().getTable(ast_insert_query->table_id, context);
+        auto metadata_snapshot = storage->getInMemoryMetadataPtr();
+        const auto & columns = metadata_snapshot->getColumns();
+        if (columns.hasDefaults())
         {
             pipe.addSimpleTransform([&](const SharedHeader & cur_header)
             {
-                return std::make_shared<AddingDefaultsTransform>(cur_header, *columns, *format, context);
+                return std::make_shared<AddingDefaultsTransform>(cur_header, columns, *format, context);
             });
         }
     }
@@ -112,8 +106,7 @@ Pipe getSourceFromASTInsertQuery(
     const ASTPtr & input_function)
 {
     auto format = getInputFormatFromASTInsertQuery(ast, with_buffers, header, context, input_function);
-    /// The columns of the destination, which can be a table function, saved in the context by `InterpreterInsertQuery`.
-    return getSourceFromInputFormat(std::move(format), context->getInsertionTableColumnsDescription(), context, input_function);
+    return getSourceFromInputFormat(ast, std::move(format), std::move(context), input_function);
 }
 
 std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, const ContextPtr & context)
@@ -142,12 +135,10 @@ std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, 
 
         /// Otherwise, it will be detected from file name automatically (by chooseCompressionMethod)
         /// Buffer for reading from file is created and wrapped with appropriate compression method
-        return wrapReadBufferWithCompressionMethod(
-            std::make_unique<ReadBufferFromFile>(in_file), chooseCompressionMethod(in_file, compression_method),
-            /*zstd_window_log_max=*/ 0, context->getSettingsRef()[Setting::snappy_mode]);
+        return wrapReadBufferWithCompressionMethod(std::make_unique<ReadBufferFromFile>(in_file), chooseCompressionMethod(in_file, compression_method));
     }
 
-    ConcatReadBuffer::Buffers buffers;
+    std::vector<ReadBufferUniquePtr> buffers;
     if (insert_query->data)
     {
         /// Data could be in parsed (ast_insert_query.data) and in not parsed yet (input_buffer_tail_part) part of query.

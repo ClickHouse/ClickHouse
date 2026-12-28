@@ -4,7 +4,6 @@
 #include <Poco/UTF8Encoding.h>
 #include <Poco/NumberParser.h>
 #include <base/JSON.h>
-#include <base/arithmeticOverflow.h>
 #include <base/find_symbols.h>
 #include <base/preciseExp10.h>
 
@@ -93,7 +92,7 @@ static Int64 readIntText(const char * buf, const char * end)
         ++buf;
     }
 
-    return negative ? common::negateIgnoreOverflow(x) : x;
+    return negative ? -x : x;
 }
 
 
@@ -328,10 +327,7 @@ JSON::Pos JSON::skipArray() const
     ++pos;
     checkPos(pos);
     if (*pos == ']')
-    {
-        ++pos;
-        return pos;
-    }
+        return ++pos;
 
     while (true)
     {
@@ -345,8 +341,7 @@ JSON::Pos JSON::skipArray() const
                 ++pos;
                 break;
             case ']':
-                ++pos;
-                return pos;
+                return ++pos;
             default:
                 throw JSONException(std::string("JSON: expected one of ',]', got ") + *pos);
         }
@@ -362,10 +357,7 @@ JSON::Pos JSON::skipObject() const
     ++pos;
     checkPos(pos);
     if (*pos == '}')
-    {
-        ++pos;
-        return pos;
-    }
+        return ++pos;
 
     while (true)
     {
@@ -379,8 +371,7 @@ JSON::Pos JSON::skipObject() const
                 ++pos;
                 break;
             case '}':
-                ++pos;
-                return pos;
+                return ++pos;
             default:
                 throw JSONException(std::string("JSON: expected one of ',}', got ") + *pos);
         }
@@ -615,7 +606,7 @@ std::string JSON::getString() const
                         checkPos(s + 4);
                         std::string hex(s, 4);
                         s += 3;
-                        int unicode = {};
+                        int unicode;
                         try
                         {
                             unicode = Poco::NumberParser::parseHex(hex);

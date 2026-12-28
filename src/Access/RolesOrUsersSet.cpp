@@ -1,13 +1,13 @@
 #include <Access/RolesOrUsersSet.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Access/AccessControl.h>
 #include <Access/User.h>
 #include <Access/Role.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/quoteString.h>
-#include <algorithm>
+#include <boost/range/algorithm/set_algorithm.hpp>
+#include <boost/range/algorithm/copy.hpp>
 #include <base/sort.h>
 
 
@@ -16,7 +16,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -81,7 +80,7 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
     {
         if (ast.id_mode)
             return parse<UUID>(name);
-        chassert(access_control);
+        assert(access_control);
         if (ast.allow_users && ast.allow_roles)
         {
             auto id = access_control->find<User>(name);
@@ -98,33 +97,33 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
             return access_control->getID<User>(name);
         }
 
-        chassert(ast.allow_roles);
+        assert(ast.allow_roles);
         return access_control->getID<Role>(name);
     };
 
-    if (const auto all_names = ast.names ? ast.names->toStrings() : Strings{}; !all_names.empty() && !all)
+    if (!ast.names.empty() && !all)
     {
-        ids.reserve(all_names.size());
-        for (const String & name : all_names)
+        ids.reserve(ast.names.size());
+        for (const String & name : ast.names)
             ids.insert(name_to_id(name));
     }
 
     if (ast.current_user && !all)
     {
-        chassert(current_user_id);
+        assert(current_user_id);
         ids.insert(*current_user_id);
     }
 
-    if (const auto all_except_names = ast.except_names ? ast.except_names->toStrings() : Strings{}; !all_except_names.empty())
+    if (!ast.except_names.empty())
     {
-        except_ids.reserve(all_except_names.size());
-        for (const String & name : all_except_names)
+        except_ids.reserve(ast.except_names.size());
+        for (const String & name : ast.except_names)
             except_ids.insert(name_to_id(name));
     }
 
     if (ast.except_current_user)
     {
-        chassert(current_user_id);
+        assert(current_user_id);
         except_ids.insert(*current_user_id);
     }
 
@@ -141,26 +140,18 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toAST() const
 
     if (!ids.empty() && !all)
     {
-        Strings names;
-        names.reserve(ids.size());
+        ast->names.reserve(ids.size());
         for (const UUID & id : ids)
-            names.emplace_back(::DB::toString(id));
-        ::sort(names.begin(), names.end());
-        ast->names = make_intrusive<ASTUserNamesWithHost>();
-        for (const auto & name : names)
-            ast->names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            ast->names.emplace_back(::DB::toString(id));
+        ::sort(ast->names.begin(), ast->names.end());
     }
 
     if (!except_ids.empty())
     {
-        Strings except_names;
-        except_names.reserve(except_ids.size());
+        ast->except_names.reserve(except_ids.size());
         for (const UUID & except_id : except_ids)
-            except_names.emplace_back(::DB::toString(except_id));
-        ::sort(except_names.begin(), except_names.end());
-        ast->except_names = make_intrusive<ASTUserNamesWithHost>();
-        for (const auto & name : except_names)
-            ast->except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            ast->except_names.emplace_back(::DB::toString(except_id));
+        ::sort(ast->except_names.begin(), ast->except_names.end());
     }
 
     return ast;
@@ -174,34 +165,26 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toASTWithNames(const A
 
     if (!ids.empty() && !all)
     {
-        Strings names;
-        names.reserve(ids.size());
+        ast->names.reserve(ids.size());
         for (const UUID & id : ids)
         {
             auto name = access_control.tryReadName(id);
             if (name)
-                names.emplace_back(std::move(*name));
+                ast->names.emplace_back(std::move(*name));
         }
-        ::sort(names.begin(), names.end());
-        ast->names = make_intrusive<ASTUserNamesWithHost>();
-        for (const auto & name : names)
-            ast->names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ::sort(ast->names.begin(), ast->names.end());
     }
 
     if (!except_ids.empty())
     {
-        Strings except_names;
-        except_names.reserve(except_ids.size());
+        ast->except_names.reserve(except_ids.size());
         for (const UUID & except_id : except_ids)
         {
             auto except_name = access_control.tryReadName(except_id);
             if (except_name)
-                except_names.emplace_back(std::move(*except_name));
+                ast->except_names.emplace_back(std::move(*except_name));
         }
-        ::sort(except_names.begin(), except_names.end());
-        ast->except_names = make_intrusive<ASTUserNamesWithHost>();
-        for (const auto & name : except_names)
-            ast->except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ::sort(ast->except_names.begin(), ast->except_names.end());
     }
 
     return ast;
@@ -278,33 +261,6 @@ bool RolesOrUsersSet::match(const UUID & user_id, const boost::container::flat_s
 }
 
 
-void RolesOrUsersSet::throwIfTargetingUsersFromUsersConfig(const AccessControl & access_control) const
-{
-    /// `TO ALL` is handled at match time by the access-entity caches. Only explicit IDs are checked here.
-    if (all)
-        return;
-
-    for (const auto & id : ids)
-    {
-        /// Only User IDs are checked here. Roles may be defined in users.xml and granted to SQL users,
-        /// in which case a SQL policy targeting such a role is legitimate.
-        auto name_and_type = access_control.tryReadNameWithType(id);
-        if (!name_and_type || name_and_type->second != AccessEntityType::USER)
-            continue;
-
-        if (access_control.isEntityFromUsersConfig(id))
-        {
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot target user {} which is defined in the users.xml configuration. "
-                "Quotas, row policies, masking policies, and settings profiles for users "
-                "defined in configuration files must also be defined in configuration files",
-                backQuote(name_and_type->first));
-        }
-    }
-}
-
-
 void RolesOrUsersSet::throwIfAmbiguousNames(const ASTRolesOrUsersSet & ast, const AccessControl & access_control, const Strings & new_user_names)
 {
     if (ast.id_mode || !ast.allow_users || !ast.allow_roles || !access_control.shouldThrowOnAmbiguousUserOrRoleNames())
@@ -317,13 +273,11 @@ void RolesOrUsersSet::throwIfAmbiguousNames(const ASTRolesOrUsersSet & ast, cons
             throwAmbiguousName(name);
     };
 
-    if (ast.names)
-        for (const String & name : ast.names->toStrings())
-            check(name);
+    for (const String & name : ast.names)
+        check(name);
 
-    if (ast.except_names)
-        for (const String & name : ast.except_names->toStrings())
-            check(name);
+    for (const String & name : ast.except_names)
+        check(name);
 }
 
 
@@ -332,7 +286,7 @@ std::vector<UUID> RolesOrUsersSet::getMatchingIDs() const
     if (all)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "getAllMatchingIDs() can't get ALL ids without access_control");
     std::vector<UUID> res;
-    std::ranges::set_difference(ids, except_ids, std::back_inserter(res), std::less{});
+    boost::range::set_difference(ids, except_ids, std::back_inserter(res));
     return res;
 }
 
@@ -366,8 +320,8 @@ bool operator ==(const RolesOrUsersSet & lhs, const RolesOrUsersSet & rhs)
 std::vector<UUID> RolesOrUsersSet::findDependencies() const
 {
     std::vector<UUID> res;
-    std::ranges::copy(ids, std::back_inserter(res));
-    std::ranges::copy(except_ids, std::back_inserter(res));
+    boost::range::copy(ids, std::back_inserter(res));
+    boost::range::copy(except_ids, std::back_inserter(res));
     return res;
 }
 
@@ -408,7 +362,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    std::ranges::copy(new_ids, std::inserter(ids, ids.end()));
+    boost::range::copy(new_ids, std::inserter(ids, ids.end()));
     new_ids.clear();
 
     for (auto it = except_ids.begin(); it != except_ids.end();)
@@ -427,7 +381,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    std::ranges::copy(new_ids, std::inserter(except_ids, except_ids.end()));
+    boost::range::copy(new_ids, std::inserter(except_ids, except_ids.end()));
 }
 
 void RolesOrUsersSet::copyDependenciesFrom(const RolesOrUsersSet & src, const std::unordered_set<UUID> & dependencies_ids)

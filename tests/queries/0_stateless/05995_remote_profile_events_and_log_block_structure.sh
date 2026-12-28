@@ -239,9 +239,11 @@ SCENARIOS+=" log_expected log_extra_column log_sparse_column"
 
 # The structure of the tables is specified, so that the server does not ask the peer for it, and
 # the remote table is a table function, so that the server does not ask for its status either.
+# This version does not parse `view(SELECT ...)` here, and does not take `view((SELECT ...))` as a query
+# when it analyzes the query for the remote server with `serialize_query_plan`, so it is `values`.
 for scenario in $SCENARIOS; do
     echo "CREATE TABLE peer_${scenario} (x UInt8)
-        AS remote('127.0.0.1:${PEER_PORT}', view(SELECT 1 AS x), '${scenario}');"
+        AS remote('127.0.0.1:${PEER_PORT}', values('x UInt8', 1), '${scenario}');"
 done | $CLICKHOUSE_CLIENT
 
 for scenario in $SCENARIOS; do

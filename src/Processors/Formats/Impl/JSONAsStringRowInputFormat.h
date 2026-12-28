@@ -57,23 +57,23 @@ private:
     void readJSONObject(IColumn & column) override;
 };
 
-class JSONAsStringExternalSchemaReader final : public IExternalSchemaReader
+class JSONAsStringExternalSchemaReader : public IExternalSchemaReader
 {
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"json", make_intrusive<DataTypeString>()}};
+        return {{"json", std::make_shared<DataTypeString>()}};
     }
 };
 
-class JSONAsObjectExternalSchemaReader final : public IExternalSchemaReader
+class JSONAsObjectExternalSchemaReader : public IExternalSchemaReader
 {
 public:
     explicit JSONAsObjectExternalSchemaReader(const FormatSettings & settings_);
 
     NamesAndTypesList readSchema() override
     {
-        return {{"json", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
+        return {{"json", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
     }
 
 private:

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <ctime>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Compression/CompressedReadBufferBase.h>
@@ -26,11 +25,8 @@ private:
 
     const std::string path;
 
-    /// Compressed offset of the next block. The underlying file can be at a different offset.
+    /// Current position in file_in
     size_t file_pos;
-
-    /// The bound passed to `file_in`: its input may end there, before the end of the file.
-    std::optional<size_t> read_until_position;
 
     /// A piece of data from the cache, or a piece of read data that we put into the cache.
     UncompressedCache::MappedPtr owned_cell;
@@ -52,7 +48,8 @@ private:
 public:
     CachedCompressedReadBuffer(const std::string & path, std::function<std::unique_ptr<ReadBufferFromFileBase>()> file_in_creator, UncompressedCache * cache_, bool allow_different_codecs_ = false);
 
-    /// Record the offset without moving the underlying file on a cache hit.
+    /// Seek is lazy. It doesn't move the position anywhere, just remember them and perform actual
+    /// seek inside nextImpl.
     void seek(size_t offset_in_compressed_file, size_t offset_in_decompressed_block) override;
 
     off_t getPosition() const override { return file_pos; }
@@ -67,17 +64,13 @@ public:
     {
         initInput();
         file_in->setReadUntilPosition(position);
-        read_until_position = position;
     }
 
     void setReadUntilEnd() override
     {
         initInput();
         file_in->setReadUntilEnd();
-        read_until_position.reset();
     }
-
-    void setRequestMap(ByteRangeSet ranges) override;
 };
 
 }

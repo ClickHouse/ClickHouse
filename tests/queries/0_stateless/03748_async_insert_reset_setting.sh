@@ -4,16 +4,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-
-# Disable force_primary_key_reverse_order: tests async insert with materialized views, creates MergeTree internally
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 SYNC_USER="${CLICKHOUSE_DATABASE}_sync_user"
 ASYNC_USER="${CLICKHOUSE_DATABASE}_async_user"
 
-# Pin the busy wait: the test checks which inserts end up asynchronous, not how long they are batched.
-# A loaded runner can exceed the default 10 s handshake budget when the views push to the remote target.
-${CLICKHOUSE_CLIENT} --handshake_timeout_ms 60000 --async_insert_use_adaptive_busy_timeout 0 --async_insert_busy_timeout_ms 1 --multiquery <<EOF
+${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP TABLE IF EXISTS source_table, target_table, target_table_remote_sync, target_table_remote_async, async_insert_mv, sync_insert_mv;
 DROP USER IF EXISTS ${SYNC_USER}, ${ASYNC_USER};
 
@@ -61,7 +55,7 @@ INSERT INTO source_table (id, data) SETTINGS async_insert=DEFAULT VALUES (1, 'te
 -- One type of inserts eacnnh
 INSERT INTO source_table (id, data) SETTINGS async_insert=1 VALUES (4, 'test4'), (5, 'test5'), (6, 'test6');
 
--- This time both inserts have async_insert = 0. Flushes also send async_insert = 0 to the synchronous remote() targets, so 6 sync inserts in total
+-- This time both inserts have async_insert = 0, so 2 async and 4 sync inserts in total
 INSERT INTO source_table (id, data) SETTINGS async_insert=0 VALUES (7, 'test7'), (8, 'test8'), (9, 'test9');
 
 SYSTEM FLUSH LOGS query_log;

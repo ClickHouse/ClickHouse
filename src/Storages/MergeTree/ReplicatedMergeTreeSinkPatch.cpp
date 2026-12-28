@@ -1,9 +1,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSinkPatch.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
-#include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Interpreters/InsertDeduplication.h>
-#include <Common/ZooKeeper/KeeperException.h>
 
 namespace DB
 {
@@ -15,13 +13,13 @@ namespace ErrorCodes
 
 ReplicatedMergeTreeSinkPatch::ReplicatedMergeTreeSinkPatch(
     StorageReplicatedMergeTree & storage_,
-    PatchPartMetadata patch_metadata_,
+    StorageMetadataPtr metadata_snapshot_,
     LightweightUpdateHolderInKeeper update_holder_,
     ContextPtr context_)
     : ReplicatedMergeTreeSink(
         /*async_insert=*/ false,
         storage_,
-        patch_metadata_.metadata,
+        metadata_snapshot_,
         /*quorum=*/ 0,
         /*quorum_timeout_ms=*/ 0,
         /*max_parts_per_block=*/ 0,
@@ -29,7 +27,6 @@ ReplicatedMergeTreeSinkPatch::ReplicatedMergeTreeSinkPatch(
         /*majority_quorum=*/ false,
         std::move(context_))
     , update_holder(std::move(update_holder_))
-    , patch_metadata(std::move(patch_metadata_))
 {
     deduplicate = false;
 }
@@ -38,15 +35,6 @@ ReplicatedMergeTreeSinkPatch::~ReplicatedMergeTreeSinkPatch()
 {
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSinkPatch::~ReplicatedMergeTreeSinkPatch");
     update_holder.reset();
-
-    try
-    {
-        storage.merge_selecting_task->schedule();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-    }
 }
 
 void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjectionPtr & zookeeper)
@@ -56,9 +44,8 @@ void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjecti
 
     for (auto & partition : delayed_parts)
     {
-        ProfileEventsScope scoped_attach(&partition.part_counters);
         partition.temp_part->finalize();
-        partition.temp_part->part->getDataPartStorage().commitTransaction();
+        ProfileEventsScope profile_events_scope;
 
         auto & part = partition.temp_part->part;
         if (!part->info.isPatch())
@@ -68,7 +55,7 @@ void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjecti
         auto deduplication_blocks_ids = getDeduplicationBlockIds(deduplication_hashes);
         try
         {
-            auto [conflicts, _] = commitPart(zookeeper, part, deduplication_hashes, deduplication_blocks_ids);
+            auto conflicts = commitPart(zookeeper, part, deduplication_hashes, deduplication_blocks_ids);
             if (!conflicts.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Patch part {} was deduplicated. It's a bug", part->name);
 
@@ -93,29 +80,9 @@ TemporaryPartPtr ReplicatedMergeTreeSinkPatch::writeNewTempPart(BlockWithPartiti
 
     auto partition_id = getPartitionIdForPatch(block.partition);
     auto data_version = getDataVersionInPartition(partition_id);
-    auto patch_part_index = buildPatchPartIndex(*block.block, data_version, patch_metadata);
 
-    return storage.writer.writeTempPatchPart(block, patch_metadata.metadata, std::move(partition_id), std::move(patch_part_index), context);
-}
-
-void ReplicatedMergeTreeSinkPatch::addCommitChecks(const IMergeTreeDataPart & part, Coordination::Requests & ops) const
-{
-    update_holder.partition_block_numbers.getCheckLockOp(part.info.getOriginalPartitionId(), ops);
-}
-
-void ReplicatedMergeTreeSinkPatch::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
-{
-    const auto partition_id = part.info.getOriginalPartitionId();
-    throw zkutil::KeeperException(
-        Coordination::Error::ZNONODE,
-        "Cannot commit patch part {}: the block number {} of the lightweight update in partition {} is not locked anymore: {}. "
-        "Patch parts the update has already committed are kept",
-        part.name,
-        update_holder.partition_block_numbers.getBlockNumbers().at(partition_id),
-        partition_id,
-        update_holder.zookeeper->expired()
-            ? "the Keeper session that held the lock expired"
-            : "the lock was removed from Keeper while its session was still active");
+    auto source_parts_set = buildSourceSetForPatch(*block.block, data_version);
+    return storage.writer.writeTempPatchPart(block, metadata_snapshot, std::move(partition_id), std::move(source_parts_set), context);
 }
 
 UInt64 ReplicatedMergeTreeSinkPatch::getDataVersionInPartition(const String & partition_id) const

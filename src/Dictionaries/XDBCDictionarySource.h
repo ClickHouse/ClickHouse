@@ -46,7 +46,7 @@ public:
         const Configuration & configuration_,
         const Block & sample_block_,
         ContextPtr context_,
-        const BridgeHelperPtr & bridge);
+        BridgeHelperPtr bridge);
 
     /// copy-constructor is provided in order to support cloneability
     XDBCDictionarySource(const XDBCDictionarySource & other);
@@ -76,7 +76,7 @@ private:
     // execute invalidate_query. expects single cell in result
     std::string doInvalidateQuery(const std::string & request) const;
 
-    QueryPipeline loadFromQuery(const Block & required_sample_block, const std::string & query) const;
+    QueryPipeline loadFromQuery(const Poco::URI & uri, const Block & required_sample_block, const std::string & query) const;
 
     LoggerPtr log;
 

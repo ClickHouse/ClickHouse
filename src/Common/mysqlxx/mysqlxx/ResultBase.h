@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <mysqlxx/Types.h>
 
 namespace mysqlxx
@@ -19,29 +18,29 @@ class Query;
 class ResultBase
 {
 public:
-    ResultBase(Connection * conn_, const Query * query_);
+    ResultBase(MYSQL_RES * res_, Connection * conn_, const Query * query_);
 
     ResultBase(const ResultBase &) = delete;
     ResultBase & operator=(const ResultBase &) = delete;
-    ResultBase(ResultBase && other) noexcept;
-    ResultBase & operator=(ResultBase &&) = delete;
+    ResultBase(ResultBase &&) = default;
+    ResultBase & operator=(ResultBase &&) = default;
 
     Connection * getConnection() { return conn; }
-    [[nodiscard]] const DB::VectorWithMemoryTracking<Field> & getFields() const { return fields; }
-    [[nodiscard]] unsigned getNumFields() const { return static_cast<unsigned>(fields.size()); }
-    [[nodiscard]] const Query * getQuery() const { return query; }
+    MYSQL_FIELDS getFields() { return fields; }
+    unsigned getNumFields() const { return num_fields; }
+    MYSQL_RES * getRes() { return res; }
+    const Query * getQuery() const { return query; }
 
-    [[nodiscard]] const Field & getField(size_t n) const;
-    [[nodiscard]] std::string getFieldName(size_t n) const;
+    std::string getFieldName(size_t n) const;
 
-    /// Skips the rows which were not read: the connection cannot run the next query before that.
     virtual ~ResultBase();
 
 protected:
-    /// Null after the result was moved from.
+    MYSQL_RES * res;
     Connection * conn;
     const Query * query;
-    DB::VectorWithMemoryTracking<Field> fields;
+    MYSQL_FIELDS fields;
+    unsigned num_fields;
 };
 
 }

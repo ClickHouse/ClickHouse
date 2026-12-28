@@ -7,7 +7,6 @@
 #include <cstring>
 #include <bit>
 
-#include <base/simd.h>
 
 namespace DB
 {
@@ -37,7 +36,7 @@ void IPv6ToRawBinary(const Poco::Net::IPAddress & address, char * res)
 
 std::array<char, 16> IPv6ToBinary(const Poco::Net::IPAddress & address)
 {
-    std::array<char, 16> res{};
+    std::array<char, 16> res;
     IPv6ToRawBinary(address, res.data());
     return res;
 }
@@ -52,15 +51,9 @@ static constexpr RawMaskArrayT generateBitMask(size_t prefix)
     for (; prefix >= 8; ++i, prefix -= 8)
         arr[i] = 0xff;
     if (prefix > 0)
-    {
-        arr[i] = static_cast<uint8_t>(~(0xff >> prefix));
-        ++i;
-    }
+        arr[i++] = static_cast<uint8_t>(~(0xff >> prefix));
     while (i < arr.size())
-    {
-        arr[i] = 0x00;
-        ++i;
-    }
+        arr[i++] = 0x00;
     return arr;
 }
 

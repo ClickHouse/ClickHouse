@@ -1,9 +1,7 @@
 #include <Common/EnvironmentProxyConfigurationResolver.h>
-#include <base/clickhouseGetEnv.h>
 
 #include <Common/logger_useful.h>
 #include <Common/proxyConfigurationToPocoProxyConfig.h>
-#include <Poco/Exception.h>
 #include <Poco/URI.h>
 
 namespace DB
@@ -33,42 +31,15 @@ namespace
         switch (protocol)
         {
             case ProxyConfiguration::Protocol::HTTP:
-                return clickhouseGetEnv(PROXY_HTTP_ENVIRONMENT_VARIABLE);
+                return std::getenv(PROXY_HTTP_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
             case ProxyConfiguration::Protocol::HTTPS:
-                return clickhouseGetEnv(PROXY_HTTPS_ENVIRONMENT_VARIABLE);
+                return std::getenv(PROXY_HTTPS_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
         }
     }
 
     const char * getNoProxyHosts()
     {
-        return clickhouseGetEnv(NO_PROXY_ENVIRONMENT_VARIABLE);
-    }
-
-    /// Credentials in the proxy URI are expected to be percent-encoded, but a password
-    /// containing a literal '%' is a common mistake and makes `Poco::URI::decode` throw.
-    /// Fall back to the raw value instead of failing: before credentials were supported the
-    /// userinfo was ignored entirely, so throwing here would break a previously working setup.
-    std::string decodeOrKeepVerbatim(std::string_view value, const char * what)
-    {
-        if (value.empty())
-        {
-            return std::string(value);
-        }
-
-        try
-        {
-            std::string decoded;
-            Poco::URI::decode(value, decoded);
-            return decoded;
-        }
-        catch (const Poco::URISyntaxException &)
-        {
-            LOG_WARNING(
-                getLogger("EnvironmentProxyConfigurationResolver"),
-                "Proxy {} is not valid percent-encoding, using it verbatim",
-                what);
-            return std::string(value);
-        }
+        return std::getenv(NO_PROXY_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
     }
 
     ProxyConfiguration buildProxyConfiguration(
@@ -85,11 +56,6 @@ namespace
         const auto & host = uri.getHost();
         const auto & scheme = uri.getScheme();
         const auto port = uri.getPort();
-        /// Split on the raw userinfo first, then percent-decode each half.
-        /// Decoding first would make an encoded "%3A" indistinguishable from the real separator.
-        const auto [encoded_username, encoded_password] = ProxyConfiguration::parseUserInfo(uri.getUserInfo());
-        const auto username = decodeOrKeepVerbatim(encoded_username, "username");
-        const auto password = decodeOrKeepVerbatim(encoded_password, "password");
 
         const bool use_tunneling_for_https_requests_over_http_proxy = ProxyConfiguration::useTunneling(
             request_protocol,
@@ -104,9 +70,7 @@ namespace
             port,
             use_tunneling_for_https_requests_over_http_proxy,
             request_protocol,
-            no_proxy_hosts_string,
-            username,
-            SecretString(password)
+            no_proxy_hosts_string
         };
     }
 }

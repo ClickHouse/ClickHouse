@@ -67,7 +67,7 @@ Token quotedStringWithUnicodeQuotes(const char *& pos, const char * const token_
     while (true)
     {
         pos = find_first_symbols<'\xE2'>(pos, end);
-        if (end - pos <= 2)
+        if (pos + 2 >= end)
             return Token(error_token, token_begin, end);
 
         if (pos[0] == '\xE2' && pos[1] == '\x80' && pos[2] == expected_end_byte)
@@ -116,7 +116,7 @@ Token quotedHexOrBinString(const char *& pos, const char * const token_begin, co
 Token Lexer::nextToken()
 {
     Token res = nextTokenImpl();
-    if (begin && max_query_size && static_cast<size_t>(res.end - begin) > max_query_size)
+    if (begin && max_query_size && res.end > begin + max_query_size)
         res.type = TokenType::ErrorMaxQuerySizeExceeded;
     if (res.isSignificant())
         prev_significant_token_type = res.type;
@@ -179,7 +179,7 @@ Token Lexer::nextTokenImpl()
                 bool start_of_block = false;
                 /// 0x, 0b
                 bool hex = false;
-                if (end - pos > 2 && *pos == '0' && (pos[1] == 'x' || pos[1] == 'b' || pos[1] == 'X' || pos[1] == 'B'))
+                if (pos + 2 < end && *pos == '0' && (pos[1] == 'x' || pos[1] == 'b' || pos[1] == 'X' || pos[1] == 'B'))
                 {
                     bool is_valid = false;
                     if (pos[1] == 'x' || pos[1] == 'X')
@@ -222,7 +222,7 @@ Token Lexer::nextTokenImpl()
                 }
 
                 /// exponentiation (base 10 or base 2)
-                if (end - pos > 1 && (hex ? (*pos == 'p' || *pos == 'P') : (*pos == 'e' || *pos == 'E')))
+                if (pos + 1 < end && (hex ? (*pos == 'p' || *pos == 'P') : (*pos == 'e' || *pos == 'E')))
                 {
                     start_of_block = true;
                     ++pos;
@@ -266,29 +266,21 @@ Token Lexer::nextTokenImpl()
             return quotedString<'`'>(pos, token_begin, end, TokenType::QuotedIdentifier, TokenType::ErrorBackQuoteIsNotClosed);
 
         case '(':
-            ++pos;
-            return Token(TokenType::OpeningRoundBracket, token_begin, pos);
+            return Token(TokenType::OpeningRoundBracket, token_begin, ++pos);
         case ')':
-            ++pos;
-            return Token(TokenType::ClosingRoundBracket, token_begin, pos);
+            return Token(TokenType::ClosingRoundBracket, token_begin, ++pos);
         case '[':
-            ++pos;
-            return Token(TokenType::OpeningSquareBracket, token_begin, pos);
+            return Token(TokenType::OpeningSquareBracket, token_begin, ++pos);
         case ']':
-            ++pos;
-            return Token(TokenType::ClosingSquareBracket, token_begin, pos);
+            return Token(TokenType::ClosingSquareBracket, token_begin, ++pos);
         case '{':
-            ++pos;
-            return Token(TokenType::OpeningCurlyBrace, token_begin, pos);
+            return Token(TokenType::OpeningCurlyBrace, token_begin, ++pos);
         case '}':
-            ++pos;
-            return Token(TokenType::ClosingCurlyBrace, token_begin, pos);
+            return Token(TokenType::ClosingCurlyBrace, token_begin, ++pos);
         case ',':
-            ++pos;
-            return Token(TokenType::Comma, token_begin, pos);
+            return Token(TokenType::Comma, token_begin, ++pos);
         case ';':
-            ++pos;
-            return Token(TokenType::Semicolon, token_begin, pos);
+            return Token(TokenType::Semicolon, token_begin, ++pos);
 
         case '.':   /// qualifier, tuple access operator or start of floating point number
         {
@@ -300,10 +292,7 @@ Token Lexer::nextTokenImpl()
                     || prev_significant_token_type == TokenType::BareWord
                     || prev_significant_token_type == TokenType::QuotedIdentifier
                     || prev_significant_token_type == TokenType::Number))
-            {
-                ++pos;
-                return Token(TokenType::Dot, token_begin, pos);
-            }
+                return Token(TokenType::Dot, token_begin, ++pos);
 
             bool start_of_block = true;
             ++pos;
@@ -314,7 +303,7 @@ Token Lexer::nextTokenImpl()
             }
 
             /// exponentiation
-            if (end - pos > 1 && (*pos == 'e' || *pos == 'E'))
+            if (pos + 1 < end && (*pos == 'e' || *pos == 'E'))
             {
                 start_of_block = true;
                 ++pos;
@@ -334,16 +323,12 @@ Token Lexer::nextTokenImpl()
         }
 
         case '+':
-            ++pos;
-            return Token(TokenType::Plus, token_begin, pos);
+            return Token(TokenType::Plus, token_begin, ++pos);
         case '-':   /// minus (-), arrow (->) or start of comment (--)
         {
             ++pos;
             if (pos < end && *pos == '>')
-            {
-                ++pos;
-                return Token(TokenType::Arrow, token_begin, pos);
-            }
+                return Token(TokenType::Arrow, token_begin, ++pos);
 
             if (pos < end && *pos == '-')
             {
@@ -372,7 +357,7 @@ Token Lexer::nextTokenImpl()
                 /// Nested multiline comments are supported according to the SQL standard.
                 size_t nesting_level = 1;
 
-                while (end - pos >= 2)
+                while (pos + 2 <= end)
                 {
                     if (pos[0] == '/' && pos[1] == '*')
                     {
@@ -408,8 +393,7 @@ Token Lexer::nextTokenImpl()
             return Token(TokenType::Error, token_begin, pos);
         }
         case '%':
-            ++pos;
-            return Token(TokenType::Percent, token_begin, pos);
+            return Token(TokenType::Percent, token_begin, ++pos);
         case '=':   /// =, ==
         {
             ++pos;
@@ -417,127 +401,76 @@ Token Lexer::nextTokenImpl()
                 ++pos;
             return Token(TokenType::Equals, token_begin, pos);
         }
-        case '!':   /// !=, !~, !~*
+        case '!':   /// !=
         {
             ++pos;
             if (pos < end && *pos == '=')
-            {
-                ++pos;
-                return Token(TokenType::NotEquals, token_begin, pos);
-            }
-            if (pos < end && *pos == '~')
-            {
-                ++pos;
-                if (pos < end && *pos == '*')
-                {
-                    ++pos;
-                    return Token(TokenType::NotTildeAsterisk, token_begin, pos);
-                }
-                return Token(TokenType::NotTilde, token_begin, pos);
-            }
+                return Token(TokenType::NotEquals, token_begin, ++pos);
             return Token(TokenType::ErrorSingleExclamationMark, token_begin, pos);
-        }
-        case '~':   /// ~, ~* - regular expression match operators, PostgreSQL-style
-        {
-            ++pos;
-            if (pos < end && *pos == '*')
-            {
-                ++pos;
-                return Token(TokenType::TildeAsterisk, token_begin, pos);
-            }
-            return Token(TokenType::Tilde, token_begin, pos);
         }
         case '<':   /// <, <=, <>, <=>
         {
             ++pos;
-            if (end - pos > 1 && *pos == '=' && *(pos + 1) == '>')
+            if (pos + 1 < end && *pos == '=' && *(pos + 1) == '>')
             {
                 pos += 2;
                 return Token(TokenType::Spaceship, token_begin, pos);
             }
             if (pos < end && *pos == '=')
-            {
-                ++pos;
-                return Token(TokenType::LessOrEquals, token_begin, pos);
-            }
+                return Token(TokenType::LessOrEquals, token_begin, ++pos);
             if (pos < end && *pos == '>')
-            {
-                ++pos;
-                return Token(TokenType::NotEquals, token_begin, pos);
-            }
+                return Token(TokenType::NotEquals, token_begin, ++pos);
             return Token(TokenType::Less, token_begin, pos);
         }
         case '>':   /// >, >=
         {
             ++pos;
             if (pos < end && *pos == '=')
-            {
-                ++pos;
-                return Token(TokenType::GreaterOrEquals, token_begin, pos);
-            }
+                return Token(TokenType::GreaterOrEquals, token_begin, ++pos);
             return Token(TokenType::Greater, token_begin, pos);
         }
         case '?':
-            ++pos;
-            return Token(TokenType::QuestionMark, token_begin, pos);
+            return Token(TokenType::QuestionMark, token_begin, ++pos);
         case '^':
-            ++pos;
-            return Token(TokenType::Caret, token_begin, pos);
+            return Token(TokenType::Caret, token_begin, ++pos);
         case ':':
         {
             ++pos;
             if (pos < end && *pos == ':')
-            {
-                ++pos;
-                return Token(TokenType::DoubleColon, token_begin, pos);
-            }
+                return Token(TokenType::DoubleColon, token_begin, ++pos);
             return Token(TokenType::Colon, token_begin, pos);
         }
         case '|':
         {
             ++pos;
             if (pos < end && *pos == '|')
-            {
-                ++pos;
-                return Token(TokenType::Concatenation, token_begin, pos);
-            }
-            if (pos < end && *pos == '>')
-            {
-                ++pos;
-                return Token(TokenType::PipeOperator, token_begin, pos);
-            }
+                return Token(TokenType::Concatenation, token_begin, ++pos);
             return Token(TokenType::PipeMark, token_begin, pos);
         }
         case '@':
         {
             ++pos;
             if (pos < end && *pos == '@')
-            {
-                ++pos;
-                return Token(TokenType::DoubleAt, token_begin, pos);
-            }
+                return Token(TokenType::DoubleAt, token_begin, ++pos);
             return Token(TokenType::At, token_begin, pos);
         }
         case '\\':
         {
             ++pos;
             if (pos < end && *pos == 'G')
-            {
-                ++pos;
-                return Token(TokenType::VerticalDelimiter, token_begin, pos);
-            }
+                return Token(TokenType::VerticalDelimiter, token_begin, ++pos);
             return Token(TokenType::Error, token_begin, pos);
         }
         case '\xE2':
         {
             /// Mathematical minus symbol, UTF-8
-            if (end - pos >= 3 && pos[1] == '\x88' && pos[2] == '\x92')
+            if (pos + 3 <= end && pos[1] == '\x88' && pos[2] == '\x92')
             {
                 pos += 3;
                 return Token(TokenType::Minus, token_begin, pos);
             }
             /// Unicode quoted string, ‘Hello’ or “World”.
-            if (end - pos > 5 && pos[0] == '\xE2' && pos[1] == '\x80' && (pos[2] == '\x98' || pos[2] == '\x9C'))
+            if (pos + 5 < end && pos[0] == '\xE2' && pos[1] == '\x80' && (pos[2] == '\x98' || pos[2] == '\x9C'))
             {
                 const char expected_end_byte = pos[2] + 1;
                 TokenType success_token = pos[2] == '\x98' ? TokenType::StringLiteral : TokenType::QuotedIdentifier;
@@ -582,12 +515,11 @@ Token Lexer::nextTokenImpl()
                 if (((pos + 1 < end && !isWordCharASCII(pos[1])) || pos + 1 == end))
                 {
                     /// Capture a standalone dollar sign
-                    ++pos;
-                    return Token(TokenType::DollarSign, token_begin, pos);
+                    return Token(TokenType::DollarSign, token_begin, ++pos);
                 }
             }
 
-            if (end - pos > 2 && pos[1] == '\'' && (*pos == 'x' || *pos == 'b' || *pos == 'X' || *pos == 'B'))
+            if (pos + 2 < end && pos[1] == '\'' && (*pos == 'x' || *pos == 'b' || *pos == 'X' || *pos == 'B'))
             {
                 return quotedHexOrBinString(pos, token_begin, end);
             }
@@ -642,7 +574,7 @@ const char * getErrorTokenDescription(TokenType type)
         case TokenType::ErrorBackQuoteIsNotClosed:
             return "Back quoted string is not closed";
         case TokenType::ErrorSingleExclamationMark:
-            return "Exclamation mark can only occur in !=, !~ and !~* operators";
+            return "Exclamation mark can only occur in != operator";
         case TokenType::ErrorSinglePipeMark:
             return "Pipe symbol could only occur in || operator";
         case TokenType::ErrorWrongNumber:
@@ -655,8 +587,6 @@ const char * getErrorTokenDescription(TokenType type)
 }
 
 #else
-
-#include <Parsers/clickhouse_lexer.h>
 
 extern "C"
 {
