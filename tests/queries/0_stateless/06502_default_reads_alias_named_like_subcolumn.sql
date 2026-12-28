@@ -274,6 +274,8 @@ SET query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_
 SET use_top_k_dynamic_filtering = 0; -- the filter reads its column separately
 SELECT countIf(p_quoted = p_copy) FROM (SELECT id, p_quoted, p_copy FROM t_lazy ORDER BY p_copy LIMIT 5);
 SELECT countIf(e_quoted = e_copy) FROM (SELECT id, e_quoted, e_copy FROM t_lazy ORDER BY e_copy LIMIT 5);
+SELECT countIf(explain ILIKE '%lazily read columns:%id%') > 0 AS id_is_lazy, countIf(explain ILIKE '%lazily read columns:%quoted%') > 0 AS default_is_lazy
+FROM (EXPLAIN actions = 1 SELECT id, p_quoted, p_copy FROM t_lazy ORDER BY p_copy LIMIT 5);
 
 DROP TABLE t_old;
 DROP TABLE t_keys;

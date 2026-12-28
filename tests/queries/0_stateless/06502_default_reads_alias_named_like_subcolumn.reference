@@ -68,3 +68,4 @@ SELECT	14	14	17	7
 -- a column is not read a second time if its default depends on a non-deterministic ALIAS
 5
 5
+1	0
