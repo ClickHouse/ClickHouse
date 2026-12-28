@@ -28,10 +28,13 @@ SET query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = '
 -- The first execution of each group collects statistics, the others reach the decision. Each analysis chooses the
 -- column again, so the two analyses of an execution choose different columns in about half of the executions.
 
+-- `left(s, 2)`, not `substring(s, 1, 2)`: the statistics key identifies a constant by its value, so it would take the
+-- literal `1` for the random condition when that folds to 1, and no execution could use the statistics of another.
+
 -- The filter is on the read: the conditions of the two reads differ when the columns do, and the plan is declined.
 {% for i in range(2) -%}
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
-JOIN t_autopr_columns_outer AS o ON a.p = substring(o.j, 1, 2)
+SELECT count() FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
+JOIN t_autopr_columns_outer AS o ON a.p = left(o.j, 2)
 WHERE o.k < '05' AND if(cityHash64(generateRandomStructure()) % 2 = 1, o.x, o.y) < 1000000
 SETTINGS log_comment = 'on_read_{{ i }}';
 {% endfor %}
@@ -39,8 +42,8 @@ SETTINGS log_comment = 'on_read_{{ i }}';
 -- The filter stays above the `JOIN`: the conditions of the two reads are the same, but they read different columns.
 -- Only an execution that adopts the plan with different columns shows an error, so this group has more executions.
 {% for i in range(16) -%}
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
-JOIN t_autopr_columns_outer AS o ON a.p = substring(o.j, 1, 2)
+SELECT count() FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
+JOIN t_autopr_columns_outer AS o ON a.p = left(o.j, 2)
 WHERE o.k < '05' AND if(cityHash64(generateRandomStructure()) % 2 = 1, o.x, o.y) + a.c < 1000000
 SETTINGS log_comment = 'above_join_{{ i }}';
 {% endfor %}
