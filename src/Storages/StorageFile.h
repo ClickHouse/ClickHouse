@@ -171,8 +171,9 @@ public:
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
-    /// Renaming the files read (`rename_files_after_processing`) is a write to the source.
-    static void checkAccessForRenamingFiles(const ContextPtr & context);
+    /// A write to the source other than an insert into it (renaming the files read, recording the rows an
+    /// input format skipped): needs `WRITE ON FILE` and is refused in readonly mode.
+    static void checkAccessForWritingFiles(const ContextPtr & context);
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 

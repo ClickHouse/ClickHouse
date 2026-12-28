@@ -18,6 +18,7 @@
 #include <Common/Hex.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <aws/core/Aws.h>
@@ -293,6 +294,29 @@ ProviderType deduceProviderType(std::string_view url)
     return ProviderType::UNKNOWN;
 }
 
+std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
+    std::string_view initial_endpoint, std::string_view bucket, std::string_view region, bool use_virtual_addressing)
+{
+    if (region.empty() || !std::ranges::all_of(region, [](char c) { return isLowerAlphaASCII(c) || isNumericASCII(c) || c == '-'; }))
+        return std::nullopt;
+
+    Poco::URI endpoint{std::string(initial_endpoint)};
+    if (endpoint.getHost() != "s3.amazonaws.com")
+        return std::nullopt;
+    endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
+
+    S3::URI result;
+    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.bucket = bucket;
+    result.is_virtual_hosted_style = use_virtual_addressing;
+    result.uri = endpoint;
+    if (use_virtual_addressing)
+        result.uri.setHost(fmt::format("{}.{}", bucket, endpoint.getHost()));
+    else
+        result.uri.setPath(fmt::format("/{}", bucket));
+    return result;
+}
+
 }
 
 Client::Client(
@@ -462,6 +486,45 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
     return outcome;
 }
 
+template <typename RequestType>
+std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) const
+{
+    const auto & bucket = request.GetBucket();
+    if (auto uri = getURIForBucket(bucket); uri.has_value())
+        return uri;
+
+    auto regional_uri = getRegionalURIForGlobalEndpoint(
+        initial_endpoint, bucket, request.getRegionOverride(), client_settings.use_virtual_addressing);
+    if (!regional_uri)
+        return std::nullopt;
+
+    /// Checks the URL the request is resolved to: the SDK sends a bucket that is not a valid host label path style.
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    const Poco::URI regional_endpoint(regional_uri->endpoint);
+    if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
+    {
+        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
+        resolved_request.overrideURI(*regional_uri);
+        auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+        auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
+        if (!resolved.IsSuccess())
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: cannot resolve the regional endpoint: {}",
+                bucket, resolved.GetError().GetMessage());
+            return std::nullopt;
+        }
+        const Poco::URI resolved_url(resolved.GetResult().GetURL().c_str());
+        if (!remote_host_filter.checkURL(resolved_url, /*throw_on_error*/ false))
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: host {} is not allowed by remote_url_allow_hosts",
+                bucket, resolved_url.getHost());
+            return std::nullopt;
+        }
+    }
+
+    return regional_uri;
+}
+
 Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request) const
 {
     const auto & bucket = request.GetBucket();
@@ -480,7 +543,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
+    if (auto uri = getURIForRequest(request); uri.has_value())
         request.overrideURI(std::move(*uri));
 
     auto result = HeadObject(static_cast<const Model::HeadObjectRequest&>(request));
@@ -502,14 +565,16 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     // maybe we detect a correct region
     if (!detect_region)
     {
-        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
         {
+            /// Also the explicit region: `getURIForRequest` takes the bucket's region from the request.
             request.overrideRegion(region);
-            insertRegionOverride(bucket, region);
+            if (region != explicit_region)
+                insertRegionOverride(bucket, region);
         }
     }
 
-    auto bucket_uri = getURIForBucket(bucket);
+    auto bucket_uri = getURIForRequest(request);
     if (!bucket_uri)
     {
         if (auto maybe_error = updateURIForBucketForHead(bucket); maybe_error.has_value())
@@ -522,7 +587,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
             request.overrideRegion(std::move(region));
         }
 
-        bucket_uri = getURIForBucket(bucket);
+        bucket_uri = getURIForRequest(request);
         if (!bucket_uri)
         {
             LOG_ERROR(log, "Missing resolved URI for bucket {}, maybe the cache was cleaned", bucket);
@@ -802,7 +867,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
+    if (auto uri = getURIForRequest(request); uri.has_value())
         request.overrideURI(std::move(*uri));
 
 
@@ -873,6 +938,8 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (checkIfWrongRegionDefined(bucket, error, new_region))
         {
             request.overrideRegion(new_region);
+            if (auto uri = getURIForRequest(request); uri.has_value())
+                request.overrideURI(std::move(*uri));
             continue;
         }
 
@@ -885,11 +952,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
         {
-            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
             {
-                LOG_INFO(log, "Detected new region: {}", region);
+                /// Also the explicit region: the endpoint below takes the bucket's region from the request.
                 request.overrideRegion(region);
-                insertRegionOverride(bucket, region);
+                if (region != explicit_region)
+                {
+                    LOG_INFO(log, "Detected new region: {}", region);
+                    insertRegionOverride(bucket, region);
+                }
             }
         }
 
@@ -1282,10 +1353,8 @@ void ClientCache::clearCache()
 
 ClientCacheRegistry & ClientCacheRegistry::instance()
 {
-    /// Never destroyed: an `S3::Client` owned by a static can outlive static destruction, and
-    /// `~Client` would then unregister from a destroyed registry. Reachable, so not a leak.
-    static ClientCacheRegistry * registry = new ClientCacheRegistry;
-    return *registry;
+    static ClientCacheRegistry registry;
+    return registry;
 }
 
 void ClientCacheRegistry::registerClient(const std::shared_ptr<ClientCache> & client_cache)

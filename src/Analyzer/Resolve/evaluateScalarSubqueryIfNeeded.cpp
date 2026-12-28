@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/UnionNode.h>
@@ -394,13 +395,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 }
                 else
                 {
-                    /// Detach columns from the chunk so that the resulting block holds
-                    /// uniquely-owned columns. `wrap_with_nullable_or_tuple` calls
-                    /// `materializeBlock` (which goes through `IColumn::mutate` for
-                    /// `Const` / `LowCardinality` columns) and may construct a
-                    /// `ColumnTuple`, both of which require `use_count() == 1` for
-                    /// the inputs in debug/sanitizer builds.
-                    auto block = executor->getHeader().cloneWithColumns(chunk.detachColumns());
+                    auto block = executor->getHeader().cloneWithColumns(chunk.getColumns());
                     wrap_with_nullable_or_tuple(block);
                     scalar_block = std::move(block);
                 }
@@ -444,6 +439,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     {
         ConstantValue constant_value{ ConstantValue::wrapToColumnConst(scalar_column_with_type.column), scalar_type };
         auto constant_node = std::make_shared<ConstantNode>(constant_value, node);
+
+        /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`.
+        if (const auto & folded_constants = context->getQueryFoldedConstantsCache(); folded_constants && node->hasOriginalAST())
+            folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST(), *node);
 
         if (scalar_column_with_type.column->isNullAt(0))
         {

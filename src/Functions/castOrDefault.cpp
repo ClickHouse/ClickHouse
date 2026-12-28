@@ -405,6 +405,11 @@ Like [`accurateCast`](#accurateCast), but returns a default value instead of thr
 
 If a default value is provided as the second argument, it must be of the target type.
 If no default value is provided, the default value of the target type is used.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown instead of returning the default value.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
     )";
     FunctionDocumentation::Syntax accurateCastOrDefault_syntax = "accurateCastOrDefault(x, T[, default_value])";
     FunctionDocumentation::Arguments accurateCastOrDefault_arguments = {

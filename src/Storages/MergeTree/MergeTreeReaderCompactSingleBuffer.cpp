@@ -4,10 +4,16 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
 #include <Compression/CachedCompressedReadBuffer.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #include <algorithm>
 #include <limits>
 #include <numeric>
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -42,6 +48,16 @@ catch (...)
     }
 
     throw;
+}
+
+void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
+{
+    if (!read_ranges_registry || ranges_read.ranges.empty())
+        return;
+
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
 }
 
 void MergeTreeReaderCompactSingleBuffer::readGranule(
@@ -134,6 +150,12 @@ try
         data_part_info_for_read->getFileSizeOrZero(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION),
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
+    if (read_ranges_registry)
+    {
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+        stream->setRangesReadSink(&ranges_read.ranges);
+    }
 
     initialized = true;
 }

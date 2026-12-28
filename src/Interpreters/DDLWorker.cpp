@@ -12,6 +12,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/executeQuery.h>
@@ -597,6 +598,14 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
 
+        /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
+        /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
+        /// database execute only the entries that succeeded on the replica they were submitted to.
+        if (task.query && !query_context->getUserID() && !query_context->getClientInfo().is_replicated_database_internal)
+        {
+            rejectPartitionValuesWithoutInitiatorUser(*task.query);
+        }
+
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
         {
@@ -1150,9 +1159,7 @@ bool DDLWorker::canRemoveQueueEntry(const String & entry_name, const Coordinatio
 
     /// If too many nodes in task queue (> max_tasks_in_queue), delete oldest one
     UInt32 entry_number = DDLTaskBase::getLogEntryNumber(entry_name);
-    /// Subtract rather than add, so that a huge `max_tasks_in_queue` does not wrap around.
-    const UInt32 current_max_id = max_id.load(std::memory_order_relaxed);
-    bool node_is_outside_max_window = entry_number < current_max_id && current_max_id - entry_number > max_tasks_in_queue;
+    bool node_is_outside_max_window = entry_number + max_tasks_in_queue < max_id.load(std::memory_order_relaxed);
 
     return node_lifetime_is_expired || node_is_outside_max_window;
 }

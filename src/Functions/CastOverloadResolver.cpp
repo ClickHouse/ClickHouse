@@ -133,7 +133,8 @@ using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    const FormatSettings * reader_format_settings = nullptr);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -278,7 +279,8 @@ public:
         DataTypePtr to,
         CastType cast_type,
         std::optional<CastDiagnostic> diagnostic,
-        ContextPtr context_)
+        ContextPtr context_,
+        const FormatSettings * reader_format_settings)
     {
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
         {
@@ -291,7 +293,7 @@ public:
         arguments.emplace_back().type = std::make_unique<DataTypeString>();
 
         return createFunctionBaseCast(
-            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate),
+            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, reader_format_settings),
             getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type);
     }
 
@@ -374,9 +376,16 @@ private:
 };
 
 
-FunctionBasePtr createInternalCast(ColumnWithTypeAndName from, DataTypePtr to, CastType cast_type, std::optional<CastDiagnostic> diagnostic, ContextPtr context)
+FunctionBasePtr createInternalCast(
+    ColumnWithTypeAndName from,
+    DataTypePtr to,
+    CastType cast_type,
+    std::optional<CastDiagnostic> diagnostic,
+    ContextPtr context,
+    const FormatSettings * reader_format_settings)
 {
-    return CastOverloadResolverImpl::createInternalCast(std::move(from), std::move(to), cast_type, std::move(diagnostic), context);
+    return CastOverloadResolverImpl::createInternalCast(
+        std::move(from), std::move(to), cast_type, std::move(diagnostic), context, reader_format_settings);
 }
 
 REGISTER_FUNCTION(CastOverloadResolvers)
@@ -550,6 +559,11 @@ Converts a value to a specified data type.
 Like [`accurateCast`](#accurateCast), but returns `NULL` instead of throwing an exception if the conversion cannot be performed accurately.
 
 This function combines the safety of [`accurateCast`](#accurateCast) with graceful error handling.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
 
 The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     )";

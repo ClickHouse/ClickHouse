@@ -75,19 +75,6 @@ Treat inserted enum values in CSV formats as enum indices
     DECLARE(Bool, input_format_csv_arrays_as_nested_csv, false, R"(
 When reading Array from CSV, expect that its elements were serialized in nested CSV and then put into string. Example: \"[\"\"Hello\"\", \"\"world\"\", \"\"42\"\"\"\" TV\"\"]\". Braces around array can be omitted.
 )", 0) \
-    DECLARE(Bool, input_format_skip_duplicated_fields, false, R"(
-Enables or disables skipping the repeated occurrences of a field within one row of input data.
-
-When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
-
-Supported formats:
-
-- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
-- `BSONEachRow`
-- `TSKV`
-- `Form`
-)", 0, \
-        {"26.12", false, false, "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}) \
     DECLARE(Bool, input_format_skip_unknown_fields, true, R"(
 Enables or disables skipping insertion of extra data.
 
@@ -799,7 +786,9 @@ Read data types in binary format instead of type names in Native input format
 )", 0, \
         {"24.7", false, false, "Added new setting to allow to read type names in binary format in Native output format"}) \
     DECLARE(UInt64, output_format_compression_level, 3, R"(
-Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. It is also applied to the compressed response to an HTTP request with a method other than `gzip` and `deflate`, for which [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level) is used.
+Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. In the HTTP interface, it is applied when the response body is compressed by the [compression](/reference/settings/session-settings/other#compression) setting or by a file extension in the URL path.
+
+The setting is not applied to the HTTP compression of the response (the `Content-Encoding` chosen by the `Accept-Encoding` request header, see [enable_http_compression](/reference/settings/session-settings/enable#enable_http_compression)): its level for `gzip` and `deflate` is set by [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Possible values: from `1` to `22`
 )", 0, \
@@ -1434,10 +1423,6 @@ Put crc32 checksums in parquet page headers.
 Encode `Float32` and `Float64` columns (Parquet `FLOAT` and `DOUBLE`) with the `ALP` (Adaptive Lossless floating-Point) encoding. `ALP` is lossless and compresses decimal-like floating-point data (prices, measurements, coordinates) much better than `PLAIN`. Such columns are written without a dictionary, and a page for which `ALP` would be bigger than `PLAIN` is written with `PLAIN`. The encoding was added to the Parquet format recently, so not every Parquet reader supports it yet: enable it only if the files are read by readers that do.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
-    DECLARE(Bool, output_format_parquet_use_data_page_v2, false, R"(
-Write Parquet data pages as `DataPageV2` instead of `DataPage` (V1). `DataPageV2` stores the repetition and definition levels uncompressed, so that readers can get nulls and array sizes without decompressing the values, records the numbers of rows and nulls in the page header, and starts pages at row boundaries. Some Parquet readers do not support `DataPageV2`.
-)", 0, \
-        {"26.12", false, false, "New setting."}) \
     DECLARE(String, output_format_avro_codec, "", R"(
 Compression codec used for output. Possible values: 'null', 'deflate', 'snappy', 'zstd', 'bzip2', 'xz'.
 )", 0) \
@@ -1513,6 +1498,25 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
 )", 0) \
     DECLARE(String, input_format_record_errors_file_path, "", R"(
 Path of the file used to record errors while reading text formats (CSV, TSV).
+
+On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
+
+Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
+(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
+
+The server also refuses it where the data is read without a user, for example:
+
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
+- the sources of dictionaries;
+- queries replayed by `ON CLUSTER`.
+
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
@@ -1840,6 +1844,9 @@ Use autogenerated Protobuf when format_schema is not set
 )", 0) \
     DECLARE(String, output_format_schema, "", R"(
 The path to the file where the automatically generated schema will be saved in [Cap'n Proto](/reference/formats/CapnProto) or [Protobuf](/reference/formats/Protobuf/Protobuf) formats.
+
+The server does not replace an existing file: if the file holds a different schema, the query fails, and a file with the same schema is used as is.
+The file cannot be in the `__cache__` subdirectory of `format_schema_path`.
 )", 0) \
     \
     DECLARE(String, input_format_mysql_dump_table_name, "", R"(

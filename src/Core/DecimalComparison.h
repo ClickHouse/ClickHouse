@@ -195,9 +195,8 @@ ALWAYS_INLINE UInt8 compareScaled(T x, T y, const DecimalScaleBounds<T> & bounds
 }
 
 template <typename T, typename Op>
-UInt8 NO_INLINE compareScaledValues(T x, T y, T multiplier, bool scale_left)
+UInt8 NO_INLINE compareScaledValues(T x, T y, const DecimalScaleBounds<T> & bounds, bool scale_left)
 {
-    const DecimalScaleBounds<T> bounds(multiplier);
     if (scale_left)
         return compareScaled<T, Op, true>(x, y, bounds);
     return compareScaled<T, Op, false>(x, y, bounds);
@@ -288,7 +287,7 @@ template <typename T, typename Op>
 ColumnPtr NO_INLINE compareRescaled(const T * a, T x, const T * b, T y, T multiplier, bool scale_left, size_t size)
 {
     if (!a && !b)
-        return createConstResult(size, compareScaledValues<T, Op>(x, y, multiplier, scale_left));
+        return createConstResult(size, compareScaledValues<T, Op>(x, y, DecimalScaleBounds<T>(multiplier), scale_left));
 
     auto c_res = ColumnUInt8::create(size);
     UInt8 * res_data = c_res->getData().data();
@@ -361,7 +360,9 @@ public:
             namespace Helper = DecimalComparisonHelper;
             CompareInt x = Helper::convertForCompare<CompareInt, true>(a, CompareInt(1), false);
             CompareInt y = Helper::convertForCompare<CompareInt, true>(b, CompareInt(1), false);
-            return Helper::compareScaledValues<CompareInt, Op>(x, y, shift.left() ? shift.a : shift.b, shift.left());
+            const auto & bounds = DecimalScaleBounds<CompareInt>::ofScale(shift.left() ? scale_b - scale_a : scale_a - scale_b);
+            chassert(bounds.multiplier == (shift.left() ? shift.a : shift.b));
+            return Helper::compareScaledValues<CompareInt, Op>(x, y, bounds, shift.left());
         }
 
         if (check_overflow)

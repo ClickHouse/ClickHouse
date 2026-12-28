@@ -82,6 +82,11 @@ public:
         is_restore_from_backup = is_restore_from_backup_;
     }
 
+    void setIsSystemLogTable(bool is_system_log_table_)
+    {
+        is_system_log_table = is_system_log_table_;
+    }
+
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
 
     /// Obtain information about columns, their types, default values and column comments,
@@ -96,13 +101,21 @@ public:
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
     /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
-    /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
-    /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
-    /// accepted by.
-    static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+    /// A definition that cannot be a table is refused.
+    static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(const ASTPtr & table_function_ast, const ContextPtr & query_context);
+
+    /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
+    /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
+    /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
+    static void checkAccessToCopyMaskedDefinition(
+        const ContextPtr & query_context, const String & database, const String & table,
+        const std::vector<StoragePtr> & storages_read_through_source = {});
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
@@ -131,7 +144,14 @@ private:
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
+    /// Writes `enable_block_number_column` and `enable_block_offset_column` to the definition of a new `MergeTree` table
+    /// if the server configuration enables them.
+    void materializeBlockColumnSettings(ASTCreateQuery & create) const;
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
+    /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
+    [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
+    /// Checks the rights for the tables that the query of a materialized view reads, also when the query cannot be analyzed.
+    void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
@@ -235,6 +255,7 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool is_metadata_replay = false;
+    bool is_system_log_table = false;
 
     String as_database_saved;
     String as_table_saved;

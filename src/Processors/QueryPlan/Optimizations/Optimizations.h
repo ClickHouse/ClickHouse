@@ -17,6 +17,7 @@ namespace DB
 
 class AggregatingStep;
 class JoinStepLogical;
+class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
 
 class FutureSetFromSubquery;
@@ -359,7 +360,13 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
-void optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+/// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
+/// index analysis of their own and take the one of the single-node read they stand for.
+void optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    bool remove_unused_columns,
+    bool suppress_for_vector_search = true,
+    const FindSingleNodeRead * find_single_node_read = nullptr);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
@@ -386,10 +393,6 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(QueryPlan::Node & node);
-/// Descends from `node` through order-preserving steps to the reading step below it and marks that
-/// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
-/// per-stream pipeline into a single stream and serialize per-stream work above the read.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -418,7 +421,14 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const 
 
 // Should be called once the query plan tree structure is finalized, i.e. no nodes addition, deletion or pushing down should happen after that call.
 // Since those hashes are used for join optimization, the calculation performed before join optimization.
-UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> calculateHashTableCacheKeys(const QueryPlan::Node & root);
+/// With `folded_constants`, a constant the query folded from a non-deterministic expression such as `now()` is
+/// hashed as that expression (see `ActionsDAG::updateHash`), so that the next execution of the query gets the same keys.
+/// `for_autopr_plan_matching` is only for automatic parallel replicas matching their two plans of one query: a constant
+/// that the keys leave out for being large (see `ActionsDAG::updateHash`) is then identified by the column holding it,
+/// so the keys tell apart two plans that hold different values. The keys stored beyond the query do without.
+UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
+calculateHashTableCacheKeys(
+    const QueryPlan::Node & root, bool for_autopr_plan_matching = false, const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Stamp every AggregatingStep in the plan with a hash-table preallocation cache key derived from
 /// the query plan (the node's bottom-up hash from calculateHashTableCacheKeys), instead of from the
@@ -433,10 +443,13 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
 void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes);
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
+    bool for_autopr_plan_matching = false,
+    const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Per-side join-step hash used to derive HashTablesStatistics cache keys after join reorder.
-UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side);
+UInt64 calculateJoinStepCacheKeyContribution(
+    const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching = false);
 
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,

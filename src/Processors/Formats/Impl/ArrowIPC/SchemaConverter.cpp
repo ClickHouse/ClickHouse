@@ -28,6 +28,7 @@
 #include <Common/PODArray.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-int-conversion"
@@ -607,6 +608,8 @@ buildField(
     flatbuffers::FlatBufferBuilder & b, const std::string & name, const DataTypePtr & type, const FormatSettings & settings,
     const DictPlan & plan)
 {
+    checkStackSize();
+
     /// A `LowCardinality` node (top-level or nested) is written as an Arrow dictionary: the field carries
     /// the value type plus a `DictionaryEncoding`, and the record batch holds integer indices.
     flatbuffers::Offset<flatbuf::DictionaryEncoding> dictionary = 0;
@@ -637,13 +640,6 @@ buildField(
         type_type = flatbuf::Type_Bool;
         type_offset = flatbuf::CreateBool(b).Union();
     }
-    else if (isNothing(t) && settings.arrow.output_nothing_as_null)
-    {
-        /// Every value of `Nothing` is null, so the field is nullable even when the type is not, as in `Array(Nothing)`.
-        type_type = flatbuf::Type_Null;
-        type_offset = flatbuf::CreateNull(b).Union();
-        nullable = true;
-    }
     else
     {
         const WhichDataType which(t);
@@ -657,18 +653,7 @@ buildField(
             case TypeIndex::Int16: case TypeIndex::Enum16: make_int(16, true); break;
             case TypeIndex::Int32: make_int(32, true); break;
             case TypeIndex::Int64: make_int(64, true); break;
-            case TypeIndex::DateTime:
-                if (settings.arrow.output_datetime_as_timestamp)
-                {
-                    auto tz_off = b.CreateString(assert_cast<const DataTypeDateTime &>(*t).getTimeZone().getTimeZone());
-                    type_type = flatbuf::Type_Timestamp;
-                    type_offset = flatbuf::CreateTimestamp(b, flatbuf::TimeUnit_SECOND, tz_off).Union();
-                }
-                else
-                {
-                    make_int(32, false);
-                }
-                break;
+            case TypeIndex::DateTime: make_int(32, false); break;
             case TypeIndex::Float32:
                 type_type = flatbuf::Type_FloatingPoint;
                 type_offset = flatbuf::CreateFloatingPoint(b, flatbuf::Precision_SINGLE).Union();
@@ -750,7 +735,7 @@ buildField(
                     type_offset = flatbuf::CreateFixedSizeBinary(
                         b, static_cast<Int32>(assert_cast<const DataTypeFixedString &>(*t).getN())).Union();
                 }
-                else if (settings.arrow.output_string_as_string && settings.arrow.output_fixed_string_as_string)
+                else if (settings.arrow.output_string_as_string)
                 {
                     type_type = flatbuf::Type_Utf8;
                     type_offset = flatbuf::CreateUtf8(b).Union();
@@ -964,6 +949,8 @@ namespace
 /// a `LowCardinality` inside it is written as plain values (matching the encoder), not a nested dictionary.
 DictPlan buildDictPlan(const DataTypePtr & type, const FormatSettings & settings, Int64 & next_id)
 {
+    checkStackSize();
+
     DictPlan plan;
     if (settings.arrow.low_cardinality_as_dictionary && type->lowCardinality())
         plan.here = OutputDictionary{

@@ -363,7 +363,31 @@ void SerializationObjectTypedSharedData::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData &) const
 {
     /// The caller has pushed ObjectData and ObjectTypedSharedData.
-    enumerateTypedSharedDataStreams(settings, callback, std::nullopt);
+    if (!settings.enumerate_shared_typed_paths_separately)
+    {
+        enumerateTypedSharedDataStreams(settings, callback, std::nullopt);
+        return;
+    }
+
+    settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+    callback(settings.path);
+    settings.path.pop_back();
+
+    /// Like any typed path, a path is a dynamic subcolumn of the type.
+    if (!settings.enumerate_dynamic_streams)
+        return;
+
+    settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+    for (const auto & path : paths)
+    {
+        settings.path.push_back(Substream::ObjectTypedPath);
+        settings.path.back().object_path_name = path.name;
+        auto path_data = SubstreamData(path.serialization).withType(path.type);
+        settings.path.back().data = path_data;
+        path.serialization->enumerateStreams(settings, callback, path_data);
+        settings.path.pop_back();
+    }
+    settings.path.pop_back();
 }
 
 void SerializationObjectTypedSharedData::serializeBinaryBulkStatePrefix(

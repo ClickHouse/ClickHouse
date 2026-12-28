@@ -9,6 +9,7 @@
 #include <mysqlxx/Pool.h>
 #include <base/sleep.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Stopwatch.h>
@@ -355,6 +356,8 @@ void Pool::Entry::forceConnected() const
     bool first = true;
     while (!tryForceConnected())
     {
+        DB::CurrentThread::checkIfNotCancelled();
+
         if (first)
             first = false;
         else
@@ -386,6 +389,7 @@ void Pool::Entry::forceConnected() const
         {
             pool->online = false;
             pool->removeConnection(data);
+            DB::CurrentThread::checkIfNotCancelled();
             throw;
         }
         pool->online = true;
@@ -399,7 +403,7 @@ bool Pool::Entry::tryForceConnected() const
     const auto prev_connection_id = mysql_thread_id(mysql_driver);
 
     LOG_TRACE(pool->log, "Entry(connection {}): sending PING to check if it is alive.", prev_connection_id);
-    if (data->conn.ping())  /// Attempts to reestablish lost connection
+    if (data->conn.ping())
     {
         const auto current_connection_id = mysql_thread_id(mysql_driver);
         if (prev_connection_id != current_connection_id)

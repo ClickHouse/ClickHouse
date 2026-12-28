@@ -1,4 +1,3 @@
-#include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <ranges>
 #include <tuple>
@@ -120,7 +119,6 @@
 #include <Interpreters/getEffectiveMaxThreads.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldAccurateComparison.h>
@@ -148,7 +146,6 @@ namespace Setting
     extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_sort_description;
@@ -624,7 +621,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     const Settings & settings = context->getSettingsRef();
     if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
-        && Context::getAutomaticParallelReplicasMode(settings) != 0)
+        && context->getAutomaticParallelReplicasMode() != 0)
     {
         LOG_DEBUG(
             log,
@@ -1598,7 +1595,6 @@ static SortDescription getSortDescriptionFromGroupBy(const ASTSelectQuery & quer
 }
 
 /// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
-NO_SANITIZE_UNSIGNED_OVERFLOW
 static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr)
 {
     const auto constant = evaluateConstantExpressionAsColumn(node, context);
@@ -1618,7 +1614,7 @@ static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node
         Int64 int_value = converted->getInt(0);
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
 
-        const UInt64 magnitude = common::negateIgnoreOverflow(static_cast<UInt64>(int_value));
+        const UInt64 magnitude = -static_cast<UInt64>(int_value);
         return {magnitude, 0, true};
     }
 

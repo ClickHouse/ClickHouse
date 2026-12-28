@@ -44,7 +44,6 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/IStoragePolicy.h>
-#include <Formats/FormatSettings.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/sortBlock.h>
@@ -135,12 +134,6 @@ static constexpr size_t MAX_LIST_RETRIES = 5;
 
 namespace DB::Iceberg
 {
-
-void useUTCForORCTimestamps(FormatSettings & settings)
-{
-    settings.orc.reader_time_zone_name = "UTC";
-    settings.orc.writer_time_zone_name = "UTC";
-}
 
 using namespace DB;
 
@@ -298,8 +291,16 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     const String & table_path,
     const ObjectStoragePtr & object_storage,
     CompressionMethod known_compression_method,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    const std::function<void(const String & path)> & check_access = {})
 {
+    auto exists = [&](const String & path)
+    {
+        if (check_access)
+            check_access(path);
+        return object_storage->exists(StoredObject(path));
+    };
+
     String metadata_file = version_hint_content;
     if (metadata_file.ends_with(".metadata.json"))
         return metadata_file;
@@ -313,7 +314,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
     auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
+    if (exists(candidate_path))
         return candidate;
 
     /// Try with known compression method.
@@ -331,7 +332,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
             auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
+            if (exists(compressed_path))
                 return compressed_candidate;
         }
     }
@@ -1840,6 +1841,18 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     return load_fn();
 }
 
+static String readVersionHint(
+    const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
+{
+    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
+    if (check_access)
+        check_access(version_hint_path);
+    String content;
+    auto buf = object_storage->readObject(StoredObject(version_hint_path), ReadSettings{});
+    readString(content, *buf);
+    return content;
+}
+
 /**
  * Each version of table metadata is stored in a `metadata` directory and
  * has one of 2 formats:
@@ -1860,10 +1873,13 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     std::optional<String> table_uuid,
     bool use_table_uuid_for_metadata_file_selection,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     auto load_fn = [&]()
     {
+        if (check_access)
+            check_access((std::filesystem::path(table_path) / "metadata" / "").string());
         auto log = getLogger("IcebergMetadataFileResolver");
         MostRecentMetadataFileSelectionWay selection_way
             = data_lake_settings[DataLakeStorageSetting::iceberg_recent_metadata_file_by_last_updated_ms_field].value
@@ -1935,9 +1951,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A hint that cannot be read leaves the scheme unknown, and guessing it here would
                 /// widen what a destructive caller may delete, so the read is allowed to throw.
-                StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
+                pointer_content = readVersionHint(object_storage, table_path, check_access);
                 pointer_is_version_hint = true;
             }
             else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
@@ -2020,6 +2034,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
             if (need_all_metadata_files_parsing)
             {
+                if (check_access)
+                    check_access(metadata_file_path);
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
                     metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
@@ -2190,7 +2206,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed && !ignore_metadata_pointer_overrides)
     {
@@ -2236,20 +2253,17 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             normalizeUuid(explicit_table_uuid),
             true,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
     else if (data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint].value && !ignore_metadata_pointer_overrides)
     {
         auto load_fn = [&]
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergVersionHintReadMicroseconds);
-            auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
-            std::string metadata_file;
-            StoredObject version_hint(version_hint_path);
-            auto buf = object_storage->readObject(version_hint, ReadSettings{});
-            readString(metadata_file, *buf);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
+            const String metadata_file = readVersionHint(object_storage, table_path, check_access);
+            auto resolved = resolveMetadataFilenameFromVersionHint(
+                metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
             if (resolved.has_value())
             {
                 LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
@@ -2266,7 +2280,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
                 table_uuid,
                 false,
                 /* force_fetch_latest_metadata */ true,
-                ignore_metadata_pointer_overrides);
+                ignore_metadata_pointer_overrides,
+                check_access);
         };
         return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);
     }
@@ -2281,7 +2296,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             table_uuid,
             false,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
 }
 
@@ -2315,7 +2331,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (!catalog)
         return getLatestOrExplicitMetadataFileAndVersion(
@@ -2328,7 +2345,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
             table_uuid,
             known_compression_method,
             /* force_fetch_latest_metadata */ true,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
 
     const auto catalog_metadata_file = getCatalogMetadataFilePath(catalog, table_identifier);
     DataLakeStorageSettings effective_settings = data_lake_settings;
@@ -2345,7 +2363,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
         table_uuid,
         known_compression_method,
         /* force_fetch_latest_metadata */ true,
-        /* ignore_metadata_pointer_overrides */ false);
+        /* ignore_metadata_pointer_overrides */ false,
+        check_access);
     result.catalog_metadata_location = catalog_metadata_file.location;
     return result;
 }
@@ -2399,23 +2418,22 @@ std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::J
     return {schema, current_schema_id};
 }
 
-Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object)
+KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context)
 {
     auto sort_order_id = metadata_object->getValue<Int64>(f_default_sort_order_id);
     Poco::JSON::Array::Ptr sort_orders = metadata_object->getArray(f_sort_orders);
 
+    Poco::JSON::Array::Ptr fields;
     for (UInt32 i = 0; i < sort_orders->size(); ++i)
     {
         auto sort_order = sort_orders->getObject(i);
         if (sort_order->getValue<Int64>(f_order_id) == sort_order_id)
-            return sort_order->getArray(f_fields);
+        {
+            fields = sort_order->getArray(f_fields);
+            break;
+        }
     }
-    return nullptr;
-}
 
-KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
-{
-    auto fields = getDefaultSortOrderFields(metadata_object);
     if (!fields || fields->size() == 0)
         return KeyDescription{};
 
@@ -2429,7 +2447,6 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
     }
 
     String order_by_str;
-    std::vector<int> nulls_directions;
 
     for (UInt32 field_index = 0; field_index < fields->size(); ++field_index)
     {
@@ -2441,7 +2458,6 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
             return KeyDescription{};
         const auto & column_name = column->second;
         int direction = field->getValue<String>(f_direction) == "asc" ? 1 : -1;
-        nulls_directions.push_back(field->optValue<String>(f_null_order, "") == "nulls-first" ? -direction : direction);
         auto iceberg_transform_name = field->getValue<String>(f_transform);
         std::optional<TransformAndArgument> clickhouse_transform_name;
         try
@@ -2482,11 +2498,7 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
             order_by_str += fmt::format("{} DESC,", full_argument);
     }
     order_by_str.pop_back();
-    auto key = KeyDescription::parse(order_by_str, ColumnsDescription(ch_schema), {}, local_context, true);
-    if (sort_description)
-        for (size_t i = 0; i < key.column_names.size(); ++i)
-            sort_description->emplace_back(key.column_names[i], key.reverse_flags.empty() || !key.reverse_flags[i] ? 1 : -1, nulls_directions[i]);
-    return key;
+    return KeyDescription::parse(order_by_str, ColumnsDescription(ch_schema), {}, local_context, true);
 }
 
 DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTypePtr source_type)
@@ -2496,41 +2508,41 @@ DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTyp
     return std::make_shared<DataTypeInt32>();
 }
 
-void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context)
+void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, ContextPtr context)
 {
-    Block source_block;
-    for (const auto & required_column : sort_description.expression->getRequiredColumns())
+    std::vector<String> initial_column_names;
+    std::unordered_set<String> initial_column_names_set;
+    for (const auto & column_name : block.getNames())
     {
-        if (block.has(required_column))
-            source_block.insert(block.getByName(required_column));
-        /// A struct field in the key, e.g. `t.a`, is a subcolumn of a block column.
-        else if (auto subcolumn = block.findSubcolumnByName(required_column))
-            source_block.insert(std::move(*subcolumn));
+        initial_column_names.push_back(column_name);
+        initial_column_names_set.insert(column_name);
     }
+    /// A struct field in the key, e.g. `t.a`, is a subcolumn of a block column.
+    for (const auto & required_column : sort_description.expression->getRequiredColumns())
+        if (!block.has(required_column))
+            if (auto subcolumn = block.findSubcolumnByName(required_column))
+                block.insert(std::move(*subcolumn));
+    ASTPtr combined_expr_list = sort_description.expression_list_ast;
 
-    const auto & keys = sort_description.expression_list_ast->children;
-    for (size_t i = 0; i < keys.size(); ++i)
+    auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, block.getNamesAndTypesList());
+    auto analyzer = ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActions(false);
+    analyzer->execute(block);
+
+    ColumnsWithTypeAndName reordered_columns;
+    for (const auto & column_name : initial_column_names)
+        reordered_columns.push_back(block.getByName(column_name));
+    for (const auto & column : block.getColumnsWithTypeAndName())
+        if (!initial_column_names_set.contains(column.name))
+            reordered_columns.push_back(column);
+
+    block = Block(reordered_columns);
+    SortDescription result_sort_description;
+    for (size_t i = 0; i < sort_description.column_names.size(); ++i)
     {
-        String sort_column_name = sort_description.column_names[i];
-        const bool is_identifier = keys[i]->as<ASTIdentifier>();
-        if (!is_identifier || !block.has(sort_column_name))
-        {
-            /// Each key is evaluated alone on its own inputs, so a column named like the key is never taken for it.
-            /// A computed key is not named like a source column, which a later identity key may denote.
-            ASTPtr key_ast = keys[i];
-            auto syntax_result = TreeRewriter(context).analyze(key_ast, source_block.getNamesAndTypesList());
-            Block key_block;
-            for (const auto & column_name : syntax_result->requiredSourceColumns())
-                key_block.insert(source_block.getByName(column_name));
-            ExpressionAnalyzer(key_ast, syntax_result, context).getActions(false)->execute(key_block);
-
-            auto key_column = key_block.getByName(sort_column_name);
-            while (block.has(key_column.name) || (!is_identifier && source_block.has(key_column.name)))
-                key_column.name = "_" + key_column.name;
-            sort_column_name = key_column.name;
-            block.insert(std::move(key_column));
-        }
-        result_sort_description[i].column_name = sort_column_name;
+        if (sort_description.reverse_flags.empty() || !sort_description.reverse_flags[i])
+            result_sort_description.push_back(SortColumnDescription(sort_description.column_names[i]));
+        else
+            result_sort_description.push_back(SortColumnDescription(sort_description.column_names[i], -1));
     }
     sortBlock(block, result_sort_description);
 }

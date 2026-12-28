@@ -193,14 +193,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN` and `system.query_log`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     ast->format(buf, ast_format_settings);
     return buf.str();
 }
@@ -1026,8 +1032,7 @@ Pipes ReadFromRemote::addPipes(
     for (const auto & shard : used_shards)
     {
         const size_t parallel_marshalling_threads
-            = context->getSettingsRef()[Setting::max_threads] / used_shards.size()
-            + (context->getSettingsRef()[Setting::max_threads] % used_shards.size() != 0);
+            = (context->getSettingsRef()[Setting::max_threads] + used_shards.size() - 1) / used_shards.size();
         if (shard.lazy)
             addLazyPipe(pipes, shard, out_header, parallel_marshalling_threads, tracker);
         else
@@ -1227,7 +1232,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
         replicas.push_back(pools_to_use[i]->getAddress());
     }
 
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
@@ -1298,8 +1303,7 @@ Pipes ReadFromParallelRemoteReplicasStep::addPipes(ASTPtr ast, const SharedHeade
             pools_to_use[i]->getAddress());
 
         const size_t parallel_marshalling_threads
-            = context->getSettingsRef()[Setting::max_threads] / pools_to_use.size()
-            + (context->getSettingsRef()[Setting::max_threads] % pools_to_use.size() != 0);
+            = (context->getSettingsRef()[Setting::max_threads] + pools_to_use.size() - 1) / pools_to_use.size();
         Pipe pipe = createPipeForSingeReplica(pools_to_use[i], ast, replica_info, out_header, parallel_marshalling_threads);
         remote_sources.emplace(replica_info.number_of_current_replica, pipe.getProcessors().front());
         pipes.emplace_back(std::move(pipe));

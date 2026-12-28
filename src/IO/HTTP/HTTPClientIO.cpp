@@ -50,8 +50,9 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
     session.consumeBuffered(static_cast<int>(taken));
 }
 
-/// Continues the response parser of the session with blocking reads, until the final response
-/// header is complete.
+/// Continues the response parser of the session with blocking reads, until the header of the final
+/// response is complete. The parser drops interim `1xx` responses, such as `103 Early Hints`, so
+/// what it completes is the response to the request.
 void readHTTPResponseHeader(Poco::Net::HTTPClientSession & session)
 {
     auto & parser = session.responseParser();

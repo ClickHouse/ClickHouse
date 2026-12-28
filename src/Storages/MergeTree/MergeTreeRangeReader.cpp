@@ -1139,9 +1139,7 @@ size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripes(
     if (offset_after_current_mark != 0 || current_mark % stripe_marks != 0 || stripe_end > last_mark)
         return rows;
     const size_t stripe_rows = index_granularity->getRowsCountInRange(current_mark, stripe_end);
-    /// `stripe_rows > 2 * max_block_size_rows` without overflowing for a huge `max_block_size`
-    /// (`stripe_rows` is positive here, because `rows >= stripe_rows` otherwise).
-    if (rows >= stripe_rows || (stripe_rows - 1) / 2 >= max_block_size_rows)
+    if (rows >= stripe_rows || stripe_rows > 2 * max_block_size_rows)
         return rows;
     for (auto * reader : columns_cache_readers)
     {
@@ -1450,7 +1448,7 @@ void MergeTreeRangeReader::fillVirtualColumns(Columns & columns, ReadResult & re
                 --last;
 
             chassert(last > 0); /// total_rows_per_granule > 0 guarantees at least one non-zero granule
-            result.max_part_offset = result.granule_offsets[static_cast<ssize_t>(last) - 1].starting_offset + result.rows_per_granule[last - 1] - 1;
+            result.max_part_offset = result.granule_offsets[last - 1].starting_offset + result.rows_per_granule[last - 1] - 1;
         }
     }
 }
@@ -1832,7 +1830,8 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     return mut_first;
 }
 
-void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & result, const Block & previous_header, bool keep_additional_columns) const
+void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
+    ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const
 {
     result.checkInternalConsistency();
 
@@ -1903,7 +1902,9 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
 
             LOG_TEST(log, "Executing prewhere actions on block: {}", block.dumpStructure());
 
+            actions_failed = true;
             prewhere_info->actions->execute(block);
+            actions_failed = false;
 
             if (!dummy_column.empty())
                 block.erase(dummy_column);

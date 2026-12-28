@@ -6,7 +6,6 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnNullable.h>
@@ -123,11 +122,6 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
-}
-
-namespace FailPoints
-{
-    extern const char insert_pause_before_reading_serialization_hints[];
 }
 
 namespace ServerSetting
@@ -809,7 +803,9 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        return interpreter_select_analyzer.buildQueryPipeline();
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline();
+        select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
+        return select_pipeline;
     }();
 
     /// ORDER BY ALL should produce a single globally-sorted stream.
@@ -1154,11 +1150,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto format = getInputFormatFromASTInsertQuery(query_ptr, true, *query_sample_block, context, nullptr);
 
         if (settings[Setting::enable_parsing_to_custom_serialization])
-        {
-            /// The format parses the columns with the types from `metadata_snapshot`; a concurrent `ALTER` may have changed them since.
-            FailPointInjection::pauseFailPoint(FailPoints::insert_pause_before_reading_serialization_hints);
-            format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
-        }
+            format->setSerializationHints(table->getSerializationHints());
 
         auto pipe = getSourceFromInputFormat(query_ptr, std::move(format), context, nullptr);
         pipeline.complete(std::move(pipe));
@@ -1330,6 +1322,9 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
+    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
+        return {};
+
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
@@ -1353,9 +1348,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage);
     if (!src_storage_cluster)
-        return {};
-
-    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
     /// Do not enable parallel distributed INSERT SELECT in case when query probably comes from another server
@@ -1708,6 +1700,15 @@ BlockIO InterpreterInsertQuery::execute()
     if (query.returning)
         addReturning(query, table, res);
 
+    /// The rows the SELECT and the RETURNING query read are charged to the read quota, as for a SELECT alone.
+    const bool reads_select = query.select && !query.async_insert_flush;
+    if (reads_select || query.returning)
+    {
+        if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
+            res.pipeline.setQuota(context->getQuota());
+        res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    }
+
     return res;
 }
 
@@ -1760,6 +1761,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     InterpreterSelectQueryAnalyzer interpreter(query.returning->clone(), select_context, SelectQueryOptions(), inserted_data_storage);
     inserted_data_storage->setPreparedPipeReadAllowed(true);
     res.pipeline = QueryPipelineBuilder::getPipeline(interpreter.buildQueryPipeline());
+    returning_ignores_quota = interpreter.ignoreQuota();
 
     /// If the RETURNING query does not read the table, the data still has to be inserted.
     auto unread_data = inserted_data_storage->extractPreparedPipe();

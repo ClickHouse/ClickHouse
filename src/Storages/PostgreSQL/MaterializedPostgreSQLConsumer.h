@@ -114,6 +114,13 @@ public:
 
     void setSetting(const SettingChange & setting);
 
+    /// Checks the layout of the tuples of an `Insert` ('I'), `Update` ('U') or `Delete` ('D') message without applying them:
+    /// the markers of the tuples, the number of columns of every tuple, the kinds of the values and their sizes.
+    /// The message is a hex string, two characters per byte; `pos` is the position of the marker of the first tuple
+    /// (it follows the id of the relation), and `num_columns` is the number of columns of the relation.
+    /// Throws `INCORRECT_DATA` for a malformed message.
+    static void checkTuplesOfChange(char change_type, const char * message, size_t pos, size_t size, size_t num_columns);
+
 private:
     void syncTables();
 
@@ -145,6 +152,9 @@ private:
         PostgreSQLQuery type,
         bool old_value = false,
         std::optional<size_t> key_source_row_idx = {});
+
+    /// Checks the TupleData at `pos` without applying it, and returns the position after it.
+    static size_t checkTupleData(const char * message, size_t pos, size_t size, size_t expected_num_columns);
 
     template<typename T>
     static T unhexN(const char * message, size_t pos, size_t n);

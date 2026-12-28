@@ -96,6 +96,15 @@ public:
 #endif
     }
 
+    bool isDeltaLakeConfiguration() const override
+    {
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadataDeltaKernel>;
+#else
+        return false;
+#endif
+    }
+
     /// Only DeltaLake can onboard an existing table from a columnless CREATE (schema read from the
     /// `_delta_log`); Iceberg's create path still requires an explicit schema, so it keeps the default.
     bool supportsCreateFromExistingTableInCatalog() const override
@@ -411,7 +420,6 @@ public:
 
     SinkToStoragePtr write(
         SharedHeader sample_block,
-        StorageMetadataPtr metadata_snapshot,
         const StorageID & table_id,
         ObjectStoragePtr object_storage,
         const std::optional<FormatSettings> & format_settings,
@@ -426,7 +434,6 @@ public:
         /// external Iceberg readers such as Spark.
         return getMetadata()->write(
             sample_block,
-            metadata_snapshot,
             table_id,
             object_storage,
             shared_from_this(),

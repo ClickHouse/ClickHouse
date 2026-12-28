@@ -23,7 +23,8 @@
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+
+#include <Poco/URI.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -96,8 +97,10 @@ private:
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
-    boost::replace_all(path, "#", "%23");
-    return path;
+    /// It also decodes `%XX`, drops tabs and newlines and, in a `file` URL, splits at `\`.
+    std::string escaped;
+    Poco::URI::encode(path, "?#", escaped);
+    return escaped;
 }
 
 }
@@ -494,25 +497,16 @@ class AzureKernelHelper final : public IKernelHelper
 {
 public:
     AzureKernelHelper(
-        DB::ObjectStoragePtr object_storage_,
+        const DB::AzureBlobStorage::ConnectionParams & connection_params_,
         const std::string & blob_path_)
-        : object_storage(std::move(object_storage_))
-        , table_location(buildTableLocation(*object_storage->getAzureBlobStorageConnectionParams(), blob_path_))
+        : connection_params(connection_params_)
+        , table_location(buildTableLocation(connection_params_, blob_path_))
         , data_path(normalizeBlobPath(blob_path_))
     {}
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return data_path; }
-
-    [[nodiscard]] DB::UInt128 getCredentialsFingerprint() const override
-    {
-        /// A storage that uses the server's identity follows the restriction of the accessing session
-        /// (see `AzureObjectStorage::applyNewSettings`), so a cached engine is rebuilt when it changes.
-        SipHash hash;
-        hash.update(object_storage->getAzureBlobStorageConnectionParams()->forbid_implicit_credentials);
-        return hash.get128();
-    }
 
     /// The Azure object storage resolves a key inside the container and the endpoint prefix of the table. The table's
     /// checks (the credentials, the source grant) cover the table's location only.
@@ -529,8 +523,7 @@ public:
         const std::string_view account
             = at == std::string_view::npos ? "" : authority.substr(at + 1, authority.find('.', at) - at - 1);
 
-        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
-        std::string prefix = connection_params->endpoint.prefix;
+        std::string prefix = connection_params.endpoint.prefix;
         if (!prefix.empty() && !prefix.ends_with('/'))
             prefix += '/';
         const std::string key = DB::unescapeForFileName(std::string(qualified->key));
@@ -543,11 +536,11 @@ public:
 
         const std::string_view scheme = qualified->scheme;
         const bool is_own_scheme = scheme == "abfss" || scheme == "abfs" || scheme == "wasbs" || scheme == "wasb";
-        if (!is_own_scheme || container != connection_params->endpoint.container_name || account.empty()
+        if (!is_own_scheme || container != connection_params.endpoint.container_name || account.empty()
             || account != getAccountName() || !key.starts_with(prefix) || has_unsafe_segment)
             throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
                 "Data file `{}` of the Delta Lake table is not in the container `{}` of the table",
-                path, connection_params->endpoint.container_name);
+                path, connection_params.endpoint.container_name);
         context->getAccess()->checkAccessWithFilter(
             DB::AccessType::READ, DB::AccessTypeObjects::toStringSource(DB::AccessTypeObjects::Source::AZURE), /* filter */ "");
         return key.substr(prefix.size());
@@ -562,21 +555,19 @@ public:
             "get_engine_builder");
         BuilderGuard guard(builder);
 
-        /// Read the *current* params, which follow the restriction of the accessing session, not a copy from table creation.
-        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
-        for (const auto & [name, value] : getAzureBuilderOptions(*connection_params))
+        for (const auto & [name, value] : getAzureBuilderOptions(connection_params))
             setBuilderOption(builder, name, value);
 
         LOG_TRACE(
             log,
             "Using azure container: {}, data_path: {}",
-            connection_params->endpoint.container_name, data_path);
+            connection_params.endpoint.container_name, data_path);
 
         return guard.release();
     }
 
 private:
-    const DB::ObjectStoragePtr object_storage;
+    const DB::AzureBlobStorage::ConnectionParams connection_params;
     const std::string table_location;
     const std::string data_path;
     const LoggerPtr log = getLogger("AzureKernelHelper");
@@ -589,7 +580,7 @@ private:
     {
         std::call_once(account_name_once, [this]
         {
-            for (const auto & [name, value] : getAzureBuilderOptions(*object_storage->getAzureBlobStorageConnectionParams()))
+            for (const auto & [name, value] : getAzureBuilderOptions(connection_params))
                 if (name == "azure_storage_account_name")
                     account_name = value;
         });
@@ -626,11 +617,17 @@ class LocalKernelHelper final : public IKernelHelper
 public:
     /// `resolved_path` is `path_` resolved the same way the local object storage resolves the keys of data files.
     LocalKernelHelper(const std::string & path_, const std::string & resolved_path)
-        : table_location(getTableLocation(resolved_path)), path(path_), directory(resolved_path)
+        : absolute_path(getAbsolutePath(resolved_path))
+        , table_location("file://" + escapeForKernelUrl(absolute_path) + "/")
+        , path(path_)
+        , directory(resolved_path)
     {
     }
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
+
+    /// A catalog reader passes a local path to the engine verbatim (`DatabaseDataLake::getStorageEndpointForTable`).
+    [[nodiscard]] std::string getCatalogLocation() const override { return "file://" + absolute_path + "/"; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return path; }
 
@@ -671,18 +668,19 @@ public:
     }
 
 private:
+    const std::string absolute_path;
     const std::string table_location;
     const std::string path;
     const std::string directory;
 
     /// The kernel accepts only an absolute `file://` URL. A relative path stays relative to the directory
     /// the local object storage reads from (the current directory in `clickhouse-local`).
-    static std::string getTableLocation(const std::string & resolved_path)
+    static std::string getAbsolutePath(const std::string & resolved_path)
     {
-        std::string absolute_path = std::filesystem::absolute(resolved_path).lexically_normal().string();
-        while (absolute_path.size() > 1 && absolute_path.ends_with('/'))
-            absolute_path.pop_back();
-        return "file://" + escapeForKernelUrl(absolute_path) + "/";
+        std::string normalized = std::filesystem::absolute(resolved_path).lexically_normal().string();
+        while (normalized.size() > 1 && normalized.ends_with('/'))
+            normalized.pop_back();
+        return normalized;
     }
 };
 }
@@ -715,7 +713,7 @@ DeltaLake::KernelHelperPtr getKernelHelper(
         case DB::ObjectStorageType::Azure:
         {
             return std::make_shared<DeltaLake::AzureKernelHelper>(
-                object_storage,
+                *object_storage->getAzureBlobStorageConnectionParams(),
                 configuration->getRawPath().path);
         }
 #endif

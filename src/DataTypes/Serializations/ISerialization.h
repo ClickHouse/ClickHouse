@@ -169,6 +169,9 @@ public:
     static KindStack stringToKindStack(const String & str);
     /// Check if provided kind stack contains specific kind.
     static bool hasKind(const KindStack & kind_stack, Kind kind);
+    /// Throws INCORRECT_DATA if the stack does not start with Default, is not in the canonical order
+    /// (repeats are not in this order), or has a kind that is not in `allowed_kinds`.
+    static void checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds);
 
     /** Binary serialization for range of values in column - for writing to disk/network, etc.
       *
@@ -259,6 +262,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// Enumerate each SHARED typed path of Object in streams of its own, to check that their file names do not collide.
+        bool enumerate_shared_typed_paths_separately = false;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 

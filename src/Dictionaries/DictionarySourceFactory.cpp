@@ -88,6 +88,14 @@ Documentation DictionarySourceFactory::getDocumentation(const std::string & sour
     return {};
 }
 
+const SecretArgumentsSpec & DictionarySourceFactory::getSecretArgumentsSpec(const std::string & source_type) const
+{
+    const auto it = source_secret_arguments.find(source_type);
+    if (it == source_secret_arguments.end())
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG, "Unknown dictionary source type: {}", source_type);
+    return it->second;
+}
+
 std::vector<String> DictionarySourceFactory::getAllRegisteredNames() const // STYLE_CHECK_ALLOW_STD_CONTAINERS
 {
     std::vector<String> result; // STYLE_CHECK_ALLOW_STD_CONTAINERS

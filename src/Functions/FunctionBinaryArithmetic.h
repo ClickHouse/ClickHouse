@@ -572,9 +572,9 @@ struct StringReduceOperationImpl
         for (size_t i = 0; i < size; ++i)
         {
             res[i] = process(
-                a.data() + offsets_a[static_cast<ssize_t>(i) - 1],
+                a.data() + offsets_a[i - 1],
                 a.data() + offsets_a[i],
-                b.data() + offsets_b[static_cast<ssize_t>(i) - 1],
+                b.data() + offsets_b[i - 1],
                 b.data() + offsets_b[i]);
         }
     }
@@ -586,7 +586,7 @@ struct StringReduceOperationImpl
         for (size_t i = 0; i < size; ++i)
         {
             res[i] = process(
-                a.data() + offsets_a[static_cast<ssize_t>(i) - 1],
+                a.data() + offsets_a[i - 1],
                 a.data() + offsets_a[i],
                 reinterpret_cast<const UInt8 *>(b.data()),
                 reinterpret_cast<const UInt8 *>(b.data()) + b.size());
@@ -920,6 +920,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// types. A runtime flag instead of a template parameter: making it a template parameter would
     /// instantiate the entire class twice for every division-like operation.
     bool division_by_nullable = false;
+
+    /// Only `BinaryArithmeticOverloadResolver` creates the function for argument types. `least`, `greatest` and `midpoint`
+    /// create it without them through their own resolvers, which build it for other argument types differently.
+    bool created_for_argument_types = false;
 
     /// Date/Time overflow behavior, captured from the query context at construction time so that
     /// executeImpl does not have to consult the context (which may have been destroyed by the time a
@@ -2350,6 +2354,7 @@ public:
     :   WithContext(context_),
         check_decimal_overflow(decimalCheckArithmeticOverflow(context_)),
         division_by_nullable(division_by_nullable_),
+        created_for_argument_types(left_type && right_type),
         date_time_overflow_behavior(getDateTimeOverflowBehavior(context_))
     {
         /// Resolve the context-dependent builders for the interval/tuple special cases now, while the
@@ -2409,6 +2414,8 @@ public:
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
     }
+
+    [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
@@ -4692,4 +4699,14 @@ public:
 private:
     ContextPtr context;
 };
+
+template <template <typename, typename> class Op, typename Name, bool valid_on_default_arguments, bool valid_on_float_arguments>
+FunctionOverloadResolverPtr FunctionBinaryArithmetic<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::recreateOverloadResolver() const
+{
+    const auto context_ptr = context.lock();
+    if (!created_for_argument_types || !context_ptr)
+        return nullptr;
+    return BinaryArithmeticOverloadResolver<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::create(context_ptr);
+}
+
 }

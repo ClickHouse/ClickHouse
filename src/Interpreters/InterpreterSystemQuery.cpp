@@ -65,6 +65,7 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
@@ -266,6 +267,8 @@ void executeCommandsAndThrowIfError(std::vector<std::function<void()>> commands)
 /// affects every database on the server that the command can target, so it requires `SYSTEM DROP REPLICA` for all of them.
 /// Instead of silently skipping the databases the user has no access to (and possibly doing nothing at all),
 /// check the permissions in advance and tell the user which databases they are missing the privilege for.
+/// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed, and a list without them
+/// would be incomplete, so if the privilege is missing on such a database, the denial asks for the global privilege instead.
 /// When there is nothing to target at all, the server-wide command is still a privileged operation
 /// and must not succeed for a user without any privileges, so the global privilege is required in that case.
 void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & target_databases, std::string_view query_name)
@@ -279,8 +282,13 @@ void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & 
 
     std::vector<String> databases_without_access;
     for (const auto & database_name : target_databases)
-        if (!access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
-            databases_without_access.emplace_back(database_name);
+    {
+        if (access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
+            continue;
+        if (!access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            context->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
+        databases_without_access.emplace_back(database_name);
+    }
 
     if (!databases_without_access.empty())
         throw Exception(
@@ -324,6 +332,20 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown action type: {}", std::to_string(action_type));
 }
 
+/// The databases whose tables a server-wide command goes over.
+/// Not the remote databases (`MySQL`, `PostgreSQL`, `Remote`): their tables have no background actions, and listing them
+/// connects to the remote server, so an unreachable server would fail the command and its address would be reported
+/// even to a user who cannot see the database. Nor an `Overlay` database: listing it lists its sources, which can be
+/// remote databases, and its sources are visited on their own.
+Databases getDatabasesOwningLocalTables()
+{
+    Databases result;
+    for (const auto & [name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
+        if (database->ownsTables())
+            result.emplace(name, database);
+    return result;
+}
+
 constexpr std::string_view table_is_not_replicated = "Table {} is not replicated";
 
 }
@@ -348,6 +370,18 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// An `Alias` forwards the action lock to its target, so the action needs the privilege on every table
+            /// the alias resolves through. `isTargetTableGranted` checks each table before looking it up, because
+            /// looking up a table of a remote database connects to its server, and the denial names only the alias,
+            /// because `system.tables` hides its target from a user without access to it.
+            if (const auto * alias = table->as<StorageAlias>();
+                alias && !alias->isTargetTableGranted(getContext(), required_access_type, {}))
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
+                    toString(required_access_type),
+                    table_id.getNameForLogs());
+
             if (start)
             {
                 manager->remove(table, action_type);
@@ -359,7 +393,7 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
     }
     else
     {
-        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+        for (const auto & elem : getDatabasesOwningLocalTables())
         {
             startStopActionInDatabase(action_type, start, elem.first, elem.second, getContext(), log);
         }
@@ -382,7 +416,17 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
         if (!access->isGranted(required_access_type, database_name, iterator->name()))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            /// The log is sent to the client with `send_logs_level`, so it must not name a table the user cannot see.
+            if (access->isGranted(AccessType::SHOW_TABLES, database_name, iterator->name()))
+                LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            continue;
+        }
+
+        /// See `startStopAction`: an `Alias` forwards the action lock to its target.
+        if (const auto * alias = table->as<StorageAlias>();
+            alias && !alias->isTargetTableGranted(local_context, required_access_type, {}))
+        {
+            LOG_INFO(log, "Access {} to the target denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
         }
 
@@ -1540,6 +1584,7 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 
     std::optional<Exception> exception;
     auto [database, table] = DatabaseCatalog::instance().getTableImpl(replica, getContext(), &exception);
+    ASTPtr create_ast;
 
     if (!table)
     {
@@ -1576,24 +1621,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
         return nullptr;
     }
 
-    /// Analyze the stored definition while the table is still attached and working, so that a failure
-    /// (e.g. a constraint's subquery reads a missing table) aborts the restart instead of losing the table.
-    /// Not under the exclusive lock below: such a subquery may need to lock a table that is being restarted.
-    /// The DDL guard held above keeps the definition from changing until the detach.
-    ASTPtr create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
-
-    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
-    auto & create = create_ast->as<ASTCreateQuery &>();
-    create.attach = true;
-    /// The definition comes from metadata stored on this server, not from a user, so it must load the
-    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
-    /// that only a freshly introduced definition needs.
-    create.attach_short_syntax = true;
-
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
-    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
-    auto data_path = database->getTableDataPath(create);
-
     SCOPE_EXIT({
         if (table)
             table->is_being_restarted = false;
@@ -1617,9 +1644,32 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     {
         /// If table was already dropped by anyone, an exception will be thrown
         auto table_lock = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+        create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
+
         database->detachTable(system_context, replica_table_id.table_name);
     }
     table.reset();
+    {
+        QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
+        database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
+        {
+            if (query_status)
+                query_status->throwIfKilled();
+        });
+    }
+
+    /// Attach actions
+    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
+    auto & create = create_ast->as<ASTCreateQuery &>();
+    create.attach = true;
+    /// The definition comes from metadata stored on this server, not from a user, so it must load the
+    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
+    /// that only a freshly introduced definition needs.
+    create.attach_short_syntax = true;
+
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
+    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
+    auto data_path = database->getTableDataPath(create);
 
     /// After the table is detached, we must re-create and re-attach it.
     /// If table creation fails (e.g. due to memory allocation failure from fault injection),
@@ -1633,15 +1683,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     StoragePtr new_table;
     try
     {
-        {
-            QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
-            database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
-            {
-                if (query_status)
-                    query_status->throwIfKilled();
-            });
-        }
-
         size_t non_zk_retries = 0;
         constexpr size_t max_non_zk_retries = 10;
         while (true)
@@ -1750,7 +1791,9 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         if (!access_is_granted_globally && !show_tables_is_granted_globally && !access->isGranted(AccessType::SHOW_TABLES, elem.first))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
+            /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+            if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
             continue;
         }
 
@@ -2907,7 +2950,7 @@ std::vector<StoragePtr> InterpreterSystemQuery::getAccessibleStreamingStorages()
     auto ctx = getContext();
     auto access = ctx->getAccess();
     std::vector<StoragePtr> result;
-    for (const auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_remote_databases = false}))
+    for (const auto & elem : getDatabasesOwningLocalTables())
     {
         const auto & database_name = elem.first;
         for (auto iterator = elem.second->getTablesIterator(ctx); iterator->isValid(); iterator->next())

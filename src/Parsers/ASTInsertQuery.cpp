@@ -2,6 +2,7 @@
 
 #include <Poco/String.h>
 
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 #include <Parsers/ASTIdentifier.h>
@@ -357,6 +358,8 @@ void ASTInsertQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
 
 static void tryFindInputFunctionImpl(const ASTPtr & ast, ASTPtr & input_function)
 {
+    checkStackSize();
+
     if (!ast)
         return;
     for (const auto & child : ast->children)

@@ -254,7 +254,7 @@ public:
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
         const IColumn::Offsets & offsets = first_array_column.getOffsets();
 
-        size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
+        size_t begin = offsets[row_num - 1];
         size_t end = offsets[row_num];
 
         /// Sanity check. NOTE We can implement specialization for a case with single argument, if the check will hurt performance.
@@ -263,7 +263,7 @@ public:
             const ColumnArray & ith_column = assert_cast<const ColumnArray &>(*columns[i]);
             const IColumn::Offsets & ith_offsets = ith_column.getOffsets();
 
-            if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
+            if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[row_num - 1] != begin))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
         }
 
@@ -296,7 +296,7 @@ public:
         size_t end) const
     {
         for (const auto * offsets : trailing_offsets)
-            if ((*offsets)[row] != end || (row != 0 && (*offsets)[static_cast<ssize_t>(row) - 1] != begin))
+            if ((*offsets)[row] != end || (row != 0 && (*offsets)[row - 1] != begin))
                 throw Exception(
                     ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                     "Arrays passed to {} aggregate function have different sizes", getName());
@@ -311,9 +311,7 @@ public:
         size_t row,
         Arena * arena) const
     {
-        /// `offsets[-1]` is the guaranteed zero of `PaddedPODArray`'s left padding, as at `row_num`
-        /// above; an unsigned `row - 1` reaches the same byte only by wrapping twice.
-        size_t begin = offsets[static_cast<ssize_t>(row) - 1];
+        size_t begin = offsets[row - 1];
         size_t end = offsets[row];
         assertArraySizesMatch(trailing_offsets, row, begin, end);
         if (begin == end)
@@ -491,16 +489,15 @@ public:
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
-        if (nested_size_of_data == 0)
+        if (nested_size_of_data == 0 || places.empty())
             return;
 
-        size_t max_size = 0;
-        for (auto * place : places)
-            max_size = std::max(max_size, data(place).dynamic_array_size);
+        /// The nested prepare takes the first place as the destination, so only the elements the destination has are prepared.
+        const size_t size = data(places[0]).dynamic_array_size;
 
         AggregateDataPtrs nested_places;
         nested_places.reserve(places.size());
-        for (size_t i = 0; i < max_size; ++i)
+        for (size_t i = 0; i < size; ++i)
         {
             nested_places.clear();
             for (auto * place : places)
@@ -648,8 +645,8 @@ public:
                 {
                     arr_to.getOffsets().resize_assume_reserved(offsets_before);
                     const char * nested_state = data(place).array_of_aggregate_datas;
-                    for (size_t i = transferred; i > 0; --i)
-                        nested_func->rollbackInsertResult(nested_state + (i - 1) * nested_size_of_data, arr_to.getData());
+                    for (size_t i = transferred; i-- > 0;)
+                        nested_func->rollbackInsertResult(nested_state + i * nested_size_of_data, arr_to.getData());
                     throw;
                 }
 
@@ -679,8 +676,8 @@ public:
 
         offsets_to.resize_assume_reserved(offsets_to.size() - 1);
         const char * nested_state = state.array_of_aggregate_datas;
-        for (size_t i = state.dynamic_array_size; i > 0; --i)
-            nested_func->rollbackInsertResult(nested_state + (i - 1) * nested_size_of_data, arr_to.getData());
+        for (size_t i = state.dynamic_array_size; i-- > 0;)
+            nested_func->rollbackInsertResult(nested_state + i * nested_size_of_data, arr_to.getData());
     }
 
     bool allocatesMemoryInArena() const override

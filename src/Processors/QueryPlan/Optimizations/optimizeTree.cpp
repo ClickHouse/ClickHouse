@@ -491,7 +491,11 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
     }
 
@@ -760,13 +764,8 @@ void optimizeTreeSecondPass(
             /// subquery's values, exactly the settings that gate an optimization which can call
             /// `requestReadingInOrder`: `optimizeReadInOrder` (`read_in_order`, `read_in_order_through_join`
             /// and, for a sort with window partitions, `reuse_storage_ordering_for_window_functions`),
-            /// `optimizeAggregationInOrder` (`aggregation_in_order`), `optimizeDistinctInOrder`
-            /// (`distinct_in_order`) and `optimizeLimitByInOrder` (`limit_by_in_order`; it skips parallel
-            /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
-            /// not). Also take `push_limit_by_into_sort`: `pushLimitByIntoSort` does not request reading in
-            /// order, but it decides whether the read opts out of `PrefetchingConcatProcessor`, which should
-            /// follow the same settings as the rest of the read-in-order decision. If a new such optimization
-            /// is added, its gate must be added here too.
+            /// `optimizeAggregationInOrder` (`aggregation_in_order`) and `optimizeDistinctInOrder`
+            /// (`distinct_in_order`). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
             if (auto local_context = read_from_local->getContext())
             {
@@ -776,8 +775,6 @@ void optimizeTreeSecondPass(
                 local_optimization_settings.distributed_plan_read_in_order = subquery_optimization_settings.distributed_plan_read_in_order;
                 local_optimization_settings.aggregation_in_order = subquery_optimization_settings.aggregation_in_order;
                 local_optimization_settings.distinct_in_order = subquery_optimization_settings.distinct_in_order;
-                local_optimization_settings.limit_by_in_order = subquery_optimization_settings.limit_by_in_order;
-                local_optimization_settings.push_limit_by_into_sort = subquery_optimization_settings.push_limit_by_into_sort;
                 local_optimization_settings.reuse_storage_ordering_for_window_functions
                     = subquery_optimization_settings.reuse_storage_ordering_for_window_functions;
                 local_optimization_settings.enable_parallel_replicas = false;
@@ -1004,7 +1001,9 @@ void optimizeTreeSecondPass(
         throw Exception(
             ErrorCodes::PROJECTION_NOT_USED,
             "No projection is used when optimize_use_projections = 1 and force_optimize_projection = 1: {}",
-            describeProjectionRejections(projection_reject_reasons));
+            optimization_settings.hide_projection_reject_reasons
+                ? "the projections of the read are hidden"
+                : describeProjectionRejections(projection_reject_reasons));
 
     if (!optimization_settings.force_projection_name.empty() && has_reading_from_mt
         && !applied_projection_names.contains(optimization_settings.force_projection_name))
@@ -1014,7 +1013,9 @@ void optimizeTreeSecondPass(
             ErrorCodes::INCORRECT_DATA,
             "Projection {} is specified in setting force_optimize_projection_name but not used: {}",
             optimization_settings.force_projection_name,
-            it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read");
+            optimization_settings.hide_projection_reject_reasons
+                ? "the projections of the read are hidden"
+                : (it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read"));
     }
 
     /// Before `applyOrder`: a window sorting read by layers keeps one stream per layer, which it may advertise.

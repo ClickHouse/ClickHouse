@@ -32,7 +32,6 @@ class GenericDatum;
 namespace DB
 {
 struct StorageID;
-struct FormatSettings;
 }
 
 namespace DataLake
@@ -42,10 +41,6 @@ class ICatalog;
 
 namespace DB::Iceberg
 {
-
-/// The Iceberg timestamps are UTC instants: the reference implementation reads and writes ORC with `useUTCTimestamp`,
-/// so the ORC time zones of the query do not apply.
-void useUTCForORCTimestamps(FormatSettings & settings);
 
 void writeMessageToFile(
     const String & data,
@@ -162,6 +157,7 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path);
 /// `ignore_metadata_pointer_overrides` distrusts the version a configured pointer names
 /// (`iceberg_metadata_file_path`, `version-hint.text`) and resolves by listing; the scheme that name
 /// is spelled in still counts, and a listing these callers cannot order unambiguously is refused.
+/// `check_access` gets the metadata directory before it is listed and each file before it is probed or read, not the returned one.
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ObjectStoragePtr & object_storage,
     const String & table_path,
@@ -172,7 +168,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata = true,
-    bool ignore_metadata_pointer_overrides = false);
+    bool ignore_metadata_pointer_overrides = false,
+    const std::function<void(const String & path)> & check_access = {});
 
 struct CatalogMetadataFilePath
 {
@@ -195,7 +192,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides = true);
+    bool ignore_metadata_pointer_overrides = true,
+    const std::function<void(const String & path)> & check_access = {});
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object);
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::JSON::Object::Ptr & metadata_object);
@@ -216,14 +214,9 @@ enum class FileCategory : uint8_t
 
 FileCategory inspectFileCategory(const String & relative_path);
 
-/// The fields of the table's default sort order; null if it has none.
-Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object);
-
-/// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
-    Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description = nullptr);
-/// Sorts the block by the key `sort_description`, appending computed key columns under names no block column has; `result_sort_description` is pointed at the sort columns.
-void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context);
+    Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context);
+void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, ContextPtr context);
 
 void forEachAvroEntry(
     const String & filename,

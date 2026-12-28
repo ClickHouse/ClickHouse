@@ -21,7 +21,7 @@ public:
 
     MutableColumnPtr cloneResized(size_t s_) const override { return cloneDummy(s_); }
     size_t size() const override { return s; }
-    void insertDefault() override { ++s; }
+    void insertDefault() override { checkSizeCanGrow(1); ++s; }
     void popBack(size_t n) override { s -= n; }
     size_t byteSize() const override { return 0; }
     size_t byteSizeAt(size_t) const override { return 0; }
@@ -52,6 +52,7 @@ public:
 
     void insertData(const char *, size_t) override
     {
+        checkSizeCanGrow(1);
         ++s;
     }
 
@@ -88,6 +89,7 @@ public:
     void doInsertFrom(const IColumn &, size_t) override
 #endif
     {
+        checkSizeCanGrow(1);
         ++s;
     }
 
@@ -97,6 +99,7 @@ public:
     void doInsertRangeFrom(const IColumn & /*src*/, size_t /*start*/, size_t length) override
 #endif
     {
+        checkSizeCanGrow(length);
         s += length;
     }
 
@@ -133,6 +136,7 @@ public:
 
     void addSize(size_t delta)
     {
+        checkSizeCanGrow(delta);
         s += delta;
     }
 
@@ -142,6 +146,10 @@ public:
     }
 
 protected:
+    /// A dummy column keeps only a row count, with no element memory to bound it, so the count itself must be
+    /// checked for overflow.
+    void checkSizeCanGrow(size_t delta) const;
+
     size_t s;
 };
 

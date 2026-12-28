@@ -39,7 +39,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
-    extern const int SUPPORT_IS_DISABLED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -94,6 +94,15 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
         return access->isGranted(access_type, target_database, target_table);
 
     return access->isGranted(access_type, target_database, target_table, column_name);
+}
+
+void StorageAlias::checkTargetGrantedIfAlias(
+    const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id)
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(query_context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 NameSet StorageAlias::filterColumnsGrantedThroughChain(
@@ -403,7 +412,7 @@ SinkToStoragePtr StorageAlias::write(
 
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
-    /// `InterpreterAlterQuery` checks the export grants (`SELECT` on the table and its row policy) on the name in the query,
+    /// `InterpreterAlterQuery` checks the grants (`SELECT` on the table or its columns, its row policy) on the name in the query,
     /// which is the alias, not the target. The refusal does not need the user, so it also holds on the hosts of `ON CLUSTER`.
     for (const auto & command : commands)
     {
@@ -413,6 +422,15 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Changing the settings that send the data of a table elsewhere through an alias is not supported. "
                 "Execute the ALTER directly on the target table: {}.{}",
+                backQuoteIfNeed(target_database),
+                backQuoteIfNeed(target_table));
+        }
+
+        if (command.type == AlterCommand::MODIFY_SAMPLE_BY)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Changing the sampling key through an alias is not supported. Execute the ALTER directly on the target table: {}.{}",
                 backQuoteIfNeed(target_database),
                 backQuoteIfNeed(target_table));
         }
@@ -555,30 +573,6 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
     pipeline.addResources(std::move(target_resources));
 
     return pipeline;
-}
-
-bool StorageAlias::hasUniqueKey() const
-{
-    /// A lazily loaded target reports no keys until it is loaded.
-    auto target = tryGetTargetTable();
-    return target && resolveStorageProxyLoading(target)->hasUniqueKey();
-}
-
-void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context)
-{
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-    /// The caller refused a Replicated database for the alias's own database, not for the target's.
-    if (DatabaseCatalog::instance().getDatabase(target_storage->getStorageID().database_name)->shouldReplicateQuery(local_context, query_ptr))
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "DELETE on UNIQUE KEY tables is not supported inside a Replicated database");
-
-    /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
-    const auto & settings = local_context->getSettingsRef();
-    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-    auto loaded_target = resolveStorageProxyLoading(target_storage);
-    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-
-    loaded_target->deleteByUniqueKey(query_ptr, local_context);
 }
 
 CancellationCode StorageAlias::killMutation(const String & mutation_id)

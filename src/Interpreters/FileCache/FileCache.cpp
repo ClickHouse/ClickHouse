@@ -1,3 +1,4 @@
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -88,6 +89,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -114,6 +116,8 @@ namespace FileCacheSetting
     extern const FileCacheSettingsUInt64 background_download_threads;
     extern const FileCacheSettingsUInt64 background_download_queue_size_limit;
     extern const FileCacheSettingsUInt64 background_download_max_file_segment_size;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_threads;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_elements_per_thread;
     extern const FileCacheSettingsDouble keep_free_space_size_ratio;
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
@@ -242,6 +246,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -255,6 +265,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -306,6 +317,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -328,7 +340,9 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , metadata(settings[FileCacheSetting::path],
                settings[FileCacheSetting::background_download_queue_size_limit],
                settings[FileCacheSetting::background_download_threads],
-               write_cache_per_user_directory, settings[FileCacheSetting::use_real_disk_size])
+               write_cache_per_user_directory, settings[FileCacheSetting::use_real_disk_size],
+               settings[FileCacheSetting::background_cleanup_threads],
+               settings[FileCacheSetting::background_cleanup_elements_per_thread])
     , check_cache_probability(settings[FileCacheSetting::check_cache_probability])
 {
     CachePriorityCreatorFunction creator_function;
@@ -441,8 +455,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     if (settings[FileCacheSetting::idle_client_ttl_sec].changed && idle_client_ttl_sec.load() > 0 && !is_overcommit_policy)
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
-
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -600,6 +612,8 @@ void FileCache::initializeImpl(bool load_metadata)
         /// initialization does not leave an orphaned task rescheduling on `this`.
         if (background_cleanup_task)
             background_cleanup_task->deactivate();
+        /// The cleanup thread is not started, and a retried load would queue these directories again.
+        metadata.dropEmptyKeyDirectoriesFromStartup();
         init_exception = std::current_exception();
         tryLogCurrentException(__PRETTY_FUNCTION__);
         throw;
@@ -1690,36 +1704,37 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
@@ -1808,6 +1823,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
@@ -2075,6 +2099,42 @@ void FileCache::loadMetadata()
     main_priority->shuffle();
 }
 
+struct FileCache::LoadMetadataProgress
+{
+    std::atomic<size_t> listed_key_prefix_directories = 0;
+    std::atomic<size_t> empty_key_prefix_directories = 0;
+    std::atomic<size_t> loaded_keys = 0;
+    std::atomic<size_t> keys_without_file_segments = 0;
+    std::atomic<size_t> loaded_file_segments = 0;
+    std::atomic<size_t> failed_to_fit_file_segments = 0;
+    std::atomic<size_t> empty_key_directories = 0;
+    std::atomic<size_t> empty_key_directories_removed_over_memory_limit = 0;
+
+    void logIfDue(const LoggerPtr & logger)
+    {
+        if (since_last_log.compareAndRestart(log_period_sec))
+            logNow(logger, "Loading");
+    }
+
+    void logNow(const LoggerPtr & logger, std::string_view state) const
+    {
+        LOG_INFO(logger,
+            "{} filesystem cache: {} sec elapsed, {} key prefix directories listed, {} empty key prefix directories removed, "
+            "{} keys with {} file segments loaded, {} keys removed because no file segment was loaded for them, "
+            "{} file segments removed because they do not fit, {} empty key directories left for background cleanup, "
+            "{} empty key directories removed during the load because of the memory limit",
+            state, since_start.elapsedSeconds(), listed_key_prefix_directories.load(),
+            empty_key_prefix_directories.load(), loaded_keys.load(), loaded_file_segments.load(),
+            keys_without_file_segments.load(), failed_to_fit_file_segments.load(),
+            empty_key_directories.load(), empty_key_directories_removed_over_memory_limit.load());
+    }
+
+private:
+    static constexpr double log_period_sec = 30;
+    Stopwatch since_start;
+    AtomicStopwatch since_last_log;
+};
+
 void FileCache::loadMetadataImpl()
 {
     auto parse_user = [&](const fs::path & path) -> std::optional<OriginInfo>
@@ -2232,6 +2292,7 @@ void FileCache::loadMetadataImpl()
     /// so listing threads load all keys directly.
     ConcurrentBoundedQueue<std::pair<fs::path, OriginInfo>> key_dirs_queue(num_loading_threads == 0 ? 0 : 1000);
 
+    LoadMetadataProgress progress;
     std::exception_ptr first_exception;
     std::mutex exception_mutex;
     /// Tracks how many listing threads are still running.
@@ -2258,7 +2319,8 @@ void FileCache::loadMetadataImpl()
                 return;
             try
             {
-                loadMetadataForKey(item.first, item.second);
+                loadMetadataForKey(item.first, item.second, progress);
+                progress.logIfDue(log);
             }
             catch (...)
             {
@@ -2299,6 +2361,7 @@ void FileCache::loadMetadataImpl()
                         {
                             LOG_DEBUG(log, "Removing empty key prefix directory: {}", key_prefix_dir.string());
                             fs::remove(key_prefix_dir);
+                            ++progress.empty_key_prefix_directories;
                             continue;
                         }
 
@@ -2319,9 +2382,11 @@ void FileCache::loadMetadataImpl()
                             {
                                 if (stop_loading_metadata)
                                     break;
-                                loadMetadataForKey(key_dir_path, origin);
+                                loadMetadataForKey(key_dir_path, origin, progress);
                             }
+                            progress.logIfDue(log);
                         }
+                        ++progress.listed_key_prefix_directories;
                     }
                     catch (...)
                     {
@@ -2368,25 +2433,56 @@ void FileCache::loadMetadataImpl()
     if (first_exception)
         std::rethrow_exception(first_exception);
 
+    progress.logNow(log, "Loaded");
+
     main_priority->check(cache_state_guard.lock());
 
     assertCacheCorrectness();
 }
 
-void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginInfo & origin_info)
+void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginInfo & origin_info, LoadMetadataProgress & progress)
 {
+    const auto key_string = key_directory.filename().string();
+
     /// Open the directory once and reuse the iterator for the scan below.
     /// `fs::is_empty` would open the directory just to test for emptiness,
     /// which costs a redundant opendir/readdir per key directory.
     fs::directory_iterator offset_it{key_directory};
     if (offset_it == fs::directory_iterator())
     {
-        LOG_DEBUG(log, "Removing empty key directory: {}", key_directory.string());
-        fs::remove(key_directory);
+        /// The cleanup finds a queued directory by the name which `Key::toString` gives. An empty directory
+        /// with any other name, e.g. in upper case, would never be found, so it is removed here.
+        const bool named_by_key
+            = key_string.size() == Key::KEY_STRING_SIZE && Key::fromKeyString(key_string).toString() == key_string;
+        if (!named_by_key)
+        {
+            if (fs::remove(key_directory))
+                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+            return;
+        }
+
+        /// Not removed here: with many such directories the removal takes most of the load time.
+        try
+        {
+            metadata.addEmptyKeyDirectoryFromStartup(key_directory.parent_path().string(), Key::fromKeyString(key_string));
+            ++progress.empty_key_directories;
+        }
+        catch (const Exception & e)
+        {
+            /// The server is over its memory limit, so the queue cannot grow and the directory is removed
+            /// here: the load gets slower, but it does not fail and leaves no directory behind.
+            if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw;
+            if (fs::remove(key_directory))
+            {
+                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+                ++progress.empty_key_directories_removed_over_memory_limit;
+            }
+        }
         return;
     }
 
-    const auto key = Key::fromKeyString(key_directory.filename().string());
+    const auto key = Key::fromKeyString(key_string);
     auto key_metadata = metadata.getKeyMetadata(
         key,
         CacheMetadata::KeyNotFoundPolicy::CREATE_EMPTY,
@@ -2536,6 +2632,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
 
     /// Phase 3: construct FileSegment objects and emplace
     /// (no lock held, because a single key is loaded by a single thread).
+    size_t loaded_file_segments = 0;
     size_t failed_to_fit = 0;
     for (auto & segment : segments)
     {
@@ -2566,6 +2663,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
 
             if (inserted)
             {
+                ++loaded_file_segments;
                 LOG_TEST(log, "Added file segment {}:{} (size: {}) with path: {}", key, segment.offset, segment.size, segment.path.string());
             }
             else
@@ -2591,9 +2689,17 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
             size_limit, failed_to_fit, key);
     }
 
+    progress.loaded_file_segments += loaded_file_segments;
+    progress.failed_to_fit_file_segments += failed_to_fit;
+
     if (key_metadata->sizeUnlocked() == 0)
     {
+        ++progress.keys_without_file_segments;
         metadata.removeKey(key, /* if_exists */false, origin_info.user_id);
+    }
+    else
+    {
+        ++progress.loaded_keys;
     }
 }
 
@@ -2984,6 +3090,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
         if (prev_limits.max_elements != main_priority->getElementsLimit(cache_lock))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
+
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
 
     SizeLimits result_limits;
     bool modified_size_limit = false;

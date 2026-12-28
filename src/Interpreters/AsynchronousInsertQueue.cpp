@@ -5,8 +5,11 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
+#include <Access/User.h>
 #include <Columns/IColumn.h>
+#include <Common/maskURIPassword.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
@@ -150,7 +153,8 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     AsynchronousInsertQueueDataKind data_kind_,
     const String & quota_client_address_,
     const String & quota_forwarded_address_,
-    std::optional<UInt64> quota_normalized_query_hash_)
+    std::optional<UInt64> quota_normalized_query_hash_,
+    const String & auth_initial_address_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -165,6 +169,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , quota_client_address(quota_client_address_)
     , quota_forwarded_address(quota_forwarded_address_)
     , quota_normalized_query_hash(quota_normalized_query_hash_)
+    , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -216,6 +221,12 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     if (quota_normalized_query_hash)
         siphash.update(*quota_normalized_query_hash);
 
+    if (!auth_initial_address.empty())
+    {
+        siphash.update(auth_initial_address.size());
+        siphash.update(auth_initial_address);
+    }
+
     setting_changes = settings->changes();
     for (auto it = setting_changes.begin(); it != setting_changes.end();)
     {
@@ -250,6 +261,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     quota_client_address = other.quota_client_address;
     quota_forwarded_address = other.quota_forwarded_address;
     quota_normalized_query_hash = other.quota_normalized_query_hash;
+    auth_initial_address = other.auth_initial_address;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -275,6 +287,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         quota_client_address = other.quota_client_address;
         quota_forwarded_address = other.quota_forwarded_address;
         quota_normalized_query_hash = other.quota_normalized_query_hash;
+        auth_initial_address = other.auth_initial_address;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -774,6 +787,12 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
             quota_normalized_query_hash = query_context->getNormalizedQueryHash();
     }
 
+    /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
+    String auth_initial_address;
+    if (const auto user = query_context->getAccess()->tryGetUser();
+        user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)
+        auth_initial_address = client_info.initial_address->host().toString();
+
     InsertQuery key{
         query,
         query_context->getUserID(),
@@ -789,7 +808,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         data_kind,
         quota_client_address,
         quota_forwarded_address,
-        quota_normalized_query_hash};
+        quota_normalized_query_hash,
+        auth_initial_address};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1283,9 +1303,10 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
 
 String serializeQuery(const IAST & query, size_t max_length)
 {
-    return query.hasSecretParts()
-        ? query.formatForLogging(max_length)
-        : wipeSensitiveDataAndCutToLength(query.formatWithSecretsOneLine(), max_length, true);
+    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
+    String text = query.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
 }
@@ -1389,6 +1410,8 @@ try
         insert_context->setCurrentAddress(Poco::Net::SocketAddress(key.quota_client_address, 0));
     if (!key.quota_forwarded_address.empty())
         insert_context->setForwardedFor(key.quota_forwarded_address);
+    if (!key.auth_initial_address.empty())
+        insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
     insert_context->setSettings(*key.settings);
 

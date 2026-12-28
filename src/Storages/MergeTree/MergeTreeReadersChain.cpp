@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -9,6 +10,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -307,33 +309,10 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
     return must_convert;
 }
 
-/// Builds `ColumnsWithTypeAndName` using the on-disk column descriptions (from `IMergeTreeReader::getColumnsToRead`).
-/// This is important when columns have not yet been converted, i.e. their types with differ those contained in `getReadSampleBlock`.
-static ColumnsWithTypeAndName toColumnsWithTypeAndName(const Columns & columns, const NamesAndTypes & on_disk_columns)
-{
-    if (columns.size() != on_disk_columns.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Number of columns doesn't match number of on-disk columns, columns size: {}, on_disk_columns size: {}",
-            columns.size(),
-            on_disk_columns.size());
-
-    ColumnsWithTypeAndName res;
-    res.reserve(columns.size());
-    for (size_t i = 0; i < columns.size(); ++i)
-    {
-        /// Columns might be null, e.g. not yet filled by `fillMissingColumns`.
-        if (columns[i])
-            res.emplace_back(columns[i], on_disk_columns[i].type, on_disk_columns[i].name);
-    }
-    return res;
-}
-
 MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     size_t max_rows,
     MarkRanges & ranges,
     std::vector<MarkRanges> & patch_ranges,
-    const DataflowCacheUpdateCallback & dataflow_cache_update_cb,
     size_t max_block_size_rows)
 {
     if (max_rows == 0)
@@ -411,18 +390,12 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         prewhere_prev_surviving = std::move(surviving);
     };
 
-    std::optional<bool> should_continue_sampling;
+    /// Flushed after every step, whether it returned rows or not: what a reader loaded is read all the same.
+    first_reader.getReader()->registerReadRanges();
+
     if (read_result.num_rows != 0)
     {
         first_reader.getReader()->fillVirtualColumns(read_result.columns, read_result.num_rows);
-
-        /// Record the statistics before `readPatches`, which fills the columns missing on disk.
-        if (dataflow_cache_update_cb)
-            dataflow_cache_update_cb(
-                toColumnsWithTypeAndName(read_result.columns, first_reader.getReader()->getColumnsToRead()),
-                first_reader.getReader()->getPartiallyReadColumns(),
-                read_result.num_bytes_read,
-                should_continue_sampling);
 
         readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
         executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
@@ -441,9 +414,9 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         if (prewhere_granule_stats_enabled && i == first_query_prewhere_reader_index)
             rows_entering_prewhere = read_result.survivingRowsPerGranule();
 
-        const size_t num_bytes_read_so_far = read_result.num_bytes_read;
         size_t num_read_rows = 0;
         auto columns = range_readers[i].continueReadingChain(read_result, num_read_rows);
+        range_readers[i].getReader()->registerReadRanges();
 
         /// Even if number of read rows is 0 we need to apply all steps to produce a block with correct structure.
         /// It's also needed to properly advancing streams in later steps.
@@ -459,18 +432,6 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             /// In this case we need to use number of rows in the result to fill the default values and don't filter block.
             if (num_read_rows == 0)
                 num_read_rows = read_result.num_rows;
-
-            if (dataflow_cache_update_cb)
-            {
-                chassert(read_result.num_bytes_read >= num_bytes_read_so_far);
-                // It is important that we call `recordInputColumns` here even if `should_continue_sampling`
-                // is already set to false, because we still need to update the total bytes seen.
-                dataflow_cache_update_cb(
-                    toColumnsWithTypeAndName(columns, range_readers[i].getReader()->getColumnsToRead()),
-                    range_readers[i].getReader()->getPartiallyReadColumns(),
-                    read_result.num_bytes_read - num_bytes_read_so_far,
-                    should_continue_sampling);
-            }
 
             executeActionsBeforePrewhere(read_result, columns, range_readers[i], previous_header, previous_steps_columns[i], num_read_rows);
             read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
@@ -497,15 +458,8 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     /// but `contaminated` true): they carry the contamination to the mark without being counted as read, which
     /// matters when another fragment of the same granule was cleanly emptied by the user predicate. Feeding is
     /// in mark order; `feedPrewhereGranuleMark` OR-s the flags of a granule split across blocks.
-    /// A granule whose rest was skipped unread (see below) is `contaminated` too.
     if (prewhere_granule_stats_enabled)
     {
-        /// The rest of the pending granule was skipped unread (`canSkipMark`, e.g. by the top-K threshold), so the
-        /// user predicate did not reject the whole granule. This block may read no rows at all, so check it here.
-        if (prewhere_pending_mark && read_result.in_progress_start_mark == prewhere_pending_mark
-            && !read_result.raw_rows_per_granule.empty() && read_result.raw_rows_per_granule.front() == 0)
-            prewhere_pending_contaminated = true;
-
         /// Feed this block's granules only when tracking ran (it does whenever any row reached PREWHERE in this
         /// block). When it did not, the per-granule vectors are empty; a pending mark from an earlier block is
         /// still finalized below once the cursor passes it.
@@ -752,7 +706,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
 void MergeTreeReadersChain::executePrewhereActions(
     MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
 {
-    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns);
+    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
     result.checkInternalConsistency();
 
     if (!result.can_return_prewhere_column_without_filtering && is_last_reader)
@@ -954,7 +908,22 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
 
             String column_name_in_patch = column.name;
             if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
+            {
                 column_name_in_patch = alter_conversions->getColumnOldName(column.name);
+            }
+            else if (alter_conversions && !alter_conversions->getRenameMap().empty())
+            {
+                /// A rename is recorded for the column, not for its subcolumns.
+                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+
+                if (column_in_storage && column_in_storage->isSubcolumn()
+                    && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
+                {
+                    auto old_name = alter_conversions->getColumnOldName(column_in_storage->getNameInStorage());
+                    column_name_in_patch = Nested::concatenateName(old_name, column_in_storage->getSubcolumnName());
+                }
+            }
 
             /// Sorting key columns are never updated.
             if (sorting_key_columns.contains(column_name_in_patch))

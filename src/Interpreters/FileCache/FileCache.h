@@ -10,6 +10,7 @@
 #include <boost/functional/hash.hpp>
 
 #include <Common/callOnce.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/StatusFile.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
@@ -46,6 +47,7 @@ struct FileCacheReserveStat
         size_t evicting_count = 0;
         size_t moving_count = 0;
         size_t invalidated_count = 0;
+        size_t locked_key_count = 0;
 
         size_t candidates_iteration_steps = 0;
         size_t clients_iterated = 0;
@@ -59,6 +61,7 @@ struct FileCacheReserveStat
             evicting_count += other.evicting_count;
             moving_count += other.moving_count;
             invalidated_count += other.invalidated_count;
+            locked_key_count += other.locked_key_count;
             candidates_iteration_steps += other.candidates_iteration_steps;
             clients_iterated += other.clients_iterated;
             return *this;
@@ -82,6 +85,7 @@ struct FileCacheReserveStat
         Evicting,
         Moving,
         Invalidated,
+        LockedKey,
     };
     void update(size_t size, FileSegmentKind kind, State state);
 
@@ -296,6 +300,7 @@ private:
     const bool write_cache_per_user_directory;
     const bool allow_dynamic_cache_resize;
     const size_t dynamic_resize_lock_wait_ms;
+    CurrentMetrics::Increment size_limit_metric;
 
     BackgroundSchedulePoolTaskHolder keep_up_free_space_ratio_task;
     const double keep_current_size_to_max_ratio;
@@ -391,7 +396,8 @@ private:
 
     void loadMetadata();
     void loadMetadataImpl();
-    void loadMetadataForKey(const std::filesystem::path & key_dir, const OriginInfo & origin);
+    struct LoadMetadataProgress;
+    void loadMetadataForKey(const std::filesystem::path & key_dir, const OriginInfo & origin, LoadMetadataProgress & progress);
 
     /// Get all file segments from cache which intersect with `range`.
     /// If `file_segments_limit` > 0, return no more than first file_segments_limit

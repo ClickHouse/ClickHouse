@@ -244,8 +244,10 @@ public:
     [[nodiscard]] virtual ReplicatedFilesDescription getReplicatedFilesDescriptionForRemoteDisk(const NameSet & file_names) const = 0;
 
     /// Create a backup of a data part.
-    /// This method adds a new entry to backup_entries.
+    /// This method adds the entries of the part's files to backup_entries.
     /// Also creates a new tmp_dir for internal disk (if disk is mentioned the first time).
+    /// Each entry keeps `files_holder` until it is destroyed, unless `make_temporary_hard_links`: then the entries keep
+    /// the hard links, and `files_holder` must be null.
     using TemporaryFilesOnDisks = std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>>;
     virtual void backup(
         const MergeTreeDataPartChecksums & checksums,
@@ -253,6 +255,7 @@ public:
         const String & path_in_backup,
         const BackupSettings & backup_settings,
         bool make_temporary_hard_links,
+        const std::shared_ptr<const void> & files_holder,
         BackupEntries & backup_entries,
         TemporaryFilesOnDisks * temp_dirs,
         bool is_projection_part,

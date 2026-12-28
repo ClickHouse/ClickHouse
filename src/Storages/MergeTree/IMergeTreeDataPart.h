@@ -177,10 +177,6 @@ public:
     ColumnSize getSubcolumnSize(const String & /*subcolumn_name*/) const;
     /// The same for several subcolumns at once, listed by one reader; the results go to the cache as well.
     std::vector<ColumnSize> getSubcolumnSizes(const NamesAndTypesList & subcolumns) const;
-    /// The sizes of the subcolumns, and, if `with_columns`, of the columns among `column_names` that the part has. The uncached
-    /// subcolumn sizes are calculated with one reader per column, or nullopt is returned if `only_from_memory` and that reads files.
-    std::optional<std::vector<std::pair<String, ColumnSize>>> getColumnAndSubcolumnSizes(
-        const Names & column_names, bool with_columns, bool only_from_memory) const;
 
     virtual std::optional<time_t> getColumnModificationTime(const String & column_name) const = 0;
 
@@ -200,11 +196,6 @@ public:
 
     /// Return information about column size on disk for all columns in part
     ColumnSize getTotalColumnsSize() const;
-
-    /// The size of the streams a read of all columns touches, so a second representation of the same data, such as
-    /// the copy of the shared data of Object, is not counted; the constant granularity of merges and mutations is
-    /// sized by it.
-    ColumnSize getTotalColumnsReadSize() const { return calculateTotalColumnsReadSize(); }
 
     /// Return information about secondary indexes size on disk for all indexes in part
     IndexSize getTotalSecondaryIndicesSize() const;
@@ -288,6 +279,11 @@ public:
     /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
     /// because the statistics of these columns are cached or the part has none for them.
     bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
+    /// archive is not loaded yet, the part is assumed to have them.
+    bool mayHaveStatistics(const NameSet & columns) const;
+    /// Whether the part has files with statistics. Nothing is read from disk, and the cost does not depend on the number of columns.
+    bool hasAnyStatistics() const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -653,6 +649,9 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
+    /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
+    String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
+
     /// Listed in checksums but not loaded by loadProjections, e.g. because the part was loaded with table metadata that did not have it yet.
     bool hasUnloadedProjection(const String & projection_name) const;
 
@@ -678,6 +677,10 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.
@@ -915,11 +918,6 @@ protected:
 
     /// Calculate the sizes of all files required to read the specified subcolumns, one size per subcolumn.
     virtual std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const { return std::vector<ColumnSize>(subcolumns.size()); }
-    virtual bool canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & /*subcolumn*/) const { return true; }
-
-    /// Calculate the size of the streams a read of all columns touches; the size on disk where columns are not stored
-    /// in streams of their own.
-    virtual ColumnSize calculateTotalColumnsReadSize() const { return getTotalColumnsSize(); }
 
     std::optional<String> getRelativePathForDetachedPart(const String & prefix, bool broken) const;
 

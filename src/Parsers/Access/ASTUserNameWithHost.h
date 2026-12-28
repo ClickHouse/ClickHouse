@@ -22,6 +22,7 @@ public:
 
     String getHostPattern() const;
     String toString() const;
+    String getBaseName() const;
     bool usernameWasQueryParameter() const { return username_was_query_parameter; }
 
     String getID(char) const override { return "UserNameWithHost"; }
@@ -36,7 +37,6 @@ protected:
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;

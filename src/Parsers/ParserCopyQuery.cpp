@@ -26,6 +26,8 @@
 #include <Parsers/ParserWithElement.h>
 
 #include <Common/quoteString.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 
 #include <algorithm>
 #include <memory>
@@ -196,146 +198,15 @@ String toLowerCopy(const String & word)
     return result;
 }
 
-/// The bytes of a string-literal token with the surrounding quotes removed and no further unescaping.
-/// PostgreSQL clients render option values (such as a `DELIMITER`) in their own language before sending them
-/// - psycopg2, for instance, passes the actual tab byte for its default text delimiter - so the bytes
-/// between the quotes are exactly the value the client means. This deliberately does not apply ClickHouse's
-/// backslash unescaping, which would misread e.g. the text null marker `\N`.
-String stringLiteralInnerBytes(const String & raw_token)
+/// The value of a string-literal option. The handler converts PostgreSQL string constants (`'...'`, `E'...'`,
+/// dollar quotes) into ClickHouse literals with `convertPostgreSQLQuoting` before parsing, so ClickHouse unescaping
+/// gives the value the client meant, e.g. `\N` for `NULL '\N'`. Returns nothing for a token in another syntax.
+std::optional<String> stringLiteralValue(const char * begin, const char * end)
 {
-    if (raw_token.size() >= 2 && (raw_token.front() == '\'' || raw_token.front() == '"'))
-        return raw_token.substr(1, raw_token.size() - 2);
-    return raw_token;
-}
-
-/// Append a Unicode code point (from `\uXXXX` / `\UXXXXXXXX`) to the value as UTF-8.
-void appendCodePointUTF8(UInt32 code_point, String & value)
-{
-    if (code_point <= 0x7F)
-        value += static_cast<char>(code_point);
-    else if (code_point <= 0x7FF)
-    {
-        value += static_cast<char>(0xC0 | (code_point >> 6));
-        value += static_cast<char>(0x80 | (code_point & 0x3F));
-    }
-    else if (code_point <= 0xFFFF)
-    {
-        value += static_cast<char>(0xE0 | (code_point >> 12));
-        value += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
-        value += static_cast<char>(0x80 | (code_point & 0x3F));
-    }
-    else
-    {
-        value += static_cast<char>(0xF0 | (code_point >> 18));
-        value += static_cast<char>(0x80 | ((code_point >> 12) & 0x3F));
-        value += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
-        value += static_cast<char>(0x80 | (code_point & 0x3F));
-    }
-}
-
-/// The value of a PostgreSQL escape-string literal (an `E'...'` right after the `E` prefix): the quotes are
-/// stripped and the escape sequences PostgreSQL defines for this syntax are decoded - `\b`, `\f`, `\n`,
-/// `\r`, `\t`, octal `\o[oo]`, hex `\xh[h]`, Unicode `\uXXXX` / `\UXXXXXXXX` (appended as UTF-8) - while any
-/// other escaped character stands for itself (which covers `\\` and `\'`), and a doubled quote stands for a
-/// single quote. This is how clients spell control-character option values, e.g. `DELIMITER E'\t'` and
-/// `NULL E'\\N'`. A malformed escape (such as `\x` with no hex digit) is not worth throwing for here (see
-/// the comment in `parseOptions` on why the parser must not throw): the sequence is taken literally, and
-/// the resulting value either matches a supported option value or is rejected by the handler.
-String escapeStringLiteralInnerBytes(const String & raw_token)
-{
-    const String raw = stringLiteralInnerBytes(raw_token);
+    ReadBufferFromMemory buf(begin, end - begin);
     String value;
-    value.reserve(raw.size());
-
-    const auto is_octal = [](char c) { return c >= '0' && c <= '7'; };
-    const auto is_hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
-    const auto hex_value = [](char c) -> UInt32
-    {
-        if (c >= '0' && c <= '9')
-            return c - '0';
-        return (c >= 'a' ? c - 'a' : c - 'A') + 10;
-    };
-
-    size_t i = 0;
-    while (i < raw.size())
-    {
-        const char c = raw[i];
-        if (c == '\'')
-        {
-            /// A doubled quote; the lexer guarantees the quote is not the last byte of the inner bytes.
-            value += '\'';
-            i += 2;
-        }
-        else if (c != '\\')
-        {
-            value += c;
-            ++i;
-        }
-        else if (i + 1 >= raw.size())
-        {
-            /// A lone trailing backslash (the lexer does not produce one, but stay safe).
-            value += '\\';
-            ++i;
-        }
-        else
-        {
-            const char escaped = raw[i + 1];
-            i += 2;
-            switch (escaped)
-            {
-                case 'b': value += '\b'; break;
-                case 'f': value += '\f'; break;
-                case 'n': value += '\n'; break;
-                case 'r': value += '\r'; break;
-                case 't': value += '\t'; break;
-                case 'x':
-                {
-                    if (i < raw.size() && is_hex(raw[i]))
-                    {
-                        UInt32 code = hex_value(raw[i]);
-                        ++i;
-                        if (i < raw.size() && is_hex(raw[i]))
-                        {
-                            code = (code << 4) | hex_value(raw[i]);
-                            ++i;
-                        }
-                        value += static_cast<char>(code);
-                    }
-                    else
-                        value += 'x'; /// Malformed: no hex digit follows.
-                    break;
-                }
-                case 'u':
-                case 'U':
-                {
-                    const size_t digits = escaped == 'u' ? 4 : 8;
-                    if (i + digits <= raw.size() && std::all_of(raw.begin() + i, raw.begin() + i + digits, is_hex))
-                    {
-                        UInt32 code_point = 0;
-                        for (size_t d = 0; d < digits; ++d, ++i)
-                            code_point = (code_point << 4) | hex_value(raw[i]);
-                        appendCodePointUTF8(code_point, value);
-                    }
-                    else
-                        value += escaped; /// Malformed: not enough hex digits.
-                    break;
-                }
-                default:
-                {
-                    if (is_octal(escaped))
-                    {
-                        UInt32 code = escaped - '0';
-                        for (size_t d = 0; d < 2 && i < raw.size() && is_octal(raw[i]); ++d, ++i)
-                            code = (code << 3) | (raw[i] - '0');
-                        value += static_cast<char>(code);
-                    }
-                    else
-                        value += escaped; /// Covers `\\` and `\'`; any other character stands for itself.
-                    break;
-                }
-            }
-        }
-    }
+    if (!tryReadQuotedStringWithSQLStyle(value, buf) || !buf.eof())
+        return {};
     return value;
 }
 
@@ -424,9 +295,6 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     bool header_requested = false;
     bool stray_literal = false;
     String unknown_option;
-    /// Whether the string literal about to be consumed carries PostgreSQL's escape-string syntax
-    /// (`E'...'`, e.g. `DELIMITER E'\t'`). The `E` and the literal arrive as two tokens.
-    bool pending_value_is_escape_string = false;
     /// Nesting depth of parentheses: inside the parenthesized option list (`WITH (HEADER true, ...)`)
     /// every option is a name followed by its own optional value, while the legacy unparenthesized
     /// grammar has a bare `HEADER` that takes no value and may be followed directly by another option
@@ -445,21 +313,11 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
         {
             String word(pos->begin, pos->end);
             String lower = toLowerCopy(word);
-            /// The `E` prefix of an escape-string literal: recognized only when it directly abuts the
-            /// literal, as PostgreSQL requires (`E '...'` with a space is a syntax error there).
-            bool is_escape_string_prefix = false;
-            if (lower == "e")
-            {
-                auto next = pos;
-                ++next;
-                is_escape_string_prefix = next->type == TokenType::StringLiteral && pos->end == next->begin;
-            }
-
             /// `DELIMITER`, `NULL` and `QUOTE` accept only string-literal values. In particular, do not let a
             /// bare word that is expected as their value be reinterpreted as the legacy format keyword:
             /// `DELIMITER csv` is malformed, not `DELIMITER` followed by `CSV`.
             if ((pending == PendingOption::Delimiter || pending == PendingOption::Null || pending == PendingOption::Quote)
-                && !is_escape_string_prefix && lower != "as")
+                && lower != "as")
             {
                 stray_literal = true;
                 pending = PendingOption::None;
@@ -490,12 +348,6 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
             {
                 setCopyFormat(node, lower);
                 pending = PendingOption::None;
-            }
-            else if (is_escape_string_prefix)
-            {
-                /// Keep whatever option is pending: the literal this prefix belongs to is the next token,
-                /// so `DELIMITER E'\t'` binds the same way `DELIMITER '\t'` does.
-                pending_value_is_escape_string = true;
             }
             else if (lower == "with")
             {
@@ -538,20 +390,16 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
         }
         else if (pos->type == TokenType::StringLiteral)
         {
-            const String raw_token(pos->begin, pos->end);
-            const String value = pending_value_is_escape_string
-                ? escapeStringLiteralInnerBytes(raw_token)
-                : stringLiteralInnerBytes(raw_token);
-            if (pending == PendingOption::Delimiter)
+            const auto value = stringLiteralValue(pos->begin, pos->end);
+            if (value && pending == PendingOption::Delimiter)
                 delimiter_value = value;
-            else if (pending == PendingOption::Null)
+            else if (value && pending == PendingOption::Null)
                 null_value = value;
-            else if (pending == PendingOption::Quote)
+            else if (value && pending == PendingOption::Quote)
                 quote_value = value;
             else
                 stray_literal = true;
             pending = PendingOption::None;
-            pending_value_is_escape_string = false;
             ++pos;
         }
         else if (pos->type == TokenType::Number)
@@ -593,19 +441,15 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     else if (malformed)
         node->unsupported_option = "malformed option syntax";
     else if (pending == PendingOption::Delimiter || pending == PendingOption::Null || pending == PendingOption::Quote
-        || pending_value_is_escape_string || stray_literal)
+        || stray_literal)
         node->unsupported_option = "an option with a missing or unexpected value";
     else
     {
         const bool is_csv = node->format == ASTCopyQuery::Formats::CSV;
         const String default_delimiter = is_csv ? "," : "\t";
-        /// The `NULL` marker. Its value is taken as the raw bytes between the quotes without ClickHouse
-        /// unescaping (that would turn a lone `'\N'` into an empty string), and the `\N` marker therefore
-        /// has two accepted spellings: a plain `'\N'` (raw `\N`; the handler reports
-        /// `standard_conforming_strings = on`, so a backslash in a plain literal is an ordinary byte) and
-        /// the escape-string `E'\\N'`, which is decoded to raw `\N` before this comparison. A plain
-        /// `'\\N'` is a different, three-byte marker under `standard_conforming_strings = on` and is
-        /// rejected below like any other non-default marker rather than silently served as `\N`.
+        /// The `NULL` marker. With `standard_conforming_strings = on` the client spells the `\N` marker as a
+        /// plain `'\N'` or as the escape string `E'\\N'`; both arrive here as `\N`. A plain `'\\N'` is a
+        /// different, three-byte marker and is rejected below like any other non-default marker.
         ///
         /// For the text format PostgreSQL's default marker is `\N`, which is also ClickHouse's TSV default,
         /// so both an absent `NULL` option and an explicit `NULL '\N'` (what libpq/psycopg2 append) are

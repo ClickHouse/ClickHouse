@@ -113,6 +113,8 @@ namespace CurrentMetrics
 namespace ProfileEvents
 {
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event LoadedPartStatistics;
+    extern const Event LoadedPartStatisticsMicroseconds;
 }
 
 namespace DimensionalMetrics
@@ -159,6 +161,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int BROKEN_PROJECTION;
 }
 
 namespace FailPoints
@@ -1058,27 +1061,18 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     /// Bypass QueryMetadataCache: this runs during part destruction, and caching a dying
     /// storage's pointer would poison lookups if a new storage is allocated at the same address.
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), true);
-
-    /// A projection part holds the indices of its projection, not those of the table.
-    if (isProjectionPart())
-    {
-        if (!metadata_snapshot->projections.has(name))
-            return;
-        metadata_snapshot = metadata_snapshot->projections.get(name).metadata;
-    }
-
     const auto & secondary_indices = metadata_snapshot->getSecondaryIndices();
     if (secondary_indices.empty())
         return;
 
     for (const auto & index_description : secondary_indices)
     {
-        auto skip_index = MergeTreeIndexFactory::instance().get(metadata_snapshot, index_description, *storage.getSettings());
-        auto index_name = skip_index->getFileName();
+        /// Do not build the index: it may analyze its expressions, and a part may outlive the global context shutdown.
+        auto index_name = getIndexFileName(index_description.name, index_description.escape_filenames);
 
         /// Not what this part holds: resolving that needs I/O, which must not run during part
         /// destruction. Evicting an absent key is a no-op, so the superset is free.
-        for (const auto & substream : skip_index->getPotentialSubstreams())
+        for (const auto & substream : MergeTreeIndexFactory::instance().getPotentialSubstreams(index_description.type))
         {
             auto full_stream_name = index_name + substream.suffix;
             auto stream_name_opt = getStreamNameOrHash(full_stream_name, substream.extension, checksums);
@@ -1109,10 +1103,10 @@ void IMergeTreeDataPart::clearCaches()
     /// Remove deserialized columns from cache
     if (mayStoreColumnsInColumnsCache())
     {
-        /// From the destructor of the part and for outdated parts that are uniquely owned, no reader
-        /// can hold this part any more: a reader owns the part through its `data_part_info_for_read`
-        /// as long as it may still write to the cache, so removing the entries is enough. A part moved
-        /// to `detached` may still be held by a running read, which can write entries again after this.
+        /// No reader can hold this part any more: clearCaches runs from the destructor of the
+        /// part and for outdated parts that are uniquely owned, while a reader owns the part
+        /// through its `data_part_info_for_read` as long as it may still write to the cache. So
+        /// there is no in-flight write to guard against, and removing the entries is enough.
         if (auto columns_cache = storage.getContext()->getColumnsCache())
         {
             columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name));
@@ -1121,10 +1115,15 @@ void IMergeTreeDataPart::clearCaches()
 
     /// The projection parts go away with this part. Their entries are removed when they are destroyed, but a part
     /// whose caches are cleared early (an outdated part that nobody else holds) should not keep them until then.
-    /// Neither should a part about to be renamed to `detached`: the rename moves the paths their keys are built from.
-    /// A reader of a projection part holds its parent part, so only a reader of this part can still write them.
-    for (const auto & [_, projection_part] : projection_parts)
-        projection_part->clearCaches();
+    /// A reader of a projection part holds its parent part, so no reader can still write them either.
+    if (auto columns_cache = storage.getContext()->getColumnsCache())
+    {
+        for (const auto & [_, projection_part] : projection_parts)
+        {
+            if (projection_part->mayStoreColumnsInColumnsCache())
+                columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(projection_part->name, name));
+        }
+    }
 }
 
 bool IMergeTreeDataPart::mayStoreColumnsInColumnsCache() const
@@ -1412,6 +1411,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> part_watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
     auto read_settings = storage.getContext()->getReadSettings();
 
     std::unique_ptr<ReadBufferFromFileBase> file_buf;
@@ -1713,6 +1714,34 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
     return true;
 }
 
+bool IMergeTreeDataPart::mayHaveStatistics(const NameSet & columns) const
+{
+    if (columns.empty())
+        return false;
+
+    const PackedFilesReader * packed_reader = nullptr;
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        if (!statistics_reader)
+            return true;
+        packed_reader = statistics_reader.get();
+    }
+    return !getStatisticsFilesToLoad(columns, packed_reader).empty();
+}
+
+bool IMergeTreeDataPart::hasAnyStatistics() const
+{
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+        return true;
+
+    /// The files are sorted by name, so the ones with the prefix are adjacent. The data of a column named `statistics_...` can be among them.
+    for (auto it = checksums.files.lower_bound(String(STATS_FILE_PREFIX)); it != checksums.files.end() && it->first.starts_with(STATS_FILE_PREFIX); ++it)
+        if (it->first.ends_with(STATS_FILE_SUFFIX))
+            return true;
+    return false;
+}
+
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
 {
     if (!cache || cleared_data_in_caches)
@@ -1988,7 +2017,15 @@ void IMergeTreeDataPart::loadProjections(
                         part->loadChecksums(require_columns_checksums);
                     }
                     else
+                    {
                         part->loadColumnsChecksumsIndexes(require_columns_checksums, check_consistency);
+                        if (String reason = getProjectionPartDeletedRowsReason(*part); !reason.empty())
+                        {
+                            LOG_WARNING(storage.log, "Will consider projection broken. Reason: {}", reason);
+                            has_broken_projection = true;
+                            part->setBrokenReason(reason, ErrorCodes::BROKEN_PROJECTION);
+                        }
+                    }
                 }
                 catch (...)
                 {
@@ -3068,7 +3105,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
         secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);
@@ -3853,53 +3900,6 @@ std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndType
     return sizes;
 }
 
-std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
-    const Names & column_names, bool with_columns, bool only_from_memory) const
-{
-    std::vector<std::pair<String, ColumnSize>> sizes;
-    sizes.reserve(column_names.size());
-    /// One reader per column: a reader reads the prefixes of all its columns as soon as one of them needs its prefix.
-    std::vector<NamesAndTypesList> subcolumns_to_calculate;
-    std::unordered_map<String, size_t> column_positions;
-    for (const auto & column_name : column_names)
-    {
-        /// Resolved before the cache lookup: a column may have the name of a subcolumn of another column.
-        auto column = tryGetColumn(column_name);
-        if (!column)
-            continue;
-
-        if (!column->isSubcolumn())
-        {
-            if (with_columns)
-                sizes.emplace_back(column_name, getColumnSize(column_name));
-            continue;
-        }
-
-        if (auto size = subcolumns_sizes_cache.get(column_name))
-        {
-            sizes.emplace_back(column_name, *size);
-            continue;
-        }
-
-        if (only_from_memory && !canCalculateSubcolumnSizeFromMemory(*column))
-            return std::nullopt;
-
-        auto [it, inserted] = column_positions.emplace(column->getNameInStorage(), subcolumns_to_calculate.size());
-        if (inserted)
-            subcolumns_to_calculate.emplace_back();
-        subcolumns_to_calculate[it->second].push_back(std::move(*column));
-    }
-
-    for (const auto & subcolumns : subcolumns_to_calculate)
-    {
-        auto calculated = getSubcolumnSizes(subcolumns);
-        size_t i = 0;
-        for (const auto & subcolumn : subcolumns)
-            sizes.emplace_back(subcolumn.name, calculated[i++]);
-    }
-    return sizes;
-}
-
 ColumnSize IMergeTreeDataPart::getTotalColumnsSize() const
 {
     UniqueLock lock(columns_and_secondary_indices_sizes_mutex);
@@ -4164,6 +4164,26 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     return it->second->is_broken;
 }
 
+String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+{
+    /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
+    /// with `_row_exists` holds deleted rows, unless the mask has no zero.
+    if (projection_part.rows_count < rows_count || !hasLightweightDelete())
+        return {};
+
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+    const auto & projections = metadata_snapshot->getProjections();
+    if (!projections.has(projection_part.name))
+        return {};
+    const auto & projection = projections.get(projection_part.name);
+    if (projection.type != ProjectionDescription::Type::Normal || projection.where_clause_ast)
+        return {};
+
+    return fmt::format(
+        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has as many rows as the part ({})",
+        projection_part.name, name, projection_part.rows_count);
+}
+
 bool IMergeTreeDataPart::hasUnloadedProjection(const String & projection_name) const
 {
     return !hasProjection(projection_name) && checksums.has(projection_name + ".proj");
@@ -4177,6 +4197,18 @@ void IMergeTreeDataPart::setBrokenReason(const String & message, int code) const
     is_broken = true;
     exception = message;
     exception_code = code;
+}
+
+int IMergeTreeDataPart::getBrokenExceptionCode() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception_code;
+}
+
+String IMergeTreeDataPart::getBrokenReason() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception;
 }
 
 ColumnPtr IMergeTreeDataPart::getColumnSample(const NameAndTypePair & column) const

@@ -1,4 +1,5 @@
 #include <Backups/BackupInfo.h>
+#include <Backups/BackupFactory.h>
 
 #include <Access/ContextAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
@@ -25,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int BACKUP_ENGINE_NOT_FOUND;
 }
 
 String BackupInfo::toString() const
@@ -508,11 +510,14 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())
     {
+        const auto * spec = BackupFactory::instance().tryGetSecretArgumentsSpec(backup_engine_name);
+        if (!spec)
+            throw Exception(ErrorCodes::BACKUP_ENGINE_NOT_FOUND, "Not found backup engine '{}'", backup_engine_name);
         auto mutable_collection = collection->duplicate();
         auto params_from_query = getParamsMapFromAST(kv_args, context);
         for (const auto & [key, value] : params_from_query)
         {
-            checkNamedCollectionOverride(*collection, key, context);
+            checkNamedCollectionOverride(*collection, key, context, *spec);
             /// Marked before the value is written so the mark remembers the replaced stored value.
             mutable_collection->markQueryOverridden(key);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});

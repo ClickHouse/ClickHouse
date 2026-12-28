@@ -39,3 +39,10 @@ function dumpServerLogs {
   rm -rf "$tmp" || true
   return 0
 }
+
+# The uid of the container's main process, inspected from the host, so the image does not need any tools for it.
+function serverUid {
+  local cid="$1" pid
+  pid="$(docker inspect -f '{{.State.Pid}}' "$cid")"
+  docker top "$cid" -eo pid,uid | awk -v pid="$pid" '$1 == pid { print $2 }'
+}

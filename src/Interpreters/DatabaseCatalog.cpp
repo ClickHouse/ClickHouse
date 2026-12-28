@@ -165,8 +165,18 @@ TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryT
         global_name = "_tmp_" + toString(id);
     }
     auto table_id = StorageID(DatabaseCatalog::TEMPORARY_DATABASE, global_name, id);
-    auto table = creator(table_id);
+    /// Reserve the UUID first, so the storage constructor never registers the UUID of another table (e.g. in `DefinerDependencies`).
     DatabaseCatalog::instance().addUUIDMapping(id);
+    StoragePtr table;
+    try
+    {
+        table = creator(table_id);
+    }
+    catch (...)
+    {
+        DatabaseCatalog::instance().removeUUIDMappingFinally(id);
+        throw;
+    }
     getDatabase()->createTable(getContext(), global_name, table, original_create);
     table->startup();
 }
@@ -1000,10 +1010,21 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
+{
+    if (database_name == TEMPORARY_DATABASE)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE);
+}
+
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
+
+    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
+    /// it is the name of a temporary table of some session, not necessarily of this one.
+    if (table_id.database_name == TEMPORARY_DATABASE)
+        return false;
 
     DatabasePtr db;
     {
@@ -2070,12 +2091,14 @@ void DatabaseCatalog::updateDependencies(
     const TableNamesSet & new_view_dependencies)
 {
     std::lock_guard lock{databases_mutex};
-    referential_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
-    loading_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
+    /// By name only, like every other edge of these graphs.
+    const StorageID table_name_id{table_id.getQualifiedName()};
+    referential_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
+    loading_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
     if (!new_referential_dependencies.empty())
-        referential_dependencies.addDependencies(table_id, new_referential_dependencies);
+        referential_dependencies.addDependencies(table_name_id, new_referential_dependencies);
     if (!new_loading_dependencies.empty())
-        loading_dependencies.addDependencies(table_id, new_loading_dependencies);
+        loading_dependencies.addDependencies(table_name_id, new_loading_dependencies);
     auto tables_from = view_dependencies.getDependents(table_id);
     for (const auto & the_table_from : tables_from)
         view_dependencies.removeDependency(the_table_from, table_id, /* remove_isolated_tables= */ true);

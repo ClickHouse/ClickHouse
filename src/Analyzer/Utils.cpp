@@ -29,6 +29,7 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/getLeastSupertype.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -47,10 +48,11 @@
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
@@ -74,6 +76,9 @@
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 
+#include <Poco/String.h>
+
+#include <algorithm>
 #include <ranges>
 
 namespace DB
@@ -335,6 +340,56 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
     }
 
     return false;
+}
+
+namespace
+{
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
+    while (!nodes_to_process.empty())
+    {
+        const auto & node = *nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!nodes.insert(node.get()).second)
+            continue;
+        if (isQueryOrUnionNode(node))
+        {
+            if (subqueries)
+                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
+            continue;
+        }
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(&child);
+    }
+    return nodes;
+}
+
+}
+
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries)
+{
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> roots;
+    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            roots.push_back(&child);
+    auto nodes = collectNodes(std::move(roots));
+
+    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+    {
+        if (!*filter)
+            continue;
+        IQueryTreeNode::ReplacementMap subqueries;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
+        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->cloneAndReplace(subqueries);
+    }
+    return nodes;
 }
 
 bool checkCorrelatedColumn(
@@ -970,7 +1025,7 @@ inline DataTypes getArgumentNodeTypes(const FunctionNode & function_node)
         | std::ranges::to<DataTypes>();
 }
 
-inline Array getParameterValues(const FunctionNode & function_node)
+inline AggregateFunctionPtr resolveAggregateFunctionImpl(FunctionNode & function_node, const String & function_name, AggregateFunctionStateVariant state_variant)
 {
     Array parameters;
     for (const auto & param : function_node.getParameters())
@@ -979,27 +1034,9 @@ inline Array getParameterValues(const FunctionNode & function_node)
         parameters.push_back(constant->getValue());
     }
 
-    return parameters;
-}
-
-inline AggregateFunctionPtr resolveAggregateFunctionImpl(FunctionNode & function_node, const String & function_name, AggregateFunctionStateVariant state_variant)
-{
     AggregateFunctionProperties properties;
     auto action = NullsAction::EMPTY;
-    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), getParameterValues(function_node), properties, state_variant);
-}
-
-inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
-{
-    const auto & window_function_factory = WindowFunctionFactory::instance();
-
-    auto & arguments = function_node.getArguments().getNodes();
-    auto argument_types = window_function_factory.bindArgumentTypes(function_name, getArgumentNodeTypes(function_node));
-    for (size_t i = 0; i < arguments.size(); ++i)
-        if (!arguments[i]->getResultType()->equals(*argument_types[i]))
-            arguments[i] = createCastFunction(arguments[i], argument_types[i], context);
-
-    return window_function_factory.get(function_name, NullsAction::EMPTY, argument_types, getParameterValues(function_node));
+    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), parameters, properties, state_variant);
 }
 
 inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_node, const String & function_name)
@@ -1007,14 +1044,9 @@ inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_nod
     return resolveAggregateFunctionImpl(function_node, function_name, AggregateFunctionStateVariant::Aggregation);
 }
 
-inline AggregateFunctionPtr resolveWindowAggregateFunction(FunctionNode & function_node, const String & function_name)
+inline AggregateFunctionPtr resolveWindowFunction(FunctionNode & function_node, const String & function_name)
 {
     return resolveAggregateFunctionImpl(function_node, function_name, AggregateFunctionStateVariant::Window);
-}
-
-inline GeneralWindowFunctionPtr resolveWindowFunction(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
-{
-    return resolveWindowFunctionImpl(function_node, function_name, context);
 }
 
 }
@@ -1083,7 +1115,7 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to rerun resolve of unresolved function '{}'", function_node->getFunctionName());
 
     const auto & name = function_node->getFunctionName();
-    if (function_node->isOrdinaryCall())
+    if (function_node->isOrdinaryFunction())
     {
         // Special case, don't need to be resolved. It must be processed by GroupingFunctionsResolvePass.
         if (name == "grouping")
@@ -1095,22 +1127,47 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function)
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
-    else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
+    else if (function_node->isAggregateFunction())
     {
         if (name == "nothing" || name == "nothingUInt64" || name == "nothingNull")
             return;
-
-        if (function_node->hasWindow())
-            function_node->resolveAsAggregateFunction(resolveWindowAggregateFunction(*function_node, name));
-        else
-            function_node->resolveAsAggregateFunction(resolveAggregateFunction(*function_node, function_node->getFunctionName()));
+        function_node->resolveAsAggregateFunction(resolveAggregateFunction(*function_node, function_node->getFunctionName()));
     }
-    else if (function_node->getFunctionKind() == FunctionKind::WINDOW)
+    else if (function_node->isWindowFunction())
     {
-        function_node->resolveAsWindowFunction(resolveWindowFunction(*function_node, name, context));
+        auto & arguments = function_node->getArguments().getNodes();
+        auto argument_types = bindWindowFunctionArgumentTypes(name, getArgumentNodeTypes(*function_node));
+        for (size_t i = 0; i < arguments.size(); ++i)
+            if (!arguments[i]->getResultType()->equals(*argument_types[i]))
+                arguments[i] = createCastFunction(arguments[i], argument_types[i], context);
+
+        function_node->resolveAsWindowFunction(resolveWindowFunction(*function_node, name));
     }
 }
 
@@ -1247,11 +1304,26 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name)
 {
-    /// A node with a window definition takes the window variant of the aggregate function.
+    /// A node that keeps its window definition must stay a window function: one that reports both
+    /// aggregate and window is collected by both the aggregation and the window analysis.
     if (function_node.hasWindow())
-        function_node.resolveAsAggregateFunction(resolveWindowAggregateFunction(function_node, function_name));
+        function_node.resolveAsWindowFunction(resolveWindowFunction(function_node, function_name));
     else
         function_node.resolveAsAggregateFunction(resolveAggregateFunction(function_node, function_name));
+}
+
+/// TODO(Michicosun): Move this to the window function factory.
+DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types)
+{
+    const auto function_name_lowercase = Poco::toLower(function_name);
+
+    /// For lag/lead functions the value and the default are brought to their common type, like PostgreSQL's anycompatible.
+    const bool is_lag_or_lead = function_name_lowercase == "lag" || function_name_lowercase == "laginframe"
+                             || function_name_lowercase == "lead" || function_name_lowercase == "leadinframe";
+    if (is_lag_or_lead && argument_types.size() == 3)
+        argument_types[0] = argument_types[2] = getLeastSupertype(DataTypes{argument_types[0], argument_types[2]});
+
+    return argument_types;
 }
 
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node)
@@ -1795,6 +1867,27 @@ String decimalFieldToText(const Field & field)
     return wb.str();
 }
 
+template <typename T>
+bool decimalFitsPrecision(const Field & field, const IDataType & type)
+{
+    using NativeType = typename T::NativeType;
+    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
+    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
+    return raw > -bound && raw < bound;
+}
+
+bool decimalFieldFitsPrecision(const Field & field, const IDataType & type)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Decimal32: return decimalFitsPrecision<Decimal32>(field, type);
+        case Field::Types::Decimal64: return decimalFitsPrecision<Decimal64>(field, type);
+        case Field::Types::Decimal128: return decimalFitsPrecision<Decimal128>(field, type);
+        case Field::Types::Decimal256: return decimalFitsPrecision<Decimal256>(field, type);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
+    }
+}
+
 /// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
 /// its native integer, so a value beyond the precision is sent as that integer.
 template <typename T>
@@ -1802,8 +1895,7 @@ ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
 {
     using NativeType = typename T::NativeType;
     const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
-    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
-    if (raw > -bound && raw < bound)
+    if (decimalFitsPrecision<T>(field, type))
         return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(decimalFieldToText(field)), make_intrusive<ASTLiteral>(type.getName()));
 
     auto native = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(toString(raw)), make_intrusive<ASTLiteral>(String(TypeName<NativeType>)));
@@ -2050,6 +2142,91 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
+}
+
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+{
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
+    if (!typeNeedsExactLiteralSerialization(*type))
+    {
+        result = getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers);
+        return true;
+    }
+
+    if (isColumnConst(*column))
+        return tryGetFieldWithDecimalsAsText(
+            assert_cast<const ColumnConst &>(*column).getDataColumnPtr(), 0, type, date_time_as_numbers, result);
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nullable:
+        {
+            /// Older servers, such as 26.10, cannot cast a literal that mixes tuples with NULL to `Array(Nullable(Tuple(...)))`.
+            const auto & nested_type = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+            if (!isDecimal(nested_type))
+                return false;
+
+            const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
+            if (nullable_column.isNullAt(row))
+            {
+                result = Field();
+                return true;
+            }
+            return tryGetFieldWithDecimalsAsText(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
+        }
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        {
+            const Field value = (*column)[row];
+            if (!decimalFieldFitsPrecision(value, *type))
+                return false;
+            result = Field(decimalFieldToText(value));
+            return true;
+        }
+        case TypeIndex::Array:
+        {
+            const auto & array_column = assert_cast<const ColumnArray &>(*column);
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            const auto & offsets = array_column.getOffsets();
+            const auto & nested_column = array_column.getDataPtr();
+            size_t start = offsets[static_cast<ssize_t>(row) - 1];
+            size_t end = offsets[row];
+            Array array;
+            array.reserve(end - start);
+            for (size_t i = start; i != end; ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsText(nested_column, i, nested_type, date_time_as_numbers, array.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(array));
+            return true;
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*type).getElements();
+            const auto & element_columns = assert_cast<const ColumnTuple &>(*column).getColumns();
+            Tuple tuple;
+            tuple.reserve(element_types.size());
+            for (size_t i = 0; i != element_types.size(); ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsText(element_columns[i], row, element_types[i], date_time_as_numbers, tuple.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(tuple));
+            return true;
+        }
+        case TypeIndex::Map:
+            /// The literal of a `Map` is the array of its key-value tuples, as in `getFieldFromColumnForASTLiteral`.
+            return tryGetFieldWithDecimalsAsText(
+                assert_cast<const ColumnMap &>(*column).getNestedColumnPtr(), row, assert_cast<const DataTypeMap &>(*type).getNestedType(),
+                date_time_as_numbers, result);
+        default:
+            return false;
+    }
 }
 
 ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name)

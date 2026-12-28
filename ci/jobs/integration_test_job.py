@@ -43,7 +43,7 @@ MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
-MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
+MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed", "merge_queue_drift"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
 # flaky-check run will execute. A PR can mechanically touch a large number of integration
 # test modules (e.g. a repo-wide lint/format change), and running every one of them
@@ -1599,6 +1599,14 @@ def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     return has_error
 
 
+def sequential_session_timeout(
+    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
+) -> int:
+    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
+    # batch with the most sequential work has the least parallel work.
+    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
+
+
 def main():
     sw = Utils.Stopwatch()
     info = Info()
@@ -1932,7 +1940,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         and not is_llvm_coverage
         and not args.test
     ):
-        changed_files = info.get_changed_files() or []
+        changed_files = info.get_changed_files()
         # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         is_coverage_replacement_with_ci_script_changes = False
@@ -2002,8 +2010,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
         # The merge-queue targeted check runs under a 30-minute cap that ends the run
         # without failing it, so the order decides what is cut off. Keep the priority
         # order of the selection there (the changed modules, the modules owning changed
-        # files, then the coverage ranking): sorting by name would let a large coverage
-        # selection starve the mandatory modules and report OK without running them.
+        # files, the modules `master` changed since the PR CI, then the coverage
+        # ranking): sorting by name would let a large coverage selection starve the
+        # mandatory modules and report OK without running them.
         if is_merge_queue_targeted_check:
             priority = {}
             for t in targeted_tests:
@@ -2229,6 +2238,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
+    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         (
@@ -2286,6 +2296,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, remaining_s
+                )
+            elif total_batches > 1 and parallel_test_modules:
+                iter_session_timeout_sequential = sequential_session_timeout(
+                    session_timeout_sequential,
+                    session_timeout_parallel,
+                    sw.duration - parallel_start_s,
                 )
             (
                 test_result_sequential,

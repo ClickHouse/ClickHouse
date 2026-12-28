@@ -3,7 +3,6 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
@@ -105,7 +104,7 @@ static std::string_view stripTableQualifier(std::string_view name)
 /// the structure instead, conservatively:
 ///   - FUNCTION    vs ASTFunction:   same function name and positionally matching arguments;
 ///   - INPUT       vs ASTIdentifier: same column name, ignoring a leading `__tableN.` qualifier;
-///   - COLUMN const vs ASTLiteral:   equal constant value (accurate, type-aware comparison).
+///   - COLUMN const vs ASTLiteral:   the same constant (`isConstantOfLiteral`).
 /// ALIAS nodes are unwrapped first. Any other node kind, or a mismatch, yields false.
 ///
 /// This may reject some valid equivalences (e.g. reordered commutative arguments, or a predicate
@@ -142,14 +141,7 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
+        return isConstantOfLiteral(*node, literal->value);
 
     return false;
 }

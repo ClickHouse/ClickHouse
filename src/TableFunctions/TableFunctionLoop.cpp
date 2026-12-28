@@ -74,7 +74,7 @@ namespace DB
                 String id_name = id->name();
 
                 size_t dot_pos = id_name.find('.');
-                if (dot_pos != String::npos && id_name.find('.', dot_pos + 1) != String::npos)
+                if (id_name.find('.', dot_pos + 1) != String::npos)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "There are more than one dot");
                 if (dot_pos != String::npos)
                 {
@@ -131,7 +131,7 @@ namespace DB
         if (!storage)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table '{}' not found in database '{}'", loop_table_name, database_name);
 
-        checkSourceStorageAccess(context, storage, StorageID{database_name, loop_table_name}, AccessType::SHOW_COLUMNS);
+        StorageAlias::checkTargetGrantedIfAlias(storage, context, AccessType::SHOW_COLUMNS, StorageID{database_name, loop_table_name});
 
         refreshExternalMetadata(storage, context);
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);

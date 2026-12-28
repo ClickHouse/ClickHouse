@@ -27,7 +27,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
-#include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -240,10 +239,15 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
     ContextPtr context_,
     LoggerPtr log)
 {
-    const auto latest_metadata
-        = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
+    const auto & check_access = configuration->getSourceAccessCheck();
+    const auto latest_metadata = getLatestOrExplicitMetadataFileAndVersion(
+        object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(),
+        std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false,
+        [&](const String & path) { if (check_access) check_access(path, /* is_uri */ false); });
     const auto & [metadata_version, metadata_file_path, compression_method, _] = latest_metadata;
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
+    if (check_access)
+        check_access(metadata_file_path, /* is_uri */ false);
     auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
     auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
     validateTableMetadata(*metadata_object, metadata_file_path);
@@ -298,7 +302,7 @@ void IcebergMetadata::update(const ContextPtr &)
 Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
     const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const
 {
-    return getLatestOrExplicitMetadataFileAndVersion(
+    auto result = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
         getMetadataLookupSettings(),
@@ -308,7 +312,10 @@ Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
         persistent_components.table_uuid,
         persistent_components.metadata_compression_method,
         force_fetch_latest_metadata,
-        ignore_metadata_pointer_overrides);
+        ignore_metadata_pointer_overrides,
+        [this](const String & path) { persistent_components.path_resolver.checkAccess(path); });
+    persistent_components.path_resolver.checkAccess(result.path);
+    return result;
 }
 
 DataLakeStorageSettings IcebergMetadata::getMetadataLookupSettings() const
@@ -1219,7 +1226,10 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
     IcebergMetadataFilesCachePtr cache_ptr = nullptr;
 
-    if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
+    /// The cache is shared by all tables, and a metadata file or a setting can name the UUID of another table.
+    if (configuration_ptr->isSourceAccessFiltered())
+        LOG_TRACE(log, "Not using in-memory cache for iceberg metadata files, because the source grant of the call has a filter.");
+    else if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
         cache_ptr = local_context->getIcebergMetadataFilesCache();
     else
         LOG_TRACE(
@@ -1623,23 +1633,33 @@ std::optional<UInt64> countDeletedRows(
     const std::vector<ProcessedManifestFileEntryPtr> & position_deletes,
     LoggerPtr log)
 {
-    auto grouped = groupPositionDeletesByDataFile(position_deletes);
-    if (!grouped.other.empty())
+    /// Keyed by the data file both bounds name, so each data file needs one lookup instead of a pass over the deletes.
+    std::unordered_map<IcebergPathFromMetadata, std::vector<ProcessedManifestFileEntryPtr>> deletes_by_data_file;
+    size_t skipped_delete_files = 0;
+    for (const auto & position_delete : position_deletes)
+    {
+        const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
+        if (lower.has_value() && lower == position_delete->parsed_entry->upper_reference_data_file_path)
+            deletes_by_data_file[*lower].push_back(position_delete);
+        else
+            ++skipped_delete_files;
+    }
+    if (skipped_delete_files)
         LOG_DEBUG(
-            log, "The row estimate does not subtract {} position delete files that cover several data files", grouped.other.size());
+            log, "The row estimate does not subtract {} position delete files that cover several data files", skipped_delete_files);
 
     UInt64 deleted_rows = 0;
-    if (grouped.single_data_file.empty())
+    if (deletes_by_data_file.empty())
         return deleted_rows;
 
     /// `defineDeletesSpan` needs them in the order of `operator<=>`.
-    for (auto & [_, deletes] : grouped.single_data_file)
+    for (auto & [_, deletes] : deletes_by_data_file)
         std::sort(deletes.begin(), deletes.end());
 
     for (const auto & data_file : data_files)
     {
-        const auto it = grouped.single_data_file.find(data_file->parsed_entry->file_path_key);
-        if (it == grouped.single_data_file.end())
+        const auto it = deletes_by_data_file.find(data_file->parsed_entry->file_path_key);
+        if (it == deletes_by_data_file.end())
             continue;
 
         UInt64 file_scoped_rows = 0;
@@ -1685,6 +1705,8 @@ std::optional<Int64> tryGetInt64(const Poco::Dynamic::Var & value)
 /// entries and the blobs that the file keeps from an earlier snapshot.
 std::unordered_map<Int32, UInt64> readTableStatisticsDistinctValues(const Poco::JSON::Array::Ptr & statistics, Int64 snapshot_id)
 {
+    static constexpr auto theta_sketch_blob_type = "apache-datasketches-theta-v1";
+
     std::unordered_map<Int32, UInt64> distinct_values;
     if (!statistics)
         return distinct_values;
@@ -1704,7 +1726,7 @@ std::unordered_map<Int32, UInt64> readTableStatisticsDistinctValues(const Poco::
 
             const auto type = blob->get(f_type);
             const auto fields = blob->getArray(f_fields);
-            if (!type.isString() || type.convert<String>() != PUFFIN_DATASKETCHES_THETA_BLOB_TYPE || !fields || fields->size() != 1
+            if (!type.isString() || type.convert<String>() != theta_sketch_blob_type || !fields || fields->size() != 1
                 || tryGetInt64(blob->get(f_metadata_snapshot_id)) != snapshot_id)
                 continue;
 
@@ -2039,7 +2061,6 @@ void IcebergMetadata::modifyFormatSettings(FormatSettings & format_settings, con
     /// The format settings of an engine table are not taken from the query, so a query's request for order is applied here.
     if (local_context.getSettingsRef()[Setting::input_format_parquet_preserve_order])
         format_settings.parquet.preserve_order = true;
-    Iceberg::useUTCForORCTimestamps(format_settings);
 }
 
 void IcebergMetadata::addDeleteTransformers(
@@ -2191,7 +2212,6 @@ void IcebergMetadata::addDeleteTransformers(
 
 SinkToStoragePtr IcebergMetadata::write(
     SharedHeader sample_block,
-    StorageMetadataPtr metadata_snapshot,
     const StorageID & table_id,
     ObjectStoragePtr /*object_storage*/,
     StorageObjectStorageConfigurationPtr configuration,
@@ -2202,12 +2222,10 @@ SinkToStoragePtr IcebergMetadata::write(
     if (context->getSettingsRef()[Setting::allow_insert_into_iceberg])
     {
         checkTableRootIsQueriedPath("INSERT");
-        /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
-        std::optional<Int32> planned_schema_id;
-        if (metadata_snapshot && metadata_snapshot->datalake_table_state)
-            planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
-        return std::make_shared<IcebergStorageSink>(
-            object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
+        if (catalog && !catalog->supportsMetadataUpdates())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support Iceberg inserts");
+
+        return std::make_shared<IcebergStorageSink>(object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id);
     }
     else
     {

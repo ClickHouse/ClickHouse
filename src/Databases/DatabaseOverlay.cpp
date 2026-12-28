@@ -27,6 +27,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -39,6 +40,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -651,6 +653,12 @@ namespace
 /// A missing source contributes no tables. An `Overlay` source is rejected, because it could form a cycle.
 DatabasePtr tryGetOverlaySource(const String & name)
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never a source. It is refused when the database is created,
+    /// and a database that already has it as a source gets no tables from it.
+    if (name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     auto database = DatabaseCatalog::instance().tryGetDatabase(name);
     if (typeid_cast<const DatabaseOverlayReadOnly *>(database.get()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "An Overlay database cannot use another Overlay database {} as a source", backQuoteIfNeed(name));
@@ -789,6 +797,13 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+        if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_overlay])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Overlay` database engine is disabled. Enable the setting `enable_database_overlay` to use it");
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -798,10 +813,18 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (sources.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE)
+        if (is_fresh_definition)
+        {
             for (const auto & source : sources)
+            {
+                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
+                if (source.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
+                DatabaseCatalog::assertNotTemporaryDatabase(source);
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
+            }
+        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };
