@@ -522,7 +522,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -540,6 +540,17 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -1716,11 +1727,9 @@ void StorageMergeTree::alter(
 /// While exists, marks parts as 'currently_merging_mutating_parts' and reserves free space on filesystem.
 /// Does neither if the space for the result of a merge cannot be reserved.
 CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
-    FutureMergedMutatedPartPtr future_part_,
-    size_t total_size,
-    StorageMergeTree & storage_,
-    const StorageMetadataPtr & metadata_snapshot)
-    : future_part(future_part_), storage(storage_)
+    FutureMergedMutatedPartPtr future_part_, size_t total_size, StorageMergeTree & storage_, const StorageMetadataPtr & metadata_snapshot)
+    : future_part(future_part_)
+    , storage(storage_)
 {
     /// Assume mutex is already locked, because this method is called from mergeTask.
 
@@ -1755,17 +1764,19 @@ CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
         return;
     }
 
-    tagParts(/*is_mutation=*/ false);
+    tagParts(/*is_mutation=*/false);
 }
 
 CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
     FutureMergedMutatedPartPtr future_part_, ReservationSharedPtr reservation, StorageMergeTree & storage_)
-    : future_part(future_part_), reserved_space(std::move(reservation)), storage(storage_)
+    : future_part(future_part_)
+    , reserved_space(std::move(reservation))
+    , storage(storage_)
 {
     /// Assume mutex is already locked, because this method is called from mergeTask.
     chassert(reserved_space);
 
-    tagParts(/*is_mutation=*/ true);
+    tagParts(/*is_mutation=*/true);
 }
 
 void CurrentlyMergingPartsTagger::tagParts(bool is_mutation)
@@ -2361,7 +2372,8 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
             const auto & earlier_mutation = it->second;
             if (earlier_mutation.tid == mutation_entry.tid)
             {
-                if (++it != current_mutation_it)
+                ++it;
+                if (it != current_mutation_it)
                 {
                     result.latest_failed_part = "";
                     result.latest_fail_reason = fmt::format(
@@ -2654,7 +2666,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
+                deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
     }
 }
 
@@ -2918,7 +2930,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
         });
 
-        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
+        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpaceForMerge(future_part->parts, true);
         auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot);
 
         /// The volume of the parts can be full even if another one has space. Do not throw an exception,
@@ -2927,12 +2939,15 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         {
             auto explanation = PreformattedMessage::create(
                 "Not enough space for merging parts from {} to {}, the estimated size of the result is {}",
-                future_part->parts.front()->name, future_part->parts.back()->name, ReadableSize(needed_disk_space));
+                future_part->parts.front()->name,
+                future_part->parts.back()->name,
+                ReadableSize(needed_disk_space));
             LOG_WARNING(LogFrequencyLimiter(log.load(), 300), explanation);
-            return std::unexpected(SelectMergeFailure{
-                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
-                .explanation = std::move(explanation),
-            });
+            return std::unexpected(
+                SelectMergeFailure{
+                    .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                    .explanation = std::move(explanation),
+                });
         }
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
@@ -3486,7 +3501,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
         /// to the disk of the source part. If the space cannot be reserved there, put the part aside. Do not throw an exception,
         /// otherwise the parts after this one would never be mutated. Do it before evaluating the commands, which is expensive.
         const String disk_name = part->getDataPartStorage().getDiskName();
-        const UInt64 needed_disk_space = CompactionStatistics::estimateNeededDiskSpace({part}, false);
+        const UInt64 needed_disk_space = CompactionStatistics::estimateNeededDiskSpaceForMutation(part);
         ReservationSharedPtr reservation;
 
         if (auto it = refused_space_by_disk.find(disk_name); it == refused_space_by_disk.end() || needed_disk_space < it->second)
@@ -3673,7 +3688,7 @@ std::pair<UInt32, Int64> StorageMergeTree::getMaxLevelMutationInBetween(const Pa
     UInt32 level = 0;
     Int64 mutation = 0;
 
-    for (auto it = begin++; it != end; ++it)
+    for (auto it = begin; it != end; ++it)
     {
         if (it == data_parts_by_info.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "left and right parts in the wrong order, left part {}, right part {}. It's a bug", left.name, right.name);
@@ -5112,7 +5127,10 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
 {
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, local_context, renamed_parts);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true, /* pending_metadata_mutations_apply */ false);
 
     /// The parts are committed one by one, so check the size limits of a temporary table for all of them
     /// beforehand: an `ATTACH PARTITION` that does not fit is rejected as a whole instead of being half attached.
