@@ -40,12 +40,12 @@ struct MultiMatchAllIndicesImpl
 
     static auto getReturnType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -59,8 +59,8 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -142,10 +142,10 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const IColumn & needles_data,
-        const ColumnArray::Offsets & needles_offsets,
+        ColumnArray::OffsetsView needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         bool allow_hyperscan,
@@ -158,10 +158,10 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const IColumn & needles_data,
-        const ColumnArray::Offsets & needles_offsets,
+        ColumnArray::OffsetsView needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         std::optional<UInt32> edit_distance,

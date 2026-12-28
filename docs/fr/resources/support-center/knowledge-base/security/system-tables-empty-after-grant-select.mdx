@@ -1,0 +1,119 @@
+---
+title: "Pourquoi `system.parts` est-elle vide pour un utilisateur disposant du privilège `SELECT` sur cette table ?"
+sidebarTitle: 'Tables système vides après GRANT SELECT'
+slug: /resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select
+description: "Les lignes de system.parts, system.tables et des autres tables système sont filtrées selon les privilèges SHOW : un grant SELECT portant uniquement sur la table système renvoie donc un ensemble de résultats vide."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Troubleshooting']
+keywords: ['system.parts', 'GRANT SELECT', 'SHOW TABLES', 'ensemble de résultats vide', 'contrôle d’accès']
+---
+
+`GRANT SELECT ON system.parts` permet à un utilisateur d’interroger la table, mais celle-ci ne renvoie que les lignes décrivant les tables que l’utilisateur est autorisé à voir. Un utilisateur qui ne dispose pas du privilège `SHOW TABLES` sur ces tables obtient un ensemble de résultats vide, sans la moindre erreur. Accordez `SHOW TABLES` (ou tout autre privilège) sur les tables dont l’utilisateur doit pouvoir consulter les parties de données.
+
+## Exemple {#example}
+
+En tant qu&#39;administrateur, créez une table et un utilisateur autorisé à lire `system.parts` :
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.events SELECT number, 'event' FROM numbers(1000);
+
+CREATE USER monitoring IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT SELECT ON system.parts TO monitoring;
+```
+
+Connectez-vous en tant que `monitoring` et exécutez :
+
+```sql
+SELECT database, table, name, rows
+FROM system.parts
+WHERE active;
+```
+
+La requête aboutit et ne renvoie aucune ligne. À présent, en tant qu&#39;administrateur, accordez le privilège manquant :
+
+```sql
+GRANT SHOW TABLES ON db1.* TO monitoring;
+```
+
+La même requête, exécutée en tant que `monitoring`, renvoie désormais la partie de données :
+
+```text
+   ┌─database─┬─table──┬─name──────┬─rows─┐
+1. │ db1      │ events │ all_1_1_0 │ 1000 │
+   └──────────┴────────┴───────────┴──────┘
+```
+
+`SHOW TABLES` n&#39;affiche que des métadonnées. La lecture de `db1.events` proprement dite reste refusée avec l&#39;erreur `ACCESS_DENIED` tant que vous n&#39;avez pas accordé le privilège `SELECT` sur cette table.
+
+## Pourquoi cela se produit {#why-this-happens}
+
+`system.parts` expose les noms des bases de données et des tables : elle n&#39;affiche donc une partie de données que si l&#39;utilisateur courant dispose du privilège `SHOW TABLES` sur la table à laquelle cette partie de données appartient. La vérification est effectuée table par table : un utilisateur peut voir les parties de données de certaines tables, mais pas celles d&#39;autres.
+
+Vous pouvez accorder `SHOW TABLES` sur une seule table, sur une base de données ou sur l&#39;ensemble des objets :
+
+```sql
+GRANT SHOW TABLES ON db1.events TO monitoring;
+GRANT SHOW TABLES ON db1.* TO monitoring;
+GRANT SHOW TABLES ON *.* TO monitoring;
+```
+
+Un utilisateur dispose également implicitement des privilèges `SHOW` sur un objet dès lors qu&#39;il possède un autre privilège, quel qu&#39;il soit, sur celui-ci. Par exemple, un utilisateur disposant de `SELECT` sur `db1.events` voit les parties de données de `db1.events` sans avoir besoin d&#39;un grant `SHOW TABLES` distinct.
+
+## Autres tables système qui masquent des lignes {#other-system-tables-that-hide-rows}
+
+Le même filtrage s&#39;applique aux autres tables système qui décrivent des bases de données, des tables, des colonnes et des dictionnaires :
+
+| Tables système                                                                                                                                               | Privilège qui rend une ligne visible    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| `system.databases`                                                                                                                                           | `SHOW DATABASES` sur la base de données |
+| `system.tables`, `system.detached_tables`                                                                                                                    | `SHOW TABLES` sur la table              |
+| `system.columns`                                                                                                                                             | `SHOW COLUMNS` sur la colonne           |
+| `system.dictionaries`                                                                                                                                        | `SHOW DICTIONARIES` sur le dictionnaire |
+| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` sur la table              |
+| `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` sur la table              |
+| `system.data_skipping_indices`, `system.projections`                                                                                                         | `SHOW TABLES` sur la table              |
+
+`SHOW COLUMNS` implique `SHOW TABLES`, et `SHOW TABLES` ou `SHOW DICTIONARIES` implique `SHOW DATABASES`. Pour qu&#39;un utilisateur de supervision puisse voir toutes les métadonnées, accordez-lui l&#39;ensemble du groupe :
+
+```sql
+GRANT SHOW ON *.* TO monitoring;
+```
+
+`system.databases`, `system.tables` et `system.columns` sont lisibles par tout utilisateur, même sans grant `SELECT`, et elles sont filtrées de la même manière.
+
+## Comment distinguer un grant `SELECT` manquant de lignes masquées {#how-to-tell-a-missing-select-grant-from-hidden-rows}
+
+Avec la valeur par défaut du paramètre [`select_from_system_db_requires_grant`](/fr/reference/settings/server-settings/settings/access-control#access_control_improvements), l&#39;absence de grant `SELECT` sur une table système provoque une erreur, et non un ensemble de résultats vide :
+
+```text
+Code: 497. DB::Exception: monitoring: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+Si la requête aboutit mais que des lignes manquent, vérifiez les privilèges `SHOW` de l&#39;utilisateur :
+
+```sql
+SHOW GRANTS FOR monitoring;
+```
+
+```text
+GRANT SHOW TABLES ON db1.* TO monitoring
+GRANT SELECT ON system.parts TO monitoring
+```
+
+## Documentation associée {#related-documentation}
+
+* [`GRANT` : les privilèges `SHOW`](/fr/reference/statements/grant#show)
+* [`system.parts`](/fr/reference/system-tables/parts)
+* [Contrôle d’accès et gestion des comptes](/fr/concepts/features/security/access-rights)
