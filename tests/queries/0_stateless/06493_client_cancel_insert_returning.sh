@@ -74,14 +74,18 @@ function wait_until_gone()
 # One server thread sleeps or sends the result, so another one must read the data.
 several_threads="--max_threads 4 --max_threads_min_free_memory_per_thread 0 --use_concurrency_control 0"
 
+# The server reads `Cancel` after all the data packets that are already in the socket buffers. Large packets keep their number
+# small, so a slow server gets to `Cancel` in time.
+large_packets="--input_format_parallel_parsing 0 --max_insert_block_size 10000"
+
 # The input never ends, so the data is still being sent at the signal. The client is slower than the server, so it does not
 # leave the loop that receives the result between two blocks.
 function case_sending_data()
 {
     local query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_sending_data" started="${prefix}.started"
     # shellcheck disable=SC2086
-    yes 1 | $CLICKHOUSE_CLIENT $no_limits $several_threads --query_id "$query_id" --output_format_parallel_formatting 0 \
-        --input_format_parallel_parsing 0 --max_insert_block_size 1 --max_block_size 1000 -q "
+    yes 1 | $CLICKHOUSE_CLIENT $no_limits $several_threads $large_packets --query_id "$query_id" \
+        --output_format_parallel_formatting 0 --max_block_size 1000 -q "
         INSERT INTO FUNCTION null('x UInt64')
         RETURNING (SELECT number, repeat('\t', 1000) FROM numbers(1000000000000)) FORMAT TSV" > >(head -c 1 > "$started"; cat > /dev/null) &
     local client_pid=$!
@@ -122,13 +126,14 @@ function case_partial_result()
     interrupt_before_result "waiting for result, partial_result_on_first_cancel" partial_result --partial_result_on_first_cancel 1
 }
 
-# The same for a `Cancel` during the upload. `Memory` publishes the rows only when the query finishes.
+# The same for a `Cancel` during the upload. `Memory` publishes the rows only when the query finishes. One row of each block is
+# enough, and the table stays small.
 function case_partial_result_upload()
 {
     local name="sending data for input, partial_result_on_first_cancel" query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_partial_result_upload"
-    yes 1 | $CLICKHOUSE_CLIENT --query_id "$query_id" --partial_result_on_first_cancel 1 \
-        --input_format_parallel_parsing 0 --max_insert_block_size 1 -q "
-        INSERT INTO t_06493 SELECT x FROM input('x UInt64') FORMAT TSV" &
+    # shellcheck disable=SC2086
+    yes 1 | $CLICKHOUSE_CLIENT $large_packets --query_id "$query_id" --partial_result_on_first_cancel 1 -q "
+        INSERT INTO t_06493 SELECT x FROM input('x UInt64') WHERE rowNumberInBlock() = 0 FORMAT TSV" &
     local client_pid=$!
     wait_for_query "query_id = '$query_id' AND elapsed > 1"
     kill -INT "$client_pid"
