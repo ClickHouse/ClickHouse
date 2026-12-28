@@ -296,6 +296,15 @@ private:
     /// `mapContainsKeyValue(m, 'key', 'value')`: both pair tokens, searched as one `Any` query.
     bool traverseMapContainsKeyValueNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
 
+    /// Whether the index can answer the function when the preprocessor can make a value NULL, which removes its tokens.
+    bool canUseIndexIfPreprocessorProducesNull(const String & function_name) const;
+
+    /// Whether the preprocessor makes the string needle NULL. Such a needle has no tokens in the index, while the rows
+    /// that the predicate matches may have any, so the index cannot answer it. Call it only on a needle preprocessed next.
+    [[nodiscard]] bool preprocessorMakesNull(const Field & needle) const;
+    /// Applies the preprocessor to a needle, for which `preprocessorMakesNull` is false.
+    [[nodiscard]] String preprocessNeedle(const String & needle) const;
+
     /// `compact` is valid only for `All` queries; `Any` queries must keep covered tokens.
     [[nodiscard]] VectorWithMemoryTracking<String> stringToTokens(const Field & field, bool compact) const;
     [[nodiscard]] VectorWithMemoryTracking<String> stringToTokens(std::string_view raw, bool compact) const;

@@ -1,0 +1,106 @@
+Nullable(String)
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+LowCardinality(Nullable(String))
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+Nullable(String), preprocessor = lower(s)
+hasToken(s, \'hello\')	direct read, PREWHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	direct read, WHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	no direct read	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	no skip indexes	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	no direct read	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+Nullable(String), preprocessor = ifNull(s, \'\')
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+Nullable(String), preprocessor = ifNull(s, \'hello\') makes a match of NULL
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+Nullable(String), preprocessor = nullIf(s, \'\')
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+String, preprocessor = nullIf(s, \'\')
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[]	00010001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[]	00010001
+Nullable(String), postprocessor = lower(s)
+hasToken(s, \'hello\')	direct read, PREWHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	direct read, WHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	no direct read	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasToken(s, \'hello\')	no skip indexes	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	no direct read	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[3,4,13,14]	[1,5,11,15]	[2,12]	1N0011N001
+Nullable(String), preprocessor = nullIf(s, \'hello\') makes the needle NULL
+hasToken(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasToken(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, PREWHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	direct read, WHERE	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no direct read	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+hasAnyTokens(s, \'hello\')	no skip indexes	[1,3,4,11,13,14]	[5,15]	[2,12]	0N0010N001
+Functions over the raw value do not use an index whose preprocessor makes values NULL
+[1,2]
+[1]
+[1]
+[1]
+Equality to a needle and text-search functions over the column use it
+[1]
+[1,3]
+[2]
+A map element is not preprocessed, so it does not use such an index
+[1]
+[1]
+[1]
+mapKeys(m), preprocessor = nullIf(mapKeys(m), \'hello\') makes the key NULL
+[1]
+[1]
+[1]
+A needle of a column without the index is not preprocessed
+[1]
+JSONAllValues(j), preprocessor = nullIf(JSONAllValues(j), \'123\') makes the text of a number NULL
+[1]
+[1]
+FixedString(8), preprocessor = nullIf(s, concat(\'hello\', \'\0\0\0\')) makes the padded needle NULL
+[1]
+[1]

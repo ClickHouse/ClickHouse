@@ -430,6 +430,21 @@ bool MergeTreeIndexConditionText::needApplyPostprocessor(const String & function
     return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
 }
 
+bool MergeTreeIndexConditionText::canUseIndexIfPreprocessorProducesNull(const String & function_name) const
+{
+    if (!has_preprocessor || !preprocessor->canProduceNull())
+        return true;
+
+    /// A value equal to the needle has the tokens of the preprocessed needle, which is not NULL (see `preprocessorMakesNull`).
+    /// A text-search function over the index expression is evaluated over the preprocessed haystack, for which a NULL has no
+    /// tokens too (checked in `traverseFunctionNode`). Other functions, e.g. `LIKE`, match the value the preprocessor removed.
+    return needApplyPreprocessor(function_name)
+        || function_name == "equals"
+        || function_name == "in" || function_name == "globalIn" || function_name == "nullIn" || function_name == "globalNullIn"
+        || function_name == "has" || function_name == "hasAny" || function_name == "hasAll"
+        || function_name == "mapContainsKey" || function_name == "mapContainsValue" || function_name == "mapContainsKeyValue";
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
@@ -849,6 +864,10 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
         if (traverseJSONSubcolumnKeyNode(function, out))
             return true;
 
+        /// The key of a map element and a JSON path above are compared as a whole, so they are not affected.
+        if (!canUseIndexIfPreprocessorProducesNull(function_name))
+            return false;
+
         if (traverseSubstringSearchNode(function, out))
             return true;
 
@@ -941,6 +960,24 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
     return false;
 }
 
+bool MergeTreeIndexConditionText::preprocessorMakesNull(const Field & needle) const
+{
+    /// The caller preprocesses the needle next, so do not evaluate a preprocessor that cannot make NULL twice.
+    if (!has_preprocessor || !preprocessor->canProduceNull())
+        return false;
+
+    return needle.getType() == Field::Types::String && !preprocessor->processConstant(needle.safeGet<String>());
+}
+
+String MergeTreeIndexConditionText::preprocessNeedle(const String & needle) const
+{
+    auto processed = preprocessor->processConstant(needle);
+    if (!processed)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index preprocessor made the needle '{}' NULL", needle);
+
+    return std::move(*processed);
+}
+
 VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(const Field & field, bool compact) const
 {
     return stringToTokens(std::string_view(field.safeGet<String>()), compact);
@@ -951,7 +988,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(std
     VectorWithMemoryTracking<String> tokens;
     if (has_preprocessor)
     {
-        const String processed = preprocessor->processConstant(String(raw));
+        const String processed = preprocessNeedle(String(raw));
         tokenizer->stringToTokens(processed.data(), processed.size(), tokens);
     }
     else
@@ -980,7 +1017,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::substringToTokens(
     VectorWithMemoryTracking<String> tokens;
     const String & raw = field.safeGet<String>();
 
-    const String processed_storage = has_preprocessor ? preprocessor->processConstant(raw) : String{};
+    const String processed_storage = has_preprocessor ? preprocessNeedle(raw) : String{};
     const String & input = has_preprocessor ? processed_storage : raw;
 
     if (!isValidUTF8Needle(raw, input))
@@ -1043,7 +1080,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringLikeToTokens
 {
     VectorWithMemoryTracking<String> tokens;
     const String & raw = field.safeGet<String>();
-    const String processed = has_preprocessor ? preprocessor->processConstant(raw) : String{};
+    const String processed = has_preprocessor ? preprocessNeedle(raw) : String{};
     const String & pattern = has_preprocessor ? processed : raw;
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
@@ -1092,7 +1129,7 @@ String escapeForLikePattern(std::string_view needle)
 std::vector<OptimizedRegularExpression>
 MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding) const
 {
-    const String value = preprocessor->processConstant(field.safeGet<String>());
+    const String value = preprocessNeedle(field.safeGet<String>());
     if (value.empty())
         return {};
 
@@ -1479,19 +1516,24 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     auto index_column_name = index_column_node.getColumnName();
     bool has_index_column = hasIndexForColumn(index_column_name);
+
+    /// The optimizer applies the preprocessor only to a haystack that is the index expression, see `isIndexExpression`.
+    /// A map element or a JSON path keeps the value whose tokens the preprocessor removed from the index.
+    const bool index_misses_values = has_preprocessor && preprocessor->canProduceNull() && needApplyPreprocessor(function_name) && !has_index_column;
+
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
     bool candidate_for_exact_mode = true;
     bool is_map_element_value = false;
-    /// The plan does not preprocess a map element, so a preprocessor index does not look up a default needle:
-    /// the atom only keeps the rewrite.
-    bool rewrite_only = false;
+    /// The index cannot answer the function, and the atom only keeps the rewrite, which applies the index tokenizer and
+    /// postprocessor. The plan does not preprocess a map element, so a preprocessor index does not look up a default needle.
+    bool rewrite_only = index_misses_values;
     if (traverseMapElementValueNode(condition_node ? *condition_node : function_node, index_column_node, value_field))
     {
         has_index_column = true;
         is_map_element_value = true;
-        rewrite_only = has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
+        rewrite_only |= has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
 
         /// If we use index on `mapValues(m)` for `func(m['key'], 'value')`, we can use direct read only as a hint
         /// because we have to match the specific key to the value and therefore execute a real filter.
@@ -1542,6 +1584,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!tryNormalizeNeedlePadding(value_field, value_type, context))
             return false;
     }
+
+    /// Each branch below checks `preprocessorMakesNull` right before it preprocesses the needle, not here: the preprocessor
+    /// may throw on a needle that a branch rejects or searches verbatim, e.g. `arr = ['hello']` or `hasAnyTokens(s, ['hello'])`.
 
     const auto & settings = getContext()->getSettingsRef();
 
@@ -1595,6 +1640,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         return true;
     };
 
+    auto keep_rewrite_only = [&]
+    {
+        out.function = RPNElement::FUNCTION_UNKNOWN;
+        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
+            function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
+        return true;
+    };
+
     if (has_map_keys_column || has_map_values_column)
     {
         if (!value_data_type.isStringOrFixedString())
@@ -1616,7 +1669,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (has_map_keys_column)
         {
             if (function_name == "mapContainsKey" || function_name == "has")
-                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+                return !preprocessorMakesNull(value_field) && make_map_function(stringToTokens(value_field, /*compact=*/ true));
             if (function_name == "mapContainsKeyLike" && tokenizer->supportsStringLike())
                 return make_map_function(stringLikeToTokens(value_field));
         }
@@ -1625,7 +1678,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (has_map_values_column)
         {
             if (function_name == "mapContainsValue")
-                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+                return !preprocessorMakesNull(value_field) && make_map_function(stringToTokens(value_field, /*compact=*/ true));
             if (function_name == "mapContainsValueLike" && tokenizer->supportsStringLike())
                 return make_map_function(stringLikeToTokens(value_field));
         }
@@ -1644,7 +1697,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         ///   is disabled, i.e. `col = ''` is _not_ rewritten into `empty(col)`. The latter doesn't
         ///   use the index (because it doesn't support `empty`). For consistency, make sure `equals('')`
         ///   behaves the same.
-        if (value_field.safeGet<String>().empty() || (padded && isDefaultValue(value_field.safeGet<String>(), header)))
+        if (value_field.safeGet<String>().empty() || (padded && isDefaultValue(value_field.safeGet<String>(), header))
+            || preprocessorMakesNull(value_field))
             return false;
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
@@ -1660,7 +1714,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (value_data_type.isString())
         {
             if (!rewrite_only)
+            {
+                if (preprocessorMakesNull(value_field))
+                    return false;
+
                 search_tokens = stringToTokens(value_field, /*compact=*/ function_name == "hasAllTokens");
+            }
         }
         else
         {
@@ -1714,7 +1773,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             for (const auto & element : elements)
             {
-                if (element.getType() != Field::Types::String)
+                if (element.getType() != Field::Types::String || preprocessorMakesNull(element))
                     return false;
 
                 VectorWithMemoryTracking<String> element_tokens = stringToTokens(element, /*compact=*/ true);
@@ -1740,7 +1799,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             /// Produce one TextSearchQuery per needle element.
             for (const auto & element : elements)
             {
-                if (element.getType() != Field::Types::String)
+                if (element.getType() != Field::Types::String || preprocessorMakesNull(element))
                 {
                     out.text_search_queries.clear();
                     return false;
@@ -1777,6 +1836,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// The scan raises BAD_ARGUMENTS for a needle with a separator, and the exact direct read of `hasToken`
         /// would replace the predicate and hide it. `hasTokenOrNull` returns NULL for such a needle instead.
         if (function_name == "hasToken" && std::ranges::any_of(value_field.safeGet<String>(), isTokenSeparator))
+            return false;
+
+        if (rewrite_only)
+            return keep_rewrite_only();
+
+        if (preprocessorMakesNull(value_field))
             return false;
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
@@ -1872,14 +1937,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         if (rewrite_only)
-        {
-            out.function = RPNElement::FUNCTION_UNKNOWN;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-                function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
-            return true;
-        }
+            return keep_rewrite_only();
 
-        const String value = preprocessor->processConstant(value_field.safeGet<String>());
+        if (preprocessorMakesNull(value_field))
+            return false;
+
+        const String value = preprocessNeedle(value_field.safeGet<String>());
 
         /// When positions are available, use phrase search with positional intersection.
         if (use_positions)
@@ -2232,6 +2295,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     if (function_name == "has")
     {
+        if (preprocessorMakesNull(value_field))
+            return false;
+
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
 
         /// Empty needles produce no tokens that can be searched for, fall back to brute force scan.
@@ -2415,6 +2481,9 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
     /// Evaluate function on the empty map. Empty map will return default value for any key.
     /// If the function returns true for the empty map, we cannot use index.
     if (mayBeTrueOnDefaultValue(subdag))
+        return false;
+
+    if (preprocessorMakesNull(Field(*key_const_value)))
         return false;
 
     auto tokens = stringToTokens(std::string_view(*key_const_value), /*compact=*/ true);
@@ -2776,6 +2845,9 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
     if (mayBeTrueOnDefaultValue(subdag))
         return false;
 
+    if (preprocessorMakesNull(Field(json_info->path)))
+        return false;
+
     auto tokens = stringToTokens(Field(json_info->path), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
     out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
@@ -2933,7 +3005,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         /// Reject the index usage when there is an empty string in the set.
         /// The condition with such a predicate will be always true on granule.
         /// See MergeTreeIndexGranuleText::hasAllQueryTokensOrEmpty.
-        if (element.empty() || ((has_index_for_map_element_value || padded) && isDefaultValue(element, header)))
+        if (element.empty() || ((has_index_for_map_element_value || padded) && isDefaultValue(element, header))
+            || preprocessorMakesNull(Field(element)))
         {
             out.text_search_queries.clear();
             return false;

@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
@@ -34,6 +35,25 @@ constexpr char postprocessor_element_arg[] = "__text_index_element";
 
 /// Bounds the per-granule token map state a filter can create; larger sets use the general vectorized path.
 constexpr size_t max_filter_set_size = 8192;
+
+/// Whether the value tokenized by `makeTokensAST`, i.e. the column or its array element, can be NULL.
+/// A preprocessor, which is the source of the tokens then, can make NULLs from a column that has none.
+bool tokenizedValueCanBeNull(const DataTypePtr & col_type, bool has_preprocessor)
+{
+    const auto * array_type = typeid_cast<const DataTypeArray *>(col_type.get());
+    return has_preprocessor || canContainNull(array_type ? *array_type->getNestedType() : *col_type);
+}
+
+/// Returns the tokens of `value`, none for a NULL, as the index build does. The function `tokens` alone splits the bytes
+/// stored under the NULL, e.g. the zeros of a `FixedString`.
+ASTPtr makeTokensAST(const ASTPtr & value, const String & tokenizer_description, bool can_be_null)
+{
+    ASTPtr tokens = makeASTFunction("tokens", value->clone(), make_intrusive<ASTLiteral>(Field(tokenizer_description)));
+    if (!can_be_null)
+        return tokens;
+
+    return makeASTFunction("if", makeASTFunction("isNull", value->clone()), make_intrusive<ASTLiteral>(Field(Array{})), std::move(tokens));
+}
 
 bool isEmptyStringLiteral(const ASTPtr & ast)
 {
@@ -242,21 +262,20 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getOriginalActionsDAG(
     ///   - Non-array column: tokenize the whole value with tokens(col, '<tokenizer>').
     /// tokens always yields String tokens (normalizing FixedString elements to String to match the build
     /// path and the postprocessor validation) and drops empty tokens, so an empty element never reaches the
-    /// postprocessor and cannot fabricate a token the index never stored.
+    /// postprocessor and cannot fabricate a token the index never stored. Neither can a NULL, see makeTokensAST.
+    const bool can_be_null = tokenizedValueCanBeNull(col_type, source_ast != nullptr);
     ASTPtr tokens_ast = source_ast ? source_ast->clone() : ASTPtr(make_intrusive<ASTIdentifier>(col_name));
     if (isArray(col_type))
     {
         tokens_ast = makeASTFunction("arrayFlatten",
             makeASTFunction("arrayMap",
                 makeASTLambda({postprocessor_element_arg},
-                    makeASTFunction("tokens",
-                        make_intrusive<ASTIdentifier>(postprocessor_element_arg),
-                        make_intrusive<ASTLiteral>(Field(tokenizer_description)))),
+                    makeTokensAST(make_intrusive<ASTIdentifier>(postprocessor_element_arg), tokenizer_description, can_be_null)),
                 std::move(tokens_ast)));
     }
     else
     {
-        tokens_ast = makeASTFunction("tokens", std::move(tokens_ast), make_intrusive<ASTLiteral>(Field(tokenizer_description)));
+        tokens_ast = makeTokensAST(tokens_ast, tokenizer_description, can_be_null);
     }
 
     /// arrayMap(x -> postprocessor(x), <tokens>)
@@ -283,9 +302,10 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getPhraseActionsDAG(
 
     ASTPtr element_tokens = makeASTFunction("arrayMap",
         makeASTLambda({postprocessor_lambda_arg}, std::move(expr)),
-        makeASTFunction("tokens",
+        makeTokensAST(
             make_intrusive<ASTIdentifier>(postprocessor_element_arg),
-            make_intrusive<ASTLiteral>(Field(tokenizer_description))));
+            tokenizer_description,
+            tokenizedValueCanBeNull(col_type, source_ast != nullptr)));
 
     ASTPtr column = source_ast ? source_ast->clone() : ASTPtr(make_intrusive<ASTIdentifier>(col_name));
     ASTPtr sequences = makeASTFunction("arrayMap",
