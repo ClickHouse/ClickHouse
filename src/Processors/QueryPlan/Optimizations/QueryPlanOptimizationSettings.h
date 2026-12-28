@@ -102,6 +102,7 @@ struct QueryPlanOptimizationSettings
     bool split_filter;
     bool merge_expressions;
     bool merge_filters;
+    bool simplify_nested_functions;
     bool filter_push_down;
     bool filter_push_down_below_limit_by;
     bool propagate_predicate_across_join;
@@ -127,6 +128,7 @@ struct QueryPlanOptimizationSettings
     bool force_window_partitions_independently;
     bool creating_set_partitions_independently;
     bool remove_redundant_distinct;
+    bool convert_uniq_to_count;
     bool try_use_vector_search;
     bool convert_join_to_in;
     bool merge_filter_into_join_condition;
