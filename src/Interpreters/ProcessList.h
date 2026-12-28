@@ -273,6 +273,11 @@ public:
         return client_info;
     }
 
+    IAST::QueryKind getQueryKind() const
+    {
+        return query_kind;
+    }
+
     ProgressValues getProgressIn() const
     {
         return progress_in.getValues();
@@ -332,8 +337,6 @@ public:
     CancellationCode cancelQuery(CancelReason reason, const std::exception_ptr & exception = nullptr);
 
     bool isKilled() const { return is_killed; }
-
-    IAST::QueryKind getQueryKind() const { return query_kind; }
 
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
     /// Always returns `UNDEFINED` when `isKilled` is false, so consult `isKilled` first.

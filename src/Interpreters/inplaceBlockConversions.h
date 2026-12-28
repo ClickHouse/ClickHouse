@@ -92,6 +92,9 @@ NameSet getColumnsReadByDefault(
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
 
+/// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+
 /// Tries to convert columns in block to required_columns
 /// A conversion of `NULL` to the default of a column may read a table (`x IN table`), as in `evaluateMissingDefaults`.
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
