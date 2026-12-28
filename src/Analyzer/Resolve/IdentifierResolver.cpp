@@ -218,6 +218,9 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         if (table_expression_data.subcolumn_names.contains(column_name))
             continue;
 
+        if (table_expression_data.isHiddenColumnName(column_name))
+            continue;
+
         Identifier column_identifier(column_name);
         IdentifierView suffix(column_identifier);
         size_t prefix_size = identifier.getPartsSize();
@@ -964,7 +967,7 @@ ColumnOrSubcolumn tryGetColumnOrSubcolumn(
 
     if (!table_expression_data.lower_case_column_keys)
     {
-        if (auto column_node = table_expression_data.tryGetColumnNode(name))
+        if (auto column_node = !table_expression_data.isHiddenColumnName(name) ? table_expression_data.tryGetColumnNode(name) : nullptr)
             return {.node = std::move(column_node)};
         return {.node = make_exact_subcolumn()};
     }
@@ -1055,8 +1058,14 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
     if (!scope.table_expression_data_for_alias_resolution || !identifier_lookup.isExpressionLookup())
         return {};
 
-    return tryGetColumnOrSubcolumn(
-        identifier_lookup.identifier.getFullName(), *scope.table_expression_data_for_alias_resolution, identifier_lookup, scope).node;
+    const auto & identifier = identifier_lookup.identifier;
+    const auto & table_expression_data = *scope.table_expression_data_for_alias_resolution;
+
+    auto column_or_subcolumn = tryGetColumnOrSubcolumn(identifier.getFullName(), table_expression_data, identifier_lookup, scope);
+    if (column_or_subcolumn.node || column_or_subcolumn.ambiguous)
+        return column_or_subcolumn.node;
+
+    return tryResolveIdentifierAsNestedPrefix(identifier, table_expression_data, scope.context);
 }
 
 namespace
@@ -3248,6 +3257,34 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoinTree(con
     /// Try to resolve identifier from table columns
     if (auto resolved_identifier = tryResolveIdentifierFromTableColumns(identifier_lookup, scope))
         return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+
+    /// A stored `ALIAS` expression can name its own table (`t.x`, `db.t.x`, `t.*`), but not by the alias that the reading query gives it.
+    if (const auto * table_data = scope.table_expression_data_for_alias_resolution)
+    {
+        const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+        for (size_t database_parts = 0; database_parts < 2; ++database_parts)
+        {
+            if (database_parts && (table_data->database_name.empty() || identifier_lookup.identifier.front() != table_data->database_name))
+                continue;
+
+            const size_t table_parts
+                = numberOfPartsMatchingTableName(identifier_lookup.identifier, database_parts, table_data->table_name, allow_table_paths);
+            if (!table_parts)
+                continue;
+
+            auto lookup_in_table = identifier_lookup;
+            lookup_in_table.identifier.popFirst(database_parts + table_parts);
+
+            QueryTreeNodePtr resolved_node;
+            if (!lookup_in_table.identifier.empty())
+                resolved_node = tryResolveIdentifierFromTableColumns(lookup_in_table, scope);
+            else if (identifier_lookup.isTableExpressionLookup())
+                resolved_node = scope.scope_node->as<ColumnNode &>().getColumnSource();
+
+            if (resolved_node)
+                return { .resolved_identifier = resolved_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+        }
+    }
 
     if (scope.expression_join_tree_node)
         return tryResolveIdentifierFromJoinTreeNode(identifier_lookup, scope.expression_join_tree_node, scope);

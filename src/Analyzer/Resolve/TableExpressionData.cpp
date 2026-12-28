@@ -21,6 +21,9 @@ void AnalysisTableExpressionData::ensureColumnMembershipSetsArePopulated() const
     column_identifier_first_parts.reserve(column_names_and_types.size());
     for (const auto & column_name_and_type : column_names_and_types)
     {
+        if (isHiddenColumnName(column_name_and_type.name))
+            continue;
+
         if (lower_case_column_keys)
         {
             auto key = toLowerCopyASCII(column_name_and_type.name);
@@ -109,6 +112,10 @@ void AnalysisTableExpressionData::addColumnNode(ColumnNameToColumnNodeMap & node
         node_map.emplace(column_name, std::move(column_node));
         return;
     }
+
+    /// A generated name is not user-addressable, so it must not make another name ambiguous. The matcher creates its node itself.
+    if (isHiddenColumnName(column_name))
+        return;
 
     auto key = toLowerCopyASCII(column_name);
 

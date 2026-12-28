@@ -1,0 +1,62 @@
+<test>
+    <!-- Distinct keys fill the local tables before key zero appears in four out of every five rows.
+         Learning that key in a new table reduces the work of merging its partition. -->
+    <query>
+        SELECT toUInt32(if(number >= 16777216 AND number % 5 != 0, 0, number + 1)) AS k, sum(number)
+        FROM numbers_mt(67108864) GROUP BY k FORMAT Null SETTINGS max_block_size = 65536
+    </query>
+    <query>
+        SELECT toString(if(number >= 1048576 AND number % 5 != 0, 0, number + 1)) AS k,
+            min(number), max(number), sum(number), count()
+        FROM numbers(8388608) GROUP BY k FORMAT Null
+    </query>
+
+    <!-- After the distinct keys, three out of four rows have key zero. Depending on the block size,
+         two or four blocks can identify its partition and one more can confirm it. -->
+    <query>
+        SELECT if(number >= 12582912 AND number % 4 != 0, 0, number + 1) AS k, avg(number) AS s
+        FROM numbers_mt(50331648) GROUP BY k ORDER BY s DESC LIMIT 10 FORMAT Null SETTINGS max_block_size = 32768
+    </query>
+    <query>
+        SELECT toUInt32(if(number >= 8388608 AND number % 4 != 0, 0, number + 1)) AS k, avg(number)
+        FROM numbers_mt(33554432) GROUP BY k FORMAT Null SETTINGS max_block_size = 16384
+    </query>
+
+    <!-- After a stretch of distinct keys, key zero occurs in every other row or in three out of
+         four rows. Combining misses in its partition can absorb the repeats without a new table. -->
+    <query>
+        SELECT toUInt32(if(number >= 4194304 AND number % 2 = 0, 0, number + 1)) AS k, argMax(number, toInt64(number))
+        FROM numbers_mt(33554432) GROUP BY k FORMAT Null
+    </query>
+    <query>
+        SELECT if(number >= 12582912 AND number % 4 != 0, 0, number + 1) AS k, max(number) AS s
+        FROM numbers_mt(50331648) GROUP BY k ORDER BY s DESC LIMIT 10 FORMAT Null
+    </query>
+
+    <!-- After the first million distinct keys, 8192 new keys repeat across many partitions.
+         With 16384 rows per block, the table needs several blocks to see how often the keys repeat.
+         Disable the statistics cache so every run sees the same change of keys. -->
+    <query>
+        SELECT toUInt32(if(number >= 1048576, 100000000 + number % 8192, number + 1)) AS k, sum(number)
+        FROM numbers(8388608) GROUP BY k FORMAT Null
+        SETTINGS max_block_size = 16384, collect_hash_table_stats_during_aggregation = 0
+    </query>
+    <query>
+        SELECT toUInt32(if(number >= 1048576, 100000000 + number % 8192, number + 1)) AS k, count()
+        FROM numbers(8388608) GROUP BY k FORMAT Null
+        SETTINGS max_block_size = 65536, collect_hash_table_stats_during_aggregation = 0
+    </query>
+    <query>
+        SELECT toUInt32(if(number >= 1048576, 100000000 + number % 8192, number + 1)) AS k, uniqExact(number % 65536)
+        FROM numbers(8388608) GROUP BY k FORMAT Null
+        SETTINGS max_block_size = 65536, collect_hash_table_stats_during_aggregation = 0
+    </query>
+
+    <!-- Learning the repeating keys also reduces the number of rows written to disk. -->
+    <query>
+        SELECT toUInt32(if(number >= 1048576, 100000000 + number % 8192, number + 1)) AS k, sum(number)
+        FROM numbers(8388608) GROUP BY k FORMAT Null
+        SETTINGS max_block_size = 65536, collect_hash_table_stats_during_aggregation = 0,
+            max_bytes_before_external_group_by = 8388608, min_bytes_before_external_group_by = 1048576
+    </query>
+</test>

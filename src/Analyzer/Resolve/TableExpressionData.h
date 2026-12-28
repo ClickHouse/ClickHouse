@@ -1,6 +1,7 @@
 #pragma once
 
 #include <IO/Operators.h>
+#include <Core/Names.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -63,6 +64,15 @@ struct AnalysisTableExpressionData
 
     /// Columns whose names differ only in case, by their common lower-cased name. Such a name has no entry in the node map.
     mutable UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<ColumnNodePtr>, StringTransparentHash, std::equal_to<>> ambiguous_columns;
+
+    /// Generated internal names of disambiguated duplicate subquery columns (e.g. `7_1`): in the column-node
+    /// map so the planner addresses each duplicate distinctly, but not user-addressable.
+    NameSet hidden_column_names;
+
+    bool isHiddenColumnName(std::string_view name) const
+    {
+        return !hidden_column_names.empty() && hidden_column_names.contains(std::string(name));
+    }
 
     void ensureColumnMembershipSetsArePopulated() const;
 

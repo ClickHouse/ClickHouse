@@ -3,6 +3,7 @@
 #include <Analyzer/Utils.h>
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
@@ -54,7 +55,11 @@ void TypoCorrection::collectTableExpressionValidIdentifiers(
     for (const auto & [_, column_node] : table_expression_data.getColumnNodeMap())
     {
         /// The real name: the key of the map can be lower-cased.
-        Identifier column_identifier(column_node->getColumnName());
+        const auto & column_name = column_node->getColumnName();
+        if (table_expression_data.isHiddenColumnName(column_name))
+            continue;
+
+        Identifier column_identifier(column_name);
         if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
             valid_identifiers_result.insert(column_identifier);
 
@@ -147,6 +152,9 @@ void TypoCorrection::collectScopeValidIdentifiers(
 
         for (const auto & [table_expression, table_expression_data] : scope.table_expression_node_to_data)
         {
+            if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression.get(), scope))
+                continue;
+
             collectTableExpressionValidIdentifiers(unresolved_identifier,
                 *table_expression,
                 table_expression_data,
