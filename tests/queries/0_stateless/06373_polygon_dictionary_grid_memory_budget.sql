@@ -7,8 +7,11 @@ DROP DICTIONARY IF EXISTS two_simple;
 DROP DICTIONARY IF EXISTS row_cell;
 DROP DICTIONARY IF EXISTS row_each;
 DROP DICTIONARY IF EXISTS row_simple;
+DROP DICTIONARY IF EXISTS stars_cell;
+DROP DICTIONARY IF EXISTS stars_simple;
 DROP TABLE IF EXISTS two_squares;
 DROP TABLE IF EXISTS row_squares;
+DROP TABLE IF EXISTS stars;
 DROP TABLE IF EXISTS sizes;
 
 -- Along the shared edge every cell crosses both squares, so without the budget each level takes about 4 times more memory.
@@ -79,6 +82,31 @@ SYSTEM RELOAD DICTIONARY row_cell;
 INSERT INTO sizes SELECT bytes_allocated FROM system.dictionaries WHERE database = currentDatabase() AND name = 'row_cell';
 SELECT count(), uniqExact(bytes) FROM sizes;
 
+-- Two stars with long thin spikes: already a grid whose root is divided takes more than the budget, so the grid is a single cell.
+CREATE TABLE stars (key Array(Array(Array(Tuple(Float64, Float64)))), name String) ENGINE = Memory;
+INSERT INTO stars
+SELECT [[arrayMap(k -> (if(k % 2 = 0, 1000., 1.) * cos(2 * pi() * k / 10000), if(k % 2 = 0, 1000., 1.) * sin(2 * pi() * k / 10000)), range(10000))]], 'a';
+INSERT INTO stars
+SELECT [[arrayMap(k -> (if(k % 2 = 0, 500., 0.5) * cos(2 * pi() * (k + 0.5) / 10000), if(k % 2 = 0, 500., 0.5) * sin(2 * pi() * (k + 0.5) / 10000)), range(10000))]], 'b';
+
+CREATE DICTIONARY stars_cell (key Array(Array(Array(Tuple(Float64, Float64)))), name String) PRIMARY KEY key
+SOURCE(CLICKHOUSE(TABLE 'stars' DB currentDatabase())) LIFETIME(0) LAYOUT(POLYGON_INDEX_CELL());
+CREATE DICTIONARY stars_simple (key Array(Array(Array(Tuple(Float64, Float64)))), name String) PRIMARY KEY key
+SOURCE(CLICKHOUSE(TABLE 'stars' DB currentDatabase())) LIFETIME(0) LAYOUT(POLYGON_SIMPLE());
+
+SYSTEM RELOAD DICTIONARY stars_cell;
+SYSTEM RELOAD DICTIONARY stars_simple;
+
+SELECT countIf(simple != 'none') > 0, countIf(dictGetOrDefault('stars_cell', 'name', p, 'none') != simple)
+FROM
+(
+    SELECT p, dictGetOrDefault('stars_simple', 'name', p, 'none') AS simple
+    FROM (SELECT ((number % 40) * 50 - 975 + 0.5, intDiv(number, 40) * 80 - 975 + 0.5) AS p FROM numbers(1000))
+);
+SELECT
+    dictGet('stars_cell', 'name', (0., 0.)) = dictGet('stars_simple', 'name', (0., 0.)),
+    dictGetOrDefault('stars_cell', 'name', (999., 999.), 'none'), dictGetOrDefault('stars_simple', 'name', (999., 999.), 'none');
+
 SYSTEM FLUSH LOGS text_log;
 SELECT DISTINCT extract(message, '\\.(\\w+) ') AS dictionary, extract(message, 'with MAX_DEPTH \\d+ instead of \\d+') AS depth
 FROM system.text_log
@@ -91,6 +119,9 @@ DROP DICTIONARY two_simple;
 DROP DICTIONARY row_cell;
 DROP DICTIONARY row_each;
 DROP DICTIONARY row_simple;
+DROP DICTIONARY stars_cell;
+DROP DICTIONARY stars_simple;
 DROP TABLE two_squares;
 DROP TABLE row_squares;
+DROP TABLE stars;
 DROP TABLE sizes;
