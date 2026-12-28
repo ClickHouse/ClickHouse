@@ -40,6 +40,7 @@
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SettingsEnums.h>
@@ -642,7 +643,9 @@ void AggregatingStep::buildRadixUniqExact(
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, stream++, key_position);
+        const size_t current_stream = stream;
+        ++stream;
+        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, current_stream, key_position);
     });
 
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
@@ -657,7 +660,10 @@ void AggregatingStep::buildRadixUniqExact(
 
         auto input = barrier->getInputs().begin();
         for (auto * port : ports)
-            connect(*port, *input++);
+        {
+            connect(*port, *input);
+            ++input;
+        }
 
         for (auto & output : barrier->getOutputs())
         {
@@ -802,6 +808,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
     if (params.keys.empty())
         params.stats_collecting_params.disable();
+
+    /// The planner can add a top-K heap after `setAggregationHashTableCacheKeys`. A heap or a zero
+    /// freeze threshold prevents relearning, so keep their thaw verdicts separate from runs that
+    /// can learn a new set of frequent keys.
+    if (params.adaptiveMayRelearn() && params.stats_collecting_params.isCollectionAndUseEnabled())
+        params.stats_collecting_params.setKey(sipHash64(params.stats_collecting_params.key));
 
     const auto & src_header = pipeline.getSharedHeader();
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
@@ -1012,6 +1024,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             size_t counter = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 /// We want to merge aggregated data in batches of size
                 /// not greater than 'aggregation_in_order_max_block_bytes'.
                 /// So, we reduce 'max_bytes' value for aggregation in 'merge_threads' times.
@@ -1023,7 +1037,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
-                    counter++,
+                    current_variant,
                     limit_hint,
                     limit_hint_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
@@ -1132,11 +1146,13 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 return std::make_shared<AggregatingTransform>(
                     header,
                     transform_params,
                     many_data,
-                    counter++,
+                    current_variant,
                     new_merge_threads,
                     new_temporary_data_merge_threads,
                     should_produce_results_in_order_of_bucket_number,
@@ -1449,8 +1465,10 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
 
         pipeline.addSimpleTransform([&](const SharedHeader & header)
         {
+            const size_t current_variant = counter;
+            ++counter;
             return std::make_shared<AggregatingTransform>(
-                header, transform_params, many_data, counter++, new_merge_threads, new_temporary_data_merge_threads);
+                header, transform_params, many_data, current_variant, new_merge_threads, new_temporary_data_merge_threads);
         });
     };
 
@@ -1677,9 +1695,9 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -1691,10 +1709,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
@@ -1946,6 +1964,13 @@ void AggregatingStep::setFinal(bool new_value)
     }
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
+    updateOutputHeader();
+}
+
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+{
+    params.aggregates[aggregate].function = std::move(function);
+    params.aggregates[aggregate].argument_names = std::move(argument_names);
     updateOutputHeader();
 }
 

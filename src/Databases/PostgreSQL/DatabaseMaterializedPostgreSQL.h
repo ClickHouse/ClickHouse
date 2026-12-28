@@ -79,7 +79,12 @@ public:
 
     void stopReplication() override;
 
+    void assertCanBeDetached(bool cleanup) override;
+
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
+
+    /// The tables refer to their nested tables by name, see `StorageMaterializedPostgreSQL::getNested`.
+    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     void shutdown() override;
 
