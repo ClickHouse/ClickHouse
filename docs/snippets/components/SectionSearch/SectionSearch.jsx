@@ -53,6 +53,7 @@ export const SectionSearch = ({ section = '/reference/statements', label = 'Stat
     const config = {
       baseSettings: {
         apiKey,
+        onEvent: (event) => window.__shadowDocsSearch?.(event),
         organizationDisplayName: 'ClickHouse',
         primaryBrandColor: '#fdff75',
         // Rewrite preview links to canonical docs, and keep ONLY results whose
