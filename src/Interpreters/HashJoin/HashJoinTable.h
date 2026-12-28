@@ -214,7 +214,7 @@ ColumnsHashing::RowRange joinKeyRows(
     std::optional<NullMapView> null_map,
     const JoinCommon::JoinMask & join_mask,
     const ScatteredBlock::Selector & selector,
-    [[maybe_unused]] bool prefetches)
+    bool prefetches)
 {
     if constexpr (!detail::PacksKeysIntoBlob<KeyGetter>)
         return {};
@@ -569,7 +569,7 @@ private:
     /// routed row count of each bucket to it.
     template <Type TYPE, bool is_asof_join, typename Map>
     std::vector<ScatteredBlock::Selector> scatterBySlot(
-        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys, UInt32 * bucket_rows) const
+        const Map & map, const InsertRows & rows, PaddedPODArray<UInt128> & prebuilt_keys, UInt32 * bucket_rows) const
     {
         using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
 
