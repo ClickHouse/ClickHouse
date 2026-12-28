@@ -43,6 +43,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserShowTablesQuery.h>
+#include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
@@ -103,6 +104,7 @@ void registerParsers()
     registry.registerParser<ParserSetQuery>();
     registry.registerParser<ParserSetRoleQuery>();
     registry.registerParser<ParserShowTablesQuery>();
+    registry.registerParser<ParserStreamSettings>();
     registry.registerParser<ParserSystemQuery>();
     registry.registerParser<ParserTablePropertiesQuery>();
     registry.registerParser<ParserTablesInSelectQuery>();
