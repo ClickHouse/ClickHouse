@@ -432,7 +432,9 @@ bool DistributedAsyncInsertDirectoryQueue::registerFailedAttempt(const std::stri
     size_t failed_attempts = 0;
     {
         std::lock_guard status_lock(status_mutex);
-        failed_attempts = ++failed_attempts_per_file[getFailedAttemptsKey(file_path)];
+        auto & attempts = failed_attempts_per_file[getFailedAttemptsKey(file_path)];
+        ++attempts;
+        failed_attempts = attempts;
     }
 
     if (failed_attempts < max_retries)
