@@ -767,31 +767,38 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// Try to parse map subcolumn reference like `map.key_<serialized_key>`.
     if (!key_index)
     {
-        if (auto parsed = tryParseMapSubcolumnName(column_name))
+        const auto & columns = metadata_snapshot->getColumns();
+        const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withRegularSubcolumns();
+
+        /// A column or a regular subcolumn of that name is not a map key: only it goes on to the lookup of
+        /// an index on `lower(<name>)` below.
+        if (auto parsed = tryParseMapSubcolumnName(column_name); parsed && !columns.tryGetColumn(options, column_name))
         {
             auto & [map_column_name, serialized_key] = *parsed;
-            const auto map_keys_index = getKeyIndex(fmt::format("mapKeys({})", map_column_name));
-            const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name));
 
-            if ((map_keys_index || map_values_idx) && isMapKeySubcolumn(column_name, map_column_name, metadata_snapshot->getColumns()))
+            /// Same as arrayElement: skip when comparing with default value because
+            /// the subcolumn returns default for keys that don't exist in the map.
+            if (const_value == value_type->getDefault())
+                return false;
+
+            if (const auto map_keys_index = getKeyIndex(fmt::format("mapKeys({})", map_column_name)))
             {
-                /// Same as arrayElement: skip when comparing with default value because
-                /// the subcolumn returns default for keys that don't exist in the map.
-                if (const_value == value_type->getDefault())
-                    return false;
-
-                if (map_keys_index)
-                {
-                    key_index = map_keys_index;
-                    const_value = serialized_key;
-                    const_source_type = make_intrusive<DataTypeString>();
-                }
-                else
-                {
-                    key_index = map_values_idx;
-                    reads_map_element_against_values_index = true;
-                }
+                key_index = map_keys_index;
+                const_value = serialized_key;
+                const_source_type = make_intrusive<DataTypeString>();
             }
+            else if (const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
+            {
+                key_index = map_values_idx;
+                reads_map_element_against_values_index = true;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (!isMapKeySubcolumn(column_name, map_column_name, columns))
+                return false;
         }
     }
 

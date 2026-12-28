@@ -124,6 +124,26 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_sibling_text_kv SELECT tuple(CAST('{"m" : {"nokey" : "json"}}', 'JSON(m Map(String, String))'), map('abc', 'physical'));
 SELECT 'sibling JSON path, text over the map, keyValuePairs', count() FROM t_sibling_text_kv WHERE c.j.m.key_abc = 'physical';
 
+-- A map key or a JSON path of this shape must not use an index on a column that is named like an expression over it.
+DROP TABLE IF EXISTS t_expression_names;
+CREATE TABLE t_expression_names
+(
+    m Map(String, String),
+    n Map(String, Map(String, String)),
+    j JSON,
+    `lower(m.key_k)` String,
+    `mapKeys(n.key_k)` Array(String),
+    `lower(j.a.key_k.:\`String\`)` String,
+    INDEX idx_map `lower(m.key_k)` TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1,
+    INDEX idx_nested_map `mapKeys(n.key_k)` TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1,
+    INDEX idx_json `lower(j.a.key_k.:\`String\`)` TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_expression_names VALUES ({'k' : 'HIT'}, {'k' : {'hit' : 'v'}}, '{"a" : {"key_k" : "HIT"}}', 'other', ['other'], 'other');
+SELECT 'column named as lower() of a map key', count() FROM t_expression_names WHERE hasTokenCaseInsensitive(m.key_k, 'hit');
+SELECT 'column named as mapKeys() of a nested map', count() FROM t_expression_names WHERE mapContainsKey(n.key_k, 'hit');
+SELECT 'column named as lower() of a JSON path', count() FROM t_expression_names WHERE hasTokenCaseInsensitive(j.a.key_k.:String, 'hit');
+
 -- An `EPHEMERAL` column cannot be read, so it does not claim the name: the predicate reads the map key or the JSON
 -- path, which is absent, and the index must be applied and must prune. Expecting `1 1`.
 DROP TABLE IF EXISTS t_ephemeral_map_key;
@@ -167,5 +187,6 @@ DROP TABLE t_sibling_tokenbf;
 DROP TABLE t_sibling_text_keys;
 DROP TABLE t_sibling_text_values;
 DROP TABLE t_sibling_text_kv;
+DROP TABLE t_expression_names;
 DROP TABLE t_ephemeral_map_key;
 DROP TABLE t_ephemeral_json_path;
