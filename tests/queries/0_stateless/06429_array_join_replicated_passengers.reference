@@ -53,9 +53,12 @@
 1249975000
 25000
 4999950000
+4999900000
+50000
 06429_guarded_lambda	1
 06429_guarded_max	1
 06429_guarded_nullable	1
+06429_guarded_nullable_sort	1
 06429_guarded_string	1
 20
 0

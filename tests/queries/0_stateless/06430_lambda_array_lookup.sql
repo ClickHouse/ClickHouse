@@ -53,11 +53,21 @@ INSERT INTO captured_lc SELECT arrayMap(x -> toString(x), range(100000));
 SELECT arraySum(arrayMap(i -> length(s[i]), range(1, 100001)))
 FROM captured_lc SETTINGS max_memory_usage = '100Mi', log_comment = '06430_low_cardinality';
 
+SELECT arraySum(arrayMap(i -> length(arraySlice(s, i, 2)[1]), range(1, 100001)))
+FROM captured_lc SETTINGS max_memory_usage = '100Mi', log_comment = '06430_low_cardinality_slice';
+
+-- ARRAY JOIN supplies a replicated capture and a different index shift for each pass.
+CREATE TEMPORARY TABLE captured_join (a Array(UInt64), r Array(UInt64));
+INSERT INTO captured_join SELECT range(50000), [0, 1];
+SELECT sum(arraySum(arrayMap(i -> a[i + x], range(1, 50000))))
+FROM captured_join ARRAY JOIN r AS x
+SETTINGS max_memory_usage = '100Mi', log_comment = '06430_replicated';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_low_cardinality', '06430_nested_slice', '06430_nullable_slice',
+    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_low_cardinality', '06430_low_cardinality_slice', '06430_replicated', '06430_nested_slice', '06430_nullable_slice',
         '06430_nullable_string_slice', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
 GROUP BY log_comment ORDER BY log_comment;
 
@@ -104,4 +114,7 @@ CREATE TEMPORARY TABLE large_lc (s Array(LowCardinality(String)));
 INSERT INTO large_lc SELECT [repeat('xx', 524288)];
 SELECT arraySum(arrayMap(i -> length(s[1 + i % 2]), range(256)))
 FROM large_lc SETTINGS max_memory_usage = '100Mi';
+-- The second joined row repeats the same large decoded value.
+SELECT sum(arraySum(arrayMap(i -> length(arraySlice(s, 1 + (i + x) % 2, 2)[1]), range(256))))
+FROM large_lc ARRAY JOIN [0, 1] AS x SETTINGS max_memory_usage = '100Mi';
 SELECT arrayMap(i -> isNull(arrayElementOrNull(s, i)), [-1, 0, 2]) FROM large_lc;

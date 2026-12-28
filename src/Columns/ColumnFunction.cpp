@@ -585,7 +585,10 @@ struct CaptureCharge
 
         /// Arbitrary indexes can repeatedly select the largest contiguous slice.
         /// Slide once per source row. byteSizeAt includes nested offsets and null maps.
-        const auto & array = assert_cast<const ColumnArray &>(*column);
+        const auto * replicated = typeid_cast<const ColumnReplicated *>(column);
+        if (replicated)
+            row = replicated->getIndexes().getIndexAt(row);
+        const auto & array = assert_cast<const ColumnArray &>(replicated ? *replicated->getNestedColumn() : *column);
         const auto & rows = array.getOffsets();
         const auto & data = array.getData();
         const size_t begin = rows[static_cast<ssize_t>(row) - 1];
@@ -613,7 +616,11 @@ using CaptureCharges = VectorWithMemoryTracking<CaptureCharge>;
 static bool onlyUsedForArrayLookup(
     const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures, CaptureCharges & charged)
 {
-    const auto * array = typeid_cast<const ColumnArray *>(captures[position].column.get());
+    /// ARRAY JOIN may already have supplied indexes. ColumnReplicated::replicate
+    /// expands only those indexes. Keep the logical column for per-row charges.
+    const auto * column = captures[position].column.get();
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(column);
+    const auto * array = typeid_cast<const ColumnArray *>(replicated ? replicated->getNestedColumn().get() : column);
     if (!array || typeid_cast<const ColumnMap *>(&array->getData()))
         return false;
 
@@ -654,8 +661,6 @@ static bool onlyUsedForArrayLookup(
         const auto name = node.function_base->getName();
         if (name == "arraySlice" && node.children.size() == 3)
         {
-            if (array->getData().lowCardinality())
-                return false;
             const auto * length = node.children[2];
             const IColumn * size_column = length->column.get();
             /// The analyzer may pass a literal as a constant lambda capture.
@@ -670,10 +675,10 @@ static bool onlyUsedForArrayLookup(
             /// Each slice materializes an offset and at most the requested number
             /// of elements. Negative lengths can return the entire source row.
             const Int64 count = size_column->getInt(0);
-            /// Replicated generic sources support nested arrays and nullable elements too.
+            /// LowCardinality::byteSizeAt charges the decoded dictionary value for each occurrence.
             if (!array->getData().valuesHaveFixedSize())
             {
-                charged.emplace_back(array, static_cast<size_t>(count), true);
+                charged.emplace_back(column, static_cast<size_t>(count), true);
                 found = true;
                 continue;
             }
@@ -683,14 +688,14 @@ static bool onlyUsedForArrayLookup(
             const size_t limit = (lambda_batch_budget - sizeof(IColumn::Offset)) / element_size;
             const size_t bytes = count < 0 || static_cast<size_t>(count) > limit
                 ? lambda_batch_budget + 1 : sizeof(IColumn::Offset) + static_cast<size_t>(count) * element_size;
-            charged.emplace_back(array, bytes);
+            charged.emplace_back(column, bytes);
         }
         else if (node.children.size() != 2 || (name != "arrayElement" && name != "arrayElementOrNull"))
             return false;
         else if (array->getData().lowCardinality())
             /// Default LowCardinality conversion decodes the compact array and preserves
             /// replication for executeReplicated. Budget for repeated picks of the largest value.
-            charged.emplace_back(array, 1, true);
+            charged.emplace_back(column, 1, true);
         found = true;
     }
     return found;
@@ -720,7 +725,8 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
         if (column->isConst())
             continue;
         const size_t previous_size = charged.size();
-        if (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, captured_columns, charged))
+        if (expression && (column->isReplicated() || isLazyReplicationUseful(column))
+            && onlyUsedForArrayLookup(*expression, i, captured_columns, charged))
             continue;
         /// A mixed consumer requires the full row regardless of traversal order.
         charged.resize(previous_size);

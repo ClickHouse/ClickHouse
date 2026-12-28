@@ -11,13 +11,17 @@
 4999950000
 50000
 488890
+488890
+2499900001
 06430_computed	1
 06430_fixed_slice	1
 06430_low_cardinality	1
+06430_low_cardinality_slice	1
 06430_nested_slice	1
 06430_nullable_slice	1
 06430_nullable_string_slice	1
 06430_numeric	1
+06430_replicated	1
 06430_slice	1
 06430_slice_multiple	1
 06430_slice_two	1
@@ -37,4 +41,5 @@
 16777216
 134217728
 134217728
+268435456
 [0,1,1]

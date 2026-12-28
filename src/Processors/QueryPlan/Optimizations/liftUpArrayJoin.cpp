@@ -189,9 +189,9 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
         const auto * array = typeid_cast<const DataTypeArray *>(input->result_type.get());
         if (!array)
             continue;
-        /// Direct reductions handle nulls internally. Keep the original restrictions for lambdas and sorts.
+        /// Unary sorts and reductions handle nulls internally. Unwrap only for the type check.
         const auto & nested = array->getNestedType();
-        const auto element = operation == &node && args.size() == 1 ? removeNullable(nested) : nested;
+        const auto element = args.size() == 1 ? removeNullable(nested) : nested;
         if (isNativeNumber(element) || isString(element))
             split_nodes.insert(&node);
     }
