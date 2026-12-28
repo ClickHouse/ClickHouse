@@ -6,6 +6,8 @@
 /// compute 8 digests simultaneously. On other architectures, uses a scalar
 /// multi-buffer approach with 4 independent dependency chains.
 
+#include <Functions/FunctionMD5.h>
+
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -23,6 +25,7 @@
 
 #if USE_SSL
 #    include <Common/Crypto/OpenSSLInitializer.h>
+#    include <Functions/FunctionsHashing.h>
 #endif
 
 /// Not tied to USE_X86_64_MULTITARGET_CODE: the AVX2 kernel below is compiled whenever the build target has
@@ -39,6 +42,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <base/sanitizer_defs.h>
 
 #if CH_SIMD_ARM
@@ -933,6 +937,109 @@ public:
 
 
 #ifndef MD5_GTEST_UNIT_TEST
+
+#if USE_SSL
+
+namespace
+{
+
+/// The most lanes of any kernel.
+constexpr size_t HALF_MD5_BATCH = 32;
+
+/// `get_row(i)` returns the bytes of row `i`. It is called for a whole batch before the hashes of the batch are written.
+template <typename GetRow>
+void halfMD5Rows(size_t num_rows, UInt64 * hashes, GetRow && get_row)
+{
+    if (num_rows == 0)
+        return;
+
+    /// The kernel does not use OpenSSL, but its configuration can forbid MD5.
+    if (!OpenSSLInitializer::instance().isMD5Available())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function halfMD5 is not available: MD5 is disabled in OpenSSL");
+
+    size_t lanes = 2 * TargetSpecific::Default::BaselineMD5Ops::lanes;
+    auto * compute = &TargetSpecific::Default::md5MultiBufCompute<TargetSpecific::Default::BaselineMD5Ops>;
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_v4))
+    {
+        lanes = 2 * TargetSpecific::x86_64_v4::AVX512MD5Ops::lanes;
+        compute = &TargetSpecific::x86_64_v4::md5MultiBufCompute<TargetSpecific::x86_64_v4::AVX512MD5Ops>;
+    }
+#endif
+    chassert(lanes <= HALF_MD5_BATCH);
+
+    for (size_t begin = 0; begin < num_rows; begin += lanes)
+    {
+        const size_t batch = std::min(lanes, num_rows - begin);
+        const uint8_t * inputs[HALF_MD5_BATCH];
+        size_t lengths[HALF_MD5_BATCH];
+        size_t total_blocks = 0;
+        size_t max_blocks = 0;
+        for (size_t i = 0; i < batch; ++i)
+        {
+            const std::string_view row = get_row(begin + i);
+            inputs[i] = reinterpret_cast<const uint8_t *>(row.data());
+            lengths[i] = row.size();
+            const size_t blocks = numMD5Blocks(row.size());
+            total_blocks += blocks;
+            max_blocks = std::max(max_blocks, blocks);
+        }
+
+        /// The kernel runs all lanes up to the longest row, and one block of all lanes costs about two blocks of OpenSSL.
+        if (total_blocks < 2 * max_blocks)
+        {
+            for (size_t i = 0; i < batch; ++i)
+                hashes[begin + i] = HalfMD5Impl::apply(reinterpret_cast<const char *>(inputs[i]), lengths[i]);
+            continue;
+        }
+
+        uint8_t digests[HALF_MD5_BATCH * MD5_DIGEST_LEN];
+        compute(inputs, lengths, digests, batch);
+        for (size_t i = 0; i < batch; ++i)
+            hashes[begin + i] = unalignedLoadBigEndian<UInt64>(digests + i * MD5_DIGEST_LEN);
+    }
+}
+
+template <typename GetRhs>
+void halfMD5CombineRows(UInt64 * hashes, size_t num_rows, GetRhs && get_rhs)
+{
+    UInt64 pairs[HALF_MD5_BATCH][2];
+    halfMD5Rows(num_rows, hashes, [&](size_t i)
+    {
+        auto & pair = pairs[i % HALF_MD5_BATCH];
+        unalignedStoreLittleEndian<UInt64>(&pair[0], hashes[i]);
+        unalignedStoreLittleEndian<UInt64>(&pair[1], get_rhs(i));
+        return std::string_view(reinterpret_cast<const char *>(pair), sizeof(pair));
+    });
+}
+
+}
+
+void halfMD5Strings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 * hashes)
+{
+    halfMD5Rows(num_rows, hashes, [&](size_t i)
+    {
+        const UInt64 begin = offsets[static_cast<ssize_t>(i) - 1];
+        return std::string_view(chars + begin, offsets[i] - begin);
+    });
+}
+
+void halfMD5FixedStrings(const char * chars, size_t n, size_t num_rows, UInt64 * hashes)
+{
+    halfMD5Rows(num_rows, hashes, [&](size_t i) { return std::string_view(chars + i * n, n); });
+}
+
+void halfMD5Combine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows)
+{
+    halfMD5CombineRows(hashes, num_rows, [&](size_t i) { return rhs[i]; });
+}
+
+void halfMD5CombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows)
+{
+    halfMD5CombineRows(hashes, num_rows, [&](size_t) { return rhs; });
+}
+
+#endif
 
 /// The baseline kernel is fixed by the build flags, so the only thing left to decide at runtime is
 /// AVX-512. Everything except execution comes from the base class.
