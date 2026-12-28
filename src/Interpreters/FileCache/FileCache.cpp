@@ -1,3 +1,4 @@
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -124,6 +125,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
+    extern const FileCacheSettingsBool enable_filesystem_query_cache_limit;
     extern const FileCacheSettingsBool allow_dynamic_cache_resize;
     extern const FileCacheSettingsUInt64 dynamic_resize_lock_wait_ms;
     extern const FileCacheSettingsBool use_split_cache;
@@ -242,6 +244,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -255,6 +263,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -306,6 +315,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -442,7 +452,8 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
 
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
+    if (settings[FileCacheSetting::enable_filesystem_query_cache_limit])
+        query_limit = std::make_unique<FileCacheQueryLimit>();
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -739,7 +750,7 @@ FileSegments FileCache::getImpl(
     return result;
 }
 
-std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size)
+std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size)
 {
     chassert(size > 0);
     chassert(size <= aligned_size);
@@ -773,6 +784,7 @@ std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size
     size_t end_pos_non_included = offset + size;
     size_t remaining_size = aligned_size;
 
+    const size_t max_size = max_file_segment_size.load();
     while (current_pos < end_pos_non_included)
     {
         auto current_file_segment_size = std::min(remaining_size, max_size);
@@ -811,8 +823,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
     size_t non_aligned_right_offset,
     size_t file_segments_limit,
     bool fill_with_detached_file_segments,
-    const CreateFileSegmentSettings & create_settings,
-    size_t max_size)
+    const CreateFileSegmentSettings & create_settings)
 {
     /// There are segments [segment1, ..., segmentN]
     /// (non-overlapping, non-empty, ascending-ordered) which (maybe partially)
@@ -876,7 +887,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, hole_size, hole_size, max_size);
+            const auto ranges = splitRange(current_pos, hole_size, hole_size);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
         }
@@ -923,7 +934,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size, max_size);
+            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
 
@@ -960,7 +971,7 @@ FileSegmentsHolderPtr FileCache::trySet(
     }
     else
     {
-        const auto ranges = splitRange(offset, size, size, max_file_segment_size.load());
+        const auto ranges = splitRange(offset, size, size);
         size_t file_segments_count = 0;
         file_segments = createFileSegmentsFromRanges(*locked_key, ranges, file_segments_count, /* file_segments_limit */0, create_settings);
     }
@@ -1003,9 +1014,7 @@ FileCache::getOrSet(
     /// 2. max_file_segments_limit
     FileSegment::Range result_range = initial_range;
 
-    /// A file segment is at most `max_size` (reloadable, so read once), a wider window would leave `offset` outside the first segment.
-    const size_t max_size = max_file_segment_size.load();
-    const size_t alignment = std::min(boundary_alignment_.value_or(boundary_alignment), max_size);
+    const size_t alignment = boundary_alignment_.value_or(boundary_alignment);
     const auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
     auto aligned_end_offset = (file_size
         ? std::min(FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment), file_size)
@@ -1110,7 +1119,7 @@ FileCache::getOrSet(
 
     if (file_segments.empty())
     {
-        auto ranges = splitRange(result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size(), max_size);
+        auto ranges = splitRange(result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size());
         size_t file_segments_count = file_segments.size();
         file_segments.splice(
             file_segments.end(),
@@ -1122,7 +1131,7 @@ FileCache::getOrSet(
         chassert(file_segments.back()->range().left <= result_range.right);
 
         fillHolesWithEmptyFileSegments(
-            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false, create_settings, max_size);
+            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false, create_settings);
 
         if (!file_segments.front()->range().contains(result_range.left))
         {
@@ -1181,8 +1190,7 @@ FileSegmentsHolderPtr FileCache::get(
             }
 
             fillHolesWithEmptyFileSegments(
-                *locked_key, file_segments, range, offset + size - 1, file_segments_limit, /* fill_with_detached */true, CreateFileSegmentSettings{},
-                max_file_segment_size.load());
+                *locked_key, file_segments, range, offset + size - 1, file_segments_limit, /* fill_with_detached */true, CreateFileSegmentSettings{});
 
             chassert(!file_segments_limit || file_segments.size() <= file_segments_limit);
             holder = std::make_unique<FileSegmentsHolder>(std::move(file_segments));
@@ -1286,14 +1294,15 @@ KeyMetadata::iterator FileCache::addFileSegment(
     return file_segment_metadata_it;
 }
 
-bool FileCache::tryIncreasePriority(Priority::Iterator & iterator, bool is_space_reservation_complete)
+bool FileCache::tryIncreasePriority(FileSegment & file_segment)
 {
     /// Skipped while a dynamic resize holds `dynamic_resize_lock` exclusively
     /// (see the comment on `dynamic_resize_lock`). Policies which cannot resize never take it.
     std::shared_lock lock(dynamic_resize_lock, std::defer_lock);
     if (supports_dynamic_resize && !lock.try_lock())
         return false;
-    return main_priority->tryIncreasePriority(iterator, is_space_reservation_complete, cache_state_guard);
+    return main_priority->tryIncreasePriority(
+        *file_segment.getQueueIterator(), file_segment.isCompleted(), cache_state_guard);
 }
 
 bool FileCache::tryReserve(
@@ -1320,7 +1329,10 @@ bool FileCache::tryReserve(
         return false;
     }
 
-    IFileCachePriority::SharedEvictionCursor::ActiveEvictor reserve_evictor(reserve_cursor);
+    cache_reserve_active_threads.fetch_add(1, std::memory_order_relaxed);
+    SCOPE_EXIT({
+        cache_reserve_active_threads.fetch_sub(1, std::memory_order_relaxed);
+    });
 
     LOG_TEST(log, "Trying to reserve space ({} bytes) for {}:{}", size, file_segment.key(), file_segment.offset());
 
@@ -1360,7 +1372,14 @@ bool FileCache::doTryReserve(
     /// in which case the queue entry is left unchanged.
     const size_t aligned_delta = file_segment.computeDiskAccountedDelta(size);
 
-    std::unique_ptr<EvictionInfo> main_eviction_info;
+    /// In case of per query cache limit (by default disabled),
+    /// we add/remove entries from both (main_priority and query_priority) priority queues,
+    /// but iterate entries in order of query_priority, while checking the limits in both.
+    Priority * query_priority = nullptr;
+    FileCacheQueryLimit::QueryContextPtr query_context;
+
+    std::unique_ptr<EvictionInfo> main_eviction_info; /// Server scoped cache limits eviction info.
+    std::unique_ptr<EvictionInfo> query_eviction_info; /// Query scoped cache limits eviction info.
 
     /// First collect "eviction info" under cache state lock, which will tell us
     /// how much do we need to evict in order to make sure we have enough space in cache.
@@ -1377,6 +1396,35 @@ bool FileCache::doTryReserve(
             failure_reason = "cache contention";
             return false;
         }
+        /// Check per-query cache limits.
+        if (query_limit)
+        {
+            query_context = query_limit->tryGetQueryContext();
+            if (query_context)
+            {
+                query_priority = &query_context->getPriority();
+                if (!query_priority->canFit(aligned_delta, required_elements_num, lock, /* reservee */nullptr, origin_info)
+                    && !query_context->recacheOnFileCacheQueryLimitExceeded())
+                {
+                    LOG_TEST(
+                        log, "Query limit exceeded, space reservation failed, "
+                        "recache_on_query_limit_exceeded is disabled (while reserving for {}:{} with size {}): {}",
+                        file_segment.key(), file_segment.offset(), size, query_priority->getStateInfoForLog(lock));
+
+                    failure_reason = "query limit exceeded";
+                    reserve_stat.not_enough_space = true;
+                    return false;
+                }
+                query_eviction_info = query_priority->collectEvictionInfo(
+                    aligned_delta,
+                    required_elements_num,
+                    main_priority_iterator.get(),
+                    /* is_total_space_cleanup */false,
+                    origin_info,
+                    lock);
+            }
+        }
+
         /// Check server-wide cache limits.
         main_eviction_info = main_priority->collectEvictionInfo(
             aligned_delta,
@@ -1387,7 +1435,8 @@ bool FileCache::doTryReserve(
             lock);
 
         /// Can we already just increment size for the queue entry and quit?
-        if (main_priority_iterator && !main_eviction_info->requiresEviction())
+        /// TODO: allow to quit here if query_context != nullptr.
+        if (main_priority_iterator && !main_eviction_info->requiresEviction() && !query_context)
         {
             main_eviction_info->releaseHoldSpace(lock);
             if (aligned_delta)
@@ -1406,9 +1455,9 @@ bool FileCache::doTryReserve(
     /// Collect candidates for eviction and
     /// evict them from in-memory state and from filesystem.
     if (!doEviction(
-        *main_eviction_info, origin_info,
+        *main_eviction_info, query_eviction_info.get(), file_segment, origin_info,
         main_priority_iterator, reserve_stat, eviction_candidates,
-        failure_reason))
+        query_priority, failure_reason))
     {
         chassert(!failure_reason.empty());
         reserve_stat.not_enough_space = true;
@@ -1416,6 +1465,7 @@ bool FileCache::doTryReserve(
     }
 
     bool added_new_main_entry = !main_priority_iterator;
+    Priority::IteratorPtr query_priority_iterator;
 
     if (!main_priority_iterator || eviction_candidates.requiresAfterEvictWrite())
     {
@@ -1455,16 +1505,34 @@ bool FileCache::doTryReserve(
 
     try
     {
+        /// Mirror the new main-priority entry into the query context only when a new main entry
+        /// was created: nothing here decreases the per-query counters, so mirroring every
+        /// reservation would make them grow without bound. The full per-query accounting is
+        /// fixed separately in https://github.com/ClickHouse/ClickHouse/pull/114165.
+        /// Inside the `try` on purpose: if `add` throws, the size-0 main entry must be invalidated.
+        if (query_context && added_new_main_entry)
+        {
+            auto query_lock = query_limit->lock();
+            query_priority_iterator = query_context->tryGet(file_segment.key(), file_segment.offset(), query_lock);
+            if (!query_priority_iterator)
+                query_context->add(file_segment.getKeyMetadata(), file_segment.offset(), /* size */0, query_lock);
+        }
+
         /// Blocking, unlike the timed `tryLockFor` taken before eviction: eviction has already
         /// deleted files from disk, so giving up now would throw that work away and still fail.
         auto lock = cache_state_guard.lock();
         main_eviction_info->releaseHoldSpace(lock);
+        if (query_eviction_info)
+            query_eviction_info->releaseHoldSpace(lock);
 
         eviction_candidates.afterEvictState(lock);
         if (aligned_delta)
         {
             main_priority_iterator->incrementSize(aligned_delta, lock);
             main_size_incremented = true;
+
+            if (query_priority_iterator)
+                query_priority_iterator->incrementSize(aligned_delta, lock);
         }
     }
     catch (...)
@@ -1493,19 +1561,26 @@ bool FileCache::doTryReserve(
 
 bool FileCache::doEviction(
     EvictionInfo & main_eviction_info,
+    EvictionInfo * query_eviction_info,
+    FileSegment & file_segment,
     const OriginInfo & origin_info,
     const IFileCachePriority::IteratorPtr & main_priority_iterator,
     FileCacheReserveStat & reserve_stat,
     EvictionCandidates & eviction_candidates,
+    Priority * query_priority,
     std::string & failure_reason)
 {
     LOG_TEST(log, "Main eviction info {}", main_eviction_info.toString());
+    if (query_priority)
+        LOG_TEST(log, "Query eviction info {}", query_eviction_info->toString());
 
-    if (!main_eviction_info.requiresEviction())
+    if (!main_eviction_info.requiresEviction()
+        && (!query_eviction_info || !query_eviction_info->requiresEviction()))
         return true;
 
     /// If there is at least something we need to evict,
     /// we need to collect "eviction candidates".
+    /// This is done under "read (shared) lock" for query priority queue.
     {
         auto on_cannot_evict_enough_space_message = [&](const IFileCachePriority & priority)
         {
@@ -1520,12 +1595,44 @@ bool FileCache::doEviction(
                 CurrentMetrics::get(CurrentMetrics::FilesystemCacheDownloadQueueElements));
         };
 
+        /// Under sustained concurrency the `Reserve` eviction cursor is never reset, so eviction
+        /// degrades from strict LRU order to a clock-like sweep. This is a deliberate trade-off:
+        /// resuming from the cursor is cheaper than rescanning the queue head on every reservation.
+        const bool resume_reserve_cursor = cache_reserve_active_threads.load(std::memory_order_relaxed) > 1;
+        const auto eviction_cursor = resume_reserve_cursor
+            ? IFileCachePriority::EvictionCursor::Reserve
+            : IFileCachePriority::EvictionCursor::FromHead;
+        if (!resume_reserve_cursor)
+            main_priority->resetEvictionPos(IFileCachePriority::EvictionCursor::Reserve);
+
+        if (query_eviction_info && query_eviction_info->requiresEviction())
+        {
+            chassert(query_priority);
+            if (!query_priority->collectCandidatesForEviction(
+                    *query_eviction_info,
+                    reserve_stat,
+                    eviction_candidates,
+                    /* reservee */{},
+                    eviction_cursor,
+                    /* max_candidates_size */0,
+                    /* is_total_space_cleanup */false,
+                    origin_info,
+                    cache_state_guard))
+            {
+                failure_reason = on_cannot_evict_enough_space_message(*query_priority);
+                return false;
+            }
+
+            LOG_TEST(log, "Query limits satisfied (while reserving for {}:{})",
+                     file_segment.key(), file_segment.offset());
+        }
+
         if (!main_priority->collectCandidatesForEviction(
                 main_eviction_info,
                 reserve_stat,
                 eviction_candidates,
                 main_priority_iterator,
-                reserve_cursor.getCursor(*main_priority),
+                eviction_cursor,
                 /* max_candidates_size */0,
                 /* is_total_space_cleanup */false,
                 origin_info,
@@ -1589,11 +1696,8 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
     if (shutdown)
         return;
 
-    fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
-    {
-        while (fiu_fail(FailPoints::file_cache_stall_free_space_ratio_keeping_thread))
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    });
+    while (fiu_fail(FailPoints::file_cache_stall_free_space_ratio_keeping_thread))
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     Stopwatch watch;
     size_t reschedule_ms = free_space_keeping_reschedule_ms;
@@ -1690,36 +1794,37 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
@@ -1808,6 +1913,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
@@ -2985,6 +3099,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
 
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
+
     SizeLimits result_limits;
     bool modified_size_limit = false;
     try
@@ -3207,6 +3324,17 @@ bool FileCache::doDynamicResizeImpl(
     }
 
     return false;
+}
+
+FileCache::QueryContextHolderPtr FileCache::getQueryContextHolder(
+    const String & query_id, const FilesystemCacheSettings & cache_settings)
+{
+    if (!query_limit || cache_settings.max_download_size_per_query == 0)
+        return {};
+
+    auto lock = query_limit->lock();
+    auto context = query_limit->getOrSetQueryContext(query_id, cache_settings, lock);
+    return std::make_unique<QueryContextHolder>(query_id, this, query_limit.get(), std::move(context));
 }
 
 std::vector<FileSegment::Info> FileCache::sync()

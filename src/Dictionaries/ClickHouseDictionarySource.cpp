@@ -5,6 +5,7 @@
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/SettingsChanges.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Interpreters/ActionsDAG.h>
@@ -20,14 +21,13 @@
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
 #include <QueryPipeline/BlockIO.h>
-#include <Parsers/ParserQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ExternalQueryBuilder.h>
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Access/AccessControl.h>
 
 namespace DB
 {
@@ -35,7 +35,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
 }
 
 namespace
@@ -109,14 +109,9 @@ std::string ClickHouseDictionarySource::getUpdateFieldAndDate()
     if (update_time != std::chrono::system_clock::from_time_t(0))
     {
         time_t hr_time = std::chrono::system_clock::to_time_t(update_time) - configuration.update_lag;
-        /// A column that can hold text (its type name contains `String` or `Dynamic`) is compared with local wall-clock text,
-        /// any other type with a Unix timestamp (the same instant in any time zone), zero-padded because a shorter number can
-        /// be rejected or read as `YYYYMMDD`.
-        std::string bound = fmt::format(
-            "if(toTypeName({0}) LIKE '%String%' OR toTypeName({0}) LIKE '%Dynamic%', '{1}', '{2:010}')",
-            configuration.update_field, DateLUT::instance().timeToString(hr_time), std::max<time_t>(hr_time, 0));
+        std::string str_time = DateLUT::instance().timeToString(hr_time);
         update_time = std::chrono::system_clock::now();
-        return query_builder->composeUpdateQueryWithBound(configuration.update_field, bound);
+        return query_builder->composeUpdateQuery(configuration.update_field, str_time);
     }
 
     update_time = std::chrono::system_clock::now();
@@ -168,26 +163,6 @@ std::string ClickHouseDictionarySource::toString() const
     return "ClickHouse: " + configuration.db + '.' + configuration.table + (where.empty() ? "" : ", where: " + where);
 }
 
-namespace
-{
-
-/// The query text comes from the dictionary definition (possibly a `CREATE DICTIONARY` written by a user
-/// who has no other privileges), and for a local source it is executed as an `internal` query on behalf
-/// of the configured user. So only a `SELECT` is allowed: any other statement (`CREATE TABLE`, ...)
-/// would run with the access checks of `internal` queries skipped.
-void checkQueryIsSelect(const String & query, const char * description, const char * error_message)
-{
-    const char * query_begin = query.data();
-    const char * query_end = query.data() + query.size();
-    ParserQuery parser(query_end);
-    ASTPtr ast = parseQuery(parser, query_begin, query_end, description, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-
-    if (!ast || ast->getQueryKind() != IAST::QueryKind::Select)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
-}
-
-}
-
 ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 {
     /// Copy context because results of scalar subqueries potentially could be cached
@@ -210,7 +185,7 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
 
     auto context_copy = createQueryContext();
 
-    checkQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
+    checkDictionaryQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
 
     if (configuration.is_local)
     {
@@ -236,7 +211,7 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
 {
     LOG_TRACE(log, "Performing invalidate query");
 
-    checkQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+    checkDictionaryQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
 
     auto context_copy = createQueryContext();
     context_copy->setCurrentQueryId("");
@@ -295,7 +270,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             configuration.emplace(Configuration{
                 .host = host,
                 .user = named_collection->getAnyOrDefault<String>({"user", "username"}, "default"),
-                .password = named_collection->getOrDefault<SecretString>("password"),
+                .password = named_collection->getOrDefault<String>("password", ""),
                 .proto_send_chunked = named_collection->getOrDefault<String>("proto_send_chunked", "notchunked"),
                 .proto_recv_chunked = named_collection->getOrDefault<String>("proto_recv_chunked", "notchunked"),
                 .quota_key = named_collection->getOrDefault<String>("quota_key", ""),
@@ -321,7 +296,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             configuration.emplace(Configuration{
                 .host = host,
                 .user = config.getString(settings_config_prefix + ".user", "default"),
-                .password = SecretString(config.getString(settings_config_prefix + ".password", "")),
+                .password = config.getString(settings_config_prefix + ".password", ""),
                 .proto_send_chunked = config.getString(settings_config_prefix + ".proto_caps.send", "notchunked"),
                 .proto_recv_chunked = config.getString(settings_config_prefix + ".proto_caps.recv", "notchunked"),
                 .quota_key = config.getString(settings_config_prefix + ".quota_key", ""),
@@ -343,7 +318,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         {
             /// We should set user info even for the case when the dictionary is loaded in-process (without TCP communication).
             Session session(global_context, ClientInfo::Interface::LOCAL);
-            session.authenticate(configuration->user, String(configuration->password), Poco::Net::SocketAddress{});
+            session.authenticate(configuration->user, configuration->password, Poco::Net::SocketAddress{});
             context = session.makeQueryContext();
         }
         else
@@ -354,7 +329,31 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
-        context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        auto settings_changes = readSettingsFromDictionaryConfig(config, config_prefix);
+        if (configuration->is_local)
+        {
+            /// Keep ignoring unknown names: the clamp throws on them.
+            const auto & access_control = context->getAccessControl();
+            std::erase_if(settings_changes, [&](const SettingChange & change)
+            {
+                return change.name != "profile" && !access_control.isSettingNameAllowed(change.name);
+            });
+
+            std::optional<Field> filters;
+            if (const auto * value = settings_changes.tryGet("additional_table_filters"))
+                filters = *value;
+
+            context->clampToSettingsConstraintsRejectingInvalidChanges(settings_changes, SettingSource::QUERY);
+
+            const auto * clamped_filters = settings_changes.tryGet("additional_table_filters");
+            if (filters && (!clamped_filters || *clamped_filters != *filters))
+            {
+                context->checkSettingsConstraints(SettingChange{"additional_table_filters", *filters}, SettingSource::QUERY);
+                throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+                    "The settings before additional_table_filters in the settings of the dictionary do not allow its source user to change them");
+            }
+        }
+        context->applySettingsChanges(settings_changes);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");
@@ -369,7 +368,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         return std::make_unique<ClickHouseDictionarySource>(dict_struct, *configuration, sample_block, context);
     };
 
-    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}}, Documentation{
+    /// `secure` chooses the default port when the collection stores no `port`.
+    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}, .destination_keys = {"host", "port", "secure"}, .data_keys = {"db", "database", "table", "query", "where"}, .applies_dictionary_settings = true}, Documentation{
         .description = R"DOCS_MD(
 # ClickHouse dictionary source
 

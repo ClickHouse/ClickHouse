@@ -172,29 +172,63 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
+{
+    for (const auto & part : parts)
+    {
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
+    }
+}
+
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+    auto & remaining_marks = part_remaining_marks.at(part_index).value;
+    /// When the last task of the part is done with the marks it reads, the result of the part, if any, is released.
+    const size_t task_marks = task.getNumMarksToRead();
+    const auto release_task_marks = [&]
+    {
+        if (remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks)
+            index_reader_pool->clear(part_index);
+    };
+
+    bool evaluate_for_task = evaluate_skip_indexes_per_task;
+    if (evaluate_for_task && min_marks_to_evaluate_skip_indexes_per_task)
+    {
+        auto & part = *parts_evaluated_per_task.at(part_index);
+        std::call_once(part.decided, [&] { part.per_task = task_marks >= min_marks_to_evaluate_skip_indexes_per_task; });
+        evaluate_for_task = part.per_task;
+    }
+
+    if (evaluate_for_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        auto result = index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getAllUpdatedColumns(),
+            task.getSkipIndexReaders());
+        release_task_marks();
+        return result;
+    }
+
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;
-    auto & remaining_marks = part_remaining_marks.at(part_index).value;
 
     auto storage_snapshot = task.getMainReader().getStorageSnapshot();
-    const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
-    const auto & value_updated_columns = task.getInfo().alter_conversions->getValueUpdatedColumns();
+    const auto & all_updated_columns = task.getInfo().alter_conversions->getAllUpdatedColumns();
     auto index_read_result = index_reader_pool->getOrBuildIndexReadResult(
-        part_index, task.getInfo().data_part_info, skip_input, projection_parts_ranges, storage_snapshot->metadata, all_updated_columns, value_updated_columns);
+        part_index, task.getInfo().data_part_info, skip_input, projection_parts_ranges, storage_snapshot->metadata, all_updated_columns);
 
     /// Atomically subtract the number of marks this task will read from the total remaining marks. If the
     /// remaining marks after subtraction reach zero, this is the last task for the part, and we can trigger
     /// cleanup of any per-part cached resources (e.g., skip index read result or projection index bitmaps).
-    size_t task_marks = task.getNumMarksToRead();
-    bool part_last_task = remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks;
-
-    if (part_last_task)
-        index_reader_pool->clear(part_index);
+    release_task_marks();
 
     return index_read_result;
 }
@@ -449,9 +483,6 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     if (prewhere_info &&
         (!enable_multiple_prewhere_read_steps || !tryBuildPrewhereSteps(prewhere_info, actions_settings, prewhere_actions, force_short_circuit_execution, read_ahead_prewhere_columns, &index_read_tasks)))
     {
-        const bool prewhere_is_entirely_query_predicate
-            = prewhereIsEntirelyQueryPredicate(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
-
         PrewhereExprStep prewhere_step
         {
             .type = PrewhereExprStep::Filter,
@@ -462,12 +493,6 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
             .perform_alter_conversions = true,
             .columns_overwritten_by_chain = {},
             .mutation_version = std::nullopt,
-            /// A single fused step cannot separate the user predicate from a synthesized dynamic filter, so it
-            /// is counted only when it is entirely a user query predicate. A step that carries a dynamic filter
-            /// -- solely (`ORDER BY ... LIMIT` top-K or a join runtime filter) or mixed with a user predicate --
-            /// reports nothing, rather than attributing the dynamic filter's rejections to PREWHERE.
-            .is_query_prewhere = prewhere_is_entirely_query_predicate,
-            .is_synthesized_dynamic_filter = !prewhere_is_entirely_query_predicate,
         };
 
         prewhere_actions.steps.emplace_back(std::make_shared<PrewhereExprStep>(std::move(prewhere_step)));
@@ -486,11 +511,6 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             read_steps_performance_counters, reader_settings.collect_predicate_statistics);
 
     auto res = task_algorithm.readFromTask(current_task);
-
-    /// Loaded after the PREWHERE of the block ran, so a block filtered without the rows equal to the threshold is never recorded.
-    const auto & rows_equal_to_threshold_dropped = reader_settings.top_k_filter_rows_equal_to_threshold_dropped;
-    const bool record_in_query_condition_cache = reader_settings.use_query_condition_cache
-        && (!rows_equal_to_threshold_dropped || !rows_equal_to_threshold_dropped->load(std::memory_order_relaxed));
 
     if (res.row_count)
     {
@@ -511,7 +531,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
 
         /// QueryConditionCache is keyed by the storage UUID, which is only available from a
         /// concrete part; borrowed parts (stateless worker) skip it.
-        if (record_in_query_condition_cache && data_part_info->getDataPart())
+        if (reader_settings.use_query_condition_cache && data_part_info->getDataPart())
         {
             /// The attached marks let the downstream FilterTransform record WHERE-filtered marks
             /// into the QueryConditionCache. Skip attaching them when on-fly mutations run ahead of
@@ -559,7 +579,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
     /// security filter is also prepended before PREWHERE (getPrewhereActions), yet this write keys only
     /// on the query PREWHERE hash, so a mark hidden by a row policy would be wrongly attributed to the
     /// PREWHERE predicate and read by a later query without that policy.
-    if (record_in_query_condition_cache && prewhere_info
+    if (reader_settings.use_query_condition_cache && prewhere_info
         && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
         && !current_task.appliesMutationsBeforePrewhere()
         && !row_level_filter)

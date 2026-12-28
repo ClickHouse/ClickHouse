@@ -2,7 +2,6 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Functions/GatherUtils/Sources.h>
@@ -187,7 +186,9 @@ inline ALWAYS_INLINE void writeSlice(const NumericValueSlice<T> & slice, Generic
 template <typename SourceA, typename SourceB, typename Sink>
 void NO_INLINE concat(SourceA && src_a, SourceB && src_b, Sink && sink)
 {
-    sink.reserve(src_a.getSizeForReserve() + src_b.getSizeForReserve());
+    size_t size_to_reserve = 0;
+    if (!common::addOverflow(src_a.getSizeForReserve(), src_b.getSizeForReserve(), size_to_reserve))
+        sink.reserve(size_to_reserve);
 
     while (!src_a.isEnd())
     {
@@ -216,17 +217,20 @@ void concat(const VectorWithMemoryTracking<std::unique_ptr<IArraySource>> & arra
     };
 
     size_t size_to_reserve = 0;
+    bool size_overflow = false;
     for (size_t i = 0; i < sources_num; ++i)
     {
         const auto & source = array_sources[i];
         is_const[i] = source->isConst();
-        if (is_const[i])
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get());
-        else
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        const size_t source_size = is_const[i]
+            ? check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get())
+            : check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        size_overflow |= common::addOverflow(size_to_reserve, source_size, size_to_reserve);
     }
 
-    sink.reserve(size_to_reserve);
+    /// Only elements that take no memory (`Tuple()`, `Nothing`) can overflow the sum, and their sink refuses such a result.
+    if (!size_overflow)
+        sink.reserve(size_to_reserve);
 
     auto write_next = [& sink] (auto source)
     {
@@ -275,7 +279,6 @@ void NO_INLINE sliceFromLeftConstantOffsetUnbounded(Source && src, Sink && sink,
 }
 
 template <typename Source, typename Sink>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceFromLeftConstantOffsetBounded(Source && src, Sink && sink, size_t offset, ssize_t length)
 {
     while (!src.isEnd())
@@ -304,7 +307,6 @@ void NO_INLINE sliceFromRightConstantOffsetUnbounded(Source && src, Sink && sink
 }
 
 template <typename Source, typename Sink>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceFromRightConstantOffsetBounded(Source && src, Sink && sink, size_t offset, ssize_t length)
 {
     while (!src.isEnd())
@@ -322,7 +324,6 @@ void NO_INLINE sliceFromRightConstantOffsetBounded(Source && src, Sink && sink, 
 }
 
 template <typename Source, typename Sink>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IColumn & offset_column)
 {
     const bool is_null = offset_column.onlyNull();
@@ -343,7 +344,7 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
             if (offset > 0)
                 slice = src.getSliceFromLeft(offset - 1);
             else
-                slice = src.getSliceFromRight(common::negateIgnoreOverflow(static_cast<UInt64>(offset)));
+                slice = src.getSliceFromRight(-static_cast<UInt64>(offset));
 
             writeSlice(slice, sink);
         }
@@ -355,7 +356,6 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
 
 
 template <bool inverse, typename Source, typename Sink>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const IColumn * offset_column, const IColumn * length_column)
 {
     const bool is_offset_null = !offset_column || offset_column->onlyNull();
@@ -689,7 +689,6 @@ void NO_INLINE arrayAllAny(FirstSource && first, SecondSource && second, UInt8 *
 }
 
 template <typename ArraySource, typename ValueSource, typename Sink>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
@@ -724,7 +723,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             }
             else
             {
-                size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
+                size_t length = -static_cast<size_t>(size);
                 if (length > MAX_ARRAY_SIZE)
                     throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
                         length, MAX_ARRAY_SIZE);
@@ -773,7 +772,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         }
         else
         {
-            size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
+            size_t length = -static_cast<size_t>(size);
             if (length > MAX_ARRAY_SIZE)
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
                     length, MAX_ARRAY_SIZE);

@@ -245,14 +245,6 @@ public:
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
-    void checkSourceObjectAccess(const ContextPtr & context, bool for_structure) const override
-    {
-        /// The structure is static, so nothing is owed for resolving it. Only the database-and-table
-        /// form names a table before it is resolved, which is what can be checked here.
-        if (!for_structure && !source_table_id.hasUUID())
-            checkSourceTableAccess(context, source_table_id, AccessType::SHOW_TABLES);
-    }
-
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -409,10 +401,13 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
     if (source_table_id.hasUUID())
     {
         /// Note, there is no getByUUID() at the time of writing, hence using try*() methods.
-        auto database_and_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid);
         source_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid).second;
         if (!source_table)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table with UUID {} does not exist", source_table_id.uuid);
+        /// The UUID is from the query, and the UUID of a temporary table is not a secret (it is in the internal name
+        /// of the table), while every privilege on a temporary table is granted to everyone.
+        /// So a temporary table, which belongs to some session, is not given out this way.
+        DatabaseCatalog::assertNotTemporaryDatabase(source_table->getStorageID().database_name);
     }
     else
         source_table = DatabaseCatalog::instance().getTable(source_table_id, context);

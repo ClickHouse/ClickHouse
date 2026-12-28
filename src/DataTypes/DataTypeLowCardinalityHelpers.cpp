@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -28,6 +29,8 @@ extern const int LOGICAL_ERROR;
 
 DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
 {
+    checkStackSize();
+
     if (!type)
         return type;
 
@@ -95,6 +98,8 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
 
 ColumnPtr recursiveRemoveLowCardinality(const ColumnPtr & column)
 {
+    checkStackSize();
+
     ColumnPtr res = column;
 
     /// To support entering Nullable(Tuple)
@@ -251,7 +256,8 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
 
     if (const auto * from_tuple_type = typeid_cast<const DataTypeTuple *>(from_type.get()))
     {
-        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get()))
+        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get());
+            to_tuple_type && to_tuple_type->getElements().size() == from_tuple_type->getElements().size())
         {
             const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get());
             if (!column_tuple)
@@ -267,9 +273,7 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
             {
                 auto & element = columns[i];
                 auto element_no_lc = recursiveLowCardinalityTypeConversion(element, from_elements.at(i), to_elements.at(i));
-                /// Only compare pointer identity here: go through the const `get` so a shared
-                /// tuple element is not treated as mutable (`assumeMutableRef`) just for a read.
-                if (std::as_const(element).get() != element_no_lc.get())
+                if (element.get() != element_no_lc.get())
                 {
                     element = element_no_lc;
                     has_converted = true;

@@ -707,15 +707,11 @@ void ObjectStorageQueueSource::FileIterator::refreshExpiringBucketLocks()
     }
 }
 
-void ObjectStorageQueueSource::FileIterator::releaseFinishedBuckets(const std::vector<size_t> & processors)
+void ObjectStorageQueueSource::FileIterator::releaseFinishedBuckets()
 {
     std::lock_guard lock(mutex);
-    for (const size_t processor : processors)
+    for (auto & [processor, holders] : bucket_holders)
     {
-        auto holders_it = bucket_holders.find(processor);
-        if (holders_it == bucket_holders.end())
-            continue;
-        auto & holders = holders_it->second;
         std::string buckets_str;
         size_t released_holders = 0;
         for (auto it = holders->begin(); it != holders->end();)
@@ -1073,7 +1069,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     LoggerPtr log_,
     bool commit_once_processed_,
     bool is_direct_select_,
-    bool add_deduplication_info_,
     bool is_deduplication_v2_,
     IStreamingStorage & streaming_storage_)
     : ISource(std::make_shared<const Block>(read_from_format_info_.source_header))
@@ -1100,7 +1095,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     , is_direct_select(is_direct_select_)
     , streaming_storage(streaming_storage_)
     , cancel_epoch(streaming_storage_.currentCancelEpoch())
-    , add_deduplication_info(add_deduplication_info_)
     , is_deduplication_v2(is_deduplication_v2_)
     , log(log_)
 {
@@ -1246,7 +1240,6 @@ Chunk ObjectStorageQueueSource::generateImpl()
             reader = StorageObjectStorageSource::createReader(
                 processor_id,
                 storage_id,
-                /* query_condition_cache_table_id */ UUIDHelpers::Nil,
                 file_iterator,
                 configuration,
                 object_storage,
@@ -1288,7 +1281,6 @@ Chunk ObjectStorageQueueSource::generateImpl()
             LOG_TEST(log, "Will process file: {}", file_metadata->getPath());
 
             processed_files.emplace_back(file_metadata);
-            ++progress->acquired_files;
 
             if (auto object_metadata = reader.getObjectInfo()->getObjectMetadata();
                 object_metadata && object_metadata->is_last_modified_known)
@@ -1422,7 +1414,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
             const auto row_offset = file_status->processed_rows.load();
 
             std::string dedup_token;
-            if (add_deduplication_info)
+            if (is_deduplication_v2)
             {
                 /// Etag is quoted for some reason.
                 std::string etag = object_metadata->etag;

@@ -22,6 +22,7 @@ namespace ErrorCodes
 {
     extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 /// Matches the `largestTriangleThreeBuckets` contract (its `MAX_ARRAY_SIZE`), so no state readable today is rejected.
@@ -150,6 +151,11 @@ struct StatisticalSample
                 "Too large array size in aggregate function state (maximum: {})", MAX_STATISTICS_STATE_SIZE);
         readSample(x, size_x, buf, arena);
         readSample(y, size_y, buf, arena);
+
+        /// `addX` and `addY` never store NaN, and the ranks rely on it: a NaN is not equal to itself.
+        auto is_nan = [](auto value) { return isNaN(value); };
+        if (std::any_of(x.begin(), x.end(), is_nan) || std::any_of(y.begin(), y.end(), is_nan))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "NaN in a statistical aggregate function state, which aggregation never stores");
     }
 };
 

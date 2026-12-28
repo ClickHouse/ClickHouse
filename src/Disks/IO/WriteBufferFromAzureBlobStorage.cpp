@@ -10,7 +10,6 @@
 #include <Common/Throttler.h>
 #include <Common/Stopwatch.h>
 #include <Common/Scheduler/ResourceGuard.h>
-#include <Common/HTTPConnectionInfo.h>
 #include <base/sleep.h>
 
 
@@ -125,6 +124,7 @@ WriteBufferFromAzureBlobStorage::~WriteBufferFromAzureBlobStorage()
 
 void WriteBufferFromAzureBlobStorage::execWithRetry(std::function<void(size_t)> func, size_t num_tries, size_t cost)
 {
+    num_tries = std::max<size_t>(num_tries, 1);
     size_t sleep_time_with_backoff_milliseconds = 100;
     for (size_t i = 0; i < num_tries; ++i)
     {
@@ -190,10 +190,6 @@ void WriteBufferFromAzureBlobStorage::preFinalize()
             Azure::Core::IO::MemoryBodyStream memory_stream(
                 reinterpret_cast<const uint8_t *>(part_data.memory.data()), part_data.data_size);
 
-            /// One row is written for the whole `execWithRetry` sequence, so when a write is
-            /// retried the connection columns of that row report zeroes: its elapsed time covers
-            /// every attempt, and no single socket describes it.
-            HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
             Stopwatch watch;
             Int32 error_code = 0;
             String error_message;
@@ -257,10 +253,6 @@ void WriteBufferFromAzureBlobStorage::preFinalize()
         {
             Azure::Core::IO::MemoryBodyStream memory_stream(nullptr, 0);
 
-            /// One row is written for the whole `execWithRetry` sequence, so when a write is
-            /// retried the connection columns of that row report zeroes: its elapsed time covers
-            /// every attempt, and no single socket describes it.
-            HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
             Stopwatch watch;
             Int32 error_code = 0;
             String error_message;
@@ -343,10 +335,6 @@ void WriteBufferFromAzureBlobStorage::finalizeImpl()
         if (blob_container_client->IsClientForDisk())
             ProfileEvents::increment(ProfileEvents::DiskAzureCommitBlockList);
 
-        /// One row is written for the whole `execWithRetry` sequence, so when a write is retried
-        /// the connection columns of that row report zeroes: its elapsed time covers every
-        /// attempt, and no single socket describes it.
-        HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
         Stopwatch watch;
         Int32 error_code = 0;
         String error_message;
@@ -550,10 +538,6 @@ void WriteBufferFromAzureBlobStorage::writePart(WriteBufferFromAzureBlobStorage:
 
         Azure::Core::IO::MemoryBodyStream memory_stream(reinterpret_cast<const uint8_t *>(std::get<1>(*worker_data).memory.data()), data_size);
 
-        /// One row is written for the whole `execWithRetry` sequence, so when a write is retried
-        /// the connection columns of that row report zeroes: its elapsed time covers every
-        /// attempt, and no single socket describes it.
-        HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
         Stopwatch watch;
         Int32 error_code = 0;
         String error_message;

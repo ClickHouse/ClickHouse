@@ -43,7 +43,7 @@ namespace DB
                 .host = host,
                 .port = static_cast<UInt16>(port),
                 .db_index = config.getUInt(redis_config_prefix + ".db_index", DEFAULT_REDIS_DB_INDEX),
-                .password = SecretString(config.getString(redis_config_prefix + ".password", "")),
+                .password = config.getString(redis_config_prefix + ".password", DEFAULT_REDIS_PASSWORD),
                 .storage_type = parseStorageType(config.getString(redis_config_prefix + ".storage_type", "")),
                 .pool_size = config.getUInt(redis_config_prefix + ".pool_size", DEFAULT_REDIS_POOL_SIZE),
             };
@@ -113,6 +113,12 @@ Setting fields:
             throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
                 "Invalid number of non key columns for Redis source: {}, expected 1",
                 dict_struct.attributes.size());
+
+        /// The source returns the key and one value. There is nothing in Redis to fill the columns of a range from,
+        /// and `RedisSource` relies on the block having only the key columns and the value.
+        if (dict_struct.range_min || dict_struct.range_max)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Redis source does not support dictionaries with a range ('range_min' and 'range_max')");
 
         if (configuration.storage_type == RedisStorageType::HASH_MAP)
         {

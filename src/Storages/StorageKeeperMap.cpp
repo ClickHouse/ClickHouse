@@ -114,7 +114,6 @@ namespace ErrorCodes
     extern const int TABLE_WAS_NOT_DROPPED;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CANNOT_ALLOCATE_MEMORY;
-    extern const int ILLEGAL_COLUMN;
 }
 
 namespace
@@ -445,8 +444,6 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
-    if (path_prefix.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -478,21 +475,19 @@ StorageKeeperMap::StorageKeeperMap(
         LOG_INFO(log, "Keys limit will be set to {}", keys_limit);
     }
 
-    auto zk_root_path_fs = fs::path(path_prefix) / std::string_view{zk_root_path}.substr(1);
-    zk_root_path = zk_root_path_fs.generic_string();
+    zk_root_path = getRootPathWithPrefix(path_prefix, zk_root_path);
 
-    zk_data_path = zk_root_path_fs / "data";
+    zk_data_path = zk_root_path + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    zk_metadata_path = metadata_path_fs;
-    zk_tables_path = metadata_path_fs / "tables";
+    zk_metadata_path = zk_root_path + "/metadata";
+    zk_tables_path = zk_metadata_path + "/tables";
 
     table_unique_id = toString(table_id.uuid) + toString(ServerUUID::get());
     zk_table_path = fs::path(zk_tables_path) / table_unique_id;
 
-    zk_dropped_path = metadata_path_fs / "dropped";
+    zk_dropped_path = zk_metadata_path + "/dropped";
     zk_dropped_lock_path = fs::path(zk_dropped_path) / "lock";
-    zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    zk_dropped_lock_version_path = zk_metadata_path + "/drop_lock_version";
 
     if (attach)
     {
@@ -687,7 +682,7 @@ StorageKeeperMap::StorageKeeperMap(
 class ReadFromKeeperMap : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromKeeperMap"; }
+    std::string getName() const override { return "ReadFromKeeperMap"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -724,7 +719,7 @@ private:
     template<typename KeyContainerPtr>
     void initializePipelineImpl(QueryPipelineBuilder & pipeline, KeyContainerPtr key_container);
 
-    [[nodiscard]] Strings getAllKeys() const;
+    Strings getAllKeys() const;
 };
 
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
@@ -996,20 +991,31 @@ void StorageKeeperMap::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     });
 }
 
+String StorageKeeperMap::getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path)
+{
+    if (path_prefix.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
+
+    /// Plain concatenation: `fs::path` operator `/` drops the prefix when the right side is absolute (`//x`). The result always
+    /// starts with the prefix, and Keeper does not resolve `.` and `..`, so the table cannot use nodes outside of the prefix.
+    std::string_view prefix = path_prefix;
+    while (prefix.ends_with('/'))
+        prefix.remove_suffix(1);
+    return String(prefix) + zk_root_path;
+}
+
 void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger)
 {
-    auto zk_root_path_fs = fs::path(path_prefix_) / std::string_view{zk_root_path_}.substr(1);
-    zk_root_path_ = zk_root_path_fs;
+    zk_root_path_ = getRootPathWithPrefix(path_prefix_, zk_root_path_);
 
-    String zk_data_path_to_remove = zk_root_path_fs / "data";
+    String zk_data_path_to_remove = zk_root_path_ + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    String zk_metadata_path_to_remove = metadata_path_fs;
-    String zk_tables_path_to_remove = metadata_path_fs / "tables";
+    String zk_metadata_path_to_remove = zk_root_path_ + "/metadata";
+    String zk_tables_path_to_remove = zk_metadata_path_to_remove + "/tables";
 
-    String zk_dropped_path_to_remove = metadata_path_fs / "dropped";
+    String zk_dropped_path_to_remove = zk_metadata_path_to_remove + "/dropped";
     String zk_dropped_lock_path_to_remove = fs::path(zk_dropped_path_to_remove) / "lock";
-    String zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    String zk_dropped_lock_version_path = zk_metadata_path_to_remove + "/drop_lock_version";
 
     LOG_INFO(logger, "Removing table data in ZooKeeper at {}", zk_root_path_);
 
@@ -1083,37 +1089,19 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
-    bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
-    if (!remove_data_recursively)
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+    zookeeper->removeChildrenRecursive(zk_data_path_);
 
     bool completely_removed = false;
     Coordination::Requests ops;
-    Coordination::Responses responses;
-    auto remove_metadata = [&]
-    {
-        ops.clear();
-        responses.clear();
-        ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
-        if (remove_data_recursively)
-            ops.emplace_back(zkutil::makeRemoveRecursiveRequest(*zookeeper, zk_data_path_, /*remove_nodes_limit=*/ 1000));
-        else
-            ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
-        return zookeeper->tryMulti(ops, responses);
-    };
+    ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
 
-    auto code = remove_metadata();
-    /// RemoveRecursive returns ZNOTEMPTY above its node limit.
-    if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
-    {
-        remove_data_recursively = false;
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
-        code = remove_metadata();
-    }
+    Coordination::Responses responses;
+    auto code = zookeeper->tryMulti(ops, responses);
     using enum Coordination::Error;
     switch (code)
     {
@@ -1418,7 +1406,6 @@ void StorageKeeperMap::restoreDataImpl(
         throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file);
 
     CompressedReadBufferFromFile compressed_in{backup->readFile(data_file)};
-    fs::path data_path_fs(zk_data_path);
 
     auto max_multi_size = with_retries->getKeeperSettings().batch_size_for_multi;
 
@@ -1444,6 +1431,9 @@ void StorageKeeperMap::restoreDataImpl(
         readStringBinary(key, compressed_in);
         readStringBinary(value, compressed_in);
 
+        /// Plain concatenation: `fs::path` operator `/` drops the data path when the key from the backup starts with '/'.
+        const String key_path = zk_data_path + "/" + key;
+
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
@@ -1452,15 +1442,15 @@ void StorageKeeperMap::restoreDataImpl(
             [&, &zk = holder.faulty_zookeeper]()
             {
                 with_retries->renewZooKeeper(zk);
-                if (auto res = zk->tryCreate(data_path_fs / key, value, zkutil::CreateMode::Persistent);
+                if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
-                    throw zkutil::KeeperException::fromPath(res, data_path_fs / key);
+                    throw zkutil::KeeperException::fromPath(res, key_path);
             });
         }
         /// otherwise we can do multi requests
         else
         {
-            create_requests.push_back(zkutil::makeCreateRequest(data_path_fs / key, value, zkutil::CreateMode::Persistent));
+            create_requests.push_back(zkutil::makeCreateRequest(key_path, value, zkutil::CreateMode::Persistent));
 
             if (create_requests.size() == max_multi_size)
             {
@@ -1941,11 +1931,6 @@ StoragePtr create(const StorageFactory::Arguments & args)
     UInt64 keys_limit = 0;
     if (engine_args.size() > 1)
         keys_limit = checkAndGetLiteralArgument<UInt64>(engine_args[1], "keys_limit");
-
-    if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()) && args.columns.hasNotAlias(String(version_column_name)))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Cannot create table with column '{}' for KeeperMap engine because it is reserved for a virtual column. Use another name",
-            version_column_name);
 
     StorageInMemoryMetadata metadata;
     metadata.setColumns(args.columns);

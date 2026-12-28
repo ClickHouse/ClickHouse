@@ -8,7 +8,6 @@
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/ServerSettings.h>
@@ -295,7 +294,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     params.collection.collection_name = credentials;
     params.collection.provider = collection->getOrDefault<String>("provider", "");
     params.collection.endpoint = collection->getOrDefault<String>("endpoint", "");
-    params.collection.api_key = collection->getOrDefault<SecretString>("api_key");
+    params.collection.api_key = collection->getOrDefault<String>("api_key", "");
     params.collection.api_version = collection->getOrDefault<String>("api_version", "");
 
     if (params.collection.provider.empty())
@@ -313,6 +312,10 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' has a malformed endpoint", credentials);
     }
+
+    if (endpoint_uri.getScheme() != "http" && endpoint_uri.getScheme() != "https")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "AI named collection '{}' has an endpoint with an unsupported scheme, expected 'http' or 'https'", credentials);
 
     context->getRemoteHostFilter().checkURL(endpoint_uri);
 
@@ -386,7 +389,7 @@ void FunctionBaseAI::insertProcessedResult(IColumn & column, const String & proc
 
 void FunctionBaseAI::checkHasUser(const ContextPtr & context)
 {
-    if (context->getUserID())
+    if (context->getUserID() && !context->isBackgroundContext())
         return;
 
     /// A background operation is retried, and its failure is visible only in the logs and system tables.
@@ -638,10 +641,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
                 continue;
             }
 
-            String & response = ai_response->result;
-            if (response_format) /// Some models output whitespace around a structured reply
-                response = String(trimWhitespace(response));
-            insertProcessedResult(*result_col, postProcessResponse(arguments, response));
+            insertProcessedResult(*result_col, postProcessResponse(ai_response->result));
             ++rows_processed;
         }
     }

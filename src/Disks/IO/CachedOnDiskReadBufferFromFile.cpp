@@ -9,7 +9,6 @@
 #include <IO/BoundedReadBuffer.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromS3.h>
-#include <Common/Scheduler/CurrentCPULease.h>
 #include <IO/IReadBufferMetadataProvider.h>
 #include <Interpreters/Context.h>
 #include <Common/Hex.h>
@@ -20,7 +19,6 @@
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace ProfileEvents
@@ -134,6 +132,7 @@ CachedOnDiskReadBufferFromFile::CachedOnDiskReadBufferFromFile(
     , allow_seeks_after_first_read(allow_seeks_after_first_read_)
     , use_external_buffer(use_external_buffer_)
     , cache_log(cache_settings_.enable_log ? cache_log_ : nullptr)
+    , query_context_holder(cache_->getQueryContextHolder(query_id, cache_settings_))
     , skip_cache_on_disk_failure(cache_->skipCacheOnDiskFailure())
     , info(
         cache_key_,
@@ -674,12 +673,8 @@ CachedOnDiskReadBufferFromFile::createReadFromFileSegmentState(
                     return create(ReadType::CACHED);
                 }
 
-                {
-                    /// Park the CPU lease while waiting for a concurrent download
-                    CPULeaseParkGuard cpu_park;
-                    download_state = file_segment.wait(
-                        offset, info_.cache_settings.wait_for_concurrent_download_timeout_milliseconds);
-                }
+                download_state = file_segment.wait(
+                    offset, info_.cache_settings.wait_for_concurrent_download_timeout_milliseconds);
 
                 if (download_state == FileSegment::State::DOWNLOADING && !canStartFromCache(offset, file_segment))
                 {
@@ -1512,8 +1507,7 @@ bool CachedOnDiskReadBufferFromFile::nextImplStep()
     if (size)
         file_offset_of_buffer_end += size;
 
-    setWorkingBufferFromInternal();
-    working_buffer.resize(size);
+    working_buffer = Buffer(internal_buffer.begin(), internal_buffer.begin() + size);
 
     /// The reader stays in the segment, so drop our reference before the next downloader can take it over.
     if (state->read_type == ReadType::REMOTE_FS_READ_AND_PUT_IN_CACHE)
@@ -1544,9 +1538,6 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
 
     const auto & current_read_range = file_segment.range();
     chassert(current_read_range.contains(offset));
-
-    /// Park the CPU lease during the read; a cache hit parks only briefly
-    CPULeaseParkGuard cpu_park;
 
     size_t size = 0;
     if (state.bytes_to_predownload)
@@ -2058,10 +2049,7 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
             "Current offset {}, seek offset: {}", file_offset_of_buffer_end, offset);
     }
 
-    if (whence == SEEK_SET && offset < 0)
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
-
-    size_t new_pos = static_cast<size_t>(offset);
+    size_t new_pos = offset;
 
     if (allow_seeks_after_first_read)
     {
@@ -2072,11 +2060,7 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
 
         if (whence == SEEK_CUR)
         {
-            /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
-            off_t target = 0;
-            if (common::addOverflow(static_cast<off_t>(file_offset_of_buffer_end) - (working_buffer.end() - pos), offset, target) || target < 0)
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", file_offset_of_buffer_end - (working_buffer.end() - pos), offset);
-            new_pos = static_cast<size_t>(target);
+            new_pos = file_offset_of_buffer_end - (working_buffer.end() - pos) + offset;
         }
 
         if (new_pos + (working_buffer.end() - pos) == file_offset_of_buffer_end)

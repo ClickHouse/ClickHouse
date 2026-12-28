@@ -68,11 +68,11 @@ struct TemporaryTableHolder : boost::noncopyable, WithContext
 
     ~TemporaryTableHolder();
 
-    [[nodiscard]] StorageID getGlobalTableID() const;
+    StorageID getGlobalTableID() const;
 
-    [[nodiscard]] StoragePtr getTable() const;
+    StoragePtr getTable() const;
 
-    [[nodiscard]] std::shared_ptr<IDatabase> getDatabase() const;
+    std::shared_ptr<IDatabase> getDatabase() const;
 
     operator bool () const { return id != UUIDHelpers::Nil; } /// NOLINT
 
@@ -154,6 +154,12 @@ public:
     void assertDatabaseExists(const String & database_name) const;
     void assertDatabaseDoesntExist(const String & database_name) const;
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
+    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
+    /// so a query that names this database (as the database of a table, as a source of a database engine,
+    /// as the database of a view target) is refused.
+    static void assertNotTemporaryDatabase(std::string_view database_name);
+
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;
 
@@ -224,11 +230,6 @@ public:
     void removeUUIDMappingFinally(const UUID & uuid);
     /// For moving table between databases
     void updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table);
-    /// Replaces `old_table` with `new_table` in the mapping of `uuid`, but only if the mapping holds
-    /// `old_table` and nobody holds it apart from the mapping and the caller, who holds one reference.
-    /// Returns whether the mapping was replaced. For a lazily loaded table, see
-    /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
-    bool replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table);
     /// This method adds empty mapping (with database and storage equal to nullptr).
     /// It's required to "lock" some UUIDs and protect us from collision.
     /// Collisions of random 122-bit integers are very unlikely to happen,

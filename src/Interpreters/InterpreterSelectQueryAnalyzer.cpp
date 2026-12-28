@@ -6,7 +6,6 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 
-#include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTExpressionList.h>
@@ -14,7 +13,6 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/stripQuerySettings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -25,11 +23,11 @@
 
 #include <Storages/IStorage.h>
 
-#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
-#include <Analyzer/getResultColumnOrigins.h>
+#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -74,7 +72,8 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
-extern const SettingsUInt64 query_plan_max_step_description_length;
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
+extern const SettingsBool parallel_replicas_plan_based;
 }
 
 namespace
@@ -162,9 +161,14 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
-    /// Injecting `SHUFFLE` (the setting `inject_random_order_for_select_without_order_by`) is only valid
+    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
+    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
+
+    /// Injecting `ORDER BY rand()` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
-    /// `SELECT * FROM (...) SHUFFLE`, and if the query is planned only up to an intermediate stage
+    /// `SELECT * FROM (...) ORDER BY rand()`, and if the query is planned only up to an intermediate stage
     /// (e.g. a child plan of a `Merge` table processed to `WithMergeableState` because a sibling child is
     /// `Distributed`), the plan would be cut at the level of the wrapper. Then such a child would return
     /// fully aggregated blocks without `AggregatedChunkInfo` where partially aggregated blocks are expected,
@@ -214,13 +218,14 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         LOG_TRACE(logger, "The query is a secondary query. Skipping building query plan with parallel replicas.");
         return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
     }
-    // We shouldn't apply heuristic since this plan is meant to be a plan with enforced parallel replicas usage
-    ctx->setSetting("automatic_parallel_replicas_mode", Field{0});
-    // We don't want to analyze primaty key at all, see `query_plan_optimize_primary_key` below.
-    ctx->setSetting("force_primary_key", false);
+    /// Every context of this plan inherits this mark. The plan is meant to use parallel replicas, so the automatic mode
+    /// is off in it (`Context::getAutomaticParallelReplicasMode`). It does not analyze the primary key (see
+    /// `query_plan_optimize_primary_key` below), so it does not check `force_primary_key` (`Context::forcesPrimaryKey`).
     /// The automatic mode decides with its own cost model, and the row estimate that
     /// `parallel_replicas_min_number_of_rows_per_replica` asks for is a full index analysis of the read, repeated on
-    /// every build of this plan. Every context of the plan inherits this mark, and the planner skips the estimate there.
+    /// every build of this plan, so the planner skips the estimate here. The settings themselves stay the query's: the
+    /// plan can replace the single-node plan as a whole, and what it computes must not change, such as
+    /// `getSetting('automatic_parallel_replicas_mode')` in its `HAVING` or in a condition the replicas evaluate.
     ctx->setIsAutomaticParallelReplicasProbe(true);
 
     /// Building the plan below re-analyzes and re-plans the query from scratch, and for a query parallel
@@ -239,10 +244,35 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
 
+        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
+        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
+
+        /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
+        /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
+        if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+        {
+            LOG_TRACE(
+                logger,
+                "Setting 'enable_shared_storage_snapshot_in_query' is disabled. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {
             LOG_TRACE(logger, "Parallel replicas cannot be used for this query. Skipping building query plan with parallel replicas.");
             return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
+        /// A correlated subquery makes `DisableParallelReplicasPass` turn parallel replicas off in the query tree of
+        /// this plan. When it turns them off everywhere, the planner reads nothing with them. Plan-based parallel
+        /// replicas choose the read while optimizing the plan instead, so leave that to the build.
+        if (!eligibility_context->getSettingsRef()[Setting::parallel_replicas_plan_based]
+            && disablesParallelReplicasInWholeTree(single_node_query_tree))
+        {
+            LOG_TRACE(logger, "A correlated subquery disables parallel replicas in the whole query. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
         }
 
         if (!canQueryPossiblyUseParallelReplicas(single_node_query_tree, eligibility_context))
@@ -251,22 +281,6 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
             return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
         }
     }
-
-    /// Setting them on the context is not enough: the nested interpreter re-applies the query's own
-    /// `SETTINGS` clause on top of the context it is handed (`QueryTreeBuilder::buildSelectExpression`),
-    /// which would put `automatic_parallel_replicas_mode` back and make `buildContext` clear
-    /// `enable_parallel_replicas` for the nested build. The nested plan would then contain no read from
-    /// the other replicas and the optimization would give up. Settings written after `FORMAT` land on
-    /// `ASTQueryWithOutput` and are not re-applied, which is why the very same query used to be
-    /// optimized or not depending on where its `SETTINGS` clause was written. Drop the overridden
-    /// settings from the top-level `SETTINGS` carriers of the (cloned) AST so that the overrides above
-    /// actually hold. A subquery's `SETTINGS` clause is part of its query-node tree hash, and that hash
-    /// is the identity its prepared set and its read step are matched by against the single-node plan.
-    static constexpr std::array settings_overridden_for_this_plan{
-        std::string_view{"automatic_parallel_replicas_mode"},
-        std::string_view{"force_primary_key"},
-    };
-    removeSettingsFromQueryTopLevel(ast, settings_overridden_for_this_plan);
 
     InterpreterSelectQueryAnalyzer interpreter(ast, ctx, select_options, std::forward<Args>(interpreter_args)...);
 
@@ -287,8 +301,7 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     /// This has to stay below the interpreter. The answer turns on `distributed_product_mode`,
     /// `prefer_global_in_and_join` and `parallel_replicas_prefer_local_join`, and a query carries its
     /// own `SETTINGS` for those. `QueryTreeBuilder::buildSelectExpression` applies them to the context
-    /// it is handed - `ctx` - while building the tree above, which is the same mechanism
-    /// `removeSettingsFromQueryTopLevel` had to counteract. Asking before that would read pre-query settings
+    /// it is handed - `ctx` - while building the tree above. Asking before that would read pre-query settings
     /// and could answer no for a query that does materialize.
     if (shippingQueryMaterializesSubqueries(interpreter.getQueryTree(), ctx))
     {
@@ -431,19 +444,17 @@ static void tweakSettingsForStreamingQuery(const ContextMutablePtr & context, co
 static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     const SelectQueryOptions & select_query_options,
     const ContextPtr & context,
-    const StoragePtr & storage,
-    ResultColumnOrigins & result_column_origins)
+    const StoragePtr & storage)
 {
     ProfileEventTimeIncrement<Microseconds> analysis_time_watch(ProfileEvents::QueryAnalysisMicroseconds);
 
     auto query_tree = buildQueryTree(query, context);
 
     QueryTreePassManager query_tree_pass_manager(context);
-    /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.
+    /// Only this analysis swaps the view source in, so only it types the view source table by the view source.
     addQueryTreePasses(
         query_tree_pass_manager,
         select_query_options.only_analyze,
-        select_query_options.positional_arguments_already_resolved,
         storage && storage == context->getViewSource() ? storage : nullptr,
         select_query_options.view_source_in_subqueries);
 
@@ -452,20 +463,9 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     if (select_query_options.ignore_ast_optimizations
         || select_query_options.is_create_view
         || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
-    {
         query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
-        /// Not an optimization: a shard plans view bodies the initiator never analyzed, so this pass has not run on them.
-        DisableParallelReplicasPass{}.run(query_tree, context);
-    }
     else
-    {
-        /// The origins are collected before the optimizations: they can rewrite an expression into a column
-        /// (e.g. `length(arr)` into the subcolumn `arr.size0`), but the result of an expression has no origin.
-        query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
-        query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
-    }
+        query_tree_pass_manager.run(query_tree);
 
     if (storage)
         replaceStorageInQueryTree(query_tree, context, storage);
@@ -483,7 +483,7 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     : query(normalizeAndValidateQuery(query_, column_names))
     , context(buildContext(context_, select_query_options_))
     , select_query_options(buildSelectQueryOptions(select_query_options_, context_, nullptr /*storage*/))
-    , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, nullptr /*storage*/, result_column_origins))
+    , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, nullptr /*storage*/))
     , planner(query_tree, select_query_options, post_filter_)
     , query_plan_with_parallel_replicas_builder(
           // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
@@ -506,7 +506,7 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     : query(normalizeAndValidateQuery(query_, column_names))
     , context(buildContext(context_, select_query_options_))
     , select_query_options(buildSelectQueryOptions(select_query_options_, context_, storage_))
-    , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, storage_, result_column_origins))
+    , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, storage_))
     , planner(query_tree, select_query_options)
     , query_plan_with_parallel_replicas_builder(
           // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
@@ -535,7 +535,7 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
           // one carrying the query's own `SETTINGS` clause, which is what the eligibility check reads.
           [tree = query_tree_->clone(),
            ctx = Context::createCopy(context_),
-           select_options = SelectQueryOptions(select_query_options_).positionalArgumentsAlreadyResolved(),
+           select_options = select_query_options_,
            single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
           { return buildQueryPlanForAutomaticParallelReplicas(tree->toAST(), ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger); })
 {
@@ -642,19 +642,13 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
 
     query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
-    /// Cutting the descriptions to length makes every step resize its own, so it is done only when
-    /// something is going to read them.
-    if (plan_log_capture)
-        optimization_settings.max_step_description_length = context->getSettingsRef()[Setting::query_plan_max_step_description_length];
-
     /// Optimize the plan up front so its cost is attributed to QueryPlanOptimizeMicroseconds.
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds
     /// would double-count the optimization phase.
     query_plan.optimize(optimization_settings);
 
     ProfileEventTimeIncrement<Microseconds> pipeline_build_time_watch(ProfileEvents::QueryPipelineBuildMicroseconds);
-    return std::move(*query_plan.buildQueryPipeline(
-        optimization_settings, build_pipeline_settings, /*do_optimize=*/false, plan_log_capture.get()));
+    return std::move(*query_plan.buildQueryPipeline(optimization_settings, build_pipeline_settings, /*do_optimize=*/false));
 }
 
 void InterpreterSelectQueryAnalyzer::addStorageLimits(const StorageLimitsList & storage_limits)

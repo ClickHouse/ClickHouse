@@ -16,6 +16,7 @@
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <TableFunctions/ITableFunction.h>
 
 #include <Poco/URI.h>
 
@@ -47,6 +48,7 @@ namespace
         AzureBlobStorage::ConnectionParams connection_params;
         String blob_path;
         String archive_name;
+        NamedCollectionPtr collection;
     };
 
     String removeFileNameFromURL(String & url)
@@ -54,11 +56,8 @@ namespace
         Poco::URI url2{url};
         String path = url2.getPath();
         size_t slash_pos = path.find_last_of('/');
-        /// A path with no separator is all file name and leaves an empty directory part. That is
-        /// what `npos + 1 == 0` used to produce by wrapping around; spell it out instead.
-        const size_t file_name_pos = slash_pos == String::npos ? 0 : slash_pos + 1;
-        String file_name = path.substr(file_name_pos);
-        path.resize(file_name_pos);
+        String file_name = path.substr(slash_pos + 1);
+        path.resize(slash_pos + 1);
         url2.setPath(path);
         url = url2.toString();
         return file_name;
@@ -122,6 +121,7 @@ namespace
 
         if (auto collection = backup_info.getNamedCollection(context))
         {
+            location.collection = collection;
             const String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             const String container_name = collection->get<String>("container");
             location.blob_path = collection->getOrDefault<String>("blob_path", "");
@@ -197,15 +197,16 @@ namespace
         /// Resolving it is still required: that is where `NAMED_COLLECTION` is enforced.
         if (!backup_info.id_arg.empty())
         {
-            (void)backup_info.getNamedCollection(context);
+            backup_info.getNamedCollection(context);
             return target;
         }
 
         /// The key that is accessed: an archive is opened under the split-off `blob_path`.
         const auto location = resolveAzureBackupLocation(backup_info, context);
-        target.uri = location.archive_name.empty()
-            ? location.blob_path
-            : String(std::filesystem::path(location.blob_path) / location.archive_name);
+        target.uri = ITableFunction::getAzureURIForAccessCheck(
+            location.connection_params.getContainerURLWithoutSAS(),
+            location.archive_name.empty() ? location.blob_path
+                                          : String(std::filesystem::path(location.blob_path) / location.archive_name));
         return target;
     }
 
@@ -311,6 +312,12 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 #if CLICKHOUSE_CLOUD
             auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    params.context,
+                    AccessTypeObjects::Source::AZURE,
+                    location.collection,
+                    {"connection_string", "container", "blob_path"},
+                    azureBackupSecretArguments());
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",

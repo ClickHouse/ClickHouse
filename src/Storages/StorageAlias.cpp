@@ -8,7 +8,6 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Interpreters/QueryMetadataCache.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <QueryPipeline/Pipe.h>
@@ -23,7 +22,6 @@
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
-#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -39,7 +37,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
-    extern const int SUPPORT_IS_DISABLED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -76,12 +74,29 @@ bool StorageAlias::isMergeTree() const
 
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
 {
-    /// Table-level access check only. Column-level checks resolve subcolumns against the target
-    /// metadata snapshot, so they are done by the caller that owns that snapshot (see `StorageAlias::read`).
     if (access_check)
-        access_check->context->checkAccess(access_check->access_type, target_database, target_table);
+    {
+        if (access_check->column_names.empty())
+            access_check->context->checkAccess(access_check->access_type, target_database, target_table);
+        else
+            access_check->context->checkAccess(access_check->access_type, target_database, target_table, access_check->column_names);
+    }
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    auto target = DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+
+    /// The `SELECT` check classifies the names with the target's columns, which are known only once it is resolved.
+    if (access_check && access_check->access_type == AccessType::SELECT && !access_check->column_names.empty())
+    {
+        const auto target_metadata = target->getInMemoryMetadataPtr(access_check->context, false);
+        access_check->context->checkAccess(
+            AccessType::SELECT,
+            target_database,
+            target_table,
+            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                access_check->column_names, access_check->context, StorageID(target_database, target_table)));
+    }
+
+    return target;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -93,7 +108,33 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
     if (column_name.empty())
         return access->isGranted(access_type, target_database, target_table);
 
-    return access->isGranted(access_type, target_database, target_table, column_name);
+    if (!access->isGranted(access_type, target_database, target_table, column_name))
+        return false;
+
+    if (access_type != AccessType::SELECT)
+        return true;
+
+    /// Classify the name with the target's columns, see `getTargetTable`. A missing target fails the read itself.
+    auto target = tryGetTargetTable();
+    if (!target)
+        return true;
+
+    const auto target_metadata = target->getInMemoryMetadataPtr(query_context, false);
+    return access->isGranted(
+        AccessType::SELECT,
+        target_database,
+        target_table,
+        target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            {column_name}, query_context, StorageID(target_database, target_table)).front());
+}
+
+void StorageAlias::checkTargetGrantedIfAlias(
+    const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id)
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(query_context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 NameSet StorageAlias::filterColumnsGrantedThroughChain(
@@ -154,28 +195,6 @@ std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
     return chain;
 }
 
-NameSet StorageAlias::filterColumnsSelectableThroughChain(
-    ContextPtr query_context, const ColumnsDescription & columns, const Names & column_names) const
-{
-    NameSet selectable(column_names.begin(), column_names.end());
-    auto access = query_context->getAccess();
-    for (const auto & [database, table] : getTargetChain())
-    {
-        if (selectable.empty())
-            break;
-        const StorageID table_id(database, table);
-        std::erase_if(selectable, [&](const String & column_name)
-        {
-            return !access->isGranted(
-                AccessType::SELECT,
-                database,
-                table,
-                columns.getColumnNamesForSelectAccessCheck({column_name}, query_context, table_id).front());
-        });
-    }
-    return selectable;
-}
-
 bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
 {
     return !filterColumnsGrantedThroughChain(query_context, access_type, {column_name}).empty();
@@ -219,7 +238,7 @@ public:
 
     ~AliasSink() override
     {
-        /// On cancellation without an exception (e.g. `KILL QUERY`) neither
+        /// On cancellation without an exception (e.g. timeout_overflow_mode='break') neither
         /// onFinish() nor onException() runs, leaving the nested executor started but unfinished.
         /// Cancel it so ~PushingPipelineExecutor's finished-or-unwinding invariant holds.
         if (executor)
@@ -247,8 +266,6 @@ public:
 
         auto insert_context = Context::createCopy(getContext());
         insert_context->makeQueryContext();
-        /// A part of the outer query: plan it from the same snapshot.
-        insert_context->shareQueryMaxThreadsSnapshot(*getContext());
         if (getContext()->hasQueryContext())
             insert_context->setQueryAccessInfo(getContext()->getQueryContext()->getQueryAccessInfoPtr());
         addInterpreterContext(insert_context);
@@ -312,13 +329,6 @@ public:
         block_io = {};
     }
 
-    void onPipelineFinished() override
-    {
-        /// Stopped by `timeout_overflow_mode = 'break'`: the nested INSERT finishes as if the input had ended.
-        if (isCancelled() && stage != Stage::Exception && executor)
-            onFinish();
-    }
-
     void onException(std::exception_ptr) override
     {
         if (executor)
@@ -349,28 +359,12 @@ void StorageAlias::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    /// Any grant on the target implies `SHOW_TABLES` on it, so this denies a user with no access to the target before
-    /// the lookup, which could otherwise tell them whether the target exists or fail to load its metadata.
-    /// The column-level check below needs the target's metadata, so it is done once the target is known.
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::SHOW_TABLES});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
-
-    /// Resolve subcolumns against the same target metadata snapshot the read below uses, so the
-    /// authorized columns are exactly the ones that are read.
-    if (column_names.empty())
-        local_context->checkAccess(AccessType::SELECT, target_database, target_table);
-    else
-        local_context->checkAccess(
-            AccessType::SELECT,
-            target_database,
-            target_table,
-            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
-                column_names, local_context, StorageID(target_database, target_table)));
-
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::SELECT, column_names});
     auto lock = target_storage->lockForShare(
         local_context->getCurrentQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
 
     target_storage->read(
@@ -458,17 +452,7 @@ void StorageAlias::alter(
     }
 
     auto target_alter_lock = target_storage->lockForAlter(local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
-    /// The query cached the target's metadata before this lock, a concurrent ALTER of the target may have changed it since.
-    if (auto metadata_cache = local_context->getQueryMetadataCache())
-        metadata_cache->clear();
-
-    /// The commands were prepared before this lock, and `ADD ENUM VALUES` stores a type merged from the column's
-    /// type at that time, so prepare them again against the target's current metadata.
-    AlterCommands commands = params;
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
-    commands.prepare(*target_metadata);
-    target_storage->checkAlterIsPossible(commands, local_context);
-    target_storage->alter(commands, local_context, target_alter_lock, target_ddl_guard);
+    target_storage->alter(params, local_context, target_alter_lock, target_ddl_guard);
 }
 
 void StorageAlias::truncate(
@@ -557,30 +541,6 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
     return pipeline;
 }
 
-bool StorageAlias::hasUniqueKey() const
-{
-    /// A lazily loaded target reports no keys until it is loaded.
-    auto target = tryGetTargetTable();
-    return target && resolveStorageProxyLoading(target)->hasUniqueKey();
-}
-
-void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context)
-{
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-    /// The caller refused a Replicated database for the alias's own database, not for the target's.
-    if (DatabaseCatalog::instance().getDatabase(target_storage->getStorageID().database_name)->shouldReplicateQuery(local_context, query_ptr))
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "DELETE on UNIQUE KEY tables is not supported inside a Replicated database");
-
-    /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
-    const auto & settings = local_context->getSettingsRef();
-    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-    auto loaded_target = resolveStorageProxyLoading(target_storage);
-    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-
-    loaded_target->deleteByUniqueKey(query_ptr, local_context);
-}
-
 CancellationCode StorageAlias::killMutation(const String & mutation_id)
 {
     return getTargetTable()->killMutation(mutation_id);
@@ -611,7 +571,7 @@ struct AliasCheckTasks : IStorage::DataValidationTasksBase
         chassert(inner);
     }
 
-    [[nodiscard]] size_t size() const override { return inner->size(); }
+    size_t size() const override { return inner->size(); }
 };
 
 }
@@ -636,7 +596,7 @@ CancellationCode StorageAlias::killPartMoveToShard(const UUID & task_uuid)
 
 void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_context)
 {
-    resolveStorageProxyLoading(getTargetTable())->updateExternalDynamicMetadataIfExists(local_context);
+    getTargetTable()->updateExternalDynamicMetadataIfExists(local_context);
 }
 
 std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
@@ -679,13 +639,8 @@ bool StorageAlias::supportsTrivialCountOptimization(const StorageSnapshotPtr & s
     if (!has_select_access)
         return false;
 
-    /// Ask the storage the snapshot was taken from instead of resolving the target again: a storage
-    /// can only interpret its own snapshot, and the target may have been replaced in between, e.g.
-    /// the proxy of a lazily loaded table by the loaded table.
-    const IStorage & target = storage_snapshot->storage;
-    if (&target == this)
-        return false;
-    return target.supportsTrivialCountOptimization(storage_snapshot, query_context);
+    auto target = tryGetTargetTable();
+    return target && target->supportsTrivialCountOptimization(storage_snapshot, query_context);
 }
 
 /// The delegation below re-enters this method on an Alias target, so each hop asks for its own declared

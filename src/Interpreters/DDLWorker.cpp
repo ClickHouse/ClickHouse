@@ -12,6 +12,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/executeQuery.h>
@@ -87,7 +88,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int NO_ZOOKEEPER;
-    extern const int UNKNOWN_FORMAT_VERSION;
 }
 
 constexpr const char * TASK_PROCESSED_OUT_REASON = "Task has been already processed";
@@ -270,7 +270,6 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
         return nullptr;
     };
 
-    std::optional<ExecutionStatus> parse_error;
     try
     {
         /// Stage 1: parse entry
@@ -279,30 +278,11 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
     }
     catch (...)
     {
-        parse_error = ExecutionStatus::fromCurrentException();
-    }
-
-    if (parse_error)
-    {
-        out_reason = "Incorrect task format";
-
-        /// An entry of an unsupported version still has its hosts parsed, so report the error under the one of this host.
-        if (parse_error->code == ErrorCodes::UNKNOWN_FORMAT_VERSION && !task->entry.hosts.empty())
-        {
-            updateHostIDs(task->entry.hosts);
-            if (!task->findCurrentHostID(context, log, zookeeper, config_host_name))
-            {
-                out_reason = "There is no a local address in host list";
-                return add_to_skip_set();
-            }
-            write_error_status(task->host_id_str, *parse_error, out_reason);
-            return add_to_skip_set();
-        }
-
         /// What should we do if we even cannot parse host name and therefore cannot properly submit execution status?
         /// We can try to create fail node using FQDN if it equal to host name in cluster config attempt will be successful.
         /// Otherwise, that node will be ignored by DDLQueryStatusSource.
-        write_error_status(host_fqdn_id, *parse_error, out_reason);
+        out_reason = "Incorrect task format";
+        write_error_status(host_fqdn_id, ExecutionStatus::fromCurrentException(), out_reason);
         return add_to_skip_set();
     }
 
@@ -596,6 +576,14 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+
+        /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
+        /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
+        /// database execute only the entries that succeeded on the replica they were submitted to.
+        if (task.query && !query_context->getUserID() && !query_context->getClientInfo().is_replicated_database_internal)
+        {
+            rejectPartitionValuesWithoutInitiatorUser(*task.query);
+        }
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
@@ -1150,9 +1138,7 @@ bool DDLWorker::canRemoveQueueEntry(const String & entry_name, const Coordinatio
 
     /// If too many nodes in task queue (> max_tasks_in_queue), delete oldest one
     UInt32 entry_number = DDLTaskBase::getLogEntryNumber(entry_name);
-    /// Subtract rather than add, so that a huge `max_tasks_in_queue` does not wrap around.
-    const UInt32 current_max_id = max_id.load(std::memory_order_relaxed);
-    bool node_is_outside_max_window = entry_number < current_max_id && current_max_id - entry_number > max_tasks_in_queue;
+    bool node_is_outside_max_window = entry_number + max_tasks_in_queue < max_id.load(std::memory_order_relaxed);
 
     return node_lifetime_is_expired || node_is_outside_max_window;
 }

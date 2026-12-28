@@ -1,8 +1,7 @@
 #pragma once
 
 #include <mutex>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <unordered_map>
 #include <Core/Block_fwd.h>
 #include <IO/Progress.h>
 #include <Processors/Chunk.h>
@@ -43,10 +42,6 @@ public:
 
     void flush();
     void setAutoFlush() { auto_flush = true; }
-
-    /// Locks the writing methods. A format can also write from a background thread under this lock (`Pretty` formats
-    /// write the squashed blocks there), so the owner of the output buffer holds it to access the buffer between the calls.
-    std::unique_lock<std::mutex> lockWriting() { return std::unique_lock(writing_mutex); }
 
     /// Value for rows_before_limit_at_least field.
     virtual void setRowsBeforeLimit(size_t /*rows_before_limit*/) {}
@@ -101,8 +96,7 @@ public:
     virtual bool supportsWritingException() const { return false; }
     virtual void setException(const String & /*exception_message*/) {}
 
-    virtual UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const { return {}; }
-    virtual VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const { return {}; }
+    virtual std::unordered_map<String, size_t> getColumnSizesOnDisk() const { return {}; }
 
     /// A framing format (see IFramingFormat.h) multiplexes the formatted data along with auxiliary
     /// packets (progress, logs, profile events, exceptions) in the output stream. The format must
@@ -120,6 +114,8 @@ public:
     /// query-finish logging - so those trailing server logs are captured too. When deferred, the
     /// caller is responsible for calling `getFraming()->finalize()`.
     void deferFramingFinalize() { framing_finalize_deferred = true; }
+
+    bool isFinalized() const { return finalized; }
 
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }

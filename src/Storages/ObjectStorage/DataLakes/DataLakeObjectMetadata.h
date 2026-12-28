@@ -1,15 +1,8 @@
 #pragma once
-
-#include <base/types.h>
-
-#include <memory>
-#include <optional>
+#include <Interpreters/ActionsDAG.h>
 
 namespace DB
 {
-
-class ActionsDAG;
-
 template <typename T, UInt8 small_set_size>
 class RoaringBitmapWithSmallSet;
 

@@ -57,7 +57,7 @@ struct SettingSourceRestrictions
     std::bitset<SettingSource::COUNT> allowed_sources;
 };
 
-[[clang::no_destroy]] const std::unordered_map<std::string_view, SettingSourceRestrictions> SETTINGS_SOURCE_RESTRICTIONS = {
+const std::unordered_map<std::string_view, SettingSourceRestrictions> SETTINGS_SOURCE_RESTRICTIONS = {
     {"max_sessions_for_user", {SettingSource::PROFILE}},
 };
 
@@ -482,6 +482,7 @@ void SettingsConstraints::clampResetToDefault(
     const Settings & current_settings,
     std::vector<String> & names,
     SettingsChanges & clamped_changes,
+    std::vector<String> & unchanged_names,
     SettingSource source) const
 {
     std::vector<String> allowed_resets;
@@ -500,18 +501,13 @@ void SettingsConstraints::clampResetToDefault(
 
             if (reset_as_change.empty())
             {
-                /// The reset was either refused or does not change the value. The latter is not a no-op for an
-                /// explicitly assigned `Settings` setting: the reset clears the assignment, and under an active
-                /// `compatibility` the setting then takes the value of that version. So decide it by the
-                /// constraints alone, which refuse it again if it was refused above.
-                if (Settings::hasBuiltin(name) && current_settings.isChanged(name))
+                /// The reset was either refused or does not change the value. The reset of an explicitly assigned
+                /// setting is not performed here, so it is not reported as unchanged either.
+                if (!(Settings::hasBuiltin(name) && current_settings.isChanged(name)))
                 {
-                    std::string_view setting_name = Settings::resolveName(name);
-                    SettingChange change{name, default_value};
-                    if (access_control->isSettingNameAllowed(setting_name)
-                        && getChecker(current_settings, setting_name).check(change, settingCastValueUtil(name, default_value), CLAMP_ON_VIOLATION, source)
-                        && change.value == default_value)
-                        allowed_resets.push_back(name);
+                    SettingChange unchanged{name, default_value};
+                    if (checkImpl(current_settings, unchanged, CLAMP_ON_VIOLATION, source, /*ignore_unchanged_settings=*/ true))
+                        unchanged_names.push_back(name);
                 }
                 continue;
             }

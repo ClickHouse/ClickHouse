@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
@@ -90,16 +91,17 @@ const NamesAndTypesList & IMergeTreeIndex::getColumnsWithTypesRequiredForIndexCa
     return index.expression->getRequiredColumnsWithTypes();
 }
 
-IsShadowingColumn IMergeTreeIndex::getMapSubcolumnShadowingCheck() const
+NameSet IMergeTreeIndex::getColumnsShadowingMapSubcolumns() const
 {
+    NameSet result;
     /// Subcolumn names are flat, so a Tuple element or a typed JSON path can claim `<map>.key_<k>`
     /// just as a top-level column can, and a predicate on that name reads the claimant. A genuine Map
-    /// key subcolumn is generated per key on demand, so it is not a regular subcolumn and stays parseable.
-    return [metadata = metadata_snapshot](const String & column_name)
-    {
-        auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
-        return metadata->getColumns().tryGetColumn(options, column_name).has_value();
-    };
+    /// key subcolumn is generated per key on demand, so it is absent here and stays parseable.
+    auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+    for (const auto & column : metadata_snapshot->getColumns().get(options))
+        if (looksLikeMapSubcolumnName(column.name))
+            result.insert(column.name);
+    return result;
 }
 
 IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
@@ -126,6 +128,9 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
         return false;
     };
 }
+
+namespace
+{
 
 /// Is a granule written with @from decoded identically when read back as @to?
 ///
@@ -209,9 +214,6 @@ bool isRepresentationPreservingConversion(const IDataType * from, const IDataTyp
         return false;
     }
 }
-
-namespace
-{
 
 /// Do two types that IDataType::equals() reports as equal still mean different things?
 ///
@@ -333,8 +335,6 @@ const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPart & part)
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPartInfoForReader & part) { return part.getChecksums(); }
 const IDataPartStorage & getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStorage(); }
 const IDataPartStorage & getStorage(const IMergeTreeDataPartInfoForReader & part) { return *part.getDataPartStorage(); }
-const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPart & part) { return part.getSecondaryIndexColumnTypes(); }
-const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPartInfoForReader & part) { return part.getSecondaryIndexColumnTypes(); }
 
 template <typename Part>
 bool isPartTypeCompatibleImpl(const IMergeTreeIndex & skip_index, const Part & part)
@@ -345,16 +345,6 @@ bool isPartTypeCompatibleImpl(const IMergeTreeIndex & skip_index, const Part & p
 
     for (const auto & [column, metadata_type] : skip_index.getColumnsWithTypesRequiredForIndexCalc())
     {
-        /// When the granules were built against a type that differs from the part's own column (an
-        /// index materialized over a not-yet-materialized type hint), the part records that type. It
-        /// is authoritative for decodability: the granules are readable iff it equals the current type.
-        if (auto built_type = getSecondaryIndexColumnTypes(part).tryGetBuiltType(skip_index.index.name, column))
-        {
-            if (*built_type == metadata_type->getName())
-                continue;
-            return false;
-        }
-
         auto part_column = part.tryGetColumn(column);
 
         /// The column is in the metadata but not in this part's column list, so there is no
@@ -487,6 +477,11 @@ MergeTreeIndexFormat IMergeTreeIndex::getPhysicalFormat(
     return getPhysicalFormat(part_info.getChecksums(), *part_info.getDataPartStorage(), relative_path_prefix);
 }
 
+MergeTreeIndexSubstreams IMergeTreeIndex::getPotentialSubstreams() const
+{
+    return MergeTreeIndexFactory::instance().getPotentialSubstreams(index.type);
+}
+
 MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     const MergeTreeDataPartChecksums & checksums,
     const std::string & relative_path_prefix,
@@ -529,6 +524,21 @@ void MergeTreeIndexFactory::registerValidator(const std::string & index_type, Va
 {
     if (!validators.emplace(index_type, std::move(validator)).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the Index validator name '{}' is not unique", index_type);
+}
+
+void MergeTreeIndexFactory::registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams)
+{
+    if (!potential_substreams.emplace(index_type, std::move(substreams)).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the potential substreams of Index '{}' are not unique", index_type);
+}
+
+MergeTreeIndexSubstreams MergeTreeIndexFactory::getPotentialSubstreams(const std::string & index_type) const
+{
+    auto it = potential_substreams.find(index_type);
+    if (it != potential_substreams.end())
+        return it->second;
+
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 std::vector<String> MergeTreeIndexFactory::getAllRegisteredNames() const
@@ -627,6 +637,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE minmax GRANULARITY n",
         .related = {"set"}});
     registerValidator("minmax", minmaxIndexValidator);
+    registerPotentialSubstreams("minmax", minmaxIndexPotentialSubstreams());
 
     registerCreator("set", setIndexCreator, Documentation{
         .description = "Stores up to `max_rows` distinct values of the index expression per granule (0 means unlimited), allowing granules to be skipped for equality and IN conditions.",
@@ -671,6 +682,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE text(tokenizer = splitByNonAlpha) GRANULARITY g",
         .related = {"tokenbf_v1"}});
     registerValidator("text", textIndexValidator);
+    registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but

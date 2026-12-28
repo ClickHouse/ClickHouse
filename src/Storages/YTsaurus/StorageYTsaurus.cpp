@@ -31,7 +31,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsBool enable_ytsaurus_table_engine;
+    extern const SettingsBool allow_experimental_ytsaurus_table_engine;
 }
 
 namespace YTsaurusSetting
@@ -136,9 +136,15 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
     return configuration;
 }
 
+SecretArgumentsSpec ytsaurusSecretArguments()
+{
+    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
+    return {.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}};
+}
+
 YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, ytsaurusSecretArguments(), true, nullptr, table_id))
     {
         return StorageYTsaurus::processNamedCollectionResult(*named_collection, settings);
     }
@@ -165,9 +171,9 @@ void registerStorageYTsaurus(StorageFactory & factory)
 {
     factory.registerStorage("YTsaurus", [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_ytsaurus_table_engine])
+        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_ytsaurus_table_engine])
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Table engine YTsaurus is experimental. "
-                "Set `enable_ytsaurus_table_engine` setting to enable it");
+                "Set `allow_experimental_ytsaurus_table_engine` setting to enable it");
         auto configuration = StorageYTsaurus::getConfiguration(
             args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id);
         /// Skipped for a stored definition so that a forbidden header does not block server startup;
@@ -181,8 +187,7 @@ void registerStorageYTsaurus(StorageFactory & factory)
             args.constraints,
             args.comment);
     },
-    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
-    SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}},
+    ytsaurusSecretArguments(),
     {
         .supports_settings = true,
         .source_access_type = AccessTypeObjects::Source::YTSAURUS,
@@ -190,6 +195,9 @@ void registerStorageYTsaurus(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
+import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
+import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
+
 # YTsaurus table engine
 
 <ExperimentalBadge/>
@@ -210,11 +218,11 @@ The YTsaurus table engine allows you to import data from a YTsaurus cluster.
 <Info>
 This is an experimental feature that may change in backwards-incompatible ways in future releases.
 Enable usage of the YTsaurus table engine
-using setting [`enable_ytsaurus_table_engine`](/reference/settings/session-settings/enable#enable_ytsaurus_table_engine).
+using setting [`allow_experimental_ytsaurus_table_engine`](/reference/settings/session-settings/allow-experimental#allow_experimental_ytsaurus_table_engine).
 
 You can do so using:
 
-`SET enable_ytsaurus_table_engine = 1`.
+`SET allow_experimental_ytsaurus_table_engine = 1`.
 </Info>
 
 **Engine parameters**

@@ -1,6 +1,5 @@
 #include <Backups/BackupIO_Default.h>
 
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/IDisk.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -209,13 +208,7 @@ void BackupWriterDefault::copyDataToFile(const String & path_in_backup, const Cr
     write_buffer->finalize();
 }
 
-bool BackupWriterDefault::copyFileFromDiskNatively(
-    const String &, DiskPtr, const String &, bool, UInt64, UInt64)
-{
-    return false;
-}
-
-void BackupWriterDefault::copyFileFromDiskWithFallback(
+void BackupWriterDefault::copyFileFromDisk(
     const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
 {
     /// Copy through buffers (derived classes may override with optimized implementations)
@@ -229,21 +222,6 @@ void BackupWriterDefault::copyFileFromDiskWithFallback(
     };
 
     copyDataToFile(path_in_backup, create_read_buffer, start_pos, length);
-}
-
-bool BackupWriterDefault::copyFileFromBlobPath(
-    const String & /* path_in_backup */,
-    DiskPtr /* src_disk */,
-    const String & /* src_blob_key */,
-    const String & /* src_blob_namespace */,
-    bool /* copy_encrypted */,
-    UInt64 /* start_pos */,
-    UInt64 /* length */,
-    UInt64 /* src_object_size */,
-    const CreateReadBufferFunction & /* create_fallback_read_buffer */)
-{
-    /// Default implementation: no native blob copy support
-    return false;
 }
 
 void BackupWriterDefault::removeFiles(const Strings & file_names)
