@@ -277,7 +277,7 @@ static void testServerSideEncryption(
     RequestFn do_request,
     String server_side_encryption_customer_key_base64,
     DB::S3::ServerSideEncryptionKMSConfig sse_kms_config,
-    String expected_headers,
+    const String & expected_headers,
     bool is_s3express_bucket = false)
 {
     TestPocoHTTPServer http;
@@ -455,9 +455,10 @@ namespace
 {
 
 /// A `DeleteObjects` endpoint that, like a store requiring a digest, answers `400` with `error_code` unless the request
-/// carries an `x-amz-checksum-sha256` header (or, with `accept_sha256 = false`, always). Plain `DeleteObject` requests
-/// succeed. It keeps no other state: what a later batch does is decided by the client. Records whether each
-/// `DeleteObjects` request carried `Content-MD5` or `SHA256`, and counts the plain deletes.
+/// carries an `x-amz-checksum-sha256` header (or, with `accept_sha256 = false`, always), or answers every `DeleteObjects`
+/// request with a `FixedResponse`. Plain `DeleteObject` requests succeed. It keeps no other state: what a later batch does
+/// is decided by the client. Records whether each `DeleteObjects` request carried `Content-MD5` or `SHA256`, and counts
+/// the plain deletes.
 class DeleteObjectsStubServer
 {
 public:
@@ -468,14 +469,27 @@ public:
         None,
     };
 
-    explicit DeleteObjectsStubServer(bool accept_sha256_, String error_code_ = "MissingContentMD5")
+    struct FixedResponse
+    {
+        Poco::Net::HTTPResponse::HTTPStatus status;
+        String body;
+    };
+
+    explicit DeleteObjectsStubServer(
+        bool accept_sha256_, String error_code_ = "MissingContentMD5", std::optional<FixedResponse> fixed_response_ = std::nullopt)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , factory(std::make_shared<Factory>(*this))
         , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
         , accept_sha256(accept_sha256_)
         , error_code(std::move(error_code_))
+        , fixed_response(std::move(fixed_response_))
     {
         server->start();
+    }
+
+    explicit DeleteObjectsStubServer(FixedResponse fixed_response_)
+        : DeleteObjectsStubServer(/*accept_sha256_=*/ false, /*error_code_=*/ "", std::move(fixed_response_))
+    {
     }
 
     ~DeleteObjectsStubServer() { server->stop(); }
@@ -520,6 +534,14 @@ private:
                 stub.digests.push_back(has_sha256 ? Digest::SHA256 : has_md5 ? Digest::MD5 : Digest::None);
             }
 
+            if (stub.fixed_response)
+            {
+                response.setStatus(stub.fixed_response->status);
+                response.setContentType("application/xml");
+                DB::sendResponse(response, stub.fixed_response->body);
+                return;
+            }
+
             if (has_sha256 && stub.accept_sha256)
             {
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
@@ -559,6 +581,7 @@ private:
     std::unique_ptr<DB::TestHTTPServer> server;
     const bool accept_sha256;
     const String error_code;
+    const std::optional<FixedResponse> fixed_response;
 
     mutable std::mutex mutex;
     std::vector<Digest> digests;
@@ -742,6 +765,44 @@ TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
                "x-amz-api-version;"
                "x-amz-content-sha256;"
                "x-amz-date, ...\n");
+}
+
+namespace
+{
+
+/// Deletes two keys with `if_exists` and returns the keys the helper reports as gone.
+DB::Strings deleteTwoKeysIfExist(const DeleteObjectsStubServer & stub)
+{
+    DB::S3::URI uri(stub.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false);
+    DB::S3Capabilities capabilities;
+    DB::S3::S3RequestSettings request_settings;
+    DB::Strings successful_keys;
+    DB::deleteFilesFromS3(
+        client, uri.bucket, {"key1", "key2"}, /*if_exists=*/ true, capabilities, request_settings,
+        /*batch_size=*/ 1000, /*blob_storage_log=*/ nullptr, /*local_paths_for_blob_storage_log=*/ {},
+        /*file_sizes_for_blob_storage_log=*/ {}, /*profile_event=*/ std::nullopt, &successful_keys);
+    return successful_keys;
+}
+
+}
+
+/// The bucket is gone, so are its objects. A `404` without an error body says nothing about them.
+TEST(IOTestAwsS3Client, DeleteObjectsNotFoundReportsKeysAsRemovedForNoSuchBucketOnly)
+{
+    {
+        SCOPED_TRACE("NoSuchBucket");
+        DeleteObjectsStubServer stub({
+            Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
+            R"(<?xml version="1.0" encoding="UTF-8"?>)"
+            "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>"});
+        EXPECT_EQ(deleteTwoKeysIfExist(stub), (DB::Strings{"key1", "key2"}));
+    }
+    {
+        SCOPED_TRACE("404 without a body");
+        DeleteObjectsStubServer stub({Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ""});
+        EXPECT_TRUE(deleteTwoKeysIfExist(stub).empty());
+    }
 }
 
 namespace
@@ -1030,7 +1091,7 @@ void validateCredential(const std::string_view credential_string, const std::str
 }
 
 void validateAssumeRoleQueryParams(
-    const Poco::URI::QueryParameters query_params,
+    const Poco::URI::QueryParameters & query_params,
     const std::string_view expected_role_arn,
     const std::string_view expected_role_session_name,
     const std::string_view expected_external_id = "",
@@ -1537,9 +1598,10 @@ TEST(IOTestAwsS3Client, WebIdentityStsClientUsesClientRegion)
 {
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     /// The token file is only read on the first request, which this test does not make.
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_region_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_region_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_region");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
 
@@ -1616,8 +1678,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionOfClientIsUsedOnlyWhileItsEndpointIs
 
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_allowed_hosts_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_allowed_hosts_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_allowed_hosts");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -1661,8 +1724,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsConfiguredRegionDoesNotDependOnAllowedHost
     using Provider = DB::S3::AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider;
 
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_configured_region_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_configured_region_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_configured_region");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "eu-central-1");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -1684,8 +1748,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsProvidersAreNotSharedBetweenRemoteHostFilt
 
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_two_filters_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_two_filters_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_two_filters");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -2566,7 +2631,6 @@ void runFibersAndReleaseWhenAllStarted(size_t fiber_count, Poco::Event & release
 /// `SetNeedRefresh` waits for the refresh, so the next lookup asks STS again.
 TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
 {
-    /// The provider is created after the scheduler, so its `Silk::FiberMutex` is a fiber mutex.
     initializeFiberSchedulerForTests();
 
     Poco::Event sts_entered(/* autoReset = */ false);
@@ -2703,7 +2767,6 @@ namespace DB::ErrorCodes
 /// an unsigned request would be answered with `AccessDenied`, which hides the real cause.
 TEST(IOTestAwsS3Client, WebIdentityRefreshWithoutTokenFileFailsOnlyInFiber)
 {
-    /// `Silk::FiberMutex` of the provider is chosen when it is constructed.
     initializeFiberSchedulerForTests();
 
     static const DB::RemoteHostFilter remote_host_filter;
@@ -2911,7 +2974,6 @@ std::shared_ptr<DB::S3::Client> createAssumeRoleTestClient(
 /// The client gets the first credentials when it is created; a refresh from a fiber is covered by the `ExpiredToken` test.
 TEST(IOTestAwsS3Client, AssumeRoleSignsRequestFromFiber)
 {
-    /// Providers and clients are created after the scheduler, so their `Silk::FiberMutex` is a fiber mutex.
     initializeFiberSchedulerForTests();
 
     /// A server thread writes it and the test reads it, so it is guarded: a fiber does its socket I/O through the
@@ -3085,7 +3147,7 @@ std::unique_ptr<DB::S3::AWSInstanceProfileCredentialsProvider> createInstancePro
 
 }
 
-/// EC2 IMDS in fibers: concurrent callers wait on the provider's `Silk::FiberMutex` while the first one is suspended in
+/// EC2 IMDS in fibers: concurrent callers wait on the provider's mutex while the first one is suspended in
 /// IMDS I/O, which is held until all fibers have started, and all of them get the credentials of one refresh.
 TEST(IOTestAwsS3Client, InstanceProfileCredentialsInConcurrentFibers)
 {

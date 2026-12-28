@@ -305,6 +305,15 @@ public:
     /// Waits for specific table to be started up, i.e. task returned by `startupTableAsync()` is done
     virtual void waitTableStarted(const String & /*name*/) const {}
 
+    /// The stored definition of a table that has no storage because its loading at startup failed or was canceled, or nullptr.
+    virtual ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const { return nullptr; }
+
+    /// Drops a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync);
+
+    /// Detaches a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently);
+
     /// Waits for the database to be started up, i.e. task returned by `startupDatabaseAsync()` is done
     virtual void waitDatabaseStarted() const {}
 
@@ -437,12 +446,12 @@ public:
     virtual void dropTable( /// NOLINT
         ContextPtr /*context*/,
         const String & /*name*/,
-        [[maybe_unused]] bool sync = false);
+        bool sync = false);
 
     /// Add a table to the database, but do not add it to the metadata. The database may not support this method.
     ///
     /// Note: ATTACH TABLE statement actually uses createTable method.
-    virtual void attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, [[maybe_unused]] const String & relative_table_path);
+    virtual void attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, const String & relative_table_path);
 
     /// Forget about the table without deleting it, and return it. The database may not support this method.
     virtual StoragePtr detachTable(ContextPtr /* context */, const String & /*name*/);
@@ -539,6 +548,9 @@ public:
 
     virtual void renameDatabase(ContextPtr, const String & /*new_name*/);
 
+    /// Atomically swaps the names of this database and `other_database`.
+    virtual void exchangeDatabase(ContextPtr, IDatabase & /*other_database*/);
+
     /// Returns path for persistent data storage if the database supports it, empty string otherwise
     virtual String getDataPath() const { return {}; }
 
@@ -582,7 +594,7 @@ public:
 
     virtual bool shouldReplicateQuery(const ContextPtr & /*query_context*/, const ASTPtr & /*query_ptr*/) const { return false; }
 
-    virtual BlockIO tryEnqueueReplicatedDDL(const ASTPtr & /*query*/, ContextPtr /*query_context*/, [[maybe_unused]] QueryFlags flags, DDLGuardPtr && /*database_guard*/);
+    virtual BlockIO tryEnqueueReplicatedDDL(const ASTPtr & /*query*/, ContextPtr /*query_context*/, QueryFlags flags, DDLGuardPtr && /*database_guard*/);
 
     /// Returns CREATE TABLE queries and corresponding tables prepared for writing to a backup.
     virtual std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & context) const;
