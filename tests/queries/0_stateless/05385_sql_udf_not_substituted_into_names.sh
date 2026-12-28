@@ -42,6 +42,8 @@ SELECT name, default_expression, type FROM system.columns WHERE database = curre
 SELECT compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't_ok' AND name = 'z';
 SELECT type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_ok';
 
+DROP TABLE t;
+DROP TABLE t_ok;
 DROP FUNCTION $F;
 DROP FUNCTION $G;
 "
