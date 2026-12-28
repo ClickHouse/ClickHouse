@@ -49,15 +49,14 @@ namespace
 {
 
 /// Commit-order key + everything the watermark needs.
-Names metadataStreamColumns(const StreamSettings & stream_settings, const StorageMetadataPtr & metadata, const ContextPtr & context)
+Names metadataStreamColumns(const String & time_column, const ActionsDAG & watermark_expression)
 {
     Names columns{PartitionIdColumn::name, BlockNumberColumn::name, BlockOffsetColumn::name};
 
-    if (!std::ranges::contains(columns, stream_settings.time->event_time_column))
-        columns.push_back(stream_settings.time->event_time_column);
+    if (!std::ranges::contains(columns, time_column))
+        columns.push_back(time_column);
 
-    const auto source_columns = collectWatermarkSourceColumns(stream_settings.time->watermark_expression, metadata->getColumns().getAllPhysical(), context);
-    for (const auto & source_column : source_columns)
+    for (const auto & source_column : watermark_expression.getRequiredColumnsNames())
         if (!std::ranges::contains(columns, source_column))
             columns.push_back(source_column);
 
@@ -168,10 +167,16 @@ Pipe buildPartitionReadingPipeline(
     else if (isEventTimeStream(stream_settings))
     {
         /// The watermarks are computed on the unfiltered metadata stream and aligned with data stream.
-        const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
+        /// Resolve once against all physical columns. Folding can remove inputs that the original
+        /// expression would still need for name resolution against the narrower metadata header.
+        auto watermark_expression = buildWatermarkActionsDAG(
+            stream_settings.time->watermark_expression, storage_snapshot->metadata->getColumns().getAllPhysical(), context);
+        const auto & time_column = stream_settings.time->event_time_column;
+        const auto metadata_columns = metadataStreamColumns(time_column, watermark_expression);
         auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns);
         metadata_plan->addStep(std::make_unique<StampPartitionCursorsStep>(metadata_plan->getCurrentHeader(), partition_id, stream_settings.unordered));
-        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.time, state.getPartitionWatermark(partition_id), context));
+        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(
+            metadata_plan->getCurrentHeader(), time_column, std::move(watermark_expression), state.getPartitionWatermark(partition_id), context));
 
         auto align_step = std::make_unique<AlignStreamsStep>(metadata_plan->getCurrentHeader(), plan->getCurrentHeader(), partition_id, state.getPartitionWatermark(partition_id));
 

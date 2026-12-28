@@ -13,7 +13,6 @@ namespace DB
 {
 
 class ActionsDAG;
-class Block;
 class NamesAndTypesList;
 
 struct StorageSnapshot;
@@ -25,10 +24,10 @@ bool isIdleExpired(
     const std::chrono::steady_clock::time_point & last_active,
     const TimeSettingsPtr & time_settings);
 
-/// Resolves the watermark expression against the header columns and builds an executable DAG for it.
+/// Resolves the watermark expression against the available columns and builds an executable DAG for it.
 ActionsDAG buildWatermarkActionsDAG(
     const ASTPtr & watermark_expression,
-    const Block & header,
+    const NamesAndTypesList & available_columns,
     const ContextPtr & context);
 
 /// Source columns the watermark expression depends on, derived from the analyzed expression (a raw AST walk would treat lambda-local names as storage columns).

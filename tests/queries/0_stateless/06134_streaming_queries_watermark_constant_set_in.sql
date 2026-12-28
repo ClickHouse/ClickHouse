@@ -16,6 +16,11 @@ SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts
 SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(x IN (1, NULL), ts - INTERVAL 5 SECOND, ts) ORDER BY x SETTINGS transform_null_in = 1;
 SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(arrayExists(y -> y IN (1, 3), [x]), ts - INTERVAL 5 SECOND, ts) ORDER BY x;
 
+-- Folding removes x from the metadata read, but the original expression still names it.
+SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(x IN (-1), ts - INTERVAL 5 SECOND, ts) ORDER BY x;
+SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(isNull(x), ts - INTERVAL 5 SECOND, ts) ORDER BY x;
+SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(0 AND x > 1, ts - INTERVAL 5 SECOND, ts) ORDER BY x;
+
 -- The other branch of `if` throws, so a wrong IN result for any row fails the query.
 SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(ts IN ('2025-01-01 00:00:10', '2025-01-01 00:00:20'), ts, ts + throwIf(materialize(1), 'IN must match every row')) ORDER BY x;
 SELECT x FROM t_streaming_watermark_constant_set STREAM BOUNDED WATERMARK FOR ts AS if(ts IN ('2025-01-01 00:00:30'), ts + throwIf(materialize(1), 'IN must match no row'), ts) ORDER BY x;

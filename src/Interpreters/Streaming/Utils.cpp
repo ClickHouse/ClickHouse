@@ -37,13 +37,13 @@ bool isIdleExpired(
 
 ActionsDAG buildWatermarkActionsDAG(
     const ASTPtr & watermark_expression,
-    const Block & header,
+    const NamesAndTypesList & available_columns,
     const ContextPtr & context)
 {
     chassert(watermark_expression);
 
     auto execution_context = Context::createCopy(context);
-    auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(header.getNamesAndTypesList()));
+    auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(available_columns));
     auto fake_table = std::make_shared<TableNode>(std::move(dummy_storage), execution_context);
 
     auto expression = buildQueryTree(watermark_expression->clone(), execution_context);
@@ -55,6 +55,10 @@ ActionsDAG buildWatermarkActionsDAG(
         SelectQueryOptions{});
     collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
 
+    Block header;
+    for (const auto & column : available_columns)
+        header.insert({column.type->createColumn(), column.type, column.name});
+
     auto [dag, _] = buildActionsDAGFromExpressionNode(expression, header.getColumnsWithTypeAndName(), planner_context, {});
     dag.removeUnusedActions();
     return std::move(dag);
@@ -65,11 +69,7 @@ Names collectWatermarkSourceColumns(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context)
 {
-    Block header;
-    for (const auto & column : available_columns)
-        header.insert({column.type->createColumn(), column.type, column.name});
-
-    return buildWatermarkActionsDAG(watermark_expression, header, context).getRequiredColumnsNames();
+    return buildWatermarkActionsDAG(watermark_expression, available_columns, context).getRequiredColumnsNames();
 }
 
 DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
