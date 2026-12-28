@@ -15,7 +15,7 @@ public:
     TemporaryReplayCache() : cache(fresh()) {}
 
     /// The cache made at construction.
-    std::shared_ptr<GSSReplayCache> get() const { return cache; }
+    [[nodiscard]] std::shared_ptr<GSSReplayCache> get() const { return cache; }
 
     /// A new cache, which knows no authenticator.
     static std::shared_ptr<GSSReplayCache> fresh()

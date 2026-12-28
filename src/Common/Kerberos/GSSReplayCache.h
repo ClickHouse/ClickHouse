@@ -44,7 +44,7 @@ public:
 private:
     struct Key
     {
-        std::array<UInt64, 4> words;
+        std::array<UInt64, 4> words{};
         bool operator==(const Key & other) const = default;
     };
 
@@ -57,7 +57,7 @@ private:
     struct Expiry
     {
         /// The entry is removed when the time in seconds is later than this.
-        Int64 expires;
+        Int64 expires = 0;
         Time authenticator_time;
         Key key;
     };

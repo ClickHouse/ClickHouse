@@ -59,7 +59,7 @@ std::optional<Kerberos::PrincipalName> parseAcceptorName(const String & text)
     if (text.empty())
         return {};
 
-    if (text.find('/') != String::npos)
+    if (text.contains('/'))
     {
         /// `HTTP/host@` would be a principal of the empty realm, which would match every realm like a name without `@`.
         if (text.ends_with('@'))

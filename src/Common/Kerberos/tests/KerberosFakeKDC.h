@@ -360,7 +360,7 @@ private:
             }
             catch (...) // NOLINT(bugprone-empty-catch)
             {
-                /// The client may go away at any moment, which is what some tests do.
+                /// Ok: the client may go away at any moment, which is what some tests do.
             }
         }
     }
@@ -389,7 +389,7 @@ private:
         if (response.hold)
         {
             /// Waits until the client closes the connection or the server stops.
-            char byte;
+            char byte = 0;
             while (!stop)
             {
                 if (connection.poll(Poco::Timespan(0, 20000), Poco::Net::Socket::SELECT_READ) && connection.receiveBytes(&byte, 1) <= 0)
@@ -486,7 +486,7 @@ private:
 
     String issue(Int32 message_type, const PrincipalName & client, const PrincipalName & server, const EncryptionKey & server_key,
         const KDCRequestBody & body, UInt32 flags, const EncryptionKey & reply_key, Int32 reply_usage, std::optional<UInt32> reply_kvno,
-        Int64 auth_time, std::optional<Int64> renew_till)
+        Int64 auth_time, std::optional<Int64> renew_till) const
     {
         Int64 now = currentTime().seconds;
         EncryptionKey session_key = generateRandomKey(body.encryption_types.front());

@@ -249,7 +249,7 @@ String fromHex(std::string_view hex)
     int high = -1;
     for (char c : hex)
     {
-        int value;
+        int value = 0;
         if (c >= '0' && c <= '9')
             value = c - '0';
         else if (c >= 'a' && c <= 'f')
@@ -448,7 +448,7 @@ struct TicketBuilder
     std::optional<std::string_view> encrypted_data_hex;
     std::string_view extra_fields_hex;
 
-    String build() const
+    [[nodiscard]] String build() const
     {
         Writer writer;
         writer.writeApplication(1, [&](Writer & application)

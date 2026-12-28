@@ -35,22 +35,22 @@ public:
     /// Throws on a malformed file and on any version but `0x0502`.
     static Keytab parse(std::string_view bytes);
 
-    const VectorWithMemoryTracking<KeytabEntry> & getEntries() const { return entries; }
+    [[nodiscard]] const VectorWithMemoryTracking<KeytabEntry> & getEntries() const { return entries; }
 
-    VectorWithMemoryTracking<PrincipalName> getPrincipals() const;
+    [[nodiscard]] VectorWithMemoryTracking<PrincipalName> getPrincipals() const;
 
     /// The supported keys of the principal, the highest key version first. 0 for `enctype` or `kvno` means any.
     /// A `kvno` matches exactly, else by its low 8 bits as in MIT krb5, else entries with key version 0.
-    VectorWithMemoryTracking<const KeytabEntry *> findKeys(const PrincipalName & principal, Int32 enctype = 0, UInt32 kvno = 0) const;
+    [[nodiscard]] VectorWithMemoryTracking<const KeytabEntry *> findKeys(const PrincipalName & principal, Int32 enctype = 0, UInt32 kvno = 0) const;
 
     /// The keys of all principals that match like in `findKeys`. For acceptors that accept any principal.
-    VectorWithMemoryTracking<const KeytabEntry *> findAllKeys(Int32 enctype = 0, UInt32 kvno = 0) const;
+    [[nodiscard]] VectorWithMemoryTracking<const KeytabEntry *> findAllKeys(Int32 enctype = 0, UInt32 kvno = 0) const;
 
     /// Includes unsupported types, for error messages.
-    VectorWithMemoryTracking<Int32> getEncryptionTypes(const PrincipalName & principal) const;
+    [[nodiscard]] VectorWithMemoryTracking<Int32> getEncryptionTypes(const PrincipalName & principal) const;
 
-    bool hasSupportedKey(const PrincipalName & principal) const;
-    bool hasAnySupportedKey() const;
+    [[nodiscard]] bool hasSupportedKey(const PrincipalName & principal) const;
+    [[nodiscard]] bool hasAnySupportedKey() const;
 
 private:
     VectorWithMemoryTracking<KeytabEntry> entries;

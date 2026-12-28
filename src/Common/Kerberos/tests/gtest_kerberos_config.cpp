@@ -62,7 +62,7 @@ TEST(KerberosConfig, WithoutTheSection)
 {
     for (const auto & config : {makeKerberosConfig(""), Config::getCurrent()})
     {
-        expectError([&] { config->getDefaultRealm(); }, "set `kerberos_settings.default_realm`");
+        expectError([&] { (void)config->getDefaultRealm(); }, "set `kerberos_settings.default_realm`");
         EXPECT_TRUE(config->getKDCs("R").empty());
         EXPECT_EQ(config->getClockSkew(), 300);
         EXPECT_EQ(config->getRequestTimeout(), std::chrono::milliseconds(0));

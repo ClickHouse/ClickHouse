@@ -133,10 +133,10 @@ inline void fuzzNegotiateTokens(Input & input)
         checkReply(reply, acceptor.usesSPNEGO());
         if (acceptor.isEstablished())
         {
-            acceptor.getClientPrincipal();
-            acceptor.getServerPrincipal();
-            acceptor.getFlags();
-            acceptor.getMechanism();
+            (void)acceptor.getClientPrincipal();
+            (void)acceptor.getServerPrincipal();
+            (void)acceptor.getFlags();
+            (void)acceptor.getMechanism();
             break;
         }
     }
@@ -274,8 +274,8 @@ inline void fuzzSPNEGOExchange(Input & input)
         {
             if (!(acceptor.getClientPrincipal() == clientPrincipal()) || !(acceptor.getServerPrincipal() == servicePrincipal()))
                 abort();
-            acceptor.getFlags();
-            acceptor.getMechanism();
+            (void)acceptor.getFlags();
+            (void)acceptor.getMechanism();
             return;
         }
         if (!acceptor.usesSPNEGO())

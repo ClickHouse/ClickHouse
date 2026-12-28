@@ -330,8 +330,8 @@ public:
         return reply;
     }
 
-    bool isEstablished() const override { return established; }
-    bool integrityAvailable() const override { return integrity; }
+    [[nodiscard]] bool isEstablished() const override { return established; }
+    [[nodiscard]] bool integrityAvailable() const override { return integrity; }
 
     String getMIC(std::string_view message) override
     {
@@ -887,7 +887,7 @@ TEST(KerberosSPNEGO, HugeLists)
     expectKerberosError(
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = many})); }, "offers more than 32 mechanisms");
 
-    String long_oid = "\x2a" + String(300, '\x81') + "\x01";
+    String long_oid = "*" + String(300, '\x81') + "\x01";
     std::vector<String> long_list(15, long_oid);
     long_list.push_back(OID::KRB5);
     expectKerberosError([&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = long_list})); }, "list of mechanisms is too large");

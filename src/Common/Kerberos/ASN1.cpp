@@ -391,7 +391,7 @@ String Reader::readOctetString(std::string_view what)
 String Reader::readGeneralString(std::string_view what)
 {
     std::string_view contents = readPrimitive(UniversalTag::GENERAL_STRING, what);
-    if (contents.find('\0') != std::string_view::npos)
+    if (contents.contains('\0'))
         throwMalformed(what, "NUL byte in a string");
     return String(contents);
 }
@@ -503,7 +503,7 @@ void Writer::writeElement(Tag tag, std::string_view contents)
 {
     /// Writing the header can reallocate `output`, so contents that point into it are copied first.
     const char * begin = output.data();
-    const std::less<const char *> less;
+    const std::less<> less;
     if (!contents.empty() && !less(contents.data(), begin) && less(contents.data(), begin + output.size()))
     {
         String copy(contents);
@@ -570,7 +570,7 @@ void Writer::writeOctetString(std::string_view value)
 
 void Writer::writeGeneralString(std::string_view value)
 {
-    if (value.find('\0') != std::string_view::npos)
+    if (value.contains('\0'))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot encode a Kerberos string with a NUL byte");
     writeElement(Tag{TagClass::Universal, false, UniversalTag::GENERAL_STRING}, value);
 }

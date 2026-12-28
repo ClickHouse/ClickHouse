@@ -52,14 +52,14 @@ struct PrincipalName
     static PrincipalName parse(std::string_view text, std::string_view default_realm = {});
 
     /// The reverse of `parse`.
-    String toString() const;
-    String toStringWithoutRealm() const;
+    [[nodiscard]] String toString() const;
+    [[nodiscard]] String toStringWithoutRealm() const;
 
     /// Name types are not compared (RFC 4120, section 6.2).
     bool operator==(const PrincipalName & other) const { return realm == other.realm && components == other.components; }
 
     /// True for `krbtgt/X@Y`.
-    bool isTicketGrantingService() const;
+    [[nodiscard]] bool isTicketGrantingService() const;
 
     /// `krbtgt/target_realm@issuing_realm`
     static PrincipalName ticketGrantingService(std::string_view target_realm, std::string_view issuing_realm);

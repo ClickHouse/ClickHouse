@@ -158,10 +158,10 @@ struct TestKDC
         server.type = NameType::SRV_HST;
     }
 
-    std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, kvno); }
+    [[nodiscard]] std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, kvno); }
 
     /// A ticket with the given times and flags, and the credential an initiator gets with it.
-    Credential issue(Int64 start = NOW - 3600, Int64 end = NOW + 3600, UInt32 flags = TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT) const
+    [[nodiscard]] Credential issue(Int64 start = NOW - 3600, Int64 end = NOW + 3600, UInt32 flags = TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT) const
     {
         EncTicketPart part;
         part.flags = flags;
@@ -316,7 +316,7 @@ TEST_F(KerberosGSS, InterfaceAndFlags)
     auto acceptor = makeAcceptor(kdc);
     IGSSContext & interface = *acceptor;
     EXPECT_FALSE(interface.isComplete());
-    EXPECT_ANY_THROW(interface.getClientPrincipal());
+    EXPECT_ANY_THROW((void)interface.getClientPrincipal());
     EXPECT_ANY_THROW(interface.getMIC("x"));
     String reply = interface.step(initiator.step(""));
     EXPECT_TRUE(interface.isComplete());
@@ -468,7 +468,7 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
     GSSKerberosInitiator another(kdc.issue(), GSSFlag::MUTUAL);
     makeAcceptor(kdc)->step(another.step(""));
 
-    GSSKerberosAcceptor fresh(kdc.keytab(), {}, 300, temporary_replay_cache.fresh());
+    GSSKerberosAcceptor fresh(kdc.keytab(), {}, 300, TemporaryReplayCache::fresh());
     fresh.step(request);
 }
 
@@ -556,9 +556,9 @@ TEST_F(KerberosGSS, WrongKeyAndPrincipals)
         makeAcceptor(kdc, PrincipalName::parse("HTTP/other.test@TEST.REALM"))->step(request), "The ticket isn't for us");
     EXPECT_KERBEROS_ERROR(
         makeAcceptor(kdc, PrincipalName::parse("HTTP/host.test@OTHER.REALM"))->step(request), "The ticket isn't for us");
-    GSSKerberosAcceptor named(kdc.keytab(), PrincipalName::parse("HTTP/host.test", ""), 300, temporary_replay_cache.fresh());
+    GSSKerberosAcceptor named(kdc.keytab(), PrincipalName::parse("HTTP/host.test", ""), 300, TemporaryReplayCache::fresh());
     named.step(request);
-    GSSKerberosAcceptor full(kdc.keytab(), PrincipalName::parse("HTTP/host.test@TEST.REALM"), 300, temporary_replay_cache.fresh());
+    GSSKerberosAcceptor full(kdc.keytab(), PrincipalName::parse("HTTP/host.test@TEST.REALM"), 300, TemporaryReplayCache::fresh());
     full.step(request);
 }
 
@@ -1197,19 +1197,19 @@ TEST_F(KerberosGSS, MITInitiatorRequest)
                 | GSSFlag::PROTECTION_READY);
         EXPECT_EQ(parseKerberosToken(reply).token_id, GSSTokenId::AP_REP);
 
-        GSSKerberosAcceptor named(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost@TEST.CLICKHOUSE.LOCAL", session.type)), 300, temporary_replay_cache.fresh());
+        GSSKerberosAcceptor named(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost@TEST.CLICKHOUSE.LOCAL", session.type)), 300, TemporaryReplayCache::fresh());
         named.step(request);
-        GSSKerberosAcceptor without_realm(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost", session.type), ""), 300, temporary_replay_cache.fresh());
+        GSSKerberosAcceptor without_realm(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost", session.type), ""), 300, TemporaryReplayCache::fresh());
         without_realm.step(request);
         EXPECT_KERBEROS_ERROR(
-            GSSKerberosAcceptor(keytab, PrincipalName::parse("HTTP/localhost@TEST.CLICKHOUSE.LOCAL"), 300, temporary_replay_cache.fresh()).step(request),
+            GSSKerberosAcceptor(keytab, PrincipalName::parse("HTTP/localhost@TEST.CLICKHOUSE.LOCAL"), 300, TemporaryReplayCache::fresh()).step(request),
             "The ticket isn't for us");
 
         EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, replay_cache).step(request), "Request is a replay");
         setTime(keys.authenticator_time.seconds + 301);
-        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, temporary_replay_cache.fresh()).step(request), "Clock skew too great");
+        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, TemporaryReplayCache::fresh()).step(request), "Clock skew too great");
         setTime(keys.credential.end_time + 301);
-        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, temporary_replay_cache.fresh()).step(request), "Ticket expired");
+        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, TemporaryReplayCache::fresh()).step(request), "Ticket expired");
     }
 }
 

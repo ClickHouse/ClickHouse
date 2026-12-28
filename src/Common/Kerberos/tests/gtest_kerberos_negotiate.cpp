@@ -167,7 +167,7 @@ struct TestKDC
     PrincipalName server = PrincipalName::parse("HTTP/host.test@TEST.REALM");
     EncryptionKey service_key = generateRandomKey(TYPE);
 
-    std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, KVNO); }
+    [[nodiscard]] std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, KVNO); }
 
     Credential issue(const std::function<void(EncTicketPart &)> & change = {}) const
     {
@@ -286,7 +286,7 @@ protected:
 
     void TearDown() override { setTimeSourceForTests({}); }
 
-    std::unique_ptr<NegotiateAcceptor> makeAcceptor(std::optional<PrincipalName> principal = {}) const
+    [[nodiscard]] std::unique_ptr<NegotiateAcceptor> makeAcceptor(std::optional<PrincipalName> principal = {}) const
     {
         return std::make_unique<NegotiateAcceptor>(kdc.keytab(), std::move(principal), GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, replay_cache);
     }
@@ -356,7 +356,7 @@ TEST_F(KerberosNegotiate, SPNEGOOneRound)
             SCOPED_TRACE(fmt::format("{} mutual {}", ASN1::objectIdentifierToString(first), mutual));
             GSSKerberosInitiator initiator(kdc.issue(), mutual ? GSSFlag::MUTUAL : 0);
             auto acceptor = makeAcceptor();
-            EXPECT_KERBEROS_ERROR(acceptor->getClientPrincipal(), "not complete");
+            EXPECT_KERBEROS_ERROR((void)acceptor->getClientPrincipal(), "not complete");
 
             const auto second = first == ASN1::ObjectIdentifier::KERBEROS_5 ? ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT
                                                                             : ASN1::ObjectIdentifier::KERBEROS_5;

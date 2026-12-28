@@ -83,7 +83,7 @@ public:
     ScopedFakeClock(const ScopedFakeClock &) = delete;
     ScopedFakeClock & operator=(const ScopedFakeClock &) = delete;
 
-    Int64 now() const { return state->seconds.load(); }
+    [[nodiscard]] Int64 now() const { return state->seconds.load(); }
     void advance(Int64 seconds) { state->seconds += seconds; }
 
     std::future<void> armFirstRead()

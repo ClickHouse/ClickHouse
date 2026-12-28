@@ -83,14 +83,14 @@ public:
     /// A reader at nesting depth 0.
     explicit Reader(std::string_view input_) : input(input_) {}
 
-    bool empty() const { return input.empty(); }
-    size_t depth() const { return nesting_depth; }
+    [[nodiscard]] bool empty() const { return input.empty(); }
+    [[nodiscard]] size_t depth() const { return nesting_depth; }
 
     /// The tag of the next element, `std::nullopt` at the end. Does not consume anything.
-    std::optional<Tag> peekTag(std::string_view what) const;
+    [[nodiscard]] std::optional<Tag> peekTag(std::string_view what) const;
 
     /// True if the next element has this class and number.
-    bool nextIs(TagClass tag_class, UInt32 number, std::string_view what) const;
+    [[nodiscard]] bool nextIs(TagClass tag_class, UInt32 number, std::string_view what) const;
 
     /// Reads any element.
     Element readElement(std::string_view what);
@@ -99,7 +99,7 @@ public:
     Element readElement(Tag expected, std::string_view what);
 
     /// A reader over the contents of a constructed element, one level deeper.
-    Reader enter(const Element & element, std::string_view what) const;
+    [[nodiscard]] Reader enter(const Element & element, std::string_view what) const;
 
     /// Reads a constructed element with this tag and returns a reader over its contents.
     Reader readConstructed(TagClass tag_class, UInt32 number, std::string_view what);
@@ -262,7 +262,7 @@ public:
         writeConstructed(TagClass::Context, number, std::forward<WriteContents>(write_contents));
     }
 
-    const String & data() const { return output; }
+    [[nodiscard]] const String & data() const { return output; }
     String release() { return std::move(output); }
 
 private:

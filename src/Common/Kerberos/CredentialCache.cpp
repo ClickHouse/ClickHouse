@@ -63,10 +63,10 @@ class Reader
 public:
     explicit Reader(std::string_view data_) : data(data_) {}
 
-    size_t remaining() const { return data.size() - position; }
-    bool atEnd() const { return position == data.size(); }
-    size_t getPosition() const { return position; }
-    std::string_view readSince(size_t begin) const { return data.substr(begin, position - begin); }
+    [[nodiscard]] size_t remaining() const { return data.size() - position; }
+    [[nodiscard]] bool atEnd() const { return position == data.size(); }
+    [[nodiscard]] size_t getPosition() const { return position; }
+    [[nodiscard]] std::string_view readSince(size_t begin) const { return data.substr(begin, position - begin); }
 
     UInt8 readUInt8()
     {
@@ -297,7 +297,7 @@ public:
             OPENSSL_cleanse(credential.data(), credential.size());
     }
 
-    bool contains(const Credential & credential) const
+    [[nodiscard]] bool contains(const Credential & credential) const
     {
         String bytes;
         SCOPE_EXIT(OPENSSL_cleanse(bytes.data(), bytes.size()));
@@ -420,12 +420,12 @@ void checkFileName(const String & path)
 {
     if (path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty credential cache file name");
-    if (path.find('\0') != String::npos)
+    if (path.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache file name contains a NUL byte");
 }
 
 /// Waits for the lock until the deadline; MIT krb5 takes the same locks (`kvno` appends under an exclusive lock).
-void lockFile(int fd, short type, const String & path, FileLockDeadline deadline)
+void lockFile(int fd, Int16 type, const String & path, FileLockDeadline deadline)
 {
     lockWholeFile(fd, type, path, "credential cache file", deadline);
 }
@@ -446,7 +446,7 @@ public:
         }
     }
 
-    int get() const { return fd; }
+    [[nodiscard]] int get() const { return fd; }
 
     int release()
     {
@@ -465,7 +465,7 @@ constexpr size_t MAX_OPEN_ATTEMPTS = 100;
 /// A cache of another user in `/tmp` would give them control over our identity.
 void checkOpenedFile(int fd, const String & path)
 {
-    struct stat file_stat;
+    struct stat file_stat{};
     if (::fstat(fd, &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
     if (!S_ISREG(file_stat.st_mode))
@@ -486,10 +486,10 @@ void checkOpenedFile(int fd, const String & path)
 /// our lock.
 bool isStillAtPath(int fd, const String & path)
 {
-    struct stat opened;
+    struct stat opened{};
     if (::fstat(fd, &opened) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
-    struct stat current;
+    struct stat current{};
     if (::stat(path.c_str(), &current) != 0)
     {
         if (errno == ENOENT)
@@ -502,7 +502,7 @@ bool isStillAtPath(int fd, const String & path)
 /// Reads the whole locked file; the size is taken after the lock. The caller wipes the result.
 String readLockedFile(int fd, const String & path)
 {
-    struct stat file_stat;
+    struct stat file_stat{};
     if (::fstat(fd, &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
     if (static_cast<UInt64>(file_stat.st_size) > MAX_CACHE_SIZE)
@@ -698,8 +698,8 @@ bool replaceFile(int locked_fd, const String & path, std::string_view data)
 /// unwinding.
 void removePlaceholder(int fd, const String & path) noexcept
 {
-    struct stat opened;
-    struct stat current;
+    struct stat opened{};
+    struct stat current{};
     if (::fstat(fd, &opened) == 0 && ::stat(path.c_str(), &current) == 0 && opened.st_dev == current.st_dev
         && opened.st_ino == current.st_ino)
     {
@@ -854,7 +854,7 @@ void updateFile(const String & name, const CredentialCacheUpdate & update, Updat
                 continue;
         }
 
-        UpdateResult result;
+        UpdateResult result = UpdateResult::NOTHING_WRITTEN;
         try
         {
             result = updateLockedFile(file.get(), path, created, update, kind);

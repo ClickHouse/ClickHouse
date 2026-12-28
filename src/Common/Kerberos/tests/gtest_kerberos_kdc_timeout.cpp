@@ -18,12 +18,12 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <thread>
 
-#include <stdlib.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -80,7 +80,7 @@ struct ScriptedPeer
             }
             catch (...) // NOLINT(bugprone-empty-catch)
             {
-                /// The client goes away at the deadline.
+                /// Ok: the client goes away at the deadline.
             }
         });
     }
@@ -170,7 +170,7 @@ TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
     Stopwatch watch;
     try
     {
-        KDCClient(config, std::make_shared<KDCTCPTransport>(config, settings)).getInitialCredential(keytab, alice);
+        (void)KDCClient(config, std::make_shared<KDCTCPTransport>(config, settings)).getInitialCredential(keytab, alice);
         ADD_FAILURE() << "No exception";
     }
     catch (const Exception & e)

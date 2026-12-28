@@ -71,7 +71,7 @@ inline AuthorizationData readAuthorizationData(Input & input)
 
 inline void useEstablished(GSSKerberosContext & context, Input & input)
 {
-    context.getClientPrincipal().toString();
+    (void)context.getClientPrincipal().toString();
     gssFlagsToString(context.getFlags());
     context.wrap("message", input.flag() && (context.getFlags() & GSSFlag::CONFIDENTIALITY));
     context.getMIC("message");
@@ -89,7 +89,7 @@ inline void runAcceptor(std::string_view token, std::optional<PrincipalName> acc
         return;
     if (!(acceptor.getServerPrincipal() == servicePrincipal()))
         abort();
-    acceptor.getTicketEndTime();
+    (void)acceptor.getTicketEndTime();
     if (!reply.empty())
         parseKerberosToken(reply);
     useEstablished(acceptor, rest);

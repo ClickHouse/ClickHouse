@@ -49,7 +49,7 @@ class Reader
 public:
     explicit Reader(std::string_view data_) : data(data_) {}
 
-    size_t remaining() const { return data.size() - position; }
+    [[nodiscard]] size_t remaining() const { return data.size() - position; }
 
     UInt16 readUInt16()
     {
@@ -103,7 +103,7 @@ void lockForReading(int fd, const String & path, FileLockDeadline deadline)
 String readFileWithLimit(const String & path)
 {
     /// The C library would stop at a NUL byte and open another file.
-    if (path.find('\0') != String::npos)
+    if (path.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file name contains a NUL byte");
 
     /// Without open file description locks, another thread that closes the same file would release our POSIX lock.
@@ -115,7 +115,7 @@ String readFileWithLimit(const String & path)
     /// `O_NONBLOCK`: the open of a FIFO would wait for a writer. Symbolic links are followed, as in MIT krb5.
     ReadBufferFromFile in(path, 4096, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 
-    struct stat file_stat;
+    struct stat file_stat{};
     if (::fstat(in.getFD(), &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat keytab file {}", path);
     if (!S_ISREG(file_stat.st_mode))

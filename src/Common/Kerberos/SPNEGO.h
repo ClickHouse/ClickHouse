@@ -20,10 +20,10 @@ public:
     virtual String acceptToken(std::string_view token) = 0;
 
     /// True once the context is complete.
-    virtual bool isEstablished() const = 0;
+    [[nodiscard]] virtual bool isEstablished() const = 0;
 
     /// True if the established context provides integrity (`GSS_C_INTEG_FLAG`). SPNEGO exchanges MICs only then.
-    virtual bool integrityAvailable() const = 0;
+    [[nodiscard]] virtual bool integrityAvailable() const = 0;
 
     /// A MIC token over `message`. Called only on an established context.
     virtual String getMIC(std::string_view message) = 0;
@@ -48,14 +48,14 @@ public:
     String processToken(std::string_view token);
 
     /// True when the negotiation is complete and the mechanism context is established.
-    bool isEstablished() const { return state == State::Established; }
+    [[nodiscard]] bool isEstablished() const { return state == State::Established; }
 
     /// False if the initiator sent a plain Kerberos token instead of SPNEGO.
-    bool usesSPNEGO() const { return uses_spnego; }
+    [[nodiscard]] bool usesSPNEGO() const { return uses_spnego; }
 
     /// Encoded contents of the OID of the mechanism (`ASN1::ObjectIdentifier`), as the initiator named it:
     /// in SPNEGO the entry of its list we answered with, otherwise the OID of the token framing. Empty before.
-    std::string_view negotiatedMechanism() const { return selected_mechanism; }
+    [[nodiscard]] std::string_view negotiatedMechanism() const { return selected_mechanism; }
 
     /// Bounds on what the initiator may send.
     static constexpr size_t MAX_MECHANISM_TYPES = 32;

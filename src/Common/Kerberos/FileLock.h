@@ -28,10 +28,10 @@ void setFileLockTimeoutForTesting(std::chrono::milliseconds timeout);
 
 /// Waits for an `fcntl` lock of the whole file, the same kind of lock as MIT krb5 takes, so that its programs and we
 /// exclude each other. Throws `KERBEROS_ERROR` at the deadline, `CANNOT_FCNTL` for other errors. `what` names the file.
-void lockWholeFile(int fd, short type, const String & path, std::string_view what, FileLockDeadline deadline);
+void lockWholeFile(int fd, Int16 type, const String & path, std::string_view what, FileLockDeadline deadline);
 
 /// The same with the deadline of a wait that starts now.
-void lockWholeFile(int fd, short type, const String & path, std::string_view what);
+void lockWholeFile(int fd, Int16 type, const String & path, std::string_view what);
 
 /// Serialises the users of one file inside this process, from construction to destruction.
 /// Spellings of a path that differ in the directory share the mutex; a link as the last component does not,

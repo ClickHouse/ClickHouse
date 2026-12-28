@@ -47,17 +47,17 @@ public:
 
     /// The AS exchange: a ticket granting ticket `krbtgt/REALM@REALM` for `client` with a key of the keytab.
     /// Uses the key with the highest key version of the encryption type the KDC asks for.
-    Credential getInitialCredential(const Keytab & keytab, const PrincipalName & client, const InitialCredentialOptions & options = {}) const;
+    [[nodiscard]] Credential getInitialCredential(const Keytab & keytab, const PrincipalName & client, const InitialCredentialOptions & options = {}) const;
 
     /// A TGS exchange with the `RENEW` option. Throws if the ticket is not renewable or its renew time has passed.
-    Credential renewCredential(const Credential & ticket) const;
+    [[nodiscard]] Credential renewCredential(const Credential & ticket) const;
 
     /// Service ticket for `service` with `ticket_granting_ticket`. If `service.realm` is empty, referrals are followed;
     /// otherwise the ticket comes from that realm through the cross-realm path the KDCs give.
     /// Hops are limited by `MAX_REALM_HOPS`, a realm visited twice is an error.
-    ServiceTicket getServiceTicket(const Credential & ticket_granting_ticket, const PrincipalName & service) const;
+    [[nodiscard]] ServiceTicket getServiceTicket(const Credential & ticket_granting_ticket, const PrincipalName & service) const;
 
-    const Config & getConfig() const { return *config; }
+    [[nodiscard]] const Config & getConfig() const { return *config; }
 
 private:
     std::shared_ptr<const Config> config;

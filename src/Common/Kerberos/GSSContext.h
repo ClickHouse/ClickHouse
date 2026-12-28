@@ -41,17 +41,17 @@ public:
     virtual String step(std::string_view input_token) = 0;
 
     /// True when the context is established: the per-message functions and `getClientPrincipal` may be used.
-    virtual bool isComplete() const = 0;
+    [[nodiscard]] virtual bool isComplete() const = 0;
 
     /// The flags of the established context (`GSSFlag`).
-    virtual UInt32 getFlags() const = 0;
+    [[nodiscard]] virtual UInt32 getFlags() const = 0;
 
     /// The encoded contents of the mechanism OID of the context, see `ASN1::ObjectIdentifier`.
     /// For an acceptor, the OID in the framing of the initiator token (one of the two Kerberos 5 OIDs).
-    virtual std::string_view getMechanism() const = 0;
+    [[nodiscard]] virtual std::string_view getMechanism() const = 0;
 
     /// The authenticated client principal. Throws if the context is not complete.
-    virtual const PrincipalName & getClientPrincipal() const = 0;
+    [[nodiscard]] virtual const PrincipalName & getClientPrincipal() const = 0;
 
     /// A MIC token of `message` (RFC 4121, section 4.2.6.1).
     virtual String getMIC(std::string_view message) = 0;

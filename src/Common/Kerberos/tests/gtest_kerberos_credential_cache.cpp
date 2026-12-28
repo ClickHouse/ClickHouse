@@ -433,7 +433,7 @@ TEST(KerberosCredentialCache, EveryTruncationIsSafe)
                 for (size_t i = 0; i < contents.credentials.size(); ++i)
                     expectEqual(contents.credentials[i], full.credentials[i]);
             }
-            catch (const Exception &)
+            catch (const Exception &) // NOLINT(bugprone-empty-catch)
             {
             }
         }
@@ -510,7 +510,7 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
     auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
     storeCredentialCache("FILE:" + path, contents);
 
-    struct stat file_stat;
+    struct stat file_stat{};
     ASSERT_EQ(::stat(path.c_str(), &file_stat), 0);
     EXPECT_EQ(file_stat.st_mode & 0777, 0600u);
 
@@ -789,7 +789,7 @@ TEST(KerberosCredentialCache, ConcurrentUpdatesMemory)
 TEST(KerberosCredentialCache, StaleWriterKeepsNewerTicket)
 {
     std::filesystem::path directory = makeTestDirectory();
-    for (String name : {"FILE:" + (directory / "cc").string(), String("MEMORY:stale_writer_test")})
+    for (const String & name : {"FILE:" + (directory / "cc").string(), String("MEMORY:stale_writer_test")})
     {
         CredentialCacheContents initial;
         initial.default_principal = PrincipalName::parse("u@R");
@@ -1159,7 +1159,7 @@ struct FileIdentity
 
 FileIdentity identityOf(const String & path)
 {
-    struct stat file_stat;
+    struct stat file_stat{};
     if (::stat(path.c_str(), &file_stat) != 0)
         throw std::runtime_error("stat failed");
     return {file_stat.st_mode & 07777, file_stat.st_ino};
@@ -1314,7 +1314,7 @@ TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
     writeFile(path, original, 0640);
     const FileIdentity before = identityOf(path);
 
-    struct rlimit old_limit;
+    struct rlimit old_limit{};
     ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old_limit), 0);
     auto * old_handler = ::signal(SIGXFSZ, SIG_IGN);
     bool appended_failed = false;
@@ -1322,7 +1322,7 @@ TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
     {
         SCOPE_EXIT({
             ::setrlimit(RLIMIT_FSIZE, &old_limit);
-            ::signal(SIGXFSZ, old_handler);
+            (void)::signal(SIGXFSZ, old_handler);
         });
         struct rlimit limit = old_limit;
         limit.rlim_cur = original.size() + 10;
@@ -1574,7 +1574,7 @@ TEST(KerberosCredentialCache, LockWaitEndsAtTheDeadline)
         EXPECT_LT(std::chrono::steady_clock::now() - start, DEFAULT_FILE_LOCK_TIMEOUT / 2);
     };
 
-    for (short held : {static_cast<short>(F_RDLCK), static_cast<short>(F_WRLCK)})
+    for (Int16 held : {static_cast<Int16>(F_RDLCK), static_cast<Int16>(F_WRLCK)})
     {
         const int holder = ::open(path.c_str(), held == F_RDLCK ? O_RDONLY | O_CLOEXEC : O_RDWR | O_CLOEXEC);
         ASSERT_GE(holder, 0);
@@ -1636,7 +1636,7 @@ TEST(KerberosCredentialCache, EmptyFileIsInitializedOnANewFile)
 
     storeCredentialCache(path, parseCredentialCache(fromHex(MIT_CACHE_V4_HEX)));
 
-    struct stat old_file;
+    struct stat old_file{};
     ASSERT_EQ(::fstat(reader, &old_file), 0);
     EXPECT_EQ(old_file.st_size, 0);
     const FileIdentity after = identityOf(path);

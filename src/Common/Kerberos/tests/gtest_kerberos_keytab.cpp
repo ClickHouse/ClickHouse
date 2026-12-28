@@ -306,7 +306,7 @@ TEST(KerberosKeytab, EveryTruncationIsSafe)
             Keytab keytab = Keytab::parse(std::string_view(prefix.get(), size));
             EXPECT_LT(keytab.getEntries().size(), full) << size;
         }
-        catch (const Exception &)
+        catch (const Exception &) // NOLINT(bugprone-empty-catch)
         {
         }
     }
@@ -389,7 +389,7 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
         ASSERT_GE(holder, 0);
         SCOPE_EXIT({ ::close(holder); });
         lockWholeFile(holder, F_WRLCK, path, "keytab file");
-        const auto start = std::chrono::steady_clock::now();
+        const auto start = std::chrono::steady_clock::now(); // NOLINT(clang-analyzer-deadcode.DeadStores)
         try
         {
             Keytab::loadFromFile(path);

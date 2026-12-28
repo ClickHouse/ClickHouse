@@ -147,7 +147,7 @@ struct TestBroker
 
     TestBroker() { server.type = NameType::SRV_HST; }
 
-    Credential issue() const
+    [[nodiscard]] Credential issue() const
     {
         EncTicketPart part;
         part.flags = TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT;
@@ -175,7 +175,7 @@ struct TestBroker
         return credential;
     }
 
-    std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
+    [[nodiscard]] std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
             makeKeytab(server, service_key), server, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, TemporaryReplayCache::fresh());

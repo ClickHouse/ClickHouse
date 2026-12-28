@@ -96,7 +96,7 @@ public:
     ~SecretBuffer() { OPENSSL_cleanse(bytes.data(), bytes.size()); }
 
     unsigned char * data() { return bytes.data(); }
-    size_t size() const { return length; }
+    [[nodiscard]] size_t size() const { return length; }
     static constexpr size_t capacity() { return EVP_MAX_MD_SIZE; }
 
     void resize(size_t new_size)
@@ -106,7 +106,7 @@ public:
         length = new_size;
     }
 
-    std::string_view view() const { return {reinterpret_cast<const char *>(bytes.data()), length}; }
+    [[nodiscard]] std::string_view view() const { return {reinterpret_cast<const char *>(bytes.data()), length}; }
 
 private:
     std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};

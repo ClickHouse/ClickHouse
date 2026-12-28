@@ -26,10 +26,10 @@ public:
     /// Throws if the context is complete or a previous step threw.
     String step(std::string_view input_token) final;
 
-    bool isComplete() const final { return complete; }
-    UInt32 getFlags() const final { return flags; }
-    std::string_view getMechanism() const final { return mechanism; }
-    const PrincipalName & getClientPrincipal() const final;
+    [[nodiscard]] bool isComplete() const final { return complete; }
+    [[nodiscard]] UInt32 getFlags() const final { return flags; }
+    [[nodiscard]] std::string_view getMechanism() const final { return mechanism; }
+    [[nodiscard]] const PrincipalName & getClientPrincipal() const final;
 
     String getMIC(std::string_view message) final;
     void verifyMIC(std::string_view message, std::string_view token) final;
@@ -73,9 +73,9 @@ public:
         Credential credential_, UInt32 requested_flags, VectorWithMemoryTracking<Int32> permitted_encryption_types_ = supportedEncryptionTypes());
     ~GSSKerberosInitiator() override;
 
-    const PrincipalName & getServerPrincipal() const { return credential.server; }
+    [[nodiscard]] const PrincipalName & getServerPrincipal() const { return credential.server; }
     /// The DER `Ticket` that the AP-REQ presents, to name it if the server refuses it.
-    const String & getTicket() const { return credential.ticket; }
+    [[nodiscard]] const String & getTicket() const { return credential.ticket; }
 
 private:
     String stepImpl(std::string_view input_token) override;
@@ -109,10 +109,10 @@ public:
     ~GSSKerberosAcceptor() override;
 
     /// The principal of the keytab key that decrypted the ticket. Throws if the context is not complete.
-    const PrincipalName & getServerPrincipal() const;
+    [[nodiscard]] const PrincipalName & getServerPrincipal() const;
 
     /// When the ticket of the client ends, seconds since the epoch. Throws if the context is not complete.
-    Int64 getTicketEndTime() const;
+    [[nodiscard]] Int64 getTicketEndTime() const;
 
 private:
     String stepImpl(std::string_view input_token) override;

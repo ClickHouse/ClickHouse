@@ -70,7 +70,7 @@ public:
 
 private:
     /// The flags byte of the tokens we send, without `Sealed`.
-    UInt8 sendFlags() const;
+    [[nodiscard]] UInt8 sendFlags() const;
     /// Throws if the flags byte of a received token does not fit this side of the context.
     void checkReceivedFlags(UInt8 flags) const;
 

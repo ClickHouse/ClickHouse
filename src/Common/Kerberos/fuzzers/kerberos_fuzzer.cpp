@@ -238,15 +238,15 @@ void fuzzKeytab(std::string_view data)
     if (!keytab)
         return;
 
-    keytab->hasAnySupportedKey();
-    keytab->findAllKeys();
+    (void)keytab->hasAnySupportedKey();
+    (void)keytab->findAllKeys();
     const auto principals = keytab->getPrincipals();
     for (size_t i = 0; i < std::min<size_t>(principals.size(), 16); ++i)
     {
         const PrincipalName & principal = principals[i];
-        principal.toString();
-        keytab->hasSupportedKey(principal);
-        keytab->getEncryptionTypes(principal);
+        (void)principal.toString();
+        (void)keytab->hasSupportedKey(principal);
+        (void)keytab->getEncryptionTypes(principal);
         for (const KeytabEntry * entry : keytab->findKeys(principal))
         {
             if (!isSupportedEncryptionType(entry->key.type) || !(entry->principal == principal))
@@ -261,7 +261,7 @@ void fuzzKeytab(std::string_view data)
             if (entry.key.type != 0 && found->key.type != entry.key.type)
                 abort();
         }
-        keytab->findAllKeys(entry.key.type, entry.kvno);
+        (void)keytab->findAllKeys(entry.key.type, entry.kvno);
     }
 }
 
@@ -279,7 +279,7 @@ void fuzzCredentialCache(std::string_view data)
         || serializeCredentialCache(reparsed) != serialized)
         abort();
 
-    contents->findTicketGrantingTicket();
+    (void)contents->findTicketGrantingTicket();
     CredentialCacheContents updated = *contents;
     for (size_t i = 0; i < std::min<size_t>(contents->credentials.size(), 16); ++i)
     {
@@ -289,7 +289,7 @@ void fuzzCredentialCache(std::string_view data)
             abort();
         contents->findCredential(credential.server);
         if (credential.server.components.size() == 2)
-            contents->findTicketGrantingTicket(credential.server.components[1]);
+            (void)contents->findTicketGrantingTicket(credential.server.components[1]);
         updated.addOrReplace(credential);
         updated.addOrReplaceIfNotOlder(credential);
     }

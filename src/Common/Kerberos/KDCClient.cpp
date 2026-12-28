@@ -221,7 +221,7 @@ Credential exchangeTGS(
     if (ticket.ticket.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The credential for {} has no ticket", ticket.server.toString());
 
-    const auto permitted = config.getPermittedEncryptionTypes();
+    const auto & permitted = config.getPermittedEncryptionTypes();
     auto encryption_types = filterPermitted(config.getDefaultTGSEncryptionTypes(), permitted);
     Time now = currentTime();
 

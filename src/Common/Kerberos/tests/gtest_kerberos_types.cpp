@@ -22,7 +22,7 @@ TEST(KerberosTypes, PrincipalNameParse)
     EXPECT_EQ(service.toString(), "HTTP/host.example.com@EXAMPLE.COM");
     EXPECT_EQ(service.toStringWithoutRealm(), "HTTP/host.example.com");
 
-    const auto quoted = PrincipalName::parse("a\\/b\\@c\\\\d\\te/x@R");
+    const auto quoted = PrincipalName::parse(R"(a\/b\@c\\d\te/x@R)");
     ASSERT_EQ(quoted.components.size(), 2);
     EXPECT_EQ(quoted.components[0], "a/b@c\\d\te");
     EXPECT_EQ(quoted.toString(), "a\\/b\\@c\\\\d\\te/x@R");

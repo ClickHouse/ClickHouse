@@ -159,9 +159,9 @@ struct TestKDC
     {
     }
 
-    std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, kvno); }
+    [[nodiscard]] std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, kvno); }
 
-    Credential issue(Int64 lifetime = 3600) const
+    [[nodiscard]] Credential issue(Int64 lifetime = 3600) const
     {
         const Int64 now = currentTime().seconds;
         EncTicketPart part;
@@ -190,7 +190,7 @@ struct TestKDC
         return credential;
     }
 
-    std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
+    [[nodiscard]] std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
             keytab(), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, TemporaryReplayCache::fresh());
@@ -260,8 +260,8 @@ public:
         std::filesystem::remove_all(directory, error);
     }
 
-    String getCacheName() const { return "FILE:" + (directory / "ccache").string(); }
-    String getMissingCacheName() const { return (directory / "missing").string(); }
+    [[nodiscard]] String getCacheName() const { return "FILE:" + (directory / "ccache").string(); }
+    [[nodiscard]] String getMissingCacheName() const { return (directory / "missing").string(); }
 
 private:
     static std::filesystem::path makeDirectory()
@@ -475,7 +475,7 @@ public:
             thread.join();
     }
 
-    UInt16 getPort() const { return port; }
+    [[nodiscard]] UInt16 getPort() const { return port; }
 
     void join() { thread.join(); }
 
@@ -873,7 +873,7 @@ public:
 
     ~HDFSIdentityTest()
     {
-        getMutableContext().context->setConfig(new Poco::Util::MapConfiguration);
+        getMutableContext().context->setConfig(new Poco::Util::MapConfiguration); // NOLINT(bugprone-unhandled-exception-at-new)
         std::error_code error;
         std::filesystem::remove_all(directory, error);
     }

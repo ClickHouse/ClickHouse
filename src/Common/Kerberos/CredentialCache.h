@@ -23,7 +23,7 @@ struct CredentialCacheContents
     const Credential * findCredential(const PrincipalName & server, const PrincipalName * client = nullptr) const;
 
     /// `krbtgt/realm@default_realm`; with an empty `realm`, the ticket granting ticket of the home realm.
-    const Credential * findTicketGrantingTicket(std::string_view realm = {}) const;
+    [[nodiscard]] const Credential * findTicketGrantingTicket(std::string_view realm = {}) const;
 
     /// Replaces the credentials with the same client and server, or appends.
     void addOrReplace(Credential credential);
@@ -32,7 +32,7 @@ struct CredentialCacheContents
     bool addOrReplaceIfNotOlder(Credential credential);
 
     /// Whether the cache has a credential with the same bytes in the `FILE:` format.
-    bool containsExactly(const Credential & credential) const;
+    [[nodiscard]] bool containsExactly(const Credential & credential) const;
 
     void removeExpired(Int64 now);
 };

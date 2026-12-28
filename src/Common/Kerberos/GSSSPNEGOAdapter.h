@@ -24,10 +24,10 @@ public:
     explicit GSSSPNEGOMechanism(IGSSContext & context_) : context(context_) {}
 
     String acceptToken(std::string_view token) override;
-    bool isEstablished() const override;
+    [[nodiscard]] bool isEstablished() const override;
 
     /// The `INTEGRITY` flag of the established context, which the initiator sets in the authenticator checksum.
-    bool integrityAvailable() const override;
+    [[nodiscard]] bool integrityAvailable() const override;
 
     String getMIC(std::string_view message) override;
     void verifyMIC(std::string_view message, std::string_view mic) override;
@@ -58,18 +58,18 @@ public:
     String processToken(std::string_view token);
 
     /// True when the negotiation and the Kerberos context are complete.
-    bool isEstablished() const;
+    [[nodiscard]] bool isEstablished() const;
 
     /// False if the initiator sent a plain Kerberos token instead of SPNEGO.
-    bool usesSPNEGO() const;
+    [[nodiscard]] bool usesSPNEGO() const;
 
     /// The encoded mechanism OID as the initiator named it: `ASN1::ObjectIdentifier::KERBEROS_5` or `KERBEROS_5_MICROSOFT`.
-    std::string_view getMechanism() const;
+    [[nodiscard]] std::string_view getMechanism() const;
 
     /// These throw unless the acceptor is established.
-    const PrincipalName & getClientPrincipal() const;
-    const PrincipalName & getServerPrincipal() const;
-    UInt32 getFlags() const;
+    [[nodiscard]] const PrincipalName & getClientPrincipal() const;
+    [[nodiscard]] const PrincipalName & getServerPrincipal() const;
+    [[nodiscard]] UInt32 getFlags() const;
 
 private:
     void checkEstablished() const;

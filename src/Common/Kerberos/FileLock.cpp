@@ -115,7 +115,7 @@ void setFileLockTimeoutForTesting(std::chrono::milliseconds timeout)
     file_lock_timeout_milliseconds.store(timeout.count());
 }
 
-void lockWholeFile(int fd, short type, const String & path, std::string_view what, FileLockDeadline deadline)
+void lockWholeFile(int fd, Int16 type, const String & path, std::string_view what, FileLockDeadline deadline)
 {
     struct flock lock{};
     lock.l_type = type;
@@ -147,7 +147,7 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
     }
 }
 
-void lockWholeFile(int fd, short type, const String & path, std::string_view what)
+void lockWholeFile(int fd, Int16 type, const String & path, std::string_view what)
 {
     lockWholeFile(fd, type, path, what, getFileLockDeadline());
 }
@@ -163,7 +163,7 @@ String fileLockKey(const String & path)
     String directory = file.parent_path().string();
     if (directory.empty())
         directory = ".";
-    struct stat directory_stat;
+    struct stat directory_stat{};
     if (::stat(directory.c_str(), &directory_stat) != 0)
         return "path:" + path;
     return fmt::format("{}:{}/{}", directory_stat.st_dev, directory_stat.st_ino, file.filename().string());
@@ -238,7 +238,7 @@ String resolveSymbolicLinks(const String & path)
         const int lookup_fd = by_path ? AT_FDCWD : directory_fd;
         const String & lookup_name = by_path ? current : name;
 
-        struct stat link_stat;
+        struct stat link_stat{};
         if (::fstatat(lookup_fd, lookup_name.c_str(), &link_stat, AT_SYMLINK_NOFOLLOW) != 0)
         {
             if (errno == ENOENT)
@@ -250,7 +250,7 @@ String resolveSymbolicLinks(const String & path)
 
         /// A link planted by another user in `/tmp` would make us write our tickets into a file that user chose;
         /// `protected_symlinks` does not stop it because the target is opened directly.
-        struct stat directory_stat;
+        struct stat directory_stat{};
         if ((by_path ? ::stat(link_directory.c_str(), &directory_stat) : ::fstat(directory_fd, &directory_stat)) != 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot stat {}", link_directory);
         if ((directory_stat.st_mode & S_ISVTX) && (directory_stat.st_mode & S_IWOTH))

@@ -133,7 +133,7 @@ TEST_F(KerberosKDCClientTest, PreauthenticationRequiredThenSuccess)
 TEST_F(KerberosKDCClientTest, PreauthenticationWithoutETypeInfo)
 {
     realm.etype_info_types.clear();
-    makeClient().getInitialCredential(keytab, alice);
+    (void)makeClient().getInitialCredential(keytab, alice);
     EXPECT_EQ(realm.preauthentication_type_used, AES256);
 }
 
@@ -164,7 +164,7 @@ TEST_F(KerberosKDCClientTest, NoSuitableKey)
 {
     EncryptionKey rc4{23, String(16, 'x')};
     Keytab rc4_keytab = Keytab::parse(makeKeytab({{alice, {rc4, 1}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(rc4_keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(rc4_keytab, alice); });
     EXPECT_NE(message.find("Keytab contains no suitable keys for alice@TEST.LOCAL"), String::npos) << message;
     EXPECT_NE(message.find("arcfour-hmac"), String::npos) << message;
     EXPECT_TRUE(realm.requests.empty());
@@ -173,7 +173,7 @@ TEST_F(KerberosKDCClientTest, NoSuitableKey)
 TEST_F(KerberosKDCClientTest, WrongKey)
 {
     Keytab wrong = Keytab::parse(makeKeytab({{alice, {generateRandomKey(AES256), 1}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(wrong, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(wrong, alice); });
     EXPECT_NE(message.find("Preauthentication failed"), String::npos) << message;
     EXPECT_EQ(realm.requests.size(), 2);
 }
@@ -182,7 +182,7 @@ TEST_F(KerberosKDCClientTest, WrongKeyWithoutPreauthentication)
 {
     realm.require_preauthentication = false;
     Keytab wrong = Keytab::parse(makeKeytab({{alice, {generateRandomKey(AES256), 1}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(wrong, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(wrong, alice); });
     EXPECT_NE(message.find("Decrypt integrity check failed"), String::npos) << message;
 }
 
@@ -190,7 +190,7 @@ TEST_F(KerberosKDCClientTest, UnknownClient)
 {
     PrincipalName bob = PrincipalName::parse("bob@TEST.LOCAL");
     Keytab bob_keytab = Keytab::parse(makeKeytab({{bob, {generateRandomKey(AES256), 1}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(bob_keytab, bob); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(bob_keytab, bob); });
     EXPECT_NE(message.find("Client not found in Kerberos database"), String::npos) << message;
     EXPECT_NE(message.find("error code 6"), String::npos) << message;
 }
@@ -198,44 +198,44 @@ TEST_F(KerberosKDCClientTest, UnknownClient)
 TEST_F(KerberosKDCClientTest, ErrorMapping)
 {
     realm.force_error = ErrorCode::KRB_AP_ERR_SKEW;
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("Clock skew too great"), String::npos) << message;
 
     realm.force_error = ErrorCode::KDC_ERR_PREAUTH_REQUIRED;
     realm.requests.clear();
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_EQ(realm.requests.size(), 1) << message;
 }
 
 TEST_F(KerberosKDCClientTest, PreauthenticationRequiredWithoutMethodData)
 {
     realm.raw_response = [&](std::string_view) { return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_REQUIRED, service)), false}; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("no METHOD-DATA"), String::npos) << message;
 
     realm.raw_response = [&](std::string_view)
     {
         return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_REQUIRED, service, encodeMethodData({{136, "x"}}))), false};
     };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("does not offer encrypted timestamp"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, WrongNonce)
 {
     realm.tamper = [](ReplyParts & parts) { parts.part.nonce ^= 1; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("nonce"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, WrongClientName)
 {
     realm.tamper = [](ReplyParts & parts) { parts.client = PrincipalName::parse("mallory@TEST.LOCAL"); };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("mallory"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.client.realm = "EVIL.LOCAL"; };
-    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
 }
 
 TEST_F(KerberosKDCClientTest, WrongServerName)
@@ -245,78 +245,78 @@ TEST_F(KerberosKDCClientTest, WrongServerName)
         parts.part.server = PrincipalName::ticketGrantingService("EVIL.LOCAL", "TEST.LOCAL");
         parts.ticket_server = parts.part.server;
     };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("instead of krbtgt/TEST.LOCAL@TEST.LOCAL"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.ticket_server = PrincipalName::parse("other/x@TEST.LOCAL"); };
-    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
 }
 
 TEST_F(KerberosKDCClientTest, UnsupportedSessionKey)
 {
     realm.tamper = [](ReplyParts & parts) { parts.part.key = EncryptionKey{23, String(16, 'k')}; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("arcfour-hmac"), String::npos) << message;
 
     config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<permitted_encryption_types>aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96</permitted_encryption_types>"));
     realm.tamper = [](ReplyParts & parts) { parts.part.key = generateRandomKey(AES128_SHA2); };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("was not requested"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, BadTimes)
 {
     realm.tamper = [](ReplyParts & parts) { parts.part.start_time = currentTime().seconds + 3600; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("Clock skew too great"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.part.end_time = currentTime().seconds - 10; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("already ended"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.part.end_time += 100000; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("later than requested"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.part.flags |= TicketFlag::INVALID; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("invalid"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.part.addresses.push_back(HostAddress{2, String("\x7f\x00\x00\x01", 4)}); };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("bound to client addresses"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, GarbageReplies)
 {
     realm.raw_response = [](std::string_view) { return Response{frame("\x30\x03\x02\x01"), false}; };
-    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
 
     realm.raw_response = [](std::string_view) { return Response{frame(String(100, '\x6b')), false}; };
-    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
 
     realm.raw_response = [](std::string_view) { return Response{frame(encodeAPReply(EncryptedData{AES256, {}, "x"})), false}; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("instead of AS-REP"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, BadFraming)
 {
     realm.raw_response = [](std::string_view) { return Response{frame(String(100, 'x')).substr(0, 14), false}; };
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("Cannot contact any KDC for realm 'TEST.LOCAL'"), String::npos) << message;
     EXPECT_NE(message.find("closed the connection"), String::npos) << message;
 
     realm.raw_response = [](std::string_view) { return Response{String("\x00\x20\x00\x00", 4), false}; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("more than the limit"), String::npos) << message;
 
     realm.raw_response = [](std::string_view) { return Response{String("\x80\x00\x00\x01x", 5), false}; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("reserved high bit"), String::npos) << message;
 
     realm.raw_response = [](std::string_view) { return Response{String("\x00\x00\x00\x00", 4), false}; };
-    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("empty reply"), String::npos) << message;
 }
 
@@ -327,7 +327,7 @@ TEST_F(KerberosKDCClientTest, ConnectionRefusedThenSecondKDC)
     EXPECT_EQ(tgt.client, alice);
 
     config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {closedPort()}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("Cannot contact any KDC for realm 'TEST.LOCAL'"), String::npos) << message;
 }
 
@@ -337,7 +337,7 @@ TEST_F(KerberosKDCClientTest, Timeout)
     KDCTransportSettings settings;
     settings.exchange_timeout = Poco::Timespan(0, 50000);
     Stopwatch watch;
-    String message = expectKerberosError([&] { makeClient(settings).getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    String message = expectKerberosError([&] { (void)makeClient(settings).getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("Timeout"), String::npos) << message;
     EXPECT_LT(watch.elapsedSeconds(), 5);
 }
@@ -345,7 +345,7 @@ TEST_F(KerberosKDCClientTest, Timeout)
 TEST_F(KerberosKDCClientTest, NoKDCForRealm)
 {
     config = makeKerberosConfig("<default_realm>TEST.LOCAL</default_realm>");
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("Cannot find KDC for realm \"TEST.LOCAL\""), String::npos) << message;
 }
 
@@ -363,10 +363,10 @@ TEST_F(KerberosKDCClientTest, ServiceTicket)
     EXPECT_FALSE(request.body.options & KDCOption::CANONICALIZE);
     EXPECT_EQ(request.body.till, tgt.end_time);
 
-    String message = expectKerberosError([&] { client.getServiceTicket(tgt, PrincipalName::parse("nosuch/host@TEST.LOCAL")); });
+    String message = expectKerberosError([&] { (void)client.getServiceTicket(tgt, PrincipalName::parse("nosuch/host@TEST.LOCAL")); });
     EXPECT_NE(message.find("Server not found in Kerberos database"), String::npos) << message;
     realm.force_error = ErrorCode::KRB_AP_ERR_TKT_EXPIRED;
-    message = expectKerberosError([&] { client.getServiceTicket(tgt, service); });
+    message = expectKerberosError([&] { (void)client.getServiceTicket(tgt, service); });
     EXPECT_NE(message.find("Ticket expired"), String::npos) << message;
 }
 
@@ -376,14 +376,14 @@ TEST_F(KerberosKDCClientTest, ServiceTicketTampered)
     Credential tgt = client.getInitialCredential(keytab, alice);
 
     realm.tamper = [](ReplyParts & parts) { parts.part.nonce += 1; };
-    expectKerberosError([&] { client.getServiceTicket(tgt, service); });
+    expectKerberosError([&] { (void)client.getServiceTicket(tgt, service); });
 
     realm.tamper = [](ReplyParts & parts)
     {
         parts.part.server = PrincipalName::parse("svc/other@TEST.LOCAL");
         parts.ticket_server = parts.part.server;
     };
-    String message = expectKerberosError([&] { client.getServiceTicket(tgt, service); });
+    String message = expectKerberosError([&] { (void)client.getServiceTicket(tgt, service); });
     EXPECT_NE(message.find("not the requested"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts)
@@ -391,7 +391,7 @@ TEST_F(KerberosKDCClientTest, ServiceTicketTampered)
         parts.part.server = PrincipalName::ticketGrantingService("OTHER.LOCAL", "TEST.LOCAL");
         parts.ticket_server = parts.part.server;
     };
-    message = expectKerberosError([&] { client.getServiceTicket(tgt, service); });
+    message = expectKerberosError([&] { (void)client.getServiceTicket(tgt, service); });
     EXPECT_NE(message.find("not the requested"), String::npos) << message;
 }
 
@@ -413,16 +413,16 @@ TEST_F(KerberosKDCClientTest, Renewal)
     InitialCredentialOptions options;
     options.renew_lifetime = 0;
     Credential not_renewable = client.getInitialCredential(keytab, alice, options);
-    String message = expectKerberosError([&] { client.renewCredential(not_renewable); });
+    String message = expectKerberosError([&] { (void)client.renewCredential(not_renewable); });
     EXPECT_NE(message.find("not renewable"), String::npos) << message;
 
     Credential past = tgt;
     past.renew_till = currentTime().seconds - 1;
-    message = expectKerberosError([&] { client.renewCredential(past); });
+    message = expectKerberosError([&] { (void)client.renewCredential(past); });
     EXPECT_NE(message.find("Ticket expired"), String::npos) << message;
 
     realm.tamper = [](ReplyParts & parts) { parts.part.renew_till = *parts.part.renew_till + 1000; };
-    message = expectKerberosError([&] { client.renewCredential(tgt); });
+    message = expectKerberosError([&] { (void)client.renewCredential(tgt); });
     EXPECT_NE(message.find("renewable for longer"), String::npos) << message;
 }
 
@@ -467,7 +467,7 @@ protected:
         return name;
     }
 
-    Credential getTGT() const { return KDCClient(config).getInitialCredential(keytab, alice); }
+    [[nodiscard]] Credential getTGT() const { return KDCClient(config).getInitialCredential(keytab, alice); }
 
     VectorWithMemoryTracking<std::unique_ptr<FakeRealm>> realms;
     VectorWithMemoryTracking<std::unique_ptr<FakeKDCServer>> servers;
@@ -529,7 +529,7 @@ TEST_F(KerberosKDCReferralTest, ReferralLoop)
     realms[1]->addReferral("svc/host", "R0");
     PrincipalName service = PrincipalName::parse("svc/host");
     service.realm.clear();
-    String message = expectKerberosError([&] { KDCClient(config).getServiceTicket(getTGT(), service); });
+    String message = expectKerberosError([&] { (void)KDCClient(config).getServiceTicket(getTGT(), service); });
     EXPECT_NE(message.find("Referral loop"), String::npos) << message;
 }
 
@@ -545,7 +545,7 @@ TEST_F(KerberosKDCReferralTest, HopLimit)
     addService(count - 1);
     PrincipalName service = PrincipalName::parse("svc/host");
     service.realm.clear();
-    String message = expectKerberosError([&] { KDCClient(config).getServiceTicket(getTGT(), service); });
+    String message = expectKerberosError([&] { (void)KDCClient(config).getServiceTicket(getTGT(), service); });
     EXPECT_NE(message.find("Too many referrals"), String::npos) << message;
     EXPECT_TRUE(realms[count - 1]->requests.empty());
 
@@ -1172,7 +1172,7 @@ TEST_F(KerberosKDCClientTest, FastCookieIsEchoed)
         *second_request_holder = String(request);
         return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_FAILED, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"))), false};
     };
-    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); });
     DecodedRequest decoded = decodeKDCRequest(*second_request_holder);
     bool cookie_found = false;
     for (const auto & data : decoded.preauthentication_data)
@@ -1192,7 +1192,7 @@ TEST_F(KerberosKDCClientTest, UnavailableKDCIsSkipped)
     EXPECT_EQ(tgt.client, alice);
 
     config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {unavailable.getPort()}}}));
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("the service is unavailable"), String::npos) << message;
 }
 
@@ -1219,7 +1219,7 @@ TEST_F(KerberosKDCClientTest, LocalSocketErrorFailsTheAddress)
     int lowest_free = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
     ASSERT_GE(lowest_free, 0);
     ::close(lowest_free);
-    struct rlimit saved;
+    struct rlimit saved{};
     ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &saved), 0);
     struct rlimit lowered = saved;
     lowered.rlim_cur = static_cast<rlim_t>(lowest_free);
@@ -1237,7 +1237,7 @@ TEST_F(KerberosKDCClientTest, LocalSocketErrorFailsTheAddress)
     }
     catch (...)
     {
-        message = "other exception";
+        message = "other exception"; /// Ok: the test fails below.
     }
     ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &saved), 0);
     ASSERT_TRUE(message);
@@ -1251,7 +1251,7 @@ TEST_F(KerberosKDCClientTest, LifetimeOverflow)
 {
     InitialCredentialOptions options;
     options.lifetime = std::numeric_limits<Int64>::max();
-    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice, options); });
+    String message = expectKerberosError([&] { (void)makeClient().getInitialCredential(keytab, alice, options); });
     EXPECT_NE(message.find("too long"), String::npos) << message;
     EXPECT_TRUE(realm.requests.empty());
 }
@@ -1377,7 +1377,7 @@ TEST_F(KerberosKDCCacheTest, CacheThatIsAMountPointIsWrittenInPlace)
         }
         catch (...)
         {
-            ::fprintf(stderr, "%s\n", getCurrentExceptionMessage(false).c_str()); // NOLINT(cert-err33-c)
+            ::fprintf(stderr, "%s\n", getCurrentExceptionMessage(false).c_str()); // NOLINT(cert-err33-c,modernize-use-std-print)
             ::_exit(2);
         }
     }
@@ -1482,7 +1482,7 @@ protected:
 
     void expectEncryptedTimestampRefused(const KDCClient & client, std::string_view relation)
     {
-        String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
+        String message = expectKerberosError([&] { (void)client.getInitialCredential(keytab, alice); });
         EXPECT_NE(message.find(relation), String::npos) << message;
         EXPECT_NE(message.find("requires pre-authentication"), String::npos) << message;
         EXPECT_EQ(realm.requests.size(), 1);
@@ -1688,6 +1688,6 @@ TEST_F(KerberosKDCClientTest, TicketGrantingTicketOfATypeThatIsNotPermittedIsNot
     EXPECT_NE(message.find("cannot be used"), String::npos) << message;
     EXPECT_TRUE(realm.requests.empty());
 
-    message = expectKerberosError([&] { KDCClient(aes256_config).getInitialCredential(keytab, alice); });
+    message = expectKerberosError([&] { (void)KDCClient(aes256_config).getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("`permitted_encryption_types` does not permit"), String::npos) << message;
 }
