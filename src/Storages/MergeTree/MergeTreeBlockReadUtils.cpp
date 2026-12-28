@@ -91,10 +91,15 @@ bool injectRequiredColumnsRecursively(
 
     /// In a default expression a name of an `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
     /// of the same name, which `StorageSnapshot` resolves it to. The column is not stored: it is evaluated from its own
-    /// default, so the inputs of that are read instead.
+    /// default, so the inputs of that are read instead. The same holds for a name of a subcolumn of an `EPHEMERAL` column.
     if (is_default_dependency)
     {
-        if (auto ephemeral_default = storage_snapshot->metadata->getColumns().getDefault(column_name);
+        const auto & table_columns = storage_snapshot->metadata->getColumns();
+        /// A column with this name, e.g. an `ALIAS`, has priority over a subcolumn.
+        auto subcolumn = table_columns.has(column_name)
+            ? std::nullopt
+            : table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, column_name);
+        if (auto ephemeral_default = table_columns.getDefault(subcolumn ? subcolumn->getNameInStorage() : column_name);
             ephemeral_default && ephemeral_default->kind == ColumnDefaultKind::Ephemeral)
         {
             IdentifierNameSet identifiers;
@@ -186,14 +191,8 @@ bool injectRequiredColumnsRecursively(
     /// A subcolumn does not have its own default expression: it is extracted from the evaluated
     /// default of the column in storage (see IMergeTreeReader::evaluateMissingDefaults),
     /// so the columns required by that expression must be read as well.
-    /// That column may be one that is not stored, e.g. `EPHEMERAL`.
-    if (!column_default)
-    {
-        auto column = column_in_storage ? column_in_storage
-            : storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column_name);
-        if (column && column->isSubcolumn())
-            column_default = storage_snapshot->getDefault(column->getNameInStorage());
-    }
+    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
+        column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
     /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`. Expanded once: a member's default may name `n`.
     if (share_nested && !column_in_storage && !column_default && required_columns.emplace(column_name).second)

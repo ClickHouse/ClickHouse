@@ -118,6 +118,28 @@ OPTIMIZE TABLE t_default_missing_ephemeral FINAL;
 SELECT k, d FROM t_default_missing_ephemeral ORDER BY k;
 DROP TABLE t_default_missing_ephemeral;
 
+-- The same, when a stored column has a subcolumn of that name: the DEFAULT means the EPHEMERAL column, as on INSERT.
+DROP TABLE IF EXISTS t_default_missing_ephemeral_collision;
+CREATE TABLE t_default_missing_ephemeral_collision (k UInt64, x UInt64, j JSON) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_default_missing_ephemeral_collision VALUES (1, 7, '{"a" : {"b" : 5}}');
+ALTER TABLE t_default_missing_ephemeral_collision
+    ADD COLUMN `j.a` Tuple(b UInt64) EPHEMERAL tuple(x), ADD COLUMN d UInt64 DEFAULT j.a.b;
+SELECT d FROM t_default_missing_ephemeral_collision;
+SELECT j, d FROM t_default_missing_ephemeral_collision;
+INSERT INTO t_default_missing_ephemeral_collision (k, x, j) VALUES (2, 7, '{"a" : {"b" : 5}}');
+OPTIMIZE TABLE t_default_missing_ephemeral_collision FINAL;
+SELECT k, d FROM t_default_missing_ephemeral_collision ORDER BY k;
+DROP TABLE t_default_missing_ephemeral_collision;
+
+-- A column of that name, here an ALIAS, has priority over the subcolumn.
+DROP TABLE IF EXISTS t_default_missing_ephemeral_alias;
+CREATE TABLE t_default_missing_ephemeral_alias (k UInt64, x UInt64, y UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_default_missing_ephemeral_alias VALUES (1, 7, 9);
+ALTER TABLE t_default_missing_ephemeral_alias
+    ADD COLUMN a Tuple(v UInt64) EPHEMERAL tuple(x), ADD COLUMN `a.v` UInt64 ALIAS y, ADD COLUMN d UInt64 DEFAULT `a.v`;
+SELECT d FROM t_default_missing_ephemeral_alias;
+DROP TABLE t_default_missing_ephemeral_alias;
+
 -- An alias of a lambda in the DEFAULT with the name of the function that makes the type's default.
 DROP TABLE IF EXISTS t_default_missing_alias;
 CREATE TABLE t_default_missing_alias (k UInt64) ENGINE = MergeTree ORDER BY k;
