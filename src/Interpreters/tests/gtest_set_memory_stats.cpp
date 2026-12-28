@@ -4,7 +4,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
-#include <Interpreters/DiskSet.h>
+#include <Interpreters/DiskSet/DiskSet.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -21,7 +21,7 @@ TEST(SetMemoryStats, BuiltSetReservesDiskSetMemory)
 
     auto disk = createDisk("set_memory_stats");
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         Set set(SizeLimits{}, /*max_elements_to_fill_=*/ 0, /*transform_null_in_=*/ false);
         set.setHeader({ColumnWithTypeAndName(type->createColumn(), type, "x")});
         SetSpillSettings spill_settings;

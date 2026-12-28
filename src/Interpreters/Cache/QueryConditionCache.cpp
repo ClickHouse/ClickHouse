@@ -2,6 +2,7 @@
 #include <base/arithmeticOverflow.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -48,6 +49,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool parsedatetime_parse_without_leading_zeros;
     extern const SettingsBool parsedatetime_e_requires_space_padding;
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
+    extern const SettingsBool function_concat_appends_elements_to_arrays_and_tuples;
     extern const SettingsBool least_greatest_legacy_null_behavior;
     extern const SettingsBool h3togeo_lon_lat_result_order;
     extern const SettingsGeoToH3ArgumentOrder geotoh3_argument_order;
@@ -90,6 +92,11 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsTimezone session_timezone;
 }
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
 {
     /// Registration rule: a setting belongs here when a function captures it at build time (in its constructor
@@ -108,6 +115,8 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(settings[Setting::parsedatetime_e_requires_space_padding].value);
     /// `locate` swaps its haystack and needle arguments.
     hash.update(settings[Setting::function_locate_has_mysql_compatible_argument_order].value);
+    /// `concat` with a leading `Dynamic` argument returns `Nullable(String)` in both modes, with different values.
+    hash.update(settings[Setting::function_concat_appends_elements_to_arrays_and_tuples].value);
     /// `least` / `greatest` propagate or skip NULL arguments.
     hash.update(settings[Setting::least_greatest_legacy_null_behavior].value);
     /// `h3ToGeo` swaps the tuple elements, `geoToH3` swaps the arguments.
@@ -374,6 +383,12 @@ void QueryConditionCache::write(
 
     auto [entry, inserted] = cache.getOrSet(key, load_func);
 
+    /// An entry with another number of marks was written for an earlier part with the same name.
+    if (entry->matching_marks.size() != marks_count)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The query condition cache entry for part {} has {} marks instead of {}",
+            part_name, entry->matching_marks.size(), marks_count);
+
     /// Take the space back from the match counts. Skipping it when none are cached is safe: `writeMatchCounts` refits after inserting.
     if (inserted && counts_cache.sizeInBytes() != 0)
     {
@@ -499,7 +514,9 @@ void QueryConditionCache::writeMatchCounts(
         std::lock_guard lock(entry->mutex);
 
         if (entry->match_counts.size() != marks_count)
-            return;
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The query condition cache match counts for part {} have {} marks instead of {}",
+                part_name, entry->match_counts.size(), marks_count);
 
         for (const auto & [mark, count] : mark_match_counts)
             if (mark < marks_count && count < UNKNOWN_MATCH_COUNT)

@@ -1,0 +1,111 @@
+---
+title: 'Пути и файлы по умолчанию при установке сервера ClickHouse'
+sidebarTitle: 'Пути и файлы по умолчанию'
+slug: /resources/support-center/knowledge-base/setup-installation/default-paths-and-files
+description: 'Где сервер ClickHouse, установленный из пакетов deb или rpm, хранит конфигурацию, журналы, данные, бинарные файлы и файлы служб, а также как проверить пути на вашем сервере.'
+doc_type: 'reference'
+date: 2026-12-01
+tags: ['Server Admin', 'Settings', 'Deployments and Scaling']
+keywords: ['пути по умолчанию', 'config.xml', 'users.xml', '/var/lib/clickhouse', '/etc/clickhouse-server', '/var/log/clickhouse-server', 'каталог данных']
+---
+
+В таблицах ниже перечислены файлы и каталоги самостоятельно управляемого сервера ClickHouse, установленного из официальных пакетов `deb` или `rpm` и работающего с конфигурацией по умолчанию. Любой путь, используемый сервером, можно изменить в конфигурации, а при других способах установки ClickHouse (Docker-образ, автономный бинарный файл) пути могут отличаться, поэтому см. раздел [«Как проверить пути на вашем сервере»](#check-the-paths-on-your-server).
+
+## Конфигурация {#configuration}
+
+| Путь                                        | Описание                                                                                                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/etc/clickhouse-server/config.xml`         | Основной файл конфигурации сервера.                                                                                                                                                  |
+| `/etc/clickhouse-server/config.d/`          | Файлы, которые сливаются с `config.xml`. Собственные настройки сервера размещайте здесь, поскольку при обновлении пакета `config.xml` может быть заменён.                            |
+| `/etc/clickhouse-server/users.xml`          | Пользователи, профили настроек и квоты, заданные в конфигурации.                                                                                                                     |
+| `/etc/clickhouse-server/users.d/`           | Файлы, которые сливаются с `users.xml`. Если при установке вы задали пароль для пользователя `default`, программа установки сохраняет его хеш здесь, в файле `default-password.xml`. |
+| `/var/lib/clickhouse/preprocessed_configs/` | Итоговые `config.xml` и `users.xml` после всех слияний и подстановок; сервер записывает их для справки. Не редактируйте эти файлы.                                                   |
+| `/etc/clickhouse-client/config.xml`         | Общесистемная конфигурация `clickhouse-client`. Пользователь может переопределить её в `~/.clickhouse-client/config.xml`.                                                            |
+| `/etc/clickhouse-keeper/keeper_config.xml`  | Конфигурация ClickHouse Keeper, если он работает как отдельный сервис `clickhouse-keeper`.                                                                                           |
+
+Правила слияния описаны в разделе [Конфигурационные файлы](/ru/concepts/features/configuration/server-config/configuration-files).
+
+## Журналы {#logs}
+
+| Путь                                                                            | Описание                                                                                       |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `/var/log/clickhouse-server/clickhouse-server.log`                              | Журнал сервера со всеми сообщениями вплоть до настроенного уровня (по умолчанию `trace`).      |
+| `/var/log/clickhouse-server/clickhouse-server.err.log`                          | Только сообщения уровня `notice` и более серьёзные: предупреждения, ошибки и фатальные ошибки. |
+| `/var/log/clickhouse-keeper/clickhouse-keeper.log`, `clickhouse-keeper.err.log` | Те же два журнала для отдельного сервиса `clickhouse-keeper`.                                  |
+
+Файлы подлежат ротации: в конфигурации по умолчанию хранится десять файлов размером до 1000 МБ каждый. Пути и ротация задаются в разделе [`logger`](/ru/reference/settings/server-settings/settings/other#logger).
+
+## Данные {#data}
+
+Сервер хранит свои данные в одном каталоге, который задаётся настройкой [`path`](/ru/reference/settings/server-settings/settings/other#path).
+
+| Путь                                    | Описание                                                                                                                                                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/var/lib/clickhouse/`                  | Каталог данных сервера (`path`).                                                                                                                                                                       |
+| `/var/lib/clickhouse/metadata/`         | Определения баз данных и таблиц в виде файлов `.sql`.                                                                                                                                                  |
+| `/var/lib/clickhouse/store/`            | Данные и метаданные таблиц баз данных `Atomic` (движок баз данных по умолчанию) в каталогах, названных по UUID таблицы.                                                                                |
+| `/var/lib/clickhouse/data/`             | По одному каталогу на каждую базу данных; в нём для каждой таблицы есть символическая ссылка, указывающая в `store/`.                                                                                  |
+| `/var/lib/clickhouse/metadata_dropped/` | Определения удалённых таблиц, данные которых ещё не удалены.                                                                                                                                           |
+| `/var/lib/clickhouse/tmp/`              | Временные данные запросов, сбрасываемые на диск ([`tmp_path`](/ru/reference/settings/server-settings/settings/tmp#tmp_path)).                                                                             |
+| `/var/lib/clickhouse/user_files/`       | Файлы, доступные для чтения табличной функции [`file`](/ru/reference/functions/table-functions/file) ([`user_files_path`](/ru/reference/settings/server-settings/settings/user#user_files_path)).            |
+| `/var/lib/clickhouse/access/`           | Пользователи, роли и другие объекты управления доступом, созданные операторами SQL, например `CREATE USER` ([`user_directories`](/ru/reference/settings/server-settings/settings/user#user_directories)). |
+| `/var/lib/clickhouse/format_schemas/`   | Файлы схем для таких форматов, как `CapnProto` и `Protobuf` ([`format_schema_path`](/ru/reference/settings/server-settings/settings/format#format_schema_path)).                                          |
+| `/var/lib/clickhouse/user_scripts/`     | Скрипты исполняемых пользовательских функций ([`user_scripts_path`](/ru/reference/settings/server-settings/settings/user#user_scripts_path)).                                                             |
+| `/var/lib/clickhouse/flags/`            | Файлы-флаги, запрашивающие однократное действие при следующем запуске, например `force_restore_data`.                                                                                                  |
+| `/var/lib/clickhouse/coordination/`     | Журналы и снимки отдельного сервиса `clickhouse-keeper` (`logs/` и `snapshots/`).                                                                                                                      |
+
+Данные таблицы `MergeTree` хранятся в её каталоге внутри `store/`: по одному подкаталогу на каждую часть данных, а также подкаталог `detached/` для отсоединённых частей.
+
+## Бинарные файлы и сервисы {#binaries-and-services}
+
+| Путь                                                                                                                           | Описание                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `/usr/bin/clickhouse`                                                                                                          | Бинарный файл ClickHouse. Содержит сервер, клиент и все инструменты.                                         |
+| `/usr/bin/clickhouse-server`, `/usr/bin/clickhouse-client`, `/usr/bin/clickhouse-local`, `/usr/bin/clickhouse-keeper` и другие | Символические ссылки на `/usr/bin/clickhouse`.                                                               |
+| `/lib/systemd/system/clickhouse-server.service`                                                                                | Юнит systemd для сервера. Запускает `/usr/bin/clickhouse-server --config=/etc/clickhouse-server/config.xml`. |
+| `/etc/init.d/clickhouse-server`                                                                                                | Init-скрипт для систем без systemd.                                                                          |
+| `/lib/systemd/system/clickhouse-keeper.service`                                                                                | Юнит systemd для отдельно развёрнутого ClickHouse Keeper.                                                    |
+| `/run/clickhouse-server/clickhouse-server.pid`                                                                                 | PID-файл сервера, запущенного через systemd.                                                                 |
+| `/etc/default/clickhouse-server`, `/etc/default/clickhouse`                                                                    | Необязательные файлы с переменными окружения для юнита systemd.                                              |
+
+Сервер работает от имени пользователя и группы `clickhouse`, которым принадлежат каталоги данных и журналов.
+
+## Проверьте пути на сервере {#check-the-paths-on-your-server}
+
+Каталог данных, который фактически использует сервер, — это путь диска `default`:
+
+```sql
+SELECT
+    name,
+    path
+FROM system.disks
+WHERE name = 'default';
+```
+
+Настройки путей из конфигурации сервера доступны в [`system.server_settings`](/ru/reference/system-tables/server_settings):
+
+```sql
+SELECT
+    name,
+    value,
+    changed
+FROM system.server_settings
+WHERE name IN ('path', 'tmp_path', 'user_files_path', 'format_schema_path', 'user_scripts_path')
+ORDER BY name;
+```
+
+Для настройки, которая не задана в конфигурации (`changed = 0`), таблица показывает встроенное значение по умолчанию в `/var/lib/clickhouse/`, тогда как сервер размещает каталог по пути, указанному в настройке `path`.
+
+Для каждой таблицы указано, где хранятся её данные и её определение:
+
+```sql
+SELECT
+    data_paths,
+    metadata_path
+FROM system.tables
+WHERE database = 'default' AND name = 'my_table';
+```
+
+## Пути вне файловой системы {#paths-that-are-not-on-the-file-system}
+
+Некоторые настройки в `config.xml` выглядят как пути к файлам, но на самом деле указывают на узлы в ClickHouse Keeper. Например, `/clickhouse/task_queue/ddl` — это очередь запросов `ON CLUSTER` в разделе [`distributed_ddl`](/ru/reference/settings/server-settings/settings/distributed-ddl#distributed_ddl).

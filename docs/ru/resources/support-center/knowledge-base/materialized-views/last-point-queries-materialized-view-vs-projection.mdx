@@ -1,0 +1,203 @@
+---
+title: 'Как хранить последнюю строку для каждой группы: materialized view или проекция'
+sidebarTitle: 'Последняя строка в группе: materialized view или проекция'
+slug: /resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection
+description: 'Получение последней строки для каждого ключа с помощью LIMIT BY или argMax и её предварительное вычисление с помощью materialized view на базе AggregatingMergeTree или агрегатной проекции.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Performance and Optimizations']
+keywords: ['последняя строка для группы', 'запрос последней точки', 'argMax', 'materialized view', 'проекция', 'AggregatingMergeTree']
+---
+
+Чтобы получить последнюю строку для каждого ключа (запрос «последней точки»), используйте `LIMIT 1 BY` или агрегатную функцию [`argMax`](/ru/reference/functions/aggregate-functions/argMax). Оба способа читают все строки таблицы. Чтобы этого избежать, храните заранее вычисленные состояния `argMax` — либо в таблице [`AggregatingMergeTree`](/ru/reference/engines/table-engines/mergetree-family/aggregatingmergetree), которую заполняет materialized view, либо в агрегатной проекции исходной таблицы. В обоих случаях хранятся одни и те же состояния. Различие — в том, как их определять, запрашивать и обслуживать.
+
+## Пример данных {#example-data}
+
+```sql
+CREATE TABLE device_status
+(
+    device_id UInt32,
+    updated_at DateTime,
+    status String,
+    battery UInt8
+)
+ENGINE = MergeTree
+ORDER BY (device_id, updated_at);
+
+INSERT INTO device_status VALUES
+    (1, '2026-01-01 10:00:00', 'online', 90),
+    (1, '2026-01-01 11:00:00', 'idle', 85),
+    (1, '2026-01-01 12:00:00', 'online', 80),
+    (2, '2026-01-01 10:30:00', 'online', 60),
+    (2, '2026-01-01 11:30:00', 'offline', 55);
+```
+
+## Вычисление последней строки во время выполнения запроса {#compute-the-latest-row-at-query-time}
+
+[`LIMIT 1 BY`](/ru/reference/statements/select/limit-by) оставляет первую строку каждой группы в порядке, заданном `ORDER BY`:
+
+```sql
+SELECT *
+FROM device_status
+ORDER BY device_id ASC, updated_at DESC
+LIMIT 1 BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status──┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online  │      80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline │      55 │
+   └───────────┴─────────────────────┴─────────┴─────────┘
+```
+
+Для столбцов, не имеющих типа `Nullable`, агрегация даёт тот же результат: `argMax(status, updated_at)` возвращает `status` строки с наибольшим значением `updated_at`:
+
+```sql
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬─────last_updated_at─┬─last_status─┬─last_battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online      │           80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline     │           55 │
+   └───────────┴─────────────────────┴─────────────┴──────────────┘
+```
+
+Об этом запросе важно знать три вещи:
+
+* `argMax` пропускает строки, в которых первый аргумент равен `NULL`, поэтому при столбцах типа `Nullable` значения одной строки результата могут браться из разных исходных строк. Если бы `status` имел тип `Nullable(String)`, а в последней строке устройства в нём было бы `NULL`, то `argMax(status, updated_at)` вернула бы `status` из более старой строки вместе с `battery` из последней. Чтобы взять все значения из одной и той же строки, передайте их одним кортежем, например `argMax((status, battery), updated_at)`: сам кортеж не равен `NULL`, поэтому строка не пропускается и возвращается `NULL`, находящийся внутри него. Так же ведут себя и состояния, которые хранят описанные ниже materialized view и проекция.
+* Если наибольшее значение `updated_at` совпадает у нескольких строк группы, то выбор строки функцией `argMax` недетерминирован. Чтобы однозначно выбрать строку при совпадении, передайте вторым аргументом кортеж, например `argMax(status, (updated_at, battery))`.
+* Давайте результатам имена, отличные от имён исходных столбцов. Если в том же запросе указано `max(updated_at) AS updated_at`, то `updated_at` внутри `argMax` ссылается на псевдоним, и запрос завершается ошибкой `Aggregate function max(updated_at) AS updated_at is found inside another aggregate function in query. (ILLEGAL_AGGREGATION)`. Это правило можно изменить с помощью настройки [`prefer_column_name_to_alias`](/ru/reference/settings/session-settings/prefer#prefer_column_name_to_alias).
+
+## Предварительные вычисления с помощью materialized view {#precompute-with-a-materialized-view}
+
+Создайте целевую таблицу для хранения состояний агрегатных функций и materialized view, который будет записывать их с помощью комбинатора [`-State`](/ru/reference/functions/aggregate-functions/combinators#-state):
+
+```sql
+CREATE TABLE device_status_latest
+(
+    device_id UInt32,
+    last_updated_at SimpleAggregateFunction(max, DateTime),
+    last_status AggregateFunction(argMax, String, DateTime),
+    last_battery AggregateFunction(argMax, UInt8, DateTime)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY device_id;
+
+CREATE MATERIALIZED VIEW device_status_latest_mv TO device_status_latest AS
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+Представление видит только строки, вставленные после его создания, поэтому выполните [дозагрузку](/ru/guides/clickhouse/data-modelling/backfilling) уже существующих строк тем же запросом `SELECT`. Поскольку `max` и `argMax` возвращают одинаковый результат, даже если строка учтена дважды, ничего страшного не произойдёт, если строка попадёт и через представление, и через дозагрузку.
+
+```sql
+INSERT INTO device_status_latest
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+Теперь новые строки обновляют целевую таблицу. Читать её нужно с помощью `GROUP BY` и комбинатора [`-Merge`](/ru/reference/functions/aggregate-functions/combinators#-merge), поскольку в ней хранится несколько строк для каждого `device_id`, пока фоновые слияния не объединят их:
+
+```sql
+INSERT INTO device_status VALUES
+    (2, '2026-01-01 12:30:00', 'online', 50),
+    (3, '2026-01-01 12:45:00', 'online', 100);
+
+SELECT
+    device_id,
+    max(last_updated_at) AS updated_at,
+    argMaxMerge(last_status) AS status,
+    argMaxMerge(last_battery) AS battery
+FROM device_status_latest
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status─┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online │      80 │
+2. │         2 │ 2026-01-01 12:30:00 │ online │      50 │
+3. │         3 │ 2026-01-01 12:45:00 │ online │     100 │
+   └───────────┴─────────────────────┴────────┴─────────┘
+```
+
+## Предварительное вычисление с помощью проекции {#precompute-with-a-projection}
+
+Для проекции не нужны ни вторая таблица, ни дозагрузка. [`MATERIALIZE PROJECTION`](/ru/reference/statements/alter/projection#materialize-projection) строит её для уже существующих частей, а при каждой последующей вставке она записывается вместе с новой частью:
+
+```sql
+ALTER TABLE device_status
+    ADD PROJECTION latest_by_device
+    (
+        SELECT
+            device_id,
+            max(updated_at),
+            argMax(status, updated_at),
+            argMax(battery, updated_at)
+        GROUP BY device_id
+    );
+
+ALTER TABLE device_status
+    MATERIALIZE PROJECTION latest_by_device
+    SETTINGS mutations_sync = 1;
+```
+
+Проекция с `GROUP BY` хранит состояния агрегатных функций — так же, как целевая таблица описанного выше materialized view. Их можно увидеть в таблице [`system.projection_parts_columns`](/ru/reference/system-tables/projection_parts_columns): столбец `argMax(status, updated_at)` этой проекции имеет тип `AggregateFunction(argMax, String, DateTime)`.
+
+К проекции не обращаются по имени. Выполните агрегацию над исходной таблицей, и ClickHouse прочитает данные из проекции, если запрос группирует строки по тому же ключу и вызывает только те агрегатные функции, которые есть в проекции, причём с теми же аргументами:
+
+```sql
+EXPLAIN
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+    ┌─explain──────────────────────────────────────────────────────────────────────────────────────────────┐
+ 1. │ Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)          │
+ 2. │                                                                                                      │
+ 3. │ Sorting (Sorting for ORDER BY)                                                                       │
+ 4. │ │  Sort description: device_id ASC                                                                   │
+ 5. │ └──Aggregating                                                                                       │
+ 6. │    │  Keys: device_id                                                                                │
+ 7. │    │  Aggregates: max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)           │
+ 8. │    │  Skip merging: 0                                                                                │
+ 9. │    └──ReadFromMergeTree (latest_by_device)                                                           │
+10. │          Read type: Default                                                                          │
+11. │          Parts: 2 | Granules: 2                                                                      │
+12. │          Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at) │
+    └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Вид плана зависит от версии. Ищите строку `ReadFromMergeTree (latest_by_device)`, в которой вместо `default.device_status` указано имя проекции. После выполнения запроса проекция также появится в столбце `projections` таблицы [`system.query_log`](/ru/reference/system-tables/query_log); см. [Как проверить, используется ли проекция запросом](/ru/resources/support-center/knowledge-base/materialized-views/projection-example). Запрос с `LIMIT 1 BY` или агрегация с другими аргументами, например `argMax(status, (updated_at, battery))`, будут читать данные из базовой таблицы.
+
+## Что выбрать {#which-one-to-choose}
+
+* Проекцию проще определить, запросы при этом не меняются, а сама проекция следует за исходной таблицей: мутация `ALTER TABLE ... DELETE` перестраивает её. Легковесный `DELETE` в таблице с проекциями завершается ошибкой `SUPPORT_IS_DISABLED`, если не изменить настройку `MergeTree` [`lightweight_mutation_projection_mode`](/ru/reference/settings/merge-tree-settings/other#lightweight_mutation_projection_mode).
+* Целевая таблица materialized view — это обычная таблица со своим ключом сортировки, партиционированием и TTL, а представление может фильтровать данные или выполнять JOIN перед агрегированием. Однако для неё нужно выполнить дозагрузку, обращаться к ней в запросах приходится явно, и она не меняется при удалении или обновлении строк исходной таблицы.
+
+Полное сравнение приведено в разделе [Materialized view и проекции](/ru/concepts/features/projections/materialized-views-versus-projections) и в [руководстве по проекциям](/ru/concepts/features/projections/projections).
