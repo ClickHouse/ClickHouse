@@ -34,3 +34,6 @@ WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query LIKE 'stage_%
       SELECT query_id FROM system.query_log
       WHERE type = 'QueryFinish' AND is_initial_query AND event_date >= yesterday()
         AND current_database = currentDatabase() AND log_comment = '06045_split_block_transport');
+
+DROP TABLE big;
+DROP TABLE small;
