@@ -1,0 +1,8 @@
+EmbeddedRocksDB	1	10	c	C
+EmbeddedRocksDB	2	20	b	B
+chain	1	1	2	20	a
+chain	1	2	3	30	b
+DEFAULT	2	10	a
+DEFAULT	2	20	b
+KeeperMap	1	10	c	C
+KeeperMap	2	20	b	B
