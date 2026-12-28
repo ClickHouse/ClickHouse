@@ -279,6 +279,7 @@ namespace FailPoints
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
+    extern const char rmt_mutations_finalizing_task_skip[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char replicated_table_remove_zk_before_get_children[];
@@ -927,7 +928,8 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_DEBUG(log, "Mutation {} is done {} or failed {} (status: '{}')", mutation_id, mutation_status->is_done, !mutation_status->latest_fail_reason.empty(), mutation_status->latest_fail_reason);
 
                 /// In some cases latest_fail_reason may be retryable and there's a chance it will be cleared after the next attempt
-                if (++retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
+                ++retries_on_failed_mutation;
+                if (retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
                     continue;
 
                 if (mutation_status->is_done)
@@ -1378,19 +1380,32 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     {
         size_t response_num = 0;
 
-        const auto & zk_host                        = response_exists[response_num++].data;
-        const auto & zk_log_pointer                 = response_exists[response_num++].data;
-        const auto & zk_queue                       = response_exists[response_num++].data;
-        const auto & zk_parts                       = response_exists[response_num++].data;
-        const auto & zk_flags                       = response_exists[response_num++].data;
-        const auto & zk_is_lost                     = response_exists[response_num++].data;
-        const auto & zk_metadata                    = response_exists[response_num++].data;
-        const auto & zk_columns                     = response_exists[response_num++].data;
-        const auto & zk_metadata_version            = response_exists[response_num++].data;
-        const auto & zk_min_unprocessed_insert_time = response_exists[response_num++].data;
-        const auto & zk_max_processed_insert_time   = response_exists[response_num++].data;
-        const auto & zk_mutation_pointer            = response_exists[response_num++].data;
-        const auto & zk_creator_info                = response_exists[response_num++].data;
+        const auto & zk_host                        = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_log_pointer                 = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_queue                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_parts                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_flags                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_is_lost                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata                    = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_columns                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata_version            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_min_unprocessed_insert_time = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_max_processed_insert_time   = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_mutation_pointer            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_creator_info                = response_exists[response_num].data;
+        ++response_num;
 
         /// The `metadata` and `columns` nodes could have been written by a server version that
         /// serialized the same table definition to a different text: the redundant parentheses
@@ -2565,7 +2580,8 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
     {
         /// It still makes sense to make a few attempts on shutdown because we already did some job to create a part
         /// and also we want to reduce the probability of issues with unexpected parts on restart
-        if (++retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
+        ++retries_count;
+        if (retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
             throw Exception(ErrorCodes::ABORTED, "Cannot commit part because shutdown called");
 
         Coordination::Requests ops;
@@ -4348,9 +4364,12 @@ void StorageReplicatedMergeTree::cloneReplicaIfNeeded(zkutil::ZooKeeperPtr zooke
         if (source_replica_name == replica_name)
             continue;
 
-        auto get_is_lost     = replicas_info[replicas_info_num++];
-        auto get_log_pointer = replicas_info[replicas_info_num++];
-        auto get_queue       = replicas_info[replicas_info_num++];
+        auto get_is_lost     = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_log_pointer = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_queue       = replicas_info[replicas_info_num];
+        ++replicas_info_num;
 
         if (get_is_lost.error != Coordination::Error::ZOK)
         {
@@ -4655,6 +4674,16 @@ bool StorageReplicatedMergeTree::partIsAssignedToBackgroundOperation(const DataP
     return queue.isVirtualPart(part);
 }
 
+static bool hasUncommittedUpdate(const CommittingBlocksSet & committing_blocks, Int64 min_block, Int64 max_block)
+{
+    for (auto it = committing_blocks.upper_bound(min_block); it != committing_blocks.end() && it->number < max_block; ++it)
+    {
+        if (it->op == CommittingBlock::Op::Update || it->op == CommittingBlock::Op::Unknown)
+            return true;
+    }
+    return false;
+}
+
 void StorageReplicatedMergeTree::mergeSelectingTask()
 {
     if (!is_leader)
@@ -4845,6 +4874,16 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             if (!merge_predicate)
                 merge_predicate = queue.getMergePredicate(zookeeper, PartitionIdsHint{});
 
+            const bool supports_lightweight_update = supportsLightweightUpdate().has_value();
+
+            /// Committing blocks of a partition, read after a mutation with version `valid_up_to` was loaded.
+            struct PartitionCommittingBlocks
+            {
+                Int64 valid_up_to = -1;
+                CommittingBlocksSet blocks;
+            };
+            std::unordered_map<String, PartitionCommittingBlocks> committing_blocks_by_partition;
+
             /// Choose a part to mutate.
             DataPartsVector data_parts = getDataPartsVectorForInternalUsage();
             for (const auto & part : data_parts)
@@ -4859,6 +4898,28 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 auto expected = merge_predicate->getExpectedMutationVersion(part);
                 if (!expected)
                     continue;
+
+                if (supports_lightweight_update)
+                {
+                    const auto & partition_id = part->info.getPartitionId();
+                    auto & cached = committing_blocks_by_partition[partition_id];
+                    if (cached.valid_up_to < expected->first)
+                    {
+                        std::optional<PartitionIdsHint> partition_ids_hint = PartitionIdsHint{partition_id};
+                        auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                        auto it = committing_blocks.find(partition_id);
+                        cached = {expected->first, it != committing_blocks.end() ? std::move(it->second) : CommittingBlocksSet{}};
+                    }
+
+                    /// The patch of an uncommitted update below the version is not in the log yet: a replica could mutate without it.
+                    if (hasUncommittedUpdate(cached.blocks, part->info.min_block, expected->first))
+                    {
+                        LOG_DEBUG(log, "Will not mutate part {} to version {} yet because a lightweight update with a lower block number "
+                            "is not committed yet", part->name, expected->first);
+                        queue.addPartsPostponeReasons(part->name, PostponeReasons::PENDING_LIGHTWEIGHT_UPDATE);
+                        continue;
+                    }
+                }
 
                 create_result = createLogEntryToMutatePart(
                     *part,
@@ -4925,7 +4986,12 @@ void StorageReplicatedMergeTree::mutationsFinalizingTask()
             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {}), cannot finalize mutations", replica_path);
         }
 
-        needs_reschedule = queue.tryFinalizeMutations(zookeeper);
+        bool skip = false;
+        fiu_do_on(FailPoints::rmt_mutations_finalizing_task_skip, { skip = true; });
+        if (skip)
+            needs_reschedule = true;
+        else
+            needs_reschedule = queue.tryFinalizeMutations(zookeeper);
     }
     catch (...)
     {
@@ -8823,8 +8889,10 @@ void StorageReplicatedMergeTree::getReplicaDelays(time_t & out_absolute_delay, t
 
         const auto & is_active_path              = replica_paths[replica_num];
 
-        const auto & is_active                   = replica_result[replica_num++];
-        const auto & min_unprocessed_insert_time = replica_result[replica_num++];
+        const auto & is_active                   = replica_result[replica_num];
+        ++replica_num;
+        const auto & min_unprocessed_insert_time = replica_result[replica_num];
+        ++replica_num;
 
         /// Skip dead replicas.
         if (is_active.error == Coordination::Error::ZNONODE)

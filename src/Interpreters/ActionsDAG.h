@@ -132,9 +132,9 @@ public:
         /// `build_independent` leaves out what differs between two builds of the same query: the composed
         /// names of derived nodes and prepared-set values, and the index of the analyzer-generated table
         /// qualifier in an INPUT name. See the comment on the definition.
-        /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
-        /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
-        /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
+        /// `input_header`, when given, is the header the DAG reads: an INPUT found in it is then identified by
+        /// where it sits there instead of by its name, which tells `__table1.id` and `__table2.id` apart
+        /// although the qualifier index is erased. See `writeCacheKeyColumnName`.
         /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `for_autopr_plan_matching` and
         /// `folded_constants`.
         void updateHash(
@@ -402,6 +402,9 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
+    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
+    /// while constant folding turns it into a constant.
+    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.

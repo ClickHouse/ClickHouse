@@ -3,7 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/Optimizations/projectionDayKeys.h>
+#include <Processors/QueryPlan/Optimizations/projectionTimeKeys.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
@@ -29,6 +29,7 @@
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 
@@ -39,6 +40,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Storages/ColumnsDescription.h>
@@ -66,7 +68,7 @@ namespace Setting
     extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
-    extern const SettingsBool optimize_use_projection_day_keys;
+    extern const SettingsBool optimize_use_projection_time_keys;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -306,22 +308,51 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
-    /// Whether a key has a constant that the analysis folded from an expression, such as a time zone argument
-    /// `if(cond, 'America/New_York', 'UTC')`. The expression can give another value in the `INSERT` that computed the part.
-    bool keys_have_folded_constants = false;
+    bool can_use_time_keys = false;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
     ContextPtr context;
 };
 
+/// The parser represents `INTERVAL 5 MINUTE` as `toIntervalMinute(5)`. Only allow a literal number of units.
+static bool isLiteralInterval(const ConstantNode & constant)
+{
+    const auto * interval = typeid_cast<const DataTypeInterval *>(constant.getResultType().get());
+    const auto * function = constant.getSourceExpression()->as<FunctionNode>();
+    if (!interval || !function || function->getFunctionName() != interval->getKind().toNameOfFunctionToIntervalDataType())
+        return false;
+
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * number = arguments.size() == 1 ? arguments.front()->as<ConstantNode>() : nullptr;
+    return number && !number->hasSourceExpression() && isInteger(number->getResultType());
+}
+
+/// A folded time zone or interval can depend on settings even if the expression is deterministic.
+/// The actions alone cannot distinguish it from a literal.
 static bool hasFoldedConstant(const IQueryTreeNode & node)
 {
     if (const auto * constant = node.as<ConstantNode>())
-        return constant->hasSourceExpression();
+        return constant->hasSourceExpression() && !isLiteralInterval(*constant);
 
     for (const auto & child : node.getChildren())
         if (child && hasFoldedConstant(*child))
+            return true;
+
+    return false;
+}
+
+/// A parameter of an aggregate function, such as the size of `groupArray`, is applied when the state is written.
+/// A folded parameter can have another value in the query than in the `INSERT`, so the stored states may differ
+/// from the states the query expects.
+static bool hasFoldedAggregateParameter(const IQueryTreeNode & node)
+{
+    if (const auto * function = node.as<FunctionNode>(); function && function->isAggregationCall()
+        && hasFoldedConstant(function->getParameters()))
+        return true;
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedAggregateParameter(*child))
             return true;
 
     return false;
@@ -341,7 +372,10 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.context = projection_planner.getContext();
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
-    info.keys_have_folded_constants = hasFoldedConstant(projection_planner.getQueryTree()->as<QueryNode &>().getGroupBy());
+    const auto & query = projection_planner.getQueryTree()->as<QueryNode &>();
+    info.can_use_time_keys = context->getSettingsRef()[Setting::optimize_use_projection_time_keys]
+        && !query.hasWhere() && !hasFoldedConstant(query.getGroupBy())
+        && !hasFoldedAggregateParameter(query.getProjection());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -362,6 +396,22 @@ struct AggregateFunctionMatch
 };
 
 using AggregateFunctionMatches = VectorWithMemoryTracking<AggregateFunctionMatch>;
+
+/// A matching expression can have another value under the settings of the `INSERT`, for example the argument of
+/// `countIf(toMonth(CAST(s AS DateTime('UTC'))) = 3)`. Check only the states the query will read.
+static bool haveOnlyColumnArguments(const AggregateFunctionMatches & matches, const DAGIndex & proj_index)
+{
+    for (const auto & match : matches)
+    {
+        for (const auto & name : match.description->argument_names)
+        {
+            auto it = proj_index.find(name);
+            if (it == proj_index.end() || skipAliases(it->second)->type != ActionsDAG::ActionType::INPUT)
+                return false;
+        }
+    }
+    return true;
+}
 
 /// Here we try to match aggregate functions from the query to
 /// aggregate functions from projection.
@@ -566,26 +616,30 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
         if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(node))
             return {};
 
-    /// A function of a calendar day, such as `CAST(t AS Date)` or `toStartOfMonth(t)`, does not have to be a function of
-    /// the keys as it is written: a key that is the day of `t`, such as `toStartOfDay(t)`, is enough to compute it.
-    FunctionsOfDayFromKeys functions_of_day;
-    /// The day keys are computed with the settings of the `INSERT`: a folded constant in a key, such as its time zone argument,
-    /// could have another value there, and the analysis cannot tell it from a literal by the actions.
-    if (query_context->getSettingsRef()[Setting::optimize_use_projection_day_keys] && !info.keys_have_folded_constants)
-        functions_of_day = computeFunctionsOfDayFromKeys(*query.dag, matches, info.keys, query_context);
-
-    /// Here we want to match query keys with projection keys.
-    /// Query key can be any expression depending on projection keys.
-    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes, &functions_of_day.substitutions);
+    /// First try the usual match. Only a query that needs a time substitution has to satisfy the additional checks
+    /// on stored expressions, including the projection filter, other keys and aggregate arguments.
+    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes);
+    FunctionsOfTimeFromKeys functions_of_time;
     if (!new_inputs)
-        return {};
+    {
+        if (!info.can_use_time_keys || !haveOnlyColumnArguments(*matched_aggregates, proj_index))
+            return {};
+
+        functions_of_time = computeFunctionsOfTimeFromKeys(*query.dag, matches, info.keys, query_context);
+        if (functions_of_time.substitutions.empty())
+            return {};
+
+        new_inputs = resolveMatchedInputs(matches, functions_of_time.stable_keys, query_key_nodes, &functions_of_time.substitutions);
+        if (!new_inputs)
+            return {};
+    }
 
     for (auto & [_, proj_key_node] : *new_inputs)
         proj_key_node = proj_key_outputs.at(proj_key_node);
 
-    new_inputs->insert(functions_of_day.inputs.begin(), functions_of_day.inputs.end());
+    new_inputs->insert(functions_of_time.inputs.begin(), functions_of_time.inputs.end());
 
-    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_day.substitutions);
+    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_time.substitutions);
     appendAggregateFunctions(proj_dag, aggregates, *matched_aggregates);
     return proj_dag;
 }

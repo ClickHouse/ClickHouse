@@ -55,13 +55,13 @@ SELECT 'A range of days and a key', groupArray((k, c, s)) FROM (SELECT CAST(t AS
 SELECT count() FROM tab WHERE t >= '2024-03-01 12:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT count() FROM tab WHERE t > '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT count() FROM tab WHERE t <= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
-SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p', optimize_use_projection_day_keys = 0; -- { serverError INCORRECT_DATA }
+SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p', optimize_use_projection_time_keys = 0; -- { serverError INCORRECT_DATA }
 
 -- Another time zone, a unit smaller than a day, and a function that takes the day in the time zone of the server.
 SELECT toDate(t, 'Asia/Tokyo') AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT toStartOfHour(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT toDaysSinceYearZero(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
-SELECT toDate(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p', optimize_use_projection_day_keys = 0; -- { serverError INCORRECT_DATA }
+SELECT toDate(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p', optimize_use_projection_time_keys = 0; -- { serverError INCORRECT_DATA }
 
 DROP TABLE tab;
 

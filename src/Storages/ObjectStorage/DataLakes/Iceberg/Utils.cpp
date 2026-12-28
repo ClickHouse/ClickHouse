@@ -1373,7 +1373,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             for (const auto & element : type_tuple->getElements())
             {
                 Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-                field->set(Iceberg::f_id, ++iter_fields);
+                ++iter_fields;
+                field->set(Iceberg::f_id, iter_fields);
                 field->set(Iceberg::f_name, type_tuple->getNameByPosition(iter_names));
                 /// Recurse on the element itself: `getNormalizedType` would rename a nested
                 /// tuple's elements to "1", "2", ... (`DataTypeTuple::getNormalizedType`).
@@ -1392,7 +1393,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
-            field->set(Iceberg::f_element_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_element_id, iter);
             auto child_type = getIcebergType(type_array->getNestedType(), iter);
             field->set(Iceberg::f_element, child_type.first);
             field->set(Iceberg::f_element_required, child_type.second);
@@ -1404,8 +1406,10 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
-            field->set(Iceberg::f_key_id, ++iter);
-            field->set(Iceberg::f_value_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_key_id, iter);
+            ++iter;
+            field->set(Iceberg::f_value_id, iter);
 
             field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter).first);
             auto value_type = getIcebergType(type_map->getValueType(), iter);
@@ -1505,7 +1509,7 @@ void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, I
             column_name, format_version);
 }
 
-Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
+Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
 {
     switch (type->getTypeId())
     {
@@ -1542,7 +1546,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
         case TypeIndex::Float64:
             return "double";
         case TypeIndex::String:
-            return "string";
+            return is_binary ? "bytes" : "string";
         case TypeIndex::UUID:
         {
             Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
@@ -1579,7 +1583,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
             auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
-            union_array->add(getAvroType(type_nullable->getNestedType(), field_id));
+            union_array->add(getAvroType(type_nullable->getNestedType(), field_id, is_binary));
             return union_array;
         }
         default:
@@ -1606,7 +1610,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
         result->set(Iceberg::f_source_id, it->second);
-        result->set(Iceberg::f_field_id, ++partition_iter);
+        ++partition_iter;
+        result->set(Iceberg::f_field_id, partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
     }
@@ -1644,7 +1649,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
     if (!column_name_to_source_id.contains(*field))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
     result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
-    result->set(Iceberg::f_field_id, ++partition_iter);
+    ++partition_iter;
+    result->set(Iceberg::f_field_id, partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
     if (function_name == "identity")
@@ -1922,7 +1928,8 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     for (const auto & column : columns)
     {
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-        field->set(Iceberg::f_id, ++iter_for_initial_columns);
+        ++iter_for_initial_columns;
+        field->set(Iceberg::f_id, iter_for_initial_columns);
         field->set(Iceberg::f_name, column.name);
         auto type = getIcebergType(column.type, iter);
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);
