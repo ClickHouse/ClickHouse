@@ -9394,6 +9394,23 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
             analysis_columns.emplace_back(column.name, subcolumn_name, column.type, column.type->getSubcolumnType(subcolumn_name));
     }
 
+    /// A stored expression may reference a whole flattened `Nested` group (`toString(n)` over the
+    /// stored `n.a`, `n.b`), which the evaluation of defaults resolves by collecting the members of
+    /// the group. Resolve such a reference the same way, and count it as reading every member.
+    std::unordered_map<String, Names> nested_group_members;
+    for (const auto & column : Nested::collect(all_columns_with_helpers))
+    {
+        if (all_columns_with_helpers.contains(column.name))
+            continue;
+        auto & members = nested_group_members[column.name];
+        for (const auto & member : all_columns_with_helpers)
+        {
+            if (isArray(member.type) && Nested::splitName(member.name).first == column.name)
+                members.push_back(member.name);
+        }
+        analysis_columns.push_back(column);
+    }
+
     /// `requiredSourceColumns` of an expression may name an `EPHEMERAL` or an `ALIAS` column
     /// rather than the stored columns its default expression reads (`m MATERIALIZED e + 1` with
     /// `e EPHEMERAL x * 2` requires `e`, not `x`, and the same with `e ALIAS x * 2`), so expand
@@ -9448,10 +9465,18 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
             replace_get_subcolumn_with_identifier(expression_query, replace_get_subcolumn_with_identifier);
             replaceSubcolumnsToGetSubcolumnFunctionInQuery(expression_query, analysis_columns);
             auto syntax_result = TreeRewriter(getContext()).analyze(expression_query, analysis_columns);
-            for (const auto & required_column : syntax_result->requiredSourceColumns())
+            Names columns_to_resolve = syntax_result->requiredSourceColumns();
+            while (!columns_to_resolve.empty())
             {
+                String required_column = std::move(columns_to_resolve.back());
+                columns_to_resolve.pop_back();
                 if (!visited_columns.emplace(required_column).second)
                     continue;
+                if (auto group = nested_group_members.find(required_column); group != nested_group_members.end())
+                {
+                    columns_to_resolve.insert(columns_to_resolve.end(), group->second.begin(), group->second.end());
+                    continue;
+                }
                 /// The required name may be an `EPHEMERAL` or an `ALIAS` column or one of their subcolumns.
                 auto owning_column = get_owning_column_or_helper(required_column);
                 const auto * required_column_desc = owning_column ? columns.tryGet(*owning_column) : nullptr;
@@ -9482,7 +9507,9 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
         String name_in_part = alter_conversions && alter_conversions->isColumnRenamed(name)
             ? alter_conversions->getColumnOldName(name)
             : name;
-        return source_part->tryGetColumn(name_in_part).has_value();
+        /// Only the physical column itself counts: `tryGetColumn` also resolves subcolumns, and a
+        /// column may be named like a subcolumn of another one (`n.size0` next to `n Array(...)`).
+        return source_part->getColumnPosition(name_in_part).has_value();
     };
 
     /// When the check runs for a specific part, a dependent the part stores may read a computed
