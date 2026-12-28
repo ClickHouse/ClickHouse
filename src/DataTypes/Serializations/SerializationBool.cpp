@@ -11,6 +11,8 @@
 #include <IO/WriteHelpers.h>
 #include <IO/PeekableReadBuffer.h>
 
+#include <algorithm>
+#include <cstring>
 #include <unordered_set>
 
 namespace DB
@@ -173,6 +175,40 @@ ReturnType deserializeImpl(
         if (col->size() > prev_size)
             col->popBack(1);
     };
+
+    /// Creating a `PeekableReadBuffer` for every value is slow, and it is needed only if the value, including the character
+    /// after it, can cross the end of the buffer. The longest of the special values is `disabled`.
+    const size_t max_value_size = std::max({settings.bool_true_representation.size(), settings.bool_false_representation.size(), strlen("disabled")});
+    if (istr.available() > max_value_size || istr.isMemoryBuffer())
+    {
+        char * begin = istr.position();
+        auto check_or_rollback = [&](bool parsed)
+        {
+            if (parsed && check_end_of_value(istr))
+                return true;
+            istr.position() = begin;
+            return false;
+        };
+
+        if (check_or_rollback(checkString(settings.bool_true_representation, istr)))
+        {
+            col->insert(true);
+            return ReturnType(true);
+        }
+
+        if (check_or_rollback(checkString(settings.bool_false_representation, istr)))
+        {
+            col->insert(false);
+            return ReturnType(true);
+        }
+
+        if (settings.allow_special_bool_values && check_or_rollback(tryDeserializeAllVariants(col, istr)))
+            return ReturnType(true);
+
+        restore_column_if_needed();
+        if constexpr (!throw_exception)
+            return ReturnType(false);
+    }
 
     PeekableReadBuffer buf(istr);
     buf.setCheckpoint();
