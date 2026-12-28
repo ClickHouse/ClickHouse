@@ -60,6 +60,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
@@ -1435,6 +1436,21 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     return estimator_builder.getEstimator();
 }
 
+ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
+    const RangesInDataParts & parts, ContextPtr local_context) const
+{
+    if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
+        return nullptr;
+
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
+        return nullptr;
+
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    for (const auto & part : parts)
+        estimator_builder.incrementRowCount(part.data_part->rows_count);
+    return estimator_builder.getEstimatorWithoutColumnStatistics();
+}
+
 void MergeTreeData::loadStatisticsOfPartsInParallel(
     size_t num_parts,
     size_t max_threads,
@@ -2332,7 +2348,21 @@ ExpressionActionsPtr getCombinedIndicesExpression(
     ContextPtr context,
     const std::function<bool(const String &)> & use_index_expression = {})
 {
-    ASTPtr combined_expr_list = key ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
+    /// Merges compute the key with the expression of the metadata (`MergeTask`), so an INSERT uses it too when it computes every key column.
+    std::optional<ActionsDAG> key_dag;
+    NameSet key_dag_outputs;
+    if (key && key->expression && !key->column_names.empty())
+    {
+        for (const auto * output : key->expression->getActionsDAG().getOutputs())
+            key_dag_outputs.insert(output->result_name);
+
+        if (std::ranges::all_of(key->column_names, [&](const String & name) { return key_dag_outputs.contains(name); }))
+            key_dag = key->expression->getActionsDAG().clone();
+        else
+            key_dag_outputs.clear();
+    }
+
+    ASTPtr combined_expr_list = key && !key_dag ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
 
     for (const auto & index : indices)
     {
@@ -2340,8 +2370,21 @@ ExpressionActionsPtr getCombinedIndicesExpression(
         const auto & index_exprs = index->index.expression_list_ast->children;
         chassert(index_exprs.size() == index->index.column_names.size());
         for (size_t i = 0; i < index_exprs.size(); ++i)
-            if (!use_index_expression || use_index_expression(index->index.column_names[i]))
+        {
+            const auto & name = index->index.column_names[i];
+            if ((!use_index_expression || use_index_expression(name)) && !key_dag_outputs.contains(name))
                 combined_expr_list->children.push_back(index_exprs[i]->clone());
+        }
+    }
+
+    if (key_dag)
+    {
+        if (!combined_expr_list->children.empty())
+        {
+            auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals));
+            key_dag = ActionsDAG::merge(std::move(*key_dag), ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActionsDAG(false));
+        }
+        return std::make_shared<ExpressionActions>(std::move(*key_dag), ExpressionActionsSettings(context));
     }
 
     if (!key && combined_expr_list->children.empty())
@@ -3170,6 +3213,33 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     return res;
 }
 
+void MergeTreeData::MergingParams::checkNestedArraySizes(
+    const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const
+{
+    /// Merges of the other modes keep whole rows.
+    if ((mode != Aggregating && mode != Summing && mode != Coalescing) || !settings[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    Block nested_arrays;
+    for (const auto & column : stored_columns)
+        if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+            nested_arrays.insert(merged_block.getByName(column.name));
+
+    try
+    {
+        Nested::validateArraySizes(nested_arrays);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "while merging rows of {}MergeTree. A merge calculates each array on its own, but the arrays of a Nested structure "
+            "share their sizes in a data part, so the part is not written. If an array has a DEFAULT of another size, remove it with "
+            "ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT. Otherwise, copy the data with INSERT SELECT into a table with setting "
+            "share_nested_offsets = 0", getModeName());
+        throw;
+    }
+}
+
 String MergeTreeData::MergingParams::getModeName() const
 {
     switch (mode)
@@ -3968,7 +4038,7 @@ static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
     }
 }
 
-void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
+MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataParts");
     Stopwatch watch;
@@ -4111,6 +4181,7 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     MutableDataPartsVector broken_parts_to_detach;
     MutableDataPartsVector duplicate_parts_to_remove;
+    MutableDataPartsVector broken_rolled_back_parts;
 
     size_t suspicious_broken_parts = 0;
     size_t suspicious_broken_parts_bytes = 0;
@@ -4137,9 +4208,7 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
                 const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
                 if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
                 {
-                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
-                        res.part->getDataPartStorage().getFullPath());
-                    res.part->remove();
+                    broken_rolled_back_parts.push_back(res.part);
                     continue;
                 }
 
@@ -4394,6 +4463,8 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         if (!leader_election_follower_refresh)
             refresh_parts_task->scheduleAfter(refresh_parts_interval);
     }
+
+    return broken_rolled_back_parts;
 }
 
 bool MergeTreeData::mayRetirePartsFromMemory(bool strict_takeover) const
@@ -7203,7 +7274,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
-    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
+    /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
+    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns.withEphemeralColumnsAsOrdinary());
     auto table_node = std::make_shared<TableNode>(storage, analysis_context);
 
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
@@ -9046,7 +9118,74 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
+    /// The parts of a projection are sorted by its key and hold only the rows of its WHERE,
+    /// so an ALTER must not change the key or the WHERE of a projection it keeps.
+    if (!is_secondary_replay && old_metadata.columns != new_metadata.columns)
+    {
+        const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
+        for (const auto & projection : old_metadata.projections)
+        {
+            if (added_projections.contains(projection.name) || !new_metadata.projections.has(projection.name))
+                continue;
+
+            const auto old_expressions = projection.getKeyAndWhere(old_metadata, apply_context);
+            const auto new_expressions = projection.getKeyAndWhere(new_metadata, apply_context);
+            const auto is_changed = [](const ASTPtr & old_ast, const ASTPtr & new_ast)
+            {
+                return old_ast->getTreeHash(/*ignore_aliases=*/ true) != new_ast->getTreeHash(/*ignore_aliases=*/ true);
+            };
+
+            if (is_changed(old_expressions.key, new_expressions.key))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the sorting key of projection {} from {} to {}, "
+                    "while the existing parts of the projection are sorted by the old key. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.key->formatForErrorMessage(), new_expressions.key->formatForErrorMessage());
+
+            if (old_expressions.where && is_changed(old_expressions.where, new_expressions.where))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the WHERE of projection {} from {} to {}, "
+                    "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.where->formatForErrorMessage(), new_expressions.where->formatForErrorMessage());
+        }
+    }
+
     checkProperties(new_metadata, old_metadata, false, false, allow_nullable_key, local_context, alter_effective_settings.get());
+
+    /// Parts that do not store an array of a `Nested` structure give it the sizes of an array they store, so they are not sorted by it.
+    /// A part can store an array that the table no longer has: its mutation has not run, or the column became an `ALIAS`.
+    if (!is_secondary_replay && share_nested_offsets)
+    {
+        /// A `Map` stores its sizes as an array does.
+        auto has_array_sizes = [](const DataTypePtr & type) { return isArray(type) || isMap(type); };
+
+        auto check_no_array_in_structure = [&](const NameAndTypePair & key_column, const NamesAndTypesList & stored_columns)
+        {
+            const String key_name = key_column.getNameInStorage();
+            const String nested_name = Nested::extractTableName(key_name);
+            for (const auto & other : stored_columns)
+            {
+                if (other.name != key_name && has_array_sizes(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Column {} is added to the sorting key, but the existing parts do not store it and give it the array sizes of column {} "
+                        "of the same Nested structure {}, so they are not sorted by it",
+                        backQuoteIfNeed(key_name), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
+            }
+        };
+
+        for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
+        {
+            const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            if (!column || !has_array_sizes(column->getTypeInStorage()) || old_columns.hasPhysical(column->getNameInStorage()))
+                continue;
+
+            check_no_array_in_structure(*column, old_columns.getAllPhysical());
+
+            for (const auto & part : getDataPartsVectorForInternalUsage())
+                check_no_array_in_structure(*column, part->getColumns());
+        }
+    }
 
     /// Patch parts read their virtual columns by name, through the renames of the table's columns.
     if (!is_secondary_replay)
@@ -14009,7 +14148,7 @@ namespace
 /// `need_stop` on every element instead of every 8192, so a test with a fixture of a reasonable
 /// size can prove with a timed assertion that the walk itself honors `need_stop` (reaching the
 /// regular polling cadence would require a fixture with many thousands of parts).
-bool isPartsSnapshotSlowdownActive([[maybe_unused]] const StorageID & storage_id)
+bool isPartsSnapshotSlowdownActive(const StorageID & storage_id)
 {
     bool active = false;
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,
@@ -14061,11 +14200,20 @@ MergeTreeData::DataPartsVector MergeTreeData::getDataPartsVectorForInternalUsage
                     }
 
                     if (it == range.end())
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                     else if (buf_it == buf.end() || !LessDataPart()(*buf_it, *it))
-                        res.push_back(*it++);
+                    {
+                        res.push_back(*it);
+                        ++it;
+                    }
                     else
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                 }
             }
             else
@@ -14578,7 +14726,64 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
     part->remove();
 }
 
-MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr local_context, PartsTemporaryRename & renamed_parts)
+namespace
+{
+
+struct ColumnReadFromPart
+{
+    String name;
+    /// Null for a marker.
+    DataTypePtr type;
+    /// The marker of a column skipped on insert, null for a stored column.
+    const SerializationInfoByName::MissingColumnInfo * marker = nullptr;
+};
+
+}
+
+/// The column of `part` that a reader applying `conversions` reads for the table column `column_name`, as resolved in
+/// `MergeTreeBlockReadUtils.cpp`: a stored column, or the marker of a column skipped on insert. Nothing if the reader
+/// reads no column of the part for it.
+static std::optional<ColumnReadFromPart> tryGetColumnReadFromPart(
+    const IMergeTreeDataPart & part, const AlterConversions & conversions, const String & column_name, bool share_nested)
+{
+    auto name_in_part = conversions.isColumnRenamed(column_name) ? conversions.getColumnOldName(column_name) : column_name;
+    if (conversions.isColumnDropped(name_in_part, share_nested))
+        return {};
+
+    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
+        return ColumnReadFromPart{.name = name_in_part, .type = column_in_part->type};
+
+    /// A marker is invalidated by a drop of the name the table has now as well.
+    const auto * marker = part.getSerializationInfos().getMissingColumnInfo(name_in_part);
+    if (!marker || conversions.isColumnDropped(column_name, share_nested))
+        return {};
+
+    return ColumnReadFromPart{.name = name_in_part, .type = nullptr, .marker = marker};
+}
+
+MergeTreeData::MutationsSnapshotPtr MergeTreeData::getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const
+{
+    auto parts_info = getPartsSnapshotInfo(parts);
+    IMutationsSnapshot::Params params
+    {
+        .metadata_version = metadata_snapshot->getMetadataVersion(),
+        .min_part_metadata_version = parts_info.min_metadata_version,
+        .min_part_data_versions = std::move(parts_info.min_data_versions),
+        .max_mutation_versions = nullptr,
+        .need_data_mutations = false,
+        .need_alter_mutations = false,
+        .need_patch_parts = false,
+        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+    };
+    return getMutationsSnapshot(params);
+}
+
+MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
+    const PartitionCommand & command,
+    ContextPtr local_context,
+    PartsTemporaryRename & renamed_parts,
+    bool check_simple_aggregate_functions,
+    bool pending_metadata_mutations_apply)
 {
     const fs::path source_dir = DETACHED_DIR_NAME;
 
@@ -14689,6 +14894,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
     LOG_DEBUG(log, "Checking {} parts", renamed_parts.old_and_new_names.size());
     MutableDataPartsVector loaded_parts;
     loaded_parts.reserve(renamed_parts.old_and_new_names.size());
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
 
     for (const auto & [part_name, old_dir, new_dir, disk] : renamed_parts.old_and_new_names)
     {
@@ -14717,6 +14923,48 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
 
         chassert(!part->version->getInfo().isRemoved());
         loaded_parts.push_back(part);
+    }
+
+    /// Only a table column with `SimpleAggregateFunction` can mismatch the part: see `haveSameSimpleAggregateFunctions`.
+    NamesAndTypesList columns_to_check;
+    if (check_simple_aggregate_functions && !loaded_parts.empty())
+    {
+        for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+            if (hasSimpleAggregateFunction(column.type))
+                columns_to_check.push_back(column);
+    }
+
+    if (!columns_to_check.empty())
+    {
+        MutationsSnapshotPtr mutations_snapshot;
+        if (pending_metadata_mutations_apply)
+            mutations_snapshot = getMutationsSnapshotForParts(DataPartsVector(loaded_parts.begin(), loaded_parts.end()), metadata_snapshot);
+
+        bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+        for (const auto & part : loaded_parts)
+        {
+            AlterConversions conversions(
+                mutations_snapshot ? mutations_snapshot->getOnFlyMutationCommandsForPart(part) : MutationCommands{},
+                PatchPartsForReader{},
+                getContext());
+
+            for (const auto & table_column : columns_to_check)
+            {
+                auto column_in_part = tryGetColumnReadFromPart(*part, conversions, table_column.name, share_nested);
+                if (!column_in_part)
+                    continue;
+
+                auto type_in_part = column_in_part->type;
+                if (column_in_part->marker && !column_in_part->marker->type_name.empty())
+                    type_in_part = getStoredDataType(column_in_part->marker->type_name);
+
+                if (type_in_part && !haveSameSimpleAggregateFunctions(type_in_part, table_column.type))
+                    throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                        "Cannot attach part {}: column {} is {} in the part and column {} is {} in the table",
+                        part->name, backQuote(column_in_part->name), type_in_part->getName(),
+                        backQuote(table_column.name), table_column.type->getName());
+            }
+        }
     }
 
     return loaded_parts;
@@ -14808,21 +15056,7 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
     if (parts.empty())
         return;
 
-    auto parts_info = getPartsSnapshotInfo(parts);
-
-    IMutationsSnapshot::Params params
-    {
-        .metadata_version = metadata_snapshot->getMetadataVersion(),
-        .min_part_metadata_version = parts_info.min_metadata_version,
-        .min_part_data_versions = std::move(parts_info.min_data_versions),
-        .max_mutation_versions = nullptr,
-        .need_data_mutations = false,
-        .need_alter_mutations = false,
-        .need_patch_parts = false,
-        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
-    };
-
-    std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshot(params)};
+    std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshotForParts(parts, metadata_snapshot)};
 
     /// Under a concurrent `ALTER` neither view of the schema is authoritative: the caller's snapshot can
     /// predate a rename this mutation list already has, and the live one can already have dropped its
@@ -14831,11 +15065,8 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
 
     /// A replicated source reports conversions only up to this bound, so the version its readers are at
     /// gives a second list. Dropping a rename's target erases that rename, so neither list dominates.
-    if (live_metadata->getMetadataVersion() > params.metadata_version)
-    {
-        params.metadata_version = live_metadata->getMetadataVersion();
-        mutations_snapshots.push_back(getMutationsSnapshot(params));
-    }
+    if (live_metadata->getMetadataVersion() > metadata_snapshot->getMetadataVersion())
+        mutations_snapshots.push_back(getMutationsSnapshotForParts(parts, live_metadata));
 
     if (std::ranges::none_of(mutations_snapshots, [](const auto & snapshot) { return snapshot->hasMetadataMutations(); }))
         return;
@@ -14862,19 +15093,10 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
 
             bool reads_differently = std::ranges::any_of(table_columns, [&](const auto & column_name)
             {
-                auto name_in_part = conversions.isColumnRenamed(column_name)
-                    ? conversions.getColumnOldName(column_name)
-                    : column_name;
-
-                bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
-                /// A marker is invalidated by a drop of the name the table has now as well.
-                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
-
-                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
-                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                auto read_in_source = tryGetColumnReadFromPart(*part, conversions, column_name, share_nested);
                 bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
 
-                return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);
+                return read_in_source.has_value() != read_in_clone || (read_in_source && read_in_source->name != column_name);
             });
 
             if (!reads_differently)
@@ -15125,6 +15347,24 @@ MergeTreeData::PartCompressionCodec MergeTreeData::getCompressionCodecForPart(
         : 0.0;
 
     return {.codec = getContext()->chooseCompressionCodec(part_size_compressed, part_size_ratio)};
+}
+
+std::vector<CompressionCodecPtr> MergeTreeData::getPossibleCompressionCodecsForParts(const StorageMetadataPtr & metadata_snapshot) const
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    std::vector<CompressionCodecPtr> codecs;
+    for (const auto & ttl_entry : metadata_snapshot->getRecompressionTTLs())
+        codecs.push_back(factory.get(ttl_entry.recompression_codec, {}));
+
+    const auto settings = getSettings();
+    if (const auto & codec_setting = (*settings)[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
+    {
+        codecs.push_back(factory.get(codec_setting));
+        return codecs;
+    }
+
+    std::ranges::move(getContext()->getAllCompressionCodecs(), std::back_inserter(codecs));
+    return codecs;
 }
 
 MergeTreeData::DataParts MergeTreeData::getDataParts(const DataPartStates & affordable_states, const DataPartsKinds & affordable_kinds) const
@@ -16132,25 +16372,29 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
 
-    if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
+    const auto & my_columns = my_snapshot->getColumns();
+    const auto & src_columns = src_snapshot->getColumns();
+    const auto my_physical_columns = my_columns.getAllPhysical();
+    if (my_physical_columns.sizeOfDifference(src_columns.getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
-    /// The `Quantized(...)` codec changes the physical layout of a column: its serialization writes and expects a companion
-    /// codes stream. The serialization is attached according to the table metadata, so a part taken from a table with a
-    /// different (or no) `Quantized` codec on a column would be read incorrectly (e.g. the vectors would be read as zeros).
+    for (const auto & column : my_physical_columns)
     {
-        const auto & src_columns = src_snapshot->getColumns();
-        for (const auto & column : my_snapshot->getColumns().getAllPhysical())
-        {
-            const auto * src_column = src_columns.tryGet(column.name);
-            const String my_signature = getQuantizedCodecSignature(my_snapshot->getColumns().get(column.name).codec);
-            const String src_signature = src_column ? getQuantizedCodecSignature(src_column->codec) : String{};
-            if (my_signature != src_signature)
-                throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Tables have different structure: column {} has a different Quantized(...) codec in the source and "
-                    "destination tables. To move the data between such tables, use INSERT ... SELECT",
-                    backQuoteIfNeed(column.name));
-        }
+        const auto & src_column = src_columns.get(column.name);
+
+        if (hasSimpleAggregateFunction(column.type) && !haveSameSimpleAggregateFunctions(src_column.type, column.type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} is {} in the source table and {} in the destination table",
+                backQuote(column.name), src_column.type->getName(), column.type->getName());
+
+        /// The `Quantized(...)` codec changes the physical layout of a column: its serialization writes and expects a companion
+        /// codes stream. The serialization is attached according to the table metadata, so a part taken from a table with a
+        /// different (or no) `Quantized` codec on a column would be read incorrectly (e.g. the vectors would be read as zeros).
+        if (getQuantizedCodecSignature(my_columns.get(column.name).codec) != getQuantizedCodecSignature(src_column.codec))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} has a different Quantized(...) codec in the source and "
+                "destination tables. To move the data between such tables, use INSERT ... SELECT",
+                backQuoteIfNeed(column.name));
     }
 
     /// The definitions are compared as text, so the text must not depend on whether the user has
@@ -18170,8 +18414,12 @@ void MergeTreeData::removeQueryIdNoLock(const String & query_id) const
     auto it = query_id_set.find(query_id);
     if (it == query_id_set.end())
         LOG_WARNING(log, "We have query_id removed but it's not recorded. This is a bug");
-    else if (--it->second == 0)
-        query_id_set.erase(it);
+    else
+    {
+        --it->second;
+        if (it->second == 0)
+            query_id_set.erase(it);
+    }
 }
 
 std::shared_ptr<QueryIdHolder> MergeTreeData::getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const
