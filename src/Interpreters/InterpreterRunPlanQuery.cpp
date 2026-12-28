@@ -1,5 +1,6 @@
 #include <Interpreters/InterpreterRunPlanQuery.h>
 
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
@@ -242,6 +243,10 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
     if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The `RUN PLAN` query is experimental. Set `allow_experimental_query_plan_document` to use it");
+
+    /// The server analyzes each node on its own. Without a common cache `now()` in two nodes could have two values.
+    if (!query_context->getQueryFoldedConstantsCache())
+        query_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     const auto document = PlanDocument::parse(query.getPlanDocument());
     const String result_filter = query_context->getSettingsRef()[Setting::additional_result_filter];
