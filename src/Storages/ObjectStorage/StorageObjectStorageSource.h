@@ -57,7 +57,7 @@ using ObjectStorageTopKQueryConditionCacheKeyPtr = std::shared_ptr<const ObjectS
 
 /// Replaces the identity-partition columns of `header` with their values from the manifest: a data file may not store them.
 std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
-    const Block & header, const std::vector<std::pair<String, Field>> & identity_partition_columns);
+    const Block & header, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns);
 
 /// Plain object storage: lists all objects of the query before returning the first one, to make the
 /// TopK query condition cache key from their ETags (see `ObjectStorageTopKQueryConditionCacheKey`).

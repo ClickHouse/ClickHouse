@@ -861,7 +861,7 @@ RewrittenDataFile rewriteDataFile(
     FormatSettings read_format_settings = iceberg_format_settings;
     /// The output keeps the source's row order, so it can keep its `sort_order_id`.
     read_format_settings.parquet.preserve_order = true;
-    auto column_mapper = schema_processor.getColumnMapperById(source_schema_id);
+    auto column_mapper = getColumnMapperOfDataFile(source->info, schema_processor);
     if (column_mapper)
         column_mapper->setIcebergNameMapping(name_mapping);
     auto input_format_filter_info = std::make_shared<FormatFilterInfo>(nullptr, context, std::move(column_mapper), nullptr, nullptr);
