@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/ByteRange.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
@@ -52,8 +53,9 @@ struct MCAPSummary
 {
     bool is_file_truncated = false;
     std::optional<MCAPStatistics> statistics;
-    VectorWithMemoryTracking<MCAPSchema> schemas;
-    VectorWithMemoryTracking<MCAPChannel> channels;
+    /// By id.
+    MapWithMemoryTracking<UInt16, MCAPSchema> schemas;
+    MapWithMemoryTracking<UInt16, MCAPChannel> channels;
     VectorWithMemoryTracking<MCAPChunkIndex> chunks;
     VectorWithMemoryTracking<MCAPAttachmentIndex> attachments;
     /// The places of the Metadata records.

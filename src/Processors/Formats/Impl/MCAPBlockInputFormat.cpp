@@ -48,9 +48,9 @@ static std::optional<UInt64> getNumMessages(const MCAPSummary & summary, const S
 
     UInt64 num_messages = 0;
     UInt64 num_messages_of_topic = 0;
-    for (const auto & channel : summary.channels)
+    for (const auto & [id, channel] : summary.channels)
     {
-        const auto count = statistics->channel_message_counts.find(channel.id);
+        const auto count = statistics->channel_message_counts.find(id);
         if (count == statistics->channel_message_counts.end())
             continue;
         num_messages += count->second;
@@ -92,10 +92,10 @@ void MCAPBlockInputFormat::open()
 
 bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summary)
 {
-    for (const auto & schema : summary.schemas)
+    for (const auto & [_, schema] : summary.schemas)
         channels.addSchema(schema);
     /// A channel without its schema has no messages, see `hasAllMCAPChunksAndChannels`.
-    for (const auto & channel : summary.channels)
+    for (const auto & [_, channel] : summary.channels)
         if (channels.hasSchema(channel.schema_id))
             channels.addChannel(channel);
     filter->update(channels);
@@ -207,9 +207,9 @@ MCAPChannels MCAPSchemaReader::readChannels()
     if (auto file = format_settings.seekable_read ? MCAPFile::tryOpen(in) : std::nullopt)
     {
         const MCAPSummary summary = readMCAPSummary(*file, /* with_chunks = */ false, format_settings.mcap.allow_truncated_file);
-        for (const auto & schema : summary.schemas)
+        for (const auto & [_, schema] : summary.schemas)
             channels.addSchema(schema);
-        for (const auto & channel : summary.channels)
+        for (const auto & [_, channel] : summary.channels)
             if (channels.hasSchema(channel.schema_id))
                 channels.addChannel(channel);
         if (summary.statistics && channels.size() >= summary.statistics->channel_count)

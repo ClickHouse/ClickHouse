@@ -52,6 +52,8 @@ struct MCAPSchema
     StringWithMemoryTracking name;
     StringWithMemoryTracking encoding;
     StringWithMemoryTracking data;
+
+    bool operator==(const MCAPSchema &) const = default;
 };
 
 struct MCAPChannel
@@ -62,6 +64,8 @@ struct MCAPChannel
     StringWithMemoryTracking topic;
     StringWithMemoryTracking message_encoding;
     MCAPMap metadata;
+
+    bool operator==(const MCAPChannel &) const = default;
 };
 
 /// Reads the fields of a record one after another. `name` is what has the fields, for the messages of exceptions.
@@ -96,8 +100,8 @@ public:
     std::string_view readPrefixed() { return take(read<UInt32>()); }
     MCAPRecordFields readNested() { return {readPrefixed(), name}; }
     MCAPMap readMap();
-    /// The place of other records, which must be inside `section`.
-    ByteRange readRange(ByteRange section);
+    /// The place of other records, which must be inside `section` and have at least `min_size` bytes.
+    ByteRange readRange(ByteRange section, UInt64 min_size);
 
     MCAPRecordHeader readHeader()
     {

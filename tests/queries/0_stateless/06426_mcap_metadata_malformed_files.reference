@@ -1,7 +1,13 @@
+attachment_at_start_of_file.mcap
 attachment_length.mcap
+attachment_of_zero_bytes.mcap
 attachment_offset.mcap
+attachments_as_chunk_index.mcap
 chunk_index_length.mcap
 chunk_index_offset.mcap
+chunk_index_overlap.mcap
+different_channels.mcap
+different_schemas.mcap
 footer_opcode.mcap
 header_opcode.mcap
 header_size.mcap

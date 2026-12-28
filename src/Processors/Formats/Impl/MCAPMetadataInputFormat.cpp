@@ -5,7 +5,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
@@ -157,33 +156,34 @@ Array readMetadata(MCAPFile & file, const MCAPSummary & summary)
 Array getSchemas(const MCAPSummary & summary)
 {
     Array res;
-    for (const auto & schema : summary.schemas)
-        res.push_back(Tuple{schema.id, toField(schema.name), toField(schema.encoding), toField(schema.data)});
+    for (const auto & [id, schema] : summary.schemas)
+        res.push_back(Tuple{id, toField(schema.name), toField(schema.encoding), toField(schema.data)});
     return res;
 }
 
 Array getChannels(const MCAPSummary & summary)
 {
-    UnorderedMapWithMemoryTracking<UInt16, std::string_view> schema_names;
-    for (const auto & schema : summary.schemas)
-        schema_names.emplace(schema.id, schema.name);
-
     const auto & statistics = summary.statistics;
     /// A file without messages has no counts to write, and all of them are zero.
     const bool has_counts = statistics && (statistics->message_count == 0 || !statistics->channel_message_counts.empty());
 
-    auto find_or = [](const auto & map, UInt16 id, auto default_value)
-    {
-        const auto it = map.find(id);
-        return it == map.end() ? default_value : it->second;
-    };
-
     Array res;
-    for (const auto & channel : summary.channels)
+    for (const auto & [id, channel] : summary.channels)
+    {
+        const auto schema = summary.schemas.find(channel.schema_id);
+        const std::string_view schema_name = schema == summary.schemas.end() ? std::string_view{} : schema->second.name;
+
+        Field num_messages;
+        if (has_counts)
+        {
+            const auto count = statistics->channel_message_counts.find(id);
+            num_messages = count == statistics->channel_message_counts.end() ? UInt64{0} : count->second;
+        }
+
         res.push_back(Tuple{
-            channel.id, toField(channel.topic), channel.schema_id, toField(find_or(schema_names, channel.schema_id, std::string_view{})),
-            toField(channel.message_encoding), toField(channel.metadata),
-            has_counts ? Field(find_or(statistics->channel_message_counts, channel.id, UInt64{0})) : Field()});
+            id, toField(channel.topic), channel.schema_id, toField(schema_name), toField(channel.message_encoding),
+            toField(channel.metadata), std::move(num_messages)});
+    }
     return res;
 }
 

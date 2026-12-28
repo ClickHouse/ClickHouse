@@ -37,14 +37,14 @@ MCAPMap MCAPRecordFields::readMap()
     return res;
 }
 
-ByteRange MCAPRecordFields::readRange(ByteRange section)
+ByteRange MCAPRecordFields::readRange(ByteRange section, UInt64 min_size)
 {
     const auto offset = read<UInt64>();
     const auto length = read<UInt64>();
-    if (offset < section.offset || offset > section.end() || length > section.end() - offset)
+    if (offset < section.offset || offset > section.end() || length > section.end() - offset || length < min_size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Damaged MCAP file: a {} refers to {} bytes at {}, which are not between {} and {}",
-            name, length, offset, section.offset, section.end());
+            "Damaged MCAP file: the {} refers to {} bytes at {}, but it must refer to at least {} bytes between {} and {}",
+            name, length, offset, min_size, section.offset, section.end());
     return {offset, length};
 }
 

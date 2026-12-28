@@ -202,19 +202,15 @@ bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary)
     if (!statistics || statistics->chunk_count != summary.chunks.size())
         return false;
 
-    UnorderedSetWithMemoryTracking<UInt16> schema_ids;
-    for (const auto & schema : summary.schemas)
-        schema_ids.insert(schema.id);
-
     UnorderedSetWithMemoryTracking<UInt16> channel_ids;
-    for (const auto & channel : summary.channels)
-        if (channel.schema_id == 0 || schema_ids.contains(channel.schema_id))
-            channel_ids.insert(channel.id);
+    for (const auto & [id, channel] : summary.channels)
+        if (channel.schema_id == 0 || summary.schemas.contains(channel.schema_id))
+            channel_ids.insert(id);
 
     /// Without the number of messages of each channel it is not known which channels have messages, so all of them are needed.
     /// With it, the statistics of some writers count only the channels that have messages, and the summary section has more.
     if (statistics->channel_message_counts.empty()
-        && (statistics->channel_count != channel_ids.size() || statistics->schema_count != schema_ids.size()))
+        && (statistics->channel_count != channel_ids.size() || statistics->schema_count != summary.schemas.size()))
         return false;
 
     for (const auto & [channel_id, num_messages] : statistics->channel_message_counts)

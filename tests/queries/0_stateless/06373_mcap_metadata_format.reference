@@ -31,6 +31,7 @@ mcap-cli/0.4.0 mcap-rust/0.25.1	30	6	['/imu','/pose','/log']	[10,10,10]	['calibr
 --- a subset of the tuple elements and other types ---
 30	[('/imu',10),('/pose',10),('/log',10)]	[('calibration.txt',7),('notes.txt',5)]
 --- optional parts of the summary section, storage_file_read_method = pread ---
+empty_groups.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	0	0
 long.mcap	ros2	false	6000	6000	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000005999	['Log']	['/log']	[6000]	6000	1	1
 no_channel_counts.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[NULL]	3	1	1
 no_chunk_index_offset.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
@@ -39,8 +40,10 @@ no_summary.mcap	ros2	false	\N	\N	\N	\N	[]	[]	[]	0	0	0
 no_summary_offsets.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 padded_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 recording.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
+repeated_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 unused_channel.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log','/unused']	[3,0]	3	1	1
 --- optional parts of the summary section, storage_file_read_method = read ---
+empty_groups.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	0	0
 long.mcap	ros2	false	6000	6000	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000005999	['Log']	['/log']	[6000]	6000	1	1
 no_channel_counts.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[NULL]	3	1	1
 no_chunk_index_offset.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
@@ -49,5 +52,6 @@ no_summary.mcap	ros2	false	\N	\N	\N	\N	[]	[]	[]	0	0	0
 no_summary_offsets.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 padded_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 recording.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
+repeated_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 unused_channel.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log','/unused']	[3,0]	3	1	1
 --- the input does not support seek ---
