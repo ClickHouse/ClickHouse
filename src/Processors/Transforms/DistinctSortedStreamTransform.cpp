@@ -286,6 +286,12 @@ void DistinctSortedStreamTransform::transform(Chunk & chunk)
             }
             ++output_rows;
         }
+        else if (range_end - range_begin == 1 && range_end != chunk_rows)
+        {
+            /// A range of one row is distinct; only the last range of the chunk must be in the set for the next chunk.
+            filter[range_begin] = 1;
+            ++output_rows;
+        }
         else
         {
             // ordinary distinct in range if there are "non-sorted" columns

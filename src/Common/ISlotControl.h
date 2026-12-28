@@ -97,7 +97,7 @@ public:
     /// Take one already granted slot if available.
     [[nodiscard]] virtual AcquiredSlotPtr tryAcquire() = 0;
 
-    /// Take one granted slot or wait until it is available.
+    /// Take the first slot (of the master thread). Never waits: the slot is granted at once or borrowed.
     [[nodiscard]] virtual AcquiredSlotPtr acquire() = 0;
 
     /// Adjust the maximum number of slots the allocation wants.

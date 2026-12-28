@@ -1,0 +1,106 @@
+---
+title: 'APPEND 갱신 가능 구체화 뷰에서 ALTER TABLE ... MODIFY REFRESH가 실패하는 문제'
+sidebarTitle: 'APPEND 뷰에서 MODIFY REFRESH 실패'
+slug: /resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view
+description: 'APPEND 갱신 가능 구체화 뷰의 일정을 변경할 때 SQL 문에 APPEND를 다시 지정하지 않으면 NOT_IMPLEMENTED 오류가 발생하며 실패합니다. 모드를 전환하려면 CREATE OR REPLACE를 사용해야 합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['refreshable materialized view', 'MODIFY REFRESH', 'APPEND', 'APPEND INCREMENTAL', 'NOT_IMPLEMENTED', 'Changing APPEND or INCREMENTAL is not supported', 'Adding or removing APPEND is not supported', 'CREATE OR REPLACE MATERIALIZED VIEW']
+---
+
+`ALTER TABLE ... MODIFY REFRESH`는 [갱신 가능 구체화 뷰(refreshable materialized view)](/ko/concepts/features/materialized-views/refreshable-materialized-view)의 `REFRESH` 절 전체를 대체하며, 갱신 모드도 이 절에 포함됩니다. 따라서 `APPEND`로 생성한 뷰에서 새 절에 `APPEND`를 다시 지정하지 않으면, ClickHouse는 해당 SQL 문을 `APPEND`를 제거하려는 시도로 간주합니다. 이는 지원되지 않으므로 다음과 같은 오류가 발생합니다:
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+일정을 변경하려면 새 `REFRESH` 절 끝에 `APPEND`를 다시 지정하십시오. 모드 자체를 변경하려면 `CREATE OR REPLACE MATERIALIZED VIEW`로 뷰(view)를 재생성하십시오.
+
+## 오류 재현 {#reproduce-the-error}
+
+```sql
+CREATE DATABASE demo;
+
+CREATE TABLE demo.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE demo.events_copy (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO demo.events VALUES (1, 'first'), (2, 'second');
+
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 1 HOUR APPEND TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR;
+```
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+실패한 SQL 문은 아무것도 변경하지 않으므로 뷰(view)의 일정은 그대로 유지됩니다. 반대 방향도 동일한 메시지와 함께 실패합니다. 즉, `APPEND` 없이 생성된 뷰에는 `APPEND`를 추가할 수 없습니다. [참고 문서](/ko/reference/statements/alter/view#alter-table--modify-refresh-statement)에서는 이 제한 사항을 &quot;`APPEND`의 추가 또는 제거는 지원되지 않음&quot;이라고 설명합니다.
+
+## 새 절에 모드 다시 지정하기 {#repeat-the-mode-in-the-new-clause}
+
+```sql
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR APPEND;
+
+SHOW CREATE TABLE demo.events_copy_mv;
+```
+
+```text
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR APPEND TO demo.events_copy
+(
+    `id` UInt64,
+    `message` String
+)
+DEFINER = default SQL SECURITY DEFINER
+AS SELECT
+    id,
+    message
+FROM demo.events
+```
+
+SQL 문은 절 전체를 대체하므로, 절의 나머지 요소에도 모두 동일한 규칙이 적용됩니다.
+
+* `APPEND INCREMENTAL`로 생성한 뷰(view)에서는 두 키워드를 모두 지정해야 합니다. `APPEND`만 지정하면 동일한 메시지와 함께 거부됩니다.
+* 모드는 `MODIFY REFRESH EVERY 3 HOUR RANDOMIZE FOR 10 MINUTE SETTINGS refresh_retries = 5 APPEND`와 같이 `RANDOMIZE FOR`, `DEPENDS ON`, `SETTINGS`보다 뒤인 맨 마지막에 지정합니다. `APPEND` 뒤에 `SETTINGS`를 작성하면 갱신 설정이 쿼리 설정(query settings)으로 해석되어 SQL 문이 `Unknown setting 'refresh_retries'. (UNKNOWN_SETTING)` 오류와 함께 실패합니다.
+* `SETTINGS all_replicas = 1`로 생성한 뷰에서는 해당 설정을 다시 지정해야 합니다. 그렇지 않으면 SQL 문이 `Altering setting 'all_replicas' is not supported. (NOT_IMPLEMENTED)` 오류와 함께 실패합니다.
+* `RANDOMIZE FOR`, `DEPENDS ON` 및 기타 갱신 설정을 생략하면 오류 없이 제거되거나 기본값으로 초기화됩니다.
+
+[`system.view_refreshes`](/ko/reference/system-tables/view_refreshes)에는 갱신 모드를 나타내는 컬럼이 없습니다. 뷰를 수정하기 전에 `SHOW CREATE TABLE`로 현재 `REFRESH` 절을 확인하십시오.
+
+## 모드 간 전환 {#switch-between-the-modes}
+
+뷰(view)의 모드는 그 자리에서 바로 변경할 수 없습니다. [`CREATE OR REPLACE MATERIALIZED VIEW`](/ko/reference/statements/create/view#create-or-replace-materialized-view)로 정의를 교체하십시오. 뷰가 `TO` 절에 지정된 테이블에 데이터를 쓰는 경우, 이 SQL 문은 뷰만 교체하며 target table의 기존 행(rows)은 그대로 유지됩니다.
+
+이후 이 행이 어떻게 처리되는지는 새 모드에 따라 달라집니다. `APPEND`가 없는 뷰는 갱신할 때마다 target table의 전체 내용을 교체하며, 해당 뷰가 쓰지 않은 행도 예외가 아닙니다.
+
+```sql
+INSERT INTO demo.events_copy VALUES (999, 'inserted by hand');
+
+CREATE OR REPLACE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+SYSTEM WAIT VIEW demo.events_copy_mv;
+
+SELECT * FROM demo.events_copy ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┐
+1. │  1 │ first   │
+2. │  2 │ second  │
+   └────┴─────────┘
+```
+
+첫 번째 갱신은 뷰(view)가 생성되는 즉시 시작되며, 앞서 추가된 행(rows)과 수동으로 삽입한 행을 대체했습니다. 반대로 `APPEND`가 지정된 뷰는 갱신할 때마다 `SELECT`의 전체 결과(result)를 추가하므로, `SELECT`가 새 행만 반환하도록 작성하지 않으면 행이 중복됩니다. 생성 직후 실행되는 첫 번째 갱신을 건너뛰려면 `CREATE OR REPLACE` SQL 문에 `EMPTY`를 추가하십시오.
+
+`TO` 절이 없는 뷰는 행을 내부 테이블에 저장하며, `CREATE OR REPLACE`를 실행하면 이전 뷰와 함께 이 테이블도 삭제됩니다.
+
+## 관련 페이지 {#related-pages}
+
+* [`ALTER TABLE ... MODIFY REFRESH`](/ko/reference/statements/alter/view#alter-table--modify-refresh-statement)
+* [갱신 가능 구체화 뷰: 구문, 모드 및 갱신 설정](/ko/reference/statements/create/view#refreshable-materialized-view)
+* [서버 재시작 시 갱신 가능 구체화 뷰의 동작](/ko/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts)

@@ -22,15 +22,15 @@ ColumnsDescription StorageSystemSettingsProfiles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Setting profile name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Setting profile ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of setting profiles. Configured in the `access_control_path` parameter."},
-        {"num_elements", std::make_shared<DataTypeUInt64>(), "Number of elements for this profile in the `system.settings_profile_elements` table."},
-        {"apply_to_all", std::make_shared<DataTypeUInt8>(), "Shows that the settings profile set for all roles and/or users."},
-        {"apply_to_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"name", make_intrusive<DataTypeString>(), "Setting profile name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Setting profile ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of setting profiles. Configured in the `access_control_path` parameter."},
+        {"num_elements", make_intrusive<DataTypeUInt64>(), "Number of elements for this profile in the `system.settings_profile_elements` table."},
+        {"apply_to_all", make_intrusive<DataTypeUInt8>(), "Shows that the settings profile set for all roles and/or users."},
+        {"apply_to_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "List of the roles and/or users to which the setting profile is applied."
         },
-        {"apply_to_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"apply_to_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "The setting profile is applied to all roles and/or users excepting of the listed ones."
         },
     };
@@ -47,15 +47,22 @@ void StorageSystemSettingsProfiles::fillData(MutableColumns & res_columns, Conte
     std::vector<UUID> ids = access_control.findAll<SettingsProfile>();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_num_elements = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]).getData();
-    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_num_elements = assert_cast<ColumnUInt64 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
     auto & column_apply_to_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_apply_to_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const UUID & id,
