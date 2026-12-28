@@ -4,6 +4,7 @@
 #include <Access/SettingsAuthResponseParser.h>
 #include <Access/resolveSetting.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
@@ -21,6 +22,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+}
+
+namespace FailPoints
+{
+    extern const char external_authenticators_pause_after_ldap_check[];
 }
 
 namespace
@@ -401,7 +407,8 @@ static UInt128 computeParamsHash(const LDAPClient::Params & params, const LDAPCl
 }
 
 bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const BasicCredentials & credentials,
-    const LDAPClient::RoleSearchParamsList * role_search_params, LDAPClient::SearchResultsList * role_search_results) const
+    const LDAPClient::RoleSearchParamsList * role_search_params, LDAPClient::SearchResultsList * role_search_results,
+    std::chrono::steady_clock::time_point * check_timestamp) const
 {
     std::optional<LDAPClient::Params> params;
     UInt128 params_hash = 0;
@@ -454,6 +461,8 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
                     {
                         if (role_search_results)
                             *role_search_results = entry.last_successful_role_search_results;
+                        if (check_timestamp)
+                            *check_timestamp = entry.last_successful_authentication_timestamp;
 
                         return true;
                     }
@@ -473,6 +482,9 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
     LDAPSimpleAuthClient client(params.value());
     const auto result = client.authenticate(role_search_params, role_search_results);
     const auto current_check_timestamp = std::chrono::steady_clock::now();
+    if (check_timestamp)
+        *check_timestamp = current_check_timestamp;
+    FailPointInjection::pauseFailPoint(FailPoints::external_authenticators_pause_after_ldap_check);
 
     // Update the cache, but only if this is the latest check and the server is still configured in a compatible way.
     if (result)
@@ -564,10 +576,19 @@ HTTPAuthClientParams ExternalAuthenticators::getHTTPAuthenticationParams(const S
 bool ExternalAuthenticators::checkHTTPBasicCredentials(
     const String & server, const BasicCredentials & credentials, const ClientInfo & client_info, SettingsChanges & settings) const
 {
+    /// The server splits Basic credentials at the first colon (RFC 7617), so it would check a user name
+    /// with a colon as another user.
+    if (credentials.getUserName().contains(':'))
+        return false;
+
     auto params = getHTTPAuthenticationParams(server);
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
 
-    auto [is_ok, settings_from_auth_server] = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+    auto [is_ok, settings_from_auth_server, settings_error]
+        = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+
+    if (settings_error)
+        std::rethrow_exception(settings_error);
 
     if (is_ok)
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));

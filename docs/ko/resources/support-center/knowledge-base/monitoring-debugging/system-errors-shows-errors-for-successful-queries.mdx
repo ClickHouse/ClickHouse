@@ -1,0 +1,143 @@
+---
+title: '성공한 쿼리인데도 system.errors에 오류가 표시되는 이유는 무엇입니까?'
+sidebarTitle: 'system.errors는 성공한 쿼리의 오류도 집계합니다'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries
+description: 'system.errors는 서버 내부에서 처리되는 예외를 포함해 서버에서 발생하는 모든 예외를 집계하므로, 모든 쿼리가 성공하더라도 카운터가 증가할 수 있습니다. 실제 실패를 찾으려면 system.query_log를 사용하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Errors and Exceptions', 'Troubleshooting']
+keywords: ['system.errors', 'system.error_log', 'system.query_log', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', '거짓 양성', '예외']
+---
+
+[`system.errors`](/ko/reference/system-tables/errors)에는 오류 코드마다 카운터가 하나씩 있으며, 서버에서 해당 코드의 예외가 발생할 때마다 카운터가 증가합니다. 이 테이블은 해당 예외가 이후 쿼리 실패로 이어졌는지, 아니면 서버 내부에서 포착되어 처리되었는지 구분하지 않습니다. 따라서 카운터 값이 0이 아니라고 해서 쿼리가 실패했다는 뜻은 아닙니다. 실패한 쿼리를 찾으려면 [`system.query_log`](/ko/reference/system-tables/query_log)를 사용하십시오.
+
+## 예시: 건너뛴 행 {#example-a-skipped-row}
+
+[`input_format_allow_errors_num`](/ko/reference/settings/formats/input-format#input_format_allow_errors_num) 설정을 사용하면 쿼리에서 파싱할 수 없는 행(rows)을 건너뛸 수 있습니다. 아래 두 번째 행에는 숫자가 와야 할 자리에 텍스트가 들어 있습니다.
+
+```sql
+SELECT *
+FROM format(CSV, 'id UInt32, name String', '1,first\nabc,second\n3,third\n')
+SETTINGS input_format_allow_errors_num = 1;
+```
+
+```text
+   ┌─id─┬─name──┐
+1. │  1 │ first │
+2. │  3 │ third │
+   └────┴───────┘
+```
+
+쿼리는 성공하며 유효한 행 2개를 반환합니다. 하지만 파서는 잘못된 행을 건너뛰기 전에 해당 행에 대해 이미 예외를 발생시켰으며, 이 예외는 `system.errors`에 집계되었습니다:
+
+```sql
+SELECT
+    name,
+    code,
+    value,
+    last_error_message
+FROM system.errors
+WHERE name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+name:               CANNOT_PARSE_INPUT_ASSERTION_FAILED
+code:               27
+value:              1
+last_error_message: Cannot parse input: expected ',' before: 'abc,second\n3,third\n'
+```
+
+`system.errors`의 `query_id` 컬럼에는 오류 유형별로 마지막 예외를 발생시킨 쿼리가 기록됩니다. 이 컬럼을 기준으로 `system.query_log`와 조인하면 해당 쿼리가 예외 없이 완료되었음을 확인할 수 있습니다:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    e.name AS counted_error,
+    q.type,
+    q.exception_code
+FROM system.errors AS e
+INNER JOIN system.query_log AS q ON q.query_id = e.query_id
+WHERE e.name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+    AND q.type != 'QueryStart';
+```
+
+```text
+   ┌─counted_error───────────────────────┬─type────────┬─exception_code─┐
+1. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │ QueryFinish │              0 │
+   └─────────────────────────────────────┴─────────────┴────────────────┘
+```
+
+## 예시: 포맷 감지 {#example-format-detection}
+
+일부 기능은 작업을 먼저 시도한 뒤 실패하면 이를 처리하는 방식으로 동작합니다. 데이터 포맷을 지정하지 않으면 ClickHouse는 후보 포맷을 하나씩 차례로 시도하여 [포맷을 감지](/ko/concepts/features/operations/insert/schema-inference#automatic-format-detection)합니다. 이때 포맷이 맞지 않는 시도마다 서버 내부에서 예외가 발생합니다.
+
+```sql
+SELECT * FROM format('10,20,30\n40,50,60');
+```
+
+```text
+   ┌─c1─┬─c2─┬─c3─┐
+1. │ 10 │ 20 │ 30 │
+2. │ 40 │ 50 │ 60 │
+   └────┴────┴────┘
+```
+
+```sql
+SELECT
+    name,
+    value
+FROM system.errors
+ORDER BY name;
+```
+
+이 글의 쿼리 2개만 실행한 새로 시작된 테스트 인스턴스에서도, 실패한 쿼리가 하나도 없는데 테이블에는 이미 4개의 오류 코드가 기록되어 있습니다(정확한 목록은 버전에 따라 다릅니다).
+
+```text
+   ┌─name────────────────────────────────┬─value─┐
+1. │ ATTEMPT_TO_READ_AFTER_EOF           │     1 │
+2. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │     8 │
+3. │ INCORRECT_DATA                      │     6 │
+4. │ UNKNOWN_TYPE                        │     1 │
+   └─────────────────────────────────────┴───────┘
+```
+
+## 오류의 발생 위치 {#where-the-errors-come-from}
+
+이 카운터는 서버 전체를 대상으로 하며, 서버가 시작된 이후부터 누적된 값입니다. 다음 항목이 포함됩니다.
+
+* 위의 예시처럼 쿼리가 성공하는 동안 서버가 발생시키고 처리한 예외
+* 백그라운드 작업에서 발생한 예외(예: 실패한 후 재시도되는 뮤테이션). 이러한 예외는 쿼리와 무관하게 발생합니다.
+* 모든 사용자와 애플리케이션의 실패한 쿼리(클라이언트가 재시도하여 성공한 쿼리 포함)
+* 분산 쿼리 중 다른 서버로부터 수신한 예외. 이러한 예외는 `remote = 1`인 별도의 행(rows)으로 집계됩니다.
+
+데이터가 어디에서 파싱되는지도 중요하며, `clickhouse-client`에서는 삽입 방식에 따라 달라집니다.
+
+* 쿼리 텍스트(query text) 뒤에 오는 데이터(`INSERT ... FORMAT CSV` 뒤에 행이 이어지는 경우 또는 `INSERT ... VALUES`)는 비동기 삽입(`async_insert = 1`, ClickHouse 26.2부터 기본값)이거나 클라이언트를 `--inline-insert-data`로 실행한 경우 텍스트 형태로 서버에 전송됩니다. 이때 서버가 데이터를 파싱하고 파싱 예외를 집계하며, 클라이언트는 해당 오류를 `Received exception from server`로 보고합니다.
+* 동기식 삽입(`async_insert = 0`)의 데이터와 클라이언트가 표준 입력이나 `FROM INFILE`로 읽는 데이터는 클라이언트가 파싱합니다. 이러한 파싱 오류는 `Error on processing query`로 보고되며 서버에는 전달되지 않습니다.
+
+HTTP 인터페이스에서는 서버가 데이터를 파싱하므로 파싱 예외도 서버에서 집계됩니다.
+
+<Note>
+  ClickHouse 26.8 이전에는 일반적인 `INSERT ... VALUES`도 `CANNOT_PARSE_INPUT_ASSERTION_FAILED`와 같은 구문 분석 오류 카운터를 증가시킬 수 있었습니다. `Values` 형식의 빠른 파서가 값을 읽지 못하면 해당 값을 SQL 표현식(SQL expression)으로 다시 파싱하는데, 이때 삽입이 성공하더라도 실패한 첫 번째 시도가 집계되었습니다. 26.8부터는 이러한 시도가 더 이상 집계되지 않습니다.
+</Note>
+
+## 실제 실패를 찾는 방법 {#how-to-find-real-failures}
+
+실패한 쿼리는 `system.query_log`에 `ExceptionBeforeStart` 또는 `ExceptionWhileProcessing` 유형으로 기록됩니다:
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM system.query_log
+WHERE type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY error
+ORDER BY failed_queries DESC;
+```
+
+`system.errors`와 그 이력이 저장되는 [`system.error_log`](/ko/reference/system-tables/error_log)는 서버에서 무언가가 발생하고 있음을 알려 주는 힌트로 활용하십시오. 카운터에 대한 알림은 해당 오류 코드가 정상 동작 중에는 발생할 수 없다고 확신하는 경우에만 설정하십시오. `system.errors` 참고 페이지에서도 같은 내용을 권장합니다.

@@ -116,6 +116,13 @@ public:
         return storage ? storage->totalRows(query_context) : std::nullopt;
     }
 
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        auto storage = nestedIfResolved();
+        return storage ? storage->getMinMaxCountStatistics(columns, nullptr, query_context) : std::nullopt;
+    }
+
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override
     {
         auto storage = nestedIfResolved();

@@ -1,0 +1,22 @@
+2	3
+1	2
+0	1
+SELECT
+    __table1.x AS x,
+    __table3.x AS `r.x`
+FROM
+(
+    SELECT __table2.number AS x
+    FROM numbers(4) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT __table4.number AS x
+    FROM numbers(4) AS __table4
+) AS __table3 ON (__table1.x + 1) = __table3.x
+ORDER BY
+    __table1.x DESC,
+    __table3.x ASC
+LIMIT _CAST(1, \'UInt64\') BY
+    __table3.x,
+    __table1.x

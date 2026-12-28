@@ -64,6 +64,9 @@ struct StorageSnapshot
     /// See `ColumnsDescription::getColumnNamesForSelectAccessCheck`.
     [[nodiscard]] Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
 
+    /// A column of the table, including a subcolumn, or a virtual column, as `getSampleBlockForColumns` looks it up.
+    [[nodiscard]] std::optional<NameAndTypePair> tryGetSampleColumn(const String & column_name) const;
+
     /// Block with ordinary + materialized + aliases + virtuals + subcolumns.
     [[nodiscard]] Block getSampleBlockForColumns(const Names & column_names) const;
 
