@@ -3859,6 +3859,14 @@ void ClientBase::processParsedSingleQuery(
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
 
+            /// The settings of a profile are not applied to the client context, so the `database`
+            /// setting it may set is asked of the server. A `database` in the same statement is
+            /// applied after the profile, so it takes precedence and is handled below.
+            if (changes_setting("database"))
+                database_setting_from_profile.reset();
+            else if (changes_setting("profile"))
+                syncDatabaseSettingAfterProfile();
+
             if (changes_setting("database") && client_context->getSettingsRef()[Setting::database].value.empty())
             {
                 /// A reset can reveal a different server default. Discard the profile value from the
@@ -3881,6 +3889,8 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            /// `USE` sets the `database` setting of the session too, replacing the one of a profile.
+            database_setting_from_profile.reset();
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4792,7 +4802,9 @@ String ClientBase::getPrompt() const
             dialect_indicator = "(" + settings[Setting::dialect].toString() + ")";
 
         /// As in `executeQuery`, a non-empty `database` setting overrides the database selected at connection time or by `USE`.
-        if (const String & database_setting = settings[Setting::database]; !database_setting.empty())
+        /// After `SET profile` the effective value is the one the server reported, see `syncDatabaseSettingAfterProfile`.
+        const String & database_setting = database_setting_from_profile ? *database_setting_from_profile : settings[Setting::database].value;
+        if (!database_setting.empty())
             database = database_setting;
     }
 
@@ -6778,6 +6790,8 @@ void ClientBase::resetServerSessionCaches()
     ++server_session_generation;
     connections_established_in_session = connection ? connection->getNumberOfEstablishedConnections() : 0;
     server_effective_setting_values.clear();
+    /// A new session does not carry a profile applied by `SET profile` in the previous one.
+    database_setting_from_profile.reset();
 #if USE_CLIENT_AI
     ai_query_log_marker_writable.reset();
     /// Neither the conversation nor the recent queries of the previous session may reach the model
@@ -7459,6 +7473,25 @@ void ClientBase::syncDefaultDatabase()
     catch (...)
     {
         LOG_WARNING(getLogger("ClientBase"), "Failed to query the current database from the server: {}", getCurrentExceptionMessage(false));
+    }
+}
+
+void ClientBase::syncDatabaseSettingAfterProfile()
+{
+    database_setting_from_profile.reset();
+    if (!is_interactive || !prompt.contains("{database}"))
+        return;
+
+    /// Only the prompt depends on the result, so a failure to ask must not fail the `SET` that already succeeded.
+    try
+    {
+        const Block result = materializeBlock(fetchInternalQueryResult("SELECT getSetting('database')", {}));
+        if (result.rows() != 0 && result.columns() != 0)
+            database_setting_from_profile = String(result.getByPosition(0).column->getDataAt(0));
+    }
+    catch (...)
+    {
+        LOG_WARNING(getLogger("ClientBase"), "Failed to query the `database` setting from the server: {}", getCurrentExceptionMessage(false));
     }
 }
 
