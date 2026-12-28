@@ -108,8 +108,10 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
             /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// a column read in place of a dropped one gets only the shared sizes of its `Nested`, see `getStreamName`.
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            kind.skipped = (isColumnDroppedByPendingMutation(i) && !columns_read_in_place_of_dropped.contains(columns_to_read[i].name))
+                || isSystemColumnInvalidated(i);
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1469,8 +1471,9 @@ ReadBuffer * MergeTreeReaderWide::getStream(
     const auto & stream_name = resolved.stream_name;
     if (!stream_name)
     {
-        /// We allow missing streams only for columns/subcolumns that are not present in this part.
-        auto column = data_part_info_for_read->getColumnsDescription().tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
+        /// We allow missing streams only for columns/subcolumns that are not present in this part
+        /// (a column dropped by a pending mutation is not).
+        auto column = getStoredColumns().tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
         if (column && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
         {
             throw Exception(
@@ -1626,7 +1629,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (isColumnSkipped(pos))
                 continue;
 
             try
@@ -1667,7 +1670,7 @@ void MergeTreeReaderWide::addStreamsWithDeserializedPrefixes(size_t num_columns)
 
     for (size_t pos = 0; pos < num_columns; ++pos)
     {
-        if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+        if (isColumnSkipped(pos))
             continue;
 
         const auto & name_and_type = columns_to_read[pos];
@@ -1681,8 +1684,7 @@ void MergeTreeReaderWide::addStreamsWithDeserializedPrefixes(size_t num_columns)
             if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()) || ISerialization::isMetadataStream(substream_path))
                 return;
 
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-                name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), stream_file_name_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (stream_name)
                 getOrAddStream(substream_path, *stream_name, name_and_type);
         };
