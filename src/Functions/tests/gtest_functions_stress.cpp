@@ -1893,7 +1893,7 @@ struct FunctionsStressTestThread
                 if (!bulk_exception)
                     stats.reportProblem(P_BULK_SUCCESS_BUT_ROW_ERROR, fmt::format("single-row query: {} multi-row query: {}; exception: {}", operation.describe(), operation.describe(true), getCurrentExceptionMessage(true)));
 
-                /// `Nothing` has no values, so every call with a row of this type throws.
+                /// `Nothing` has no values, so an exception for a row of this type does not break the property.
                 if (!operation.args.empty() && !isNothing(operation.args[0].type)
                     && isSameTypeWithTimeZones(*result_type, *operation.args[0].type))
                 {
