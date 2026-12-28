@@ -71,10 +71,8 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
-        const ASTPtr & sql_security_,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_,
-        bool schema_from_named_collection_);
+        const String & collection_name_);
 
     ~StorageKafka2() override;
 
@@ -86,11 +84,11 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
+    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
 
     void drop() override;
-
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void read(
         QueryPlan & query_plan,
@@ -176,6 +174,9 @@ private:
     mutable std::mutex oauth_context_mutex;
     std::shared_ptr<AWSMSKIAMAuth::OAuthBearerTokenRefreshContext> oauth_context TSA_GUARDED_BY(oauth_context_mutex);
 
+    /// Whether a consumer of this replica holds its temporary lock, see `KeeperHandlingConsumer::lockTemporaryLocksLocked`.
+    /// Declared before `consumers`, because the lock infos of the consumers reset it when they are destroyed.
+    std::atomic<bool> replica_holds_tmp_lock{false};
     std::mutex consumers_mutex;
     std::condition_variable cv;
     std::vector<KeeperHandlingConsumerPtr> consumers TSA_GUARDED_BY(consumers_mutex);
@@ -184,8 +185,6 @@ private:
     bool thread_per_consumer = false;
     /// If named_collection is specified.
     String collection_name;
-    /// The schema in use comes from the named collection, so the consumer does not use the definer.
-    const bool schema_from_named_collection;
 
     void scheduleStreamingTasksImpl() override;
 
@@ -201,6 +200,8 @@ private:
     // Handling replica activation.
     std::atomic<bool> is_active = false;
     zkutil::EphemeralNodeHolderPtr replica_is_active_node;
+    /// Shutdown, preparing for it and `DROP` can run `partialShutdown` concurrently.
+    std::mutex partial_shutdown_mutex;
     BackgroundSchedulePoolTaskHolder activating_task;
     String active_node_identifier;
     UInt64 consecutive_activate_failures = 0;

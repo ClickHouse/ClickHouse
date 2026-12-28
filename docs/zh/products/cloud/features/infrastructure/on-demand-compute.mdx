@@ -84,7 +84,7 @@ Query id: c1c96ede-0c4c-414f-b103-f27f0b7d34c7
 Elapsed: 0.992 sec.
 
 Received exception from server (version 26.9.1):
-Code: 344. DB::Exception: Received from nuqae0jhz5.eu-west-1.aws.clickhouse-staging.com:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
+Code: 344. DB::Exception: Received from HOSTNAME.eu-west-1.aws.clickhouse.cloud:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
 ```
 
 为确保查询能够回退到本地执行，可以使用设置 `distributed_plan_fallback_to_local_execution`：
@@ -118,7 +118,7 @@ SETTINGS
     enable_parallel_replicas = 0
 ```
 
-该查询请求五个工作线程。ClickHouse 实际提供的工作线程数量取决于私有预览版的限制以及可用的工作线程池容量。
+该查询请求五个工作线程。ClickHouse 实际提供的工作线程数量取决于私有预览版的限制以及可用的工作线程对象池容量。
 
 ### 并发查询 {#concurrent-queries}
 

@@ -108,7 +108,7 @@ static InConversion buildInConversion(
     ColumnConst::Ptr set_col = ColumnConst::create(ColumnSet::create(1, future_set), 0);
     /// The set is filled from the right side at execution time, so it is not a constant across queries.
     const ActionsDAG::Node * in_rhs_arg = &lhs_dag.addColumn(
-        std::move(set_col), std::make_shared<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
+        std::move(set_col), make_intrusive<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
 
     /// IN function
     auto func_in = FunctionFactory::instance().get("in", nullptr);
@@ -386,7 +386,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// An in-place build of the set materializes these CTEs first; a deferred build strips the steps and uses the outer gate.
     for (auto it = right_ctes.ctes.rbegin(); it != right_ctes.ctes.rend(); ++it)
         in_source->addStep(std::make_unique<DelayedMaterializingCTEsStep>(
-            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}));
+            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}, /*is_safety_net_=*/ true));
 
     auto in_conversion = buildInConversion(
         lhs_in_node->step->getOutputHeader(),
