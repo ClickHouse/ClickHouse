@@ -21,6 +21,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/callOnTypeIndex.h>
 #include <Common/assert_cast.h>
@@ -94,18 +95,29 @@ static ColumnPtr getDateTime64ToScalarLossMap(
     return {};
 }
 
-/// Marks the numbers other than zero and one, which a cast to `Bool` turns into `true`.
-static ColumnPtr getNumberToBoolLossMap(const ColumnWithTypeAndName & source)
+/// Marks the values other than 0 and 1, which a cast to `Bool` turns into `true`. Also covers the types stored as a number, such as
+/// a date, an interval and `IPv4`.
+static ColumnPtr getNumberToBoolLossMap(const IColumn & column)
 {
     ColumnPtr result;
-    callOnBasicType<void, true, true, false, false>(source.type->getTypeId(), [&](const auto & types)
+    const auto mark = [&]<typename T>(const ColumnVector<T> & numbers)
     {
-        using NumberType = typename std::decay_t<decltype(types)>::RightType;
-        const auto & values = assert_cast<const ColumnVector<NumberType> &>(*source.column).getData();
+        const auto & values = numbers.getData();
         auto loss_map = ColumnUInt8::create(values.size());
         for (size_t row = 0; row < values.size(); ++row)
-            loss_map->getData()[row] = values[row] != NumberType(0) && values[row] != NumberType(1);
+            loss_map->getData()[row] = values[row] != T(0) && values[row] != T(1);
         result = std::move(loss_map);
+    };
+
+    if (const auto * addresses = typeid_cast<const ColumnIPv4 *>(&column))
+    {
+        mark(*addresses);
+        return result;
+    }
+
+    callOnBasicType<void, true, true, false, false>(column.getDataType(), [&](const auto & types)
+    {
+        mark(assert_cast<const ColumnVector<typename std::decay_t<decltype(types)>::RightType> &>(column));
         return true;
     });
     return result;
@@ -286,8 +298,13 @@ ColumnPtr getDateTime64CastLossMap(
         }
     }
 
-    if (is_bool(*to_type) && (isInteger(from_type) || isFloat(from_type)))
-        return is_bool(*from_type) ? ColumnPtr{} : getNumberToBoolLossMap({column, from_type, source.name});
+    if (is_bool(*to_type))
+    {
+        if (is_bool(*from_type))
+            return {};
+        if (ColumnPtr loss_map = getNumberToBoolLossMap(*column))
+            return loss_map;
+    }
 
     /// A date does not hold the time of day of a `DateTime`, and a time does not hold its date.
     if (isDateTime(from_type))

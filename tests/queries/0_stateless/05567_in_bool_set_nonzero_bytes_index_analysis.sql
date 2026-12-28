@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS pk_number;
 DROP TABLE IF EXISTS pk_hash;
 DROP TABLE IF EXISTS part;
 DROP TABLE IF EXISTS skip;
+DROP TABLE IF EXISTS pk_time;
 
 CREATE TABLE src (b Bool) ENGINE = Memory;
 INSERT INTO src SELECT reinterpret(toUInt8(number), 'Bool') FROM numbers(4);
@@ -31,8 +32,8 @@ SELECT arraySort(groupArray(toUInt8(b))) FROM pk WHERE (b, x) IN (SELECT (true, 
 SELECT arraySort(groupArray(toUInt8(b))) FROM pk WHERE (b, x) NOT IN (SELECT true, 1) SETTINGS force_primary_key = 1;
 SELECT count() FROM pk WHERE b IN (SELECT true);
 SELECT count() FROM pk WHERE b NOT IN (SELECT true);
--- The granules with `true` are pruned.
-SELECT count() FROM (EXPLAIN indexes = 1 SELECT * FROM pk WHERE b IN (SELECT false) SETTINGS use_primary_key = 1, use_query_condition_cache = 0, enable_parallel_replicas = 0) WHERE explain ILIKE '%Granules: 1/4%';
+-- The granules without `false` are pruned: at least two of the four, whatever the direction of the key.
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT * FROM pk WHERE b IN (SELECT false) SETTINGS use_primary_key = 1, use_query_condition_cache = 0, enable_parallel_replicas = 0) WHERE match(explain, 'Granules: [12]/4');
 
 SELECT 'Nullable';
 CREATE TABLE pk_nullable (b Nullable(Bool)) ENGINE = MergeTree ORDER BY b SETTINGS index_granularity = 1, allow_nullable_key = 1;
@@ -85,6 +86,14 @@ SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE (b2, 1) IN (SELECT (tr
 SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE arrayJoin(a) IN (SELECT true);
 SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE m['k'] IN (SELECT true);
 
+SELECT 'types stored as a number';
+CREATE TABLE pk_time (t DateTime('UTC'), d Date, i IPv4) ENGINE = MergeTree ORDER BY t SETTINGS index_granularity = 1;
+INSERT INTO pk_time SELECT number, number, toIPv4(toUInt32(number)) FROM numbers(4);
+SELECT arraySort(groupArray(toUInt32(t))) FROM pk_time WHERE t IN (SELECT true) SETTINGS use_primary_key = 0;
+SELECT arraySort(groupArray(toUInt32(t))) FROM pk_time WHERE t IN (SELECT true) SETTINGS force_primary_key = 1;
+SELECT arraySort(groupArray(toUInt32(t))) FROM pk_time WHERE (d, 1) IN (SELECT (true, 1));
+SELECT arraySort(groupArray(toUInt32(t))) FROM pk_time WHERE i IN (SELECT true);
+
 DROP TABLE src;
 DROP TABLE pk;
 DROP TABLE pk_nullable;
@@ -94,3 +103,4 @@ DROP TABLE pk_number;
 DROP TABLE pk_hash;
 DROP TABLE part;
 DROP TABLE skip;
+DROP TABLE pk_time;

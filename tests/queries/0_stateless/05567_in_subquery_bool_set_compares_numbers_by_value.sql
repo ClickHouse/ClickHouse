@@ -108,10 +108,9 @@ SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT b F
 -- A literal number other than 0 and 1 is not a `Bool`.
 SELECT true IN (2), true NOT IN (2), true IN (2, 1), (true, 1) IN ((2, 1)), ((true, 1), 2) IN (((2, 1), 2)), true IN (NULL, 2);
 
--- A JOIN compares the bytes of a `Bool` in a tuple too, also through its runtime filter.
-SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes) AS l INNER JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS r ON l.t = r.t
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
-SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes) AS l INNER JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS r ON l.t = r.t
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0;
+-- A JOIN compares the bytes of a `Bool` in a tuple too, also through the `Set` of its exact runtime filter.
+SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS l LEFT ANTI JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) < 2) AS r ON l.t = r.t
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
+    join_runtime_filter_from_fixed_hash_table = 0;
 
 DROP TABLE t_bool_bytes;
