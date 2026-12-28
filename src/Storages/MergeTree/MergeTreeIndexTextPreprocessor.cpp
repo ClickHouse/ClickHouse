@@ -221,10 +221,10 @@ ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String &
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
 }
 
-void MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool skip_empty) const
+bool MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool skip_empty) const
 {
     if (needles.empty() || actions_for_constant.getActions().empty())
-        return;
+        return false;
 
     const auto should_process = [skip_empty](const Field & element)
     {
@@ -243,24 +243,33 @@ void MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool s
     }
 
     if (input->empty())
-        return;
+        return false;
 
     const auto output = executeUnaryExpressionActions(
         actions_for_constant, input->getPtr(), make_intrusive<DataTypeString>(), preprocessor_column_name, input->size());
 
     size_t row = 0;
-    for (auto & element : needles)
+    size_t kept = 0;
+    for (size_t i = 0; i < needles.size(); ++i)
     {
+        auto & element = needles[i];
         if (should_process(element))
         {
-            /// An empty token cannot match for Any/All and is skipped by phrase search.
-            if (output->isNullAt(row))
-                element.safeGet<String>().clear();
-            else
-                element.safeGet<String>() = output->getDataAt(row);
-            ++row;
+            const size_t current_row = row++;
+            if (output->isNullAt(current_row))
+                continue;
+
+            element.safeGet<String>() = output->getDataAt(current_row);
         }
+
+        if (kept != i)
+            needles[kept] = std::move(element);
+        ++kept;
     }
+
+    const bool had_null = kept != needles.size();
+    needles.resize(kept);
+    return had_null;
 }
 
 String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const

@@ -79,3 +79,53 @@ SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['drop', 'a']);
 SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['drop', 'a']);
 SELECT count() FROM text_array_needles WHERE hasPhrase(s, ['a', 'drop', 'b']);
 DROP TABLE text_array_needles;
+
+-- NULL cannot be dropped from All or mapped to a matching token. Real empty strings still reach the postprocessor.
+CREATE TABLE text_array_needles
+(
+    s String,
+    INDEX i s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = nullIf(s, 'drop'), postprocessor = lower(s))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO text_array_needles VALUES ('a b');
+
+SET use_skip_indexes = 0, use_skip_indexes_on_data_read = 0, query_plan_direct_read_from_text_index = 0;
+SELECT hasAllTokens(s, ['drop', 'a']), hasAnyTokens(s, ['drop', 'b']), hasAnyTokens(s, ['drop']),
+       hasAllTokens(s, ['drop']), hasAnyTokens(s, ['']), hasAllTokens(s, ['', 'b']),
+       hasPhrase(s, ['a', 'drop', 'b'])
+FROM text_array_needles;
+
+SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['drop', 'a']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['drop', 'b']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['drop']);
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['drop']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['']);
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['', 'b']);
+SELECT count() FROM text_array_needles WHERE hasPhrase(s, ['a', 'drop', 'b']);
+DROP TABLE text_array_needles;
+
+-- NULL cannot be dropped from All or mapped to a matching token. Real empty strings still reach the postprocessor.
+CREATE TABLE text_array_needles
+(
+    s String,
+    INDEX i s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = nullIf(s, 'drop'), postprocessor = if(empty(s), 'a', s))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO text_array_needles VALUES ('a b');
+
+SET use_skip_indexes = 0, use_skip_indexes_on_data_read = 0, query_plan_direct_read_from_text_index = 0;
+SELECT hasAllTokens(s, ['drop', 'a']), hasAnyTokens(s, ['drop', 'b']), hasAnyTokens(s, ['drop']),
+       hasAllTokens(s, ['drop']), hasAnyTokens(s, ['']), hasAllTokens(s, ['', 'b']),
+       hasPhrase(s, ['a', 'drop', 'b'])
+FROM text_array_needles;
+
+SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['drop', 'a']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['drop', 'b']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['drop']);
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['drop']);
+SELECT count() FROM text_array_needles WHERE hasAnyTokens(s, ['']);
+SELECT count() FROM text_array_needles WHERE hasAllTokens(s, ['', 'b']);
+SELECT count() FROM text_array_needles WHERE hasPhrase(s, ['a', 'drop', 'b']);
+DROP TABLE text_array_needles;

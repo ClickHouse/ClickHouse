@@ -1655,8 +1655,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
 
     /// Mirror the plan rewrite for array needles before any postprocessing.
+    bool had_null_needle = false;
     if (has_preprocessor && haystack_is_index_expression && value_field.getType() == Field::Types::Array && needApplyPreprocessor(function_name))
-        preprocessor->processArrayNeedles(value_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
+        had_null_needle = preprocessor->processArrayNeedles(value_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
 
     if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
     {
@@ -1678,6 +1679,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
             if (has_postprocessor)
                 search_tokens = postprocessor->processTokens(std::move(search_tokens));
+
+            /// Only introduce the absent index token after postprocessing. Avoid a token-less direct read.
+            if (had_null_needle && (function_name == "hasAllTokens" || search_tokens.empty()))
+                search_tokens.emplace_back();
         }
 
         const bool keeps_absent_key_rows = rewrite_only || (is_map_element_value && absentMapValueMatches(function_name, search_tokens));

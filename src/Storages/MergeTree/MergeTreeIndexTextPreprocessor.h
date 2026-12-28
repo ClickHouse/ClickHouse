@@ -25,7 +25,8 @@ public:
     [[nodiscard]] String processConstant(const String & input) const;
 
     /// Array needles are already tokens. Preserve their boundaries, order and duplicates.
-    void processArrayNeedles(Array & needles, bool skip_empty) const;
+    /// Remove NULL results and report whether any were removed. Empty strings remain distinct.
+    [[nodiscard]] bool processArrayNeedles(Array & needles, bool skip_empty) const;
 
     [[nodiscard]] bool hasActions() const { return !original_actions.getActions().empty(); }
 

@@ -743,6 +743,7 @@ private:
 
         /// Spliced into the postprocessor DAG below: merging two DAGs would unify their `__lambda` nodes by name.
         ASTPtr preprocessor_source_ast;
+        bool had_null_needle = false;
 
         if (apply_preprocessor)
         {
@@ -773,7 +774,7 @@ private:
                 }
                 else if (needles_field.getType() == Field::Types::Array)
                 {
-                    preprocessor->processArrayNeedles(needles_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
+                    had_null_needle = preprocessor->processArrayNeedles(needles_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
                 }
             }
         }
@@ -923,6 +924,11 @@ private:
 
             return &actions_dag.addAlias(*phrase_node, function_node.result_name);
         }
+
+        /// A NULL requirement makes All impossible. An empty needle array always matches zero rows,
+        /// even when the haystack contains empty postprocessed elements.
+        if (had_null_needle && function_name == "hasAllTokens")
+            needles_field = Array{};
 
         /// Recreate an argument with needles.
         auto needles_column = needles_type->createColumnConst(0, needles_field);
