@@ -7429,6 +7429,8 @@ std::optional<String> findColumnWhoseTimeZoneChangesKey(
     const StorageInMemoryMetadata & metadata, const ColumnsDescription & other_columns, const ContextPtr & context)
 {
     const auto & columns = metadata.getColumns();
+
+    VectorWithMemoryTracking<NameAndTypePair> changes;
     for (const auto & column : columns.getAllPhysical())
     {
         const auto other_column = other_columns.tryGetPhysical(column.name);
@@ -7439,22 +7441,48 @@ std::optional<String> findColumnWhoseTimeZoneChangesKey(
         if (getTimeZonesInType(column.type).empty() || getTimeZonesInType(other_column->type).empty())
             continue;
 
-        /// Only the time zone of this column is compared, so that the message names the right one.
-        ColumnsDescription changed_columns = columns;
-        changed_columns.modify(column.name, [&](ColumnDescription & description) { description.type = other_column->type; });
+        changes.emplace_back(column.name, other_column->type);
+    }
+    if (changes.empty())
+        return {};
 
-        for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.unique_key})
+    auto apply_change = [](ColumnsDescription & description, const NameAndTypePair & change)
+    {
+        description.modify(change.name, [&](ColumnDescription & column) { column.type = change.type; });
+    };
+
+    /// All the changes are compared at once: a key such as `timezoneOf(a) = 'Asia/Tokyo' AND timezoneOf(b) = 'Asia/Tokyo'` can
+    /// have other values only after both of them, and `timezoneOf(a) = timezoneOf(b)` can keep its values only after both.
+    ColumnsDescription changed_columns = columns;
+    for (const auto & change : changes)
+        apply_change(changed_columns, change);
+
+    const auto virtuals = MergeTreeData::createVirtuals(&metadata.partition_key);
+    for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.unique_key})
+    {
+        if (!key->expression_list_ast)
+            continue;
+        for (const auto & element : key->expression_list_ast->children)
         {
-            if (!key->expression_list_ast)
-                continue;
-            const auto virtuals = MergeTreeData::createVirtuals(&metadata.partition_key);
-            for (const auto & element : key->expression_list_ast->children)
+            const auto from = resolveStoredExpression(element->clone(), columns, context, &virtuals);
+            auto changes_values = [&](const ColumnsDescription & to_columns)
             {
-                const auto from = resolveStoredExpression(element->clone(), columns, context, &virtuals);
-                const auto to = resolveStoredExpression(element->clone(), changed_columns, context, &virtuals);
-                if (changesValuesWithTimeZone(from.expression, to.expression, columns, changed_columns))
-                    return column.name;
+                const auto to = resolveStoredExpression(element->clone(), to_columns, context, &virtuals);
+                return changesValuesWithTimeZone(from.expression, to.expression, columns, to_columns);
+            };
+            if (!changes_values(changed_columns))
+                continue;
+
+            /// For the message, find the column at which the values change when the changes are applied one by one.
+            /// Applying the last one gives `changed_columns`, which changes the values.
+            ColumnsDescription partly_changed_columns = columns;
+            for (size_t i = 0; i + 1 < changes.size(); ++i)
+            {
+                apply_change(partly_changed_columns, changes[i]);
+                if (changes_values(partly_changed_columns))
+                    return changes[i].name;
             }
+            return changes.back().name;
         }
     }
     return {};
