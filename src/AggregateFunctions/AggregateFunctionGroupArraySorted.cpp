@@ -236,6 +236,11 @@ struct GroupArraySortedData
             for (size_t i = 0; i < values.size(); ++i)
                 result_array_data[result_array_data_insert_begin + i] = values[i];
         }
+
+        /// The state can receive more values after `insertResultInto`, e.g. in a window function over a growing frame,
+        /// so restore the max-heap that `addElement` relies on.
+        if constexpr (strategy == GroupArraySortedStrategy::heap)
+            std::make_heap(values.begin(), values.end(), Comparator());
     }
 };
 
