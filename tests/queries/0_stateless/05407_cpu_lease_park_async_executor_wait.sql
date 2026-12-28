@@ -1,11 +1,11 @@
 -- Tags: no-parallel
--- no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time.
+-- no-parallel: the server allows only one CPU resource at a time.
 
 DROP TABLE IF EXISTS t_rows;
 DROP TABLE IF EXISTS t_heavy;
 DROP WORKLOAD IF EXISTS 05407_wl;
 DROP RESOURCE IF EXISTS 05407_cpu;
-CREATE RESOURCE 05407_cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE 05407_cpu (CONSUME CPU);
 CREATE WORKLOAD 05407_wl SETTINGS max_concurrent_threads = 1;
 
 CREATE TABLE t_rows (x UInt64) ENGINE = MergeTree ORDER BY x;
