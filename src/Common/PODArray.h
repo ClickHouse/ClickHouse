@@ -79,9 +79,11 @@ void protectMemoryRegion(void * addr, size_t len, int prot);
 [[noreturn]] void throw_alloc_error(); /// NOLINT
 
 /// The values of the guards before and after an array, see `PODArrayBase::left_guard_size`.
-/// The constants are XOR-ed with an address in the executable, which ASLR changes in every run, so that data
-/// written over a guard cannot restore it by knowing the constant. An address is below 2^48, so the top 16 bits
-/// of the constant stay: the value is never zero and never a valid pointer.
+/// The constants are XOR-ed with an address in the executable, so that data written over a guard cannot restore it
+/// by knowing the constant. ASLR changes the address in every run of a position-independent executable (Linux on
+/// amd64 and aarch64, macOS); the executables of other platforms are linked at a fixed address, so the values are
+/// the same in every run. An address is below 2^48, so the top 16 bits of the constant stay: the value is never
+/// zero and never a valid pointer.
 inline UInt64 leftGuard()
 {
     return 0xC2B2AE3D27D4EB4FULL ^ reinterpret_cast<UInt64>(&empty_pod_array);
@@ -132,7 +134,8 @@ public:
     /// Guards against writes outside of the array. They are checked when the memory is reallocated or freed,
     /// and a damaged guard terminates the program: it means that memory is corrupted.
     /// The left guard is a word in the left padding before the element -1, so it takes no memory.
-    /// The element -1 is zero, and that is checked as well.
+    /// The element -1 is zero, and its 8 bytes next to the elements are checked as well: the bytes before them,
+    /// in an element wider than 8 bytes, are not.
     static constexpr size_t left_guard_size = pad_left >= ELEMENT_SIZE + sizeof(UInt64) ? sizeof(UInt64) : 0;
     /// The right guard is a word after the right padding, in bytes of its own, because writing to the right
     /// padding is allowed by design. It is rounded up to a whole number of elements, like the padding.
