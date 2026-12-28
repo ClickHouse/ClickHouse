@@ -45,9 +45,10 @@ namespace DB
   * the functions, which are matched by the expressions of the query, for the queries with `INTERPOLATE`, which refers to
   * the nodes of the expressions, and for the queries with `ROLLUP`, `CUBE`, `GROUPING SETS` or `WITH TOTALS` and
   * `group_by_use_nulls`, where the expressions that are equal to a key are made `Nullable`, so that they are not equal to
-  * the key. The planner matches the projections and the keys through the views and the subqueries, so the columns that
-  * are read from such a table through them are left as they are as well, and so are the columns that are read through
-  * the storages that read other tables (`Merge`, `Buffer`, `Alias`, materialized views), whose tables are not looked into.
+  * the key. The planner matches the projections and the keys through the subqueries (and the views that are inlined), so
+  * the columns that are read from such a table through them are left as they are as well, and so are the columns of
+  * the views and of the storages that read other tables (`Merge`, `Buffer`, `Alias`, materialized views), whose tables are
+  * not looked into.
   *
   * The result of `__JSONFused` for a constant document is a constant, so that the planner evaluates it once.
   */

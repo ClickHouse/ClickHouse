@@ -56,6 +56,7 @@ totals: same
 totals uses nulls: same
 totals uses nulls in a lambda: same
 view: same
+subquery of a table: same
 view of a table with a projection: same
 subquery of a table with a projection: same
 materialized view of a table with a projection: same
@@ -80,7 +81,7 @@ where and other calls: fused
 grouped projection: fused
 rollup: fused
 totals: fused
-view: fused
+subquery of a table: fused
 many calls: fused
 -- not rewritten
 one call: not fused

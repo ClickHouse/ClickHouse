@@ -176,6 +176,7 @@ check "totals" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, '
 check "totals uses nulls" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b WITH TOTALS ORDER BY a, b SETTINGS group_by_use_nulls = 1"
 check "totals uses nulls in a lambda" "SELECT arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY j, JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH TOTALS ORDER BY r SETTINGS group_by_use_nulls = 1"
 check "view" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_view ORDER BY id"
+check "subquery of a table" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM (SELECT * FROM t_fuse_json) ORDER BY id"
 check "view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection_view GROUP BY b, a ORDER BY b, a"
 check "subquery of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM (SELECT * FROM t_fuse_json_projection) GROUP BY b, a ORDER BY b, a"
 check "materialized view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_mv GROUP BY b, a ORDER BY b, a"
@@ -201,7 +202,7 @@ is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractS
 is_fused "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data"
 is_fused "rollup" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'))"
 is_fused "totals" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') WITH TOTALS"
-is_fused "view" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_view"
+is_fused "subquery of a table" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM (SELECT * FROM t_fuse_json)"
 is_fused "many calls" "SELECT id${many_calls} FROM t_fuse_json"
 
 echo "-- not rewritten"
