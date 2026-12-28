@@ -2,7 +2,6 @@
 sidebarTitle: 'Client'
 keywords: ['clickhouse', 'java', 'client', 'integrate']
 description: 'Java ClickHouse Connector'
-slug: /integrations/language-clients/java/client
 title: 'Java client'
 doc_type: 'reference'
 integration:
@@ -207,7 +206,7 @@ Configuration is defined during client creation. See `com.clickhouse.client.api.
 | `setSSLTrustStoreType(String type)` | `type` - truststore type name | Sets type of the truststore specified by `setSSLTrustStore`. | - | `key_store_type` |
 | `setRootCertificate(String path)` | `path` - file path on local system, or PEM content | Sets if client should use specified root (CA) certificate for server host to validation. | - | `sslrootcert` |
 | `setClientCertificate(String path)` | `path` - file path on local system, or PEM content | Sets the client certificate. The client uses it for mutual TLS and for SSL authentication. | - | `sslcert` |
-| `setClientKey(String path)` | `path` - file path on local system, or PEM content | Sets the private key of the client certificate (`setClientCertificate`). The client uses it for mutual TLS and for SSL authentication. The key must be an unencrypted RSA key in PKCS#8 PEM format (`BEGIN PRIVATE KEY`). | - | `ssl_key` |
+| `setClientKey(String path)` | `path` - file path on local system, or PEM content | Sets the private key of the client certificate (`setClientCertificate`). The client uses it for mutual TLS and for SSL authentication. The key must be an unencrypted key in PKCS#8 PEM format (`BEGIN PRIVATE KEY`). The client takes the key algorithm from the key, not from the PEM label. It reads RSA, RSASSA-PSS, EC, DSA, Ed25519, Ed448 and ML-DSA keys if the JVM supports the algorithm (Java 8 and 11 do not support Ed25519, Ed448 and ML-DSA). Whether the TLS handshake can use the key depends on the JVM and the server. | - | `ssl_key` |
 | `sslSocketSNI(String sni)` | `sni` - server name string | Sets server name to be used for SNI (Server Name Indication) in SSL/TLS connection. When it is set, the client also sends this name in the `Host` header and does not verify the host name in the server certificate, also with `SSLMode.STRICT`. The client still verifies the certificate chain, except with `SSLMode.TRUST`. | - | `ssl_socket_sni` |
 | `setSSLMode(SSLMode sslMode)` | `sslMode` - `STRICT`, `VERIFY_CA`, `TRUST` or `DISABLED` | Sets how the client verifies the server on secure connections. `STRICT` verifies the certificate chain and the host name. `VERIFY_CA` verifies the certificate chain only. `TRUST` accepts any server certificate: use it only for testing. `DISABLED` is reserved and does not work with `https://` endpoints. | `STRICT` | `ssl_mode` |
 | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` - JSSE cipher suite names | Sets the TLS cipher suites that the client can use, for example `TLS_AES_256_GCM_SHA384`. When it is not set, the client uses the default cipher suites of the transport. The cipher suites do not select the key-exchange group: the JVM selects it. | - | `ssl_cipher_suites` |
