@@ -346,12 +346,11 @@ ProcessList::EntryPtr ProcessList::insert(
                         sendCancelToQuery(query_to_replace);
                         lock.lock();
 
-                        const bool is_query_gone = replace_running_query_max_wait_ms && have_space.wait_until(lock, deadline,
-                            [&]
-                            {
-                                running_query = user_process_list->second.queries.find(client_info.current_query_id);
-                                return running_query == user_process_list->second.queries.end() || running_query->second != query_to_replace;
-                            });
+                        const bool is_query_gone = replace_running_query_max_wait_ms && have_space.wait_until(lock, deadline, [&]
+                        {
+                            running_query = user_process_list->second.queries.find(client_info.current_query_id);
+                            return running_query == user_process_list->second.queries.end() || running_query->second != query_to_replace;
+                        });
 
                         if (!is_query_gone)
                             throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
