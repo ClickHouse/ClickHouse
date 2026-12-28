@@ -1532,6 +1532,12 @@ void FuzzConfig::validateClickHouseHealth()
     /// `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
     static const String data_conversion_errors
         = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)";
+    /// `TYPE_MISMATCH` thrown by a cast to `JSON`, `Array`, `Map`, `Tuple` or `QBit`, in any function: a value in a `Variant` or `Dynamic`
+    /// column has a type that cannot be cast to it. Other functions throw it for a mutation that should have been refused, e.g. `equals`
+    /// of a `Nullable(Int8)` column and `'2024-01-01'`
+    static const String cast_type_mismatch
+        = R"('^Code: 53[.] DB::Exception: )"
+          R"((CAST AS|Unsupported types to CAST AS|Cast to .+ can be performed only from) .*while executing.*FUNCTION')";
     /// Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
     /// `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     /// `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
@@ -1549,10 +1555,7 @@ void FuzzConfig::validateClickHouseHealth()
         + data_conversion_errors + ") "
         + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
-        /// A merge or mutation casts each column of a part it reads to the current type, which fails on every retry when a value in a
-        /// `Variant` or `Dynamic` column has a type that cannot be cast to it, e.g. `Bool` to `JSON` (`TYPE_MISMATCH`)
-        + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND startsWith("last_exception", 'Code: 53.') AND )"
-          R"("last_exception" LIKE '%while executing \'FUNCTION \\_CAST(%(while reading from part %') )"
+        + R"(AND NOT match("last_exception", )" + cast_type_mismatch + ") "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
@@ -1571,8 +1574,7 @@ void FuzzConfig::validateClickHouseHealth()
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
-        /// The same cast of a part read by a merge or mutation, see `unexpected_queue_error`
-        + R"( AND NOT (error = 53 AND exception LIKE '%while executing \'FUNCTION \\_CAST(%(while reading from part %') )"
+        + " AND NOT match(exception, " + cast_type_mismatch + ")"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
