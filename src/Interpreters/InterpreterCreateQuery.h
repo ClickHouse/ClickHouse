@@ -87,15 +87,24 @@ public:
         is_system_log_table = is_system_log_table_;
     }
 
-    static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
+    static DataTypePtr getColumnType(
+        const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version, bool stored_definition = false);
 
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.
     /// check_defaults_over_virtual_columns rejects DEFAULT/MATERIALIZED expressions over virtual columns;
     /// pass false for objects that never evaluate their own column defaults over an insert block
     /// (ordinary views and external-target materialized views).
+    /// Pass `reject_always_failing_defaults = true` only for a definition the user writes now, unless
+    /// `allow_default_expressions_that_always_fail` is set.
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
-    static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
+    static ColumnsDescription getColumnsDescription(
+        const ASTColumns & columns_list,
+        ContextPtr context,
+        LoadingStrictnessLevel mode,
+        bool is_restore_from_backup = false,
+        bool check_defaults_over_virtual_columns = true,
+        bool reject_always_failing_defaults = false);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,

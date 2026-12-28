@@ -338,7 +338,7 @@ bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr
         /// The join compares the key with `equals`, which a set does not need. A `Variant` counts as comparable
         /// even when one of its alternatives is not, and a sort-merge join then treats all such values as equal.
         /// A set does not match a timestamp, a `Time64` or a `Decimal` that the cast to the column type changes, e.g. by dropping a
-        /// fractional part, while the join would match the changed value.
+        /// fractional part or the time of day, while the join would match the changed value.
         /// A set compares floating-point values by their bits, while a sort-merge join compares the numbers and matches any two NaNs.
         /// A cast to a tuple, or to a type that cannot be inside `Nullable`, throws on a value the column type cannot hold.
         /// A set compares a number with a `Bool` column by its value, while the cast to `Bool` turns it into `true`.
@@ -347,7 +347,7 @@ bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr
         const auto holds_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
         if (anyInTypeTree(*key_base, not_comparable) || anyInTypeTree(*column_base, not_comparable)
             || (key_base->getName() != column_base->getName()
-                && anyInTypeTree(*key_base, [](const IDataType & type) { return isDateTime64(type) || isTime64(type) || isDecimal(type); }))
+                && anyInTypeTree(*key_base, [](const IDataType & type) { return isDateTime(type) || isDateTime64(type) || isTime64(type) || isDecimal(type); }))
             || (holds_bool(column_base) && !holds_bool(key_base) && (isInteger(key_base) || isFloat(key_base)))
             || (isSimpleAggregateFunctionOfBool(*column_base) && key_base->getName() == column_base->getName())
             || hasTypeThatCanContainFloat(subquery_columns[i].type)
