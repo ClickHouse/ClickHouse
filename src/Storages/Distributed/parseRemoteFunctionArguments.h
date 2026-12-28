@@ -17,7 +17,9 @@ namespace DB
 /// construct a `StorageDistributed`.
 struct ParsedRemoteFunctionArguments
 {
+    /// Null when the arguments name a cluster of the server: the caller looks `cluster_name` up, after it checks the access.
     ClusterPtr cluster;
+    String cluster_name;
     StorageID remote_table_id = StorageID::createEmpty();
     ASTPtr sharding_key;
     ASTPtr remote_table_function_ptr;
@@ -54,8 +56,7 @@ ASTs formatRemoteTableArguments(const String & database, const String & table);
 ///
 /// `caller` names the surface the user actually invoked (`Table function 'remoteSecure'`,
 /// `Table engine 'RemoteSecure'`, ...) when the addresses expression generates more addresses
-/// than `table_function_remote_max_addresses` allows. `name` cannot serve that purpose: it is an
-/// internal name shared by several surfaces (e.g. it stays `remote` for `remoteSecure`).
+/// than `table_function_remote_max_addresses` allows.
 ///
 /// `limit_total_addresses` is passed on to `parseRemoteDescriptionWithFailover`: it is unset when the
 /// server loads a definition it stored itself, which has to load even if it was accepted by an older
@@ -63,7 +64,6 @@ ASTs formatRemoteTableArguments(const String & database, const String & table);
 ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     ASTs & args,
     ContextPtr context,
-    const std::string & name,
     bool is_cluster_function,
     bool secure,
     const PreformattedMessage & help_message,

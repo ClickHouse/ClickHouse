@@ -31,9 +31,10 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     /// A stored `CREATE TABLE ... AS remote(...)` keeps loading if it was accepted by the per-stage limit
     /// of an older version, as the `Remote` table engine does.
     auto parsed = parseRemoteFunctionArguments(
-        args, context, name, is_cluster_function, secure, help_message, /* dependent_table_id = */ nullptr, glob_caller,
+        args, context, is_cluster_function, secure, help_message, /* dependent_table_id = */ nullptr, glob_caller,
         /* limit_total_addresses = */ !arguments_from_stored_definition);
-    cluster = std::move(parsed.cluster);
+    resolved_cluster = std::move(parsed.cluster);
+    cluster_name = std::move(parsed.cluster_name);
     remote_table_id = std::move(parsed.remote_table_id);
     sharding_key = std::move(parsed.sharding_key);
     remote_table_function_ptr = std::move(parsed.remote_table_function_ptr);
@@ -44,6 +45,16 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     DistributedSettings{}.applyChanges(settings_changes);
 }
 
+ClusterPtr TableFunctionRemote::getCluster(const ContextPtr & context) const
+{
+    if (!resolved_cluster)
+    {
+        auto cluster = context->getCluster(cluster_name);
+        resolved_cluster = name == "clusterAllReplicas" ? cluster->getClusterWithReplicasAsShards(context->getSettingsRef()) : cluster;
+    }
+    return resolved_cluster;
+}
+
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
     /// StorageDistributed supports mismatching structure of remote table, so we can use outdated structure for CREATE ... AS remote(...)
@@ -51,7 +62,7 @@ StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, Con
     if (cached_columns.empty())
         cached_columns = getActualTableStructure(context, is_insert_query);
 
-    chassert(cluster);
+    const auto cluster = getCluster(context);
 
     bool has_local_shard = false;
     for (const auto & shard_info : cluster->getShardsInfo())
@@ -96,8 +107,7 @@ StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, Con
 
 ColumnsDescription TableFunctionRemote::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
-    chassert(cluster);
-    return getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+    return getStructureOfRemoteTable(*getCluster(context), remote_table_id, context, remote_table_function_ptr);
 }
 
 TableFunctionRemote::TableFunctionRemote(const std::string & name_, bool secure_)

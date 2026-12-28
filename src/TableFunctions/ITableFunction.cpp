@@ -92,6 +92,7 @@ ColumnsDescription ITableFunction::getActualTableStructureWithAccess(ContextPtr 
     /// gated in the same way as `execute`: otherwise `DESCRIBE TABLE url(...)` would let a user who cannot
     /// run the table function (e.g. under `readonly = 1`) make the server request an endpoint.
     checkCreateTemporaryTableAccess(context, /*is_insert_query*/ false);
+    checkClusterExists(context);
     return getActualTableStructure(context, is_insert_query);
 }
 
@@ -109,6 +110,8 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
 
     if (check_create_temporary_table)
         checkCreateTemporaryTableAccess(context, is_insert_query);
+
+    checkClusterExists(context);
 
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 

@@ -54,6 +54,8 @@ public:
         else_table_function->checkCreateTemporaryTableAccess(context, /*is_insert_query=*/ false);
     }
 
+    void checkClusterExists(const ContextPtr & context) const override { else_table_function->checkClusterExists(context); }
+
     /// The branch this function chooses depends on the current user, and a persisted table has no
     /// user: under the global context it is created and attached with, the `ELSE` branch is unreachable.
     bool canBeUsedToCreateTable() const override { return false; }

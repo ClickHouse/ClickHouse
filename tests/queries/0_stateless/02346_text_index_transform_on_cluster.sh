@@ -42,6 +42,7 @@ $CLICKHOUSE_CLIENT -n -q "
     CREATE USER $USER;
     GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.dst TO $USER;
     GRANT TABLE ENGINE ON MergeTree TO $USER;
+    GRANT CLUSTER ON *.* TO $USER;
 "
 
 echo '4. CREATE AS with an explicit engine and no privilege on the source.'

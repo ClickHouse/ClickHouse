@@ -180,12 +180,7 @@ void TableFunctionTraceView::parseArguments(const ASTPtr & ast_function, Context
                     "Table function '{}': timeline_width must be in [1, {}], got {}",
                     getName(), TraceViewArguments::max_timeline_width, arguments.timeline_width);
         }},
-        {"cluster", [&](const ASTPtr & value)
-        {
-            arguments.cluster = checkAndGetLiteralArgument<String>(value, "cluster");
-            /// Fail early with a clear error instead of a confusing one from the internal query.
-            context->getCluster(arguments.cluster);
-        }},
+        {"cluster", [&](const ASTPtr & value) { arguments.cluster = checkAndGetLiteralArgument<String>(value, "cluster"); }},
         {"since", [&](const ASTPtr & value) { arguments.since = parseDate(value, "since"); }},
         {"until", [&](const ASTPtr & value) { arguments.until = parseDate(value, "until"); }},
     };

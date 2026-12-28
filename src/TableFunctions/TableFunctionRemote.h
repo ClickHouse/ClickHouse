@@ -27,12 +27,17 @@ public:
 
     bool needStructureConversion() const override { return false; }
 
+    void checkClusterExists(const ContextPtr & context) const override { getCluster(context); }
+
 private:
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Distributed"; }
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Looks the cluster up by name at the first call, which comes after the access checks.
+    ClusterPtr getCluster(const ContextPtr & context) const;
 
     std::string name;
     bool is_cluster_function;
@@ -42,7 +47,8 @@ private:
     /// derived from `name` at the point of use: `remoteSecure` shares `name == "remote"`.
     RemoteDescriptionCaller glob_caller;
 
-    ClusterPtr cluster;
+    String cluster_name;
+    mutable ClusterPtr resolved_cluster;
     StorageID remote_table_id = StorageID::createEmpty();
     ASTPtr remote_table_function_ptr;
     ASTPtr sharding_key = nullptr;

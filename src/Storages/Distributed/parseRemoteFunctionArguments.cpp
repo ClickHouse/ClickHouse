@@ -97,7 +97,6 @@ ASTs formatRemoteTableArguments(const String & database, const String & table)
 ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     ASTs & all_args,
     ContextPtr context,
-    const std::string & name,
     bool is_cluster_function,
     bool secure,
     const PreformattedMessage & help_message,
@@ -107,6 +106,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
 {
     ParsedRemoteFunctionArguments result;
     ClusterPtr & cluster = result.cluster;
+    String & cluster_name = result.cluster_name;
     ASTPtr & sharding_key = result.sharding_key;
     ASTPtr & remote_table_function_ptr = result.remote_table_function_ptr;
 
@@ -136,7 +136,6 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         }
     }
 
-    String cluster_name;
     String cluster_description;
     String database = "system";
     String table = "one"; /// The table containing one row is used by default for queries without explicit table specification.
@@ -431,15 +430,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         }
     }
 
-    if (!cluster_name.empty())
-    {
-        /// Use an existing cluster from the main config
-        if (name != "clusterAllReplicas")
-            cluster = context->getCluster(cluster_name);
-        else
-            cluster = context->getCluster(cluster_name)->getClusterWithReplicasAsShards(context->getSettingsRef());
-    }
-    else
+    if (cluster_name.empty())
     {
         /// Create new cluster from the scratch
         size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
