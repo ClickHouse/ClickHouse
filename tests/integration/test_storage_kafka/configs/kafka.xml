@@ -19,6 +19,10 @@
             <!-- default: 3000 -->
             <heartbeat_interval_ms>301</heartbeat_interval_ms>
         </kafka_topic>
+        <!-- Legacy settings for the literal topic_logs topic, without a name selector. -->
+        <kafka_topic_logs>
+            <statistics_interval_ms>701</statistics_interval_ms>
+        </kafka_topic_logs>
         <kafka_separate_settings>
             <!-- This is old syntax. This setting will be set for consumer and producer-->
             <!-- default 3000 -->
