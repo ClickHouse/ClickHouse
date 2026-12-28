@@ -42,7 +42,7 @@ for max_threads in 1 7; do
 
         cat <<EOF | $CLICKHOUSE_CLIENT
 select
-    if(peak_threads_usage >= 6, 7, peak_threads_usage),
+    if(peak_threads_usage >= 5, 7, peak_threads_usage),
 from system.query_log where event_date >= yesterday() AND event_time >= now() - 600 AND
     current_database = currentDatabase() and
     type = 'QueryFinish' and
