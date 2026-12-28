@@ -1779,16 +1779,18 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 /// the projection parts keep their order only if the key reads the same values as at the write
 static bool sortingKeyReadsChangedValues(const ProjectionDescription & projection, const MergeTreeData::DataPartsVector & parts)
 {
-    return std::ranges::any_of(projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(), [&](const auto & column)
+    /// a merge changes the layout of a dynamic column
+    if (std::ranges::any_of(projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(),
+            [](const auto & column) { return column.type->hasDynamicStructure(); }))
+        return true;
+
+    /// an ALTER can change a type without a rewrite, and the key can depend on the type alone
+    return std::ranges::any_of(parts, [&](const auto & part)
     {
-        /// a merge changes the layout of a dynamic column, an ALTER the type without a rewrite
-        return column.type->hasDynamicStructure()
-            || std::ranges::any_of(parts, [&](const auto & part)
+        auto projection_part = part->getProjectionParts().find(projection.name);
+        return projection_part != part->getProjectionParts().end()
+            && std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
             {
-                /// the key reads the columns that the projection part stores
-                auto projection_part = part->getProjectionParts().find(projection.name);
-                if (projection_part == part->getProjectionParts().end())
-                    return false;
                 auto stored_column = projection_part->second->tryGetColumn(column.name);
                 return stored_column && stored_column->type->getName() != column.type->getName();
             });
