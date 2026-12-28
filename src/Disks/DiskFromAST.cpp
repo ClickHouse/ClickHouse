@@ -246,6 +246,16 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
 
+    /// A stored definition may have user information in an S3 endpoint from an older version. The S3 object storage
+    /// ignores it for a context marked as recovery from stored metadata (see `registerS3ObjectStorage`).
+    ContextPtr factory_context = context;
+    if (stored_definition && !attach && !context->isRecoveryFromStoredMetadata())
+    {
+        auto stored_definition_context = Context::createCopy(context);
+        stored_definition_context->setRecoveryFromStoredMetadata(true);
+        factory_context = stored_definition_context;
+    }
+
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {
         /// A wrapper (`encrypted`, `cache`) names a disk another session may have created with the opt-in. It is looked up
         /// in the map the wrapper is created from, so that it cannot be registered in between.
@@ -265,7 +275,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         if (check_remote_hosts && wrapped != disks_map.end())
             checkCustomDiskRemoteHosts(wrapped->second, context);
         auto result = DiskFactory::instance().create(
-            disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
+            disk_name, *config, /* config_path */"", factory_context, disks_map, /* attach */attach, /* custom_disk */true);
         /// Mark that disk can be used without storage policy.
         result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials);
         return result;

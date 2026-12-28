@@ -441,7 +441,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
 
         /// The settings are checked at `CREATE` and `ALTER` too. This is defense in depth for a table that was created before
         /// those checks existed, or before the list of allowed hosts was tightened. If it throws, nothing is copied and nothing is removed.
-        checkObjectStorageQueueS3MoveDestinationHost(move_uri, getContext()->getRemoteHostFilter());
+        checkObjectStorageQueueS3MoveDestinationHost(move_uri, getContext()->getRemoteHostFilter(), /* reject_user_info */ false);
 
         if (auto * s3_storage = dynamic_cast<S3ObjectStorage * >(object_storage.get()); s3_storage != nullptr)
         {
@@ -478,13 +478,24 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
             /// parse, so the URI style of the server `<s3>` config or of the `s3_uri_style` query setting must not apply here:
             /// otherwise the requests can go to a host that `checkObjectStorageQueueS3MoveDestinationHost` did not check.
             s3_settings->auth_settings[S3AuthSetting::uri_style] = S3UriStyle::AUTO;
-            std::shared_ptr<S3::Client> dst_client = getClient(
+            /// User information in `move_uri` comes only from a definition stored before S3 URLs rejected it. It is ignored here and above.
+            const S3::URI dst_uri(
                 move_uri,
+                /* allow_archive_path_syntax */ false,
+                /* keep_presigned_query_parameters */ true,
+                S3UriStyle::AUTO,
+                /* validate_bucket_name */ true,
+                /* reject_user_info */ false);
+            /// The same URI as `getClient(move_uri, ...)` makes.
+            S3::URI client_uri = dst_uri;
+            if (!client_uri.key.ends_with('/'))
+                client_uri.key.push_back('/');
+            std::shared_ptr<S3::Client> dst_client = getClient(
+                client_uri,
                 *s3_settings,
                 contextPtr,
                 /* for_disk_s3 */ false
             );
-            auto dst_uri = S3::URI(move_uri);
             /// Native copy sends `CopyObject` through the source client, so it writes to the source endpoint. That is the checked
             /// destination only if both clients use the same endpoint, otherwise use the buffered copy, which uploads with `dst_client`.
             if (src_client->getInitialEndpoint() != dst_client->getInitialEndpoint())

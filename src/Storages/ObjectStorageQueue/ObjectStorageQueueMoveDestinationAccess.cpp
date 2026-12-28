@@ -99,11 +99,19 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 
 void checkObjectStorageQueueS3MoveDestinationHost(
     [[maybe_unused]] const String & move_uri,
-    [[maybe_unused]] const RemoteHostFilter & filter)
+    [[maybe_unused]] const RemoteHostFilter & filter,
+    [[maybe_unused]] bool reject_user_info)
 {
 #if USE_AWS_S3
     if (!move_uri.empty())
-        S3::URI(move_uri).checkRemoteHostFilter(filter);
+        S3::URI(
+            move_uri,
+            /* allow_archive_path_syntax */ false,
+            /* keep_presigned_query_parameters */ true,
+            S3UriStyle::AUTO,
+            /* validate_bucket_name */ true,
+            reject_user_info)
+            .checkRemoteHostFilter(filter);
 #endif
 }
 

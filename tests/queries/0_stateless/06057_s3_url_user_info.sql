@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-msan
 -- Tag no-fasttest: needs the S3 library
+-- Tag no-msan: `deltaLake` is not built with MSan
 
 -- S3 URLs do not support user information. All places that take an S3 URL reject it
 -- before they send a request.

@@ -24,23 +24,34 @@ function add_user_info()
 
 disk="disk(name = 'disk_06058', type = s3, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/',
     access_key_id = 'clickhouse', secret_access_key = 'clickhouse')"
+# The table on this disk is detached permanently, so the start does not load it, and the short ATTACH makes its disk.
+disk_parked="disk(name = 'disk_06058_parked', type = s3, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_parked/',
+    access_key_id = 'clickhouse', secret_access_key = 'clickhouse')"
 $CLICKHOUSE_LOCAL --path="$data" -q "
     CREATE DATABASE d;
     CREATE TABLE d.t (x UInt8) ENGINE = S3('http://localhost:11111/test/06058.csv', 'CSV');
     CREATE TABLE d.t_disk (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk};
-    INSERT INTO d.t_disk VALUES (1)"
+    INSERT INTO d.t_disk VALUES (1);
+    CREATE TABLE d.t_parked (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk_parked};
+    INSERT INTO d.t_parked VALUES (2);
+    DETACH TABLE d.t_parked PERMANENTLY"
 add_user_info "$data/metadata/d/t.sql"
 add_user_info "$data/metadata/d/t_disk.sql"
+add_user_info "$data/metadata/d/t_parked.sql"
 
 # Both tables load at the start, and `t` loads again after a short ATTACH. Each load writes a warning.
+# The short ATTACH of `t_parked` makes its disk, which also ignores the user information with a warning.
 $CLICKHOUSE_LOCAL --path="$data" --logger.console=1 --logger.level=warning -q "
     SELECT name FROM system.tables WHERE database = 'd' ORDER BY name;
     SELECT * FROM d.t_disk;
     DETACH TABLE d.t;
     ATTACH TABLE d.t;
+    ATTACH TABLE d.t_parked;
+    SELECT * FROM d.t_parked;
     SELECT name FROM system.tables WHERE database = 'd' ORDER BY name" 2>"$data.log"
 grep -cE 'The S3 URL of table d\.t( \([0-9a-f-]+\))? has user information' "$data.log"
 grep -c 'The endpoint of disk `disk_06058` has user information' "$data.log"
+grep -c 'The endpoint of disk `disk_06058_parked` has user information' "$data.log"
 
 # New SQL with the same URLs is rejected: a full definition, and the same disk definition, which finds the loaded disk.
 $CLICKHOUSE_LOCAL --path="$data" -q "
@@ -51,5 +62,37 @@ $CLICKHOUSE_LOCAL --path="$data" -q "
     CREATE TABLE d.t_disk2 (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk//http:\/\/localhost/http://usr:pw@localhost}" 2>&1 \
     | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk'
 
-$CLICKHOUSE_LOCAL --path="$data" -q "DROP TABLE d.t_disk SYNC"
+$CLICKHOUSE_LOCAL --path="$data" -q "DROP TABLE d.t_disk SYNC; DROP TABLE d.t_parked SYNC"
 rm -rf "$data" "$data.sql" "$data.log"
+
+# The same for the move destination of an S3Queue table: a short ATTACH ignores the user information in it, and new SQL
+# with it is rejected. The queue needs Keeper, so all of it runs in one process with an in-process Keeper.
+queue_data="${CLICKHOUSE_TMP:?}/06058_queue"
+rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml"
+cat > "$queue_data.xml" <<EOF
+<clickhouse>
+    <zookeeper>
+        <implementation>testkeeper</implementation>
+    </zookeeper>
+</clickhouse>
+EOF
+queue="S3Queue('http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_queue/', NOSIGN, 'CSV')"
+move_uri="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_moved/"
+move_uri_with_user_info="${move_uri/http:\/\//http://usr:pw@}"
+$CLICKHOUSE_LOCAL --config-file="$queue_data.xml" --path="$queue_data" \
+    --param_metadata="$queue_data/metadata/d/q.sql" --param_copy="$queue_data.sql" -q "
+    CREATE DATABASE d;
+    CREATE TABLE d.q (x String) ENGINE = ${queue} SETTINGS mode = 'unordered', after_processing_move_uri = '${move_uri}';
+    DETACH TABLE d.q;
+    SET engine_file_truncate_on_insert = 1;
+    INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
+        SELECT replaceAll(raw_blob, '${move_uri}', '${move_uri_with_user_info}') FROM file({metadata:String}, 'RawBLOB');
+    INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB');
+    ATTACH TABLE d.q;
+    SELECT name FROM system.tables WHERE database = 'd';
+    ALTER TABLE d.q MODIFY SETTING after_processing_move_uri = '${move_uri_with_user_info}new/'; -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE d.q2 (x String) ENGINE = ${queue}
+        SETTINGS mode = 'unordered', after_processing_move_uri = '${move_uri_with_user_info}'; -- { serverError BAD_ARGUMENTS }
+    SELECT 'rejected move destination';
+    DROP TABLE d.q SYNC"
+rm -rf "$queue_data" "$queue_data.sql" "$queue_data.xml"

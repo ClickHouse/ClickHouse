@@ -201,9 +201,10 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         auto endpoint = getEndpoint(config, config_prefix, context);
         auto settings = std::make_unique<S3Settings>();
         settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), parseURI(endpoint).getScheme(), true);
-        /// Only a disk defined by a query rejects user information in the endpoint. A disk from the server config
-        /// or from existing metadata may have it from an older version: it is ignored, so that the disk still loads.
-        const bool reject_user_info = remote_host_filter_check == RemoteHostFilterCheck::Enforce;
+        /// Only a disk defined by a query rejects user information in the endpoint. Other disks (server config, existing
+        /// metadata, a stored definition on a short `ATTACH`) may have it from an older version: it is ignored, so they load.
+        const bool reject_user_info
+            = remote_host_filter_check == RemoteHostFilterCheck::Enforce && !context->isRecoveryFromStoredMetadata();
         const auto uri_style = settings->auth_settings[S3AuthSetting::uri_style].value;
         auto uri = getS3URI(config, config_prefix, context, uri_style, reject_user_info);
         if (uri.user_info_ignored)
