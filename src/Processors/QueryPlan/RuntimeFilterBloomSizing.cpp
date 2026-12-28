@@ -86,6 +86,18 @@ UInt64 growRuntimeBloomFilterBytesFromStats(
     return std::max(static_cast<UInt64>(clamped_bloom_filter_bytes), default_bloom_filter_bytes);
 }
 
+UInt64 sentRuntimeBloomFilterBytesForKeys(
+    UInt64 estimated_keys, UInt64 bits_set_per_key, UInt64 default_bloom_filter_bytes, Float64 max_ratio_of_set_bits)
+{
+    /// Also false for NaN, which `std::min` in `idealBloomFilterBytes` would ignore.
+    if (!(max_ratio_of_set_bits > 0))
+        return 0;
+    const double bytes = idealBloomFilterBytes(estimated_keys, bits_set_per_key, max_ratio_of_set_bits);
+    if (bytes > static_cast<double>(std::max(MAX_STATS_SIZED_BLOOM_FILTER_BYTES, default_bloom_filter_bytes)))
+        return 0;
+    return std::max(static_cast<UInt64>(bytes), default_bloom_filter_bytes);
+}
+
 UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, Float64 max_ratio_of_set_bits)
 {
     /// A negative setting can produce a NaN limit, which `std::min` in `idealBloomFilterBytes` would ignore.

@@ -1241,8 +1241,8 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected state of AdaptiveSetRuntimeFilter");
 
     /// Only a filter that stays in one pipeline grows its bloom from statistics. A transported
-    /// partial carries no hint: its bloom must match the plan geometry on every receiver and must
-    /// not cost more on the wire than the settings-sized bloom.
+    /// partial carries no hint: its bloom must match the plan geometry on every receiver, and the
+    /// planner has already sized it (see `makeTransportBudget`).
     UInt64 grown_bloom_filter_bytes = bloom_filter_bytes;
     const auto layout
         = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
