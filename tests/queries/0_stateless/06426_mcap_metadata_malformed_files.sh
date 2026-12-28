@@ -8,7 +8,7 @@ TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-for path in "$TMP_DIR"/malformed/*.mcap; do
+find "$TMP_DIR/malformed" -name '*.mcap' | LC_ALL=C sort | while read -r path; do
     echo "SELECT '$(basename "$path")';"
     echo "SELECT * EXCEPT chunks FROM file('$path', MCAPMetadata) FORMAT Null; -- { serverError INCORRECT_DATA }"
     echo "SELECT * FROM file('$path', MCAPMetadata) FORMAT Null; -- { serverError INCORRECT_DATA }"
