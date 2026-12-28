@@ -438,7 +438,7 @@ void EvictionCandidates::evict()
                 FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
 
                 for (const auto & candidate : chunk)
-                    eraseCandidateFromKeyMetadata(candidate.fileSegment(), locked_key);
+                    eraseCandidateFromKeyMetadata(candidate, locked_key);
             }
 
             /// Call the callbacks, again without the key lock.
@@ -499,29 +499,33 @@ void EvictionCandidates::assertCandidateCanBeEvicted(const FileSegmentMetadata &
                         candidate.file_segment->getInfoForLog());
     }
 
-    /// `removeQueueEntries` resets the queue iterator, which hides the file segment as well.
     const auto queue_iterator = candidate.getQueueIterator();
-    if (queue_iterator && queue_iterator->getEntry()->getState() != IFileCachePriority::Entry::State::Evicting)
+    if (removed_queue_entries)
+    {
+        /// `removeQueueEntries` reset the queue iterator: the removed flag hides the file segment instead.
+        chassert(!queue_iterator);
+
+        /// Affects only dynamic cache resize.
+        fiu_do_on(FailPoints::file_cache_dynamic_resize_fail_to_evict, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to evict file segment");
+        });
+    }
+    else if (!queue_iterator || queue_iterator->getEntry()->getState() != IFileCachePriority::Entry::State::Evicting)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Eviction candidate is not in evicting state: {}",
                         candidate.file_segment->getInfoForLog());
     }
 
-    if (removed_queue_entries)
-    {
-        /// Affects only dynamic cache resize.
-        fiu_do_on(FailPoints::file_cache_dynamic_resize_fail_to_evict, {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to evict file segment");
-        });
-    }
-
     /// The check needs the file, which is still there.
     chassert(candidate.file_segment->assertCorrectness());
 }
 
-void EvictionCandidates::eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key)
+void EvictionCandidates::eraseCandidateFromKeyMetadata(const EvictionCandidate & candidate, LockedKey & locked_key)
 {
+    chassert(candidate.disk_accounted_size == candidate.fileSegment().getDiskAccountedSize());
+
+    const auto & file_segment = candidate.fileSegment();
     IFileCachePriority::IteratorPtr iterator;
     if (!removed_queue_entries)
     {

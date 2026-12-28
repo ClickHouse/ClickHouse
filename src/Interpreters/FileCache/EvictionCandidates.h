@@ -237,7 +237,7 @@ private:
         KeyCandidates & failed_key_candidates);
     void assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
 
-    void eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key);
+    void eraseCandidateFromKeyMetadata(const EvictionCandidate & candidate, LockedKey & locked_key);
 
     void callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const;
 
