@@ -851,41 +851,6 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
-## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
-
-أُضيف في: v26.12.0
-
-يدمج القيم بالترتيب مع فاصل ثابت، متخطيًا قيم `NULL` الموجودة في المستوى الأعلى (top-level).
-يُحتفَظ بالسلاسل النصية الفارغة. وإذا لم تُمرَّر أي قيم أو كانت جميعها `NULL`، فإن الفاصل الذي ليس `NULL` يُعيد `''`.
-تُحوَّل القيم من الأنواع الأخرى غير `String` و`FixedString` إلى سلاسل نصية باستخدام التسلسل النصي الافتراضي لكل منها.
-
-**الصيغة**
-
-```sql
-concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
-```
-
-**الوسيطات**
-
-* `separator` — قيمة `String` أو `FixedString` ثابتة، بما في ذلك صيغها القابلة لقبول قيم NULL وصيغها من نوع LowCardinality، أو القيمة الحرفية `NULL`. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`Nullable(String)`](/ar/reference/data-types/nullable) أو [`Nullable(FixedString)`](/ar/reference/data-types/nullable) أو [`LowCardinality`](/ar/reference/data-types/lowcardinality) أو [`NULL`](/ar/reference/syntax#null)
-* `value1, value2, ...` — القيم المراد دمجها. [`Any`](/ar/reference/data-types/index)
-
-**القيمة المعادة**
-
-تُعيد السلسلة النصية المدمجة. تكون النتيجة من النوع `Nullable(String)` إذا كان نوع الفاصل قابلاً لقبول قيم NULL، بما في ذلك القيمة الحرفية `NULL`، ومن النوع `String` في ما عدا ذلك. وإذا كان الفاصل `NULL`، تُعاد القيمة `NULL`. [`String`](/ar/reference/data-types/string) أو [`Nullable(String)`](/ar/reference/data-types/nullable)
-
-**أمثلة**
-
-**تجاهل قيم NULL**
-
-```sql title=Query
-SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
-```
-
-```response title=Response
-x,y
-```
-
 ## conv {#conv}
 
 أُضيف في: v25.10.0
@@ -1129,82 +1094,6 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
-## editDistanceRatio {#editDistanceRatio}
-
-أُضيف في: v26.11.0
-
-تحسب درجة التشابه الموحَّدة القائمة على [مسافة التحرير](https://en.wikipedia.org/wiki/Edit_distance) بين سلسلتين من سلاسل البايتات:
-`1 - editDistance(s1, s2) / max(length(s1), length(s2))`.
-تُعيد قيمة بين `0` (عندما تساوي مسافة التحرير طول السلسلة الأطول، كما في `'ab'` و`'ba'`) و`1` (عندما تكون السلسلتان متطابقتين). وتُعدّ السلسلتان الفارغتان متطابقتين.
-
-**الصيغة**
-
-```sql
-editDistanceRatio(s1, s2)
-```
-
-**الأسماء البديلة**: `levenshteinRatio`
-
-**الوسيطات**
-
-* `s1` — سلسلة الإدخال الأولى. [`String`](/ar/reference/data-types/string)
-* `s2` — سلسلة الإدخال الثانية. [`String`](/ar/reference/data-types/string)
-
-**القيمة المُعادة**
-
-تُعيد نسبة التشابه بين السلسلتين النصيتين استنادًا إلى مسافة التحرير الموحَّدة الصيغة. [`Float64`](/ar/reference/data-types/float)
-
-**أمثلة**
-
-**مثال على الاستخدام**
-
-```sql title=Query
-SELECT editDistanceRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─editDistanceRatio('kitten', 'sitting')─┐
-│                     0.5714285714285714 │
-└────────────────────────────────────────┘
-```
-
-## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
-
-أُضيف في: v26.11.0
-
-مماثلة للدالة [`editDistanceRatio`](#editDistanceRatio)، لكنها مخصّصة للسلاسل النصية المرمّزة بترميز UTF8، إذ تُحسب مسافة التحرير والأطوال بعدد نقاط الترميز.
-
-**الصيغة**
-
-```sql
-editDistanceRatioUTF8(s1, s2)
-```
-
-**الأسماء البديلة**: `levenshteinRatioUTF8`
-
-**الوسيطات**
-
-* `s1` — السلسلة النصية الأولى المُدخلة بترميز UTF8. [`String`](/ar/reference/data-types/string)
-* `s2` — السلسلة النصية الثانية المُدخلة بترميز UTF8. [`String`](/ar/reference/data-types/string)
-
-**القيمة المُعادة**
-
-تُعيد درجة التشابه بين السلسلتين النصيتين بترميز UTF8 استنادًا إلى مسافة التحرير الموحَّدة الصيغة. [`Float64`](/ar/reference/data-types/float)
-
-**أمثلة**
-
-**مثال على الاستخدام**
-
-```sql title=Query
-SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
-```
-
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 أُضيفت في: v24.6.0
@@ -1424,166 +1313,16 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
-## extractHTMLAll {#extractHTMLAll}
-
-أُضيف في: v26.12.0
-
-تُعيد جميع أجزاء مستند HTML المطابقة لمحدِّد CSS، بترتيب ظهورها في المستند، على غرار `document.querySelectorAll` في JavaScript.
-إذا كانت العناصر المطابقة متداخلة، فإنها تُعاد جميعها.
-
-يدعم المحدِّد مجموعة جزئية من محدِّدات CSS، متوافقة مع `document.querySelector` في المتصفحات:
-
-* محدِّدات النوع والمحدِّد الشامل: `div`، `*`؛
-* المعرّفات والأصناف: `#main`، `.item`؛
-* محدِّدات السمات: `[href]`، `[lang=en]`، `[class~=item]`، `[lang|=en]`، `[href^=https]`، `[href$=".pdf"]`، `[href*=example]`؛ تُقارَن القيم مع مراعاة حالة الأحرف، باستثناء السمات التي يصنّفها معيار HTML على أنها دون حساسية لحالة الأحرف (مثل `type` و`rel` و`lang` و`method`)، ويمكن تغيير هذا السلوك باستخدام خياري سطر الأوامر `i` و`s`: `[title=hello i]`، `[type=text s]`؛
-* المُركِّبات: المتحدِّر (`div p`)، والابن المباشر (`ul > li`)، والشقيق التالي مباشرةً (`h2 + p`)، والأشقاء اللاحقون (`h2 ~ p`)؛
-* الأصناف الزائفة `:first-child`، و`:nth-child(an+b)` (وكذلك `odd` و`even`)، و`:not(...)` مع قائمة من المحدِّدات المركّبة، و`:root`؛
-* قوائم المحدِّدات: `h1, h2`.
-
-يُحدِّد شكلَ النتيجة عنصرٌ زائف اختياري في نهاية المحدِّد (كما في Scrapy):
-
-* افتراضيًا، يُعاد العنصر المطابق مع وسومه ومحتواه (مثل `outerHTML`)؛
-* يُعيد `::text` المحتوى النصي للعنصر، مستخرَجًا وفق قواعد الدالة `extractTextFromHTML`، باستثناء أن محتوى عناصر `script` و`style` يُعاد كما هو (وهو مفيد لاستخراج JSON-LD)، ويُعاد محتوى `title` و`textarea` بعد دمج المسافات البيضاء؛
-* يُعيد `::attr(name)` قيمة السمة؛ وتُتجاهَل العناصر التي لا تحتوي على هذه السمة.
-
-يُحلَّل HTML تحليلًا تقريبيًا في مرحلة معالجة واحدة، مع مراعاة أهم قواعد المحللات النحوية لـ HTML:
-العناصر الفارغة (`br`، `img`، ...)، والوسوم ذاتية الإغلاق (`<x/>`)، والتعليقات، و`CDATA`، وعناصر النص الخام (`script`، `style`، `textarea`، `title`)،
-والعناصر التي لا تحتوي على وسوم إغلاق (`p`، `li`، `td`، `tr`، `option`، ...)، ووسوم الإغلاق غير المطابقة.
-أسماء الوسوم والسمات دون حساسية لحالة الأحرف. لا تُدرَج عناصر `html` و`head` و`body` المفقودة تلقائيًا.
-لا يُفَك ترميز كيانات HTML؛ استخدم الدالة `decodeHTMLComponent` لهذا الغرض.
-
-**الصيغة**
-
-```sql
-extractHTMLAll(html, selector)
-```
-
-**الوسيطات**
-
-* `html` — مستند HTML أو جزء منه. [`String`](/ar/reference/data-types/string)
-* `selector` — محدِّد CSS. [`String`](/ar/reference/data-types/string)
-
-**القيمة المُعادة**
-
-تُعيد مصفوفة بجميع الأجزاء المطابقة. [`Array(String)`](/ar/reference/data-types/array)
-
-**أمثلة**
-
-**العناصر**
-
-```sql title=Query
-SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
-```
-
-```response title=Response
-['<li>One','<li>Two']
-```
-
-**الروابط**
-
-```sql title=Query
-SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
-```
-
-```response title=Response
-['/a','/b']
-```
-
-**خلايا الجدول**
-
-```sql title=Query
-SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
-```
-
-```response title=Response
-['2','4']
-```
-
-## extractHTMLOne {#extractHTMLOne}
-
-أُضيف في: v26.12.0
-
-تُعيد أول جزء من مستند HTML يطابق محدِّد CSS، على نحو مشابه لـ `document.querySelector` في JavaScript.
-تُعيد سلسلة فارغة إذا لم يوجد أي تطابق.
-
-يدعم المحدِّد مجموعة جزئية من محدِّدات CSS، متوافقة مع `document.querySelector` في المتصفحات:
-
-* محدِّدات النوع والمحدِّد الشامل: `div`، `*`؛
-* المعرّفات والأصناف: `#main`، `.item`؛
-* محدِّدات السمات: `[href]`، `[lang=en]`، `[class~=item]`، `[lang|=en]`، `[href^=https]`، `[href$=".pdf"]`، `[href*=example]`؛ تُقارَن القيم مع مراعاة حالة الأحرف، باستثناء السمات التي يصنّفها معيار HTML على أنها دون حساسية لحالة الأحرف (مثل `type` و`rel` و`lang` و`method`)، ويمكن تغيير هذا السلوك باستخدام خياري سطر الأوامر `i` و`s`: `[title=hello i]`، `[type=text s]`؛
-* المُركِّبات: المُتحدِّر (`div p`)، والابن المباشر (`ul > li`)، والشقيق التالي (`h2 + p`)، والأشقاء اللاحقون (`h2 ~ p`)؛
-* الأصناف الزائفة `:first-child`، و`:nth-child(an+b)` (وكذلك `odd` و`even`)، و`:not(...)` مع قائمة من المحدِّدات المركّبة، و`:root`؛
-* قوائم المحدِّدات: `h1, h2`.
-
-تُحدَّد النتيجة بواسطة عنصر زائف اختياري في نهاية المحدِّد (كما في Scrapy):
-
-* افتراضيًا، يُعاد العنصر المطابق مع وسومه ومحتواه (مثل `outerHTML`)؛
-* يُعيد `::text` المحتوى النصي للعنصر، مستخرجًا وفق قواعد الدالة `extractTextFromHTML`، باستثناء أن محتوى عناصر `script` و`style` يُعاد كما هو (وهو مفيد لاستخراج JSON-LD)، ويُعاد محتوى `title` و`textarea` مع دمج المسافات البيضاء؛
-* يُعيد `::attr(name)` قيمة السمة؛ وتُتجاهَل العناصر التي لا تحتوي على هذه السمة.
-
-يُحلَّل مستند HTML تحليلًا تقريبيًا في مرحلة معالجة واحدة، مع مراعاة أهم قواعد المحللات النحوية لـ HTML:
-العناصر الفارغة (`br`، `img`، ...)، والوسوم ذاتية الإغلاق (`<x/>`)، والتعليقات، و`CDATA`، وعناصر النص الخام (`script`، `style`، `textarea`، `title`)،
-والعناصر التي لا تحتوي على وسوم إغلاق (`p`، `li`، `td`، `tr`، `option`، ...)، ووسوم الإغلاق غير المتطابقة.
-أسماء الوسوم والسمات دون حساسية لحالة الأحرف. لا تُدرَج عناصر `html` و`head` و`body` المفقودة.
-لا يُفك ترميز كيانات HTML؛ استخدم الدالة `decodeHTMLComponent` لهذا الغرض.
-
-**الصيغة**
-
-```sql
-extractHTMLOne(html, selector)
-```
-
-**الوسيطات**
-
-* `html` — مستند HTML أو جزء منه. [`String`](/ar/reference/data-types/string)
-* `selector` — محدِّد CSS. [`String`](/ar/reference/data-types/string)
-
-**القيمة المُعادة**
-
-تُعيد أول جزء مطابق، أو سلسلة فارغة. [`String`](/ar/reference/data-types/string)
-
-**أمثلة**
-
-**العنصر**
-
-```sql title=Query
-SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
-```
-
-```response title=Response
-<li class="x">Two</li>
-```
-
-**النص**
-
-```sql title=Query
-SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
-```
-
-```response title=Response
-Title here
-```
-
-**Attribute**
-
-```sql title=Query
-SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
-```
-
-```response title=Response
-https://example.com/a.png
-```
-
 ## extractTextFromHTML {#extractTextFromHTML}
 
-أُضيف في: v21.3.0
+قُدِّمت في: v21.3.0
 
 تستخرج المحتوى النصي من HTML أو XHTML.
 
 تزيل هذه الدالة وسوم HTML والتعليقات وعناصر script/style، ولا تُبقي إلا المحتوى النصي. وهي تتعامل مع:
 
 * إزالة جميع وسوم HTML/XML
-* إزالة التعليقات (`<!-- -->`)
+* إزالة التعليقات (`{/* */}`)
 * إزالة عناصر script وstyle مع محتواها
 * معالجة مقاطع CDATA (تُنسخ حرفيًا كما هي)
 * التعامل الصحيح مع المسافات البيضاء وتوحيدها
@@ -1596,7 +1335,7 @@ https://example.com/a.png
 extractTextFromHTML(html)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `html` — `String` يحتوي على محتوى HTML لاستخراج النص منه. [`String`](/ar/reference/data-types/string)
 
@@ -2249,31 +1988,25 @@ münchen
 
 ## naturalSortKey {#naturalSortKey}
 
-أُضيف في: v26.3.0
+قُدِّمت في: v26.3.0
 
-تُعيد مفتاحًا للفرز الطبيعي، إذ تأتي السلاسل النصية المرتبة حسب مفاتيحها بالترتيب الطبيعي، وفيه تُقارَن كل متتالية من الأرقام بوصفها عددًا، ولذلك يأتي `a2` قبل `a10`.
+تُستخدم هذه الدالة للفرز الطبيعي.
 
-تحدد الوسيطة الاختيارية `mode` طريقة مقارنة المحارف غير الرقمية:
-
-* `0` (الافتراضي): تُقارَن المحارف واحدًا تلو الآخر بالمحارف أو بالعدد الواقع في الموضع نفسه من السلسلة النصية الأخرى. ولذلك يأتي `host-1` قبل `host2`، لأن `-` يُقارَن بالعدد `2`.
-* `1`: تُقارَن كل متتالية من المحارف غير الرقمية كاملةً بالمتتالية الواقعة في الموضع نفسه من السلسلة النصية الأخرى، ولا يُقارَن العدد إلا إذا تساوت المتتاليات التي تسبقه. ولذلك يأتي `host2` قبل `host-1`، لأن `host` يُقارَن بـ `host-`. وهذا هو الترتيب الذي تعتمده دالة PromQL ‏`sort_by_label`.
-
-**الصيغة**
+**البنية**
 
 ```sql
-naturalSortKey(s[, mode])
+naturalSortKey(s)
 ```
 
-**الأسماء المستعارة**: `NATURAL_SORT_KEY`
+**الأسماء البديلة**: `NATURAL_SORT_KEY`
 
-**الوسيطات**
+**المعاملات**
 
-* `s` — قيمة string المراد تحويلها إلى مفتاح فرز طبيعي. [`String`](/ar/reference/data-types/string)
-* `mode` — اختياري. يحدد طريقة مقارنة المحارف غير الرقمية: `0` (الافتراضي) أو `1`. [`const UInt*`](/ar/reference/data-types/int-uint)
+* `s` — سلسلة نصية لتحويلها إلى مفتاح فرز طبيعي. [`String`](/ar/reference/data-types/string)
 
-**القيمة المعادة**
+**القيمة المُعادة**
 
-تُعيد قيمة string تمثّل مفتاح الفرز الطبيعي المستخرج من `s`. [`String`](/ar/reference/data-types/string)
+يعيد سلسلة نصية لمفتاح فرز طبيعي من `s`. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 
@@ -2291,20 +2024,6 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
-```
-
-**الوضعان**
-
-```sql title=Query
-SELECT
-    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
-    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
-```
-
-```response title=Response
-┌─default_mode────────────────┬─mode_1──────────────────────┐
-│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
-└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -2977,13 +2696,13 @@ SELECT soundex('aksel')
 
 يكرّر مسافة (` `) بعدد المرات المحدد.
 
-**الصيغة**
+**البنية**
 
 ```sql
 space(n)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `n` — عدد مرات تكرار المسافة. [`(U)Int*`](/ar/reference/data-types/int-uint)
 
@@ -3445,92 +3164,6 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 ┌─jaccard_index─┐
 │          0.75 │
 └───────────────┘
-```
-
-## stringSimilarityRatio {#stringSimilarityRatio}
-
-أُضيف في: v26.11.0
-
-تحسب الدالة نسبة تشابه indel الموحَّد الصيغة بين سلسلتين من سلاسل البايتات، وهي القيمة نفسها التي تُرجعها الدالة `Levenshtein.ratio` في بايثون:
-`2 * LCS / (length(s1) + length(s2))`، حيث `LCS` هو طول [أطول تسلسل فرعي مشترك](https://en.wikipedia.org/wiki/Longest_common_subsequence).
-وبصيغة مكافئة: `1 - (insertions + deletions) / (length(s1) + length(s2))`.
-تُرجع قيمة بين `0` (لا تشابه إطلاقًا) و`1` (سلاسل نصية متطابقة). وتُعَدّ السلسلتان الفارغتان متطابقتين.
-
-**الصيغة**
-
-```sql
-stringSimilarityRatio(s1, s2)
-```
-
-**الوسيطات**
-
-* `s1` — سلسلة الإدخال الأولى. [`String`](/ar/reference/data-types/string)
-* `s2` — سلسلة الإدخال الثانية. [`String`](/ar/reference/data-types/string)
-
-**القيمة المُعادة**
-
-تُعيد قيمة تشابه indel الموحَّد الصيغة بين السلسلتين النصيتين. [`Float64`](/ar/reference/data-types/float)
-
-**أمثلة**
-
-**مثال على الاستخدام**
-
-```sql title=Query
-SELECT stringSimilarityRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─stringSimilarityRatio('kitten', 'sitting')─┐
-│                         0.6153846153846154 │
-└────────────────────────────────────────────┘
-```
-
-**المطابقة التقريبية للأسماء**
-
-```sql title=Query
-SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
-```
-
-```response title=Response
-┌─name─────────┐
-│ Equinix      │
-│ Equinix Inc. │
-└──────────────┘
-```
-
-## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
-
-أُضيف في: v26.11.0
-
-مثل [`stringSimilarityRatio`](#stringSimilarityRatio)، ولكنها مخصّصة للسلاسل النصية المرمّزة بترميز UTF8، إذ تُحسب الأطوال بعدد نقاط الترميز.
-
-**الصيغة**
-
-```sql
-stringSimilarityRatioUTF8(s1, s2)
-```
-
-**الوسيطات**
-
-* `s1` — أول string مُدخَلة بترميز UTF8. [`String`](/ar/reference/data-types/string)
-* `s2` — ثاني string مُدخَلة بترميز UTF8. [`String`](/ar/reference/data-types/string)
-
-**القيمة المعادة**
-
-تُعيد قيمة تشابه indel الموحَّد الصيغة بين السلسلتين النصيتين بترميز UTF8. [`Float64`](/ar/reference/data-types/float)
-
-**أمثلة**
-
-**مثال على الاستخدام**
-
-```sql title=Query
-SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
 ```
 
 ## السلسلة الفرعية {#substring}

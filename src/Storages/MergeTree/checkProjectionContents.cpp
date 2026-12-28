@@ -576,7 +576,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
             for (auto & projection : projections)
             {
-                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, *metadata_snapshot, calculation_context));
+                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, calculation_context));
 
                 /// The calculation from all rows evaluates the projection on the deleted rows too, which can fail where the existing
                 /// rows do not (for example, a division by zero). Then the projection part cannot hold the deleted rows either: an older
@@ -586,7 +586,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
                     continue;
                 try
                 {
-                    projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, *metadata_snapshot, calculation_context));
+                    projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, calculation_context));
                 }
                 catch (const Exception & e)
                 {

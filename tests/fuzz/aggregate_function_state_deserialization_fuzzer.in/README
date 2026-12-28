@@ -1,1 +1,0 @@
-Pairs of `groupArraySample` states from tests/queries/0_stateless/05567_group_array_sample_counter_overflow.sql: the first line is the argument of `AggregateFunction`, the two states follow.

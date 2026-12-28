@@ -154,8 +154,7 @@ TEST_F(WriteBufferWaitBeforeSend, WritesAfterWaitInVain)
 
     impl->hook = [calls = 0]() mutable
     {
-        ++calls;
-        if (calls > 100)
+        if (++calls > 100)
             throw Poco::IOException("too many waits");
         return false;
     };

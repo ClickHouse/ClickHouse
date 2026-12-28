@@ -20,11 +20,6 @@ SET automatic_parallel_replicas_min_bytes_per_replica=0;
 -- it off in their server profile, and `no-random-settings` gives no protection against a server
 -- profile.
 SET automatic_parallel_replicas_ignore_thresholds=0;
--- Both lookups must read the same ranges, so that the second one finds the statistics the first one
--- collected. The query condition cache can narrow the ranges of the second lookup: with a `DESC` key
--- (randomized `force_primary_key_reverse_order`), the primary key analysis of the first lookup selects
--- two marks, and the cache then drops one of them, so the second lookup has another statistics key.
-SET use_query_condition_cache=0;
 
 INSERT INTO t SELECT number, toString(number) FROM numbers(1e6);
 

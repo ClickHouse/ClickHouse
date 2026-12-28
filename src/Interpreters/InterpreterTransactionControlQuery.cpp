@@ -10,7 +10,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsTransactionsWaitCSNMode wait_changes_become_visible_after_commit_mode;
-    extern const SettingsUInt64 wait_changes_become_visible_timeout_ms;
 }
 
 namespace ErrorCodes
@@ -84,7 +83,7 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
     CSN csn = 0;
     try
     {
-        csn = TransactionManager::instance().commitTransaction(txn, mode);
+        csn = TransactionManager::instance().commitTransaction(txn, /* throw_on_unknown_status */ mode != TransactionsWaitCSNMode::WAIT_UNKNOWN);
     }
     catch (const Exception & e)
     {
@@ -96,19 +95,38 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
         }
         throw;
     }
-    /// Detach before the wait, so a timeout does not leave the committed transaction in the session.
-    session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-    try
+    if (csn == Tx::CommittingCSN)
     {
-        TransactionManager::instance().waitForCSN(
-            csn, mode, query_context->getSettingsRef()[Setting::wait_changes_become_visible_timeout_ms]);
+        chassert(mode == TransactionsWaitCSNMode::WAIT_UNKNOWN);
+
+        /// Try to wait for connection to be restored and its status to be loaded.
+        /// It's useful for testing. It allows to enable fault injection (after commit) without breaking tests.
+        txn->waitStateChange(Tx::CommittingCSN);
+
+        CSN csn_changed_state = txn->getCSN();
+        if (csn_changed_state == Tx::UnknownCSN)
+        {
+            /// CommittingCSN -> UnknownCSN -> RolledBackCSN
+            /// It's possible if connection was lost before commit
+            /// (maybe we should get rid of intermediate UnknownCSN in this transition)
+            txn->waitStateChange(Tx::UnknownCSN);
+            chassert(txn->getCSN() == Tx::RolledBackCSN);
+        }
+
+        if (txn->getState() == MergeTreeTransaction::ROLLED_BACK)
+            throw Exception(ErrorCodes::INVALID_TRANSACTION, "Transaction {} was rolled back", txn->tid);
+        if (txn->getState() != MergeTreeTransaction::COMMITTED)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Transaction {} has invalid state {}", txn->tid, txn->getState());
+
+        csn = txn->getCSN();
     }
-    catch (Exception & e)
-    {
-        e.addMessage("transaction {} is committed, but its changes may not be visible yet", txn->tid);
-        throw;
-    }
+
+    /// Wait for committed changes to become actually visible, so the next transaction in this session will see the changes
+    if (mode != TransactionsWaitCSNMode::ASYNC)
+        TransactionManager::instance().waitForCSNLoaded(csn);
+
+    session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
     return {};
 }
 
@@ -141,7 +159,7 @@ BlockIO InterpreterTransactionControlQuery::executeSetSnapshot(ContextMutablePtr
     if (snapshot <= Tx::MaxReservedCSN && snapshot != Tx::NonTransactionalCSN && snapshot != Tx::EverythingVisibleCSN)
         throw Exception(ErrorCodes::INVALID_TRANSACTION, "Cannot set snapshot to reserved CSN");
 
-    TransactionManager::instance().setTransactionSnapshot(*txn, snapshot);
+    txn->setSnapshot(snapshot);
     return {};
 }
 

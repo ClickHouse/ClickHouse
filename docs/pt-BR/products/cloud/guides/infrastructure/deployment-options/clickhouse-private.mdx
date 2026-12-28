@@ -7,7 +7,7 @@ doc_type: 'reference'
 ---
 
 <div id="overview">
-  ## Visão geral {#overview}
+  ## Visão geral
 </div>
 
 ClickHouse Private é um pacote autogerenciado que consiste na mesma versão proprietária do ClickHouse executada no ClickHouse Cloud e no nosso ClickHouse Operator, configurado para a separação entre computação e armazenamento.
@@ -19,7 +19,7 @@ ClickHouse Private é um pacote autogerenciado que consiste na mesma versão pro
 </Info>
 
 <div id="benefits-over-os">
-  ## Benefícios em relação ao open source {#benefits-over-os}
+  ## Benefícios em relação ao open source
 </div>
 
 Os recursos a seguir diferenciam o ClickHouse Private das implantações open source autogerenciadas:
@@ -36,26 +36,32 @@ O ClickHouse Private é totalmente autocontido no seu ambiente de implantação,
 <br />
 
 <div className="ch-image-md ch-image-background-black">
-  <Frame>
-    ![Arquitetura do ClickHouse Private](/images/cloud/reference/private-gov-architecture.webp)
-  </Frame>
+
+<Frame>
+
+![Arquitetura do ClickHouse Private](/images/cloud/reference/private-gov-architecture.webp)
+
+</Frame>
+
 </div>
 
 <br />
 
-## Configurações suportadas {#supported-configurations}
+<div id="supported-configurations">
+  ## Configurações suportadas
+</div>
 
 O ClickHouse Private está disponível nas seguintes configurações, com o status de suporte indicado para cada ambiente:
 
-| Ambiente                  | Orquestração                     | Armazenamento                     | Status     |
-| :------------------------ | :------------------------------- | :-------------------------------- | :--------- |
-| AWS                       | Elastic Kubernetes Service (EKS) | Simple Storage Service (S3)       | Compatível |
-| GCP                       | Google Kubernetes Engine (GKE)   | Google Cloud Storage (GCS)        | Compatível |
-| Azure                     | Azure Kubernetes Service (AKS)   | Azure Blob Storage                | Prévia     |
-| Em infraestrutura própria | Kubernetes auto-hospedado        | MinIO AIStor, Everpure FlashBlade | Compatível |
+| Ambiente                  | Orquestração                     | Armazenamento               | Status     |
+| :------------------------ | :------------------------------- | :-------------------------- | :--------- |
+| AWS                       | Elastic Kubernetes Service (EKS) | Simple Storage Service (S3) | Compatível |
+| GCP                       | Google Kubernetes Engine (GKE)   | Google Cloud Storage (GCS)  | Compatível |
+| Em infraestrutura própria | Kubernetes auto-hospedado        | MinIO AIStor                | Compatível |
+| Azure                     | Azure Kubernetes Service (AKS)   | Azure Blob Storage          | Prévia     |
 
 <div id="onboarding-process">
-  ## Processo de onboarding {#onboarding-process}
+  ## Processo de onboarding
 </div>
 
 Clientes interessados no ClickHouse Private podem [falar conosco](https://clickhouse.com/company/contact) para agendar uma reunião de avaliação do seu caso de uso. As solicitações que atenderem aos requisitos mínimos de porte e às configurações suportadas serão consideradas - observe que a capacidade de onboarding é limitada. O setup envolve seguir um guia de instalação específico do ambiente, usando imagens e charts do Helm obtidos da AWS ECR.

@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: Depends on OpenSSL
+
 -------------------------------------------------------------------------------
 -- Validate that encrypt/decrypt (and mysql versions) work against Nullable(String).
 -- null gets encrypted/decrypted as null, non-null encrypted/decrypted as usual.

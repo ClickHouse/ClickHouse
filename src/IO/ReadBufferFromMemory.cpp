@@ -20,7 +20,7 @@ off_t ReadBufferFromMemoryHelper<Derived>::seekImpl(off_t offset, int whence)
 
     if (whence == SEEK_SET)
     {
-        if (offset >= 0 && offset <= internal_buffer.end() - internal_buffer.begin())
+        if (offset >= 0 && internal_buffer.begin() + offset <= internal_buffer.end())
         {
             pos = internal_buffer.begin() + offset;
             /// Restore `working_buffer` in case the position was at EOF before this seek.
@@ -35,9 +35,10 @@ off_t ReadBufferFromMemoryHelper<Derived>::seekImpl(off_t offset, int whence)
     }
     if (whence == SEEK_CUR)
     {
-        if (offset >= internal_buffer.begin() - pos && offset <= internal_buffer.end() - pos)
+        BufferBase::Position new_pos = pos + offset;
+        if (new_pos >= internal_buffer.begin() && new_pos <= internal_buffer.end())
         {
-            pos += offset;
+            pos = new_pos;
             /// Restore `working_buffer` in case the position was at EOF before this seek.
             derived.setWorkingBufferFromInternal();
             return static_cast<size_t>(pos - internal_buffer.begin());

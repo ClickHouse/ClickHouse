@@ -22,7 +22,7 @@ namespace
 SharedHeader oneColumnHeader()
 {
     ColumnsWithTypeAndName columns;
-    columns.emplace_back(nullptr, make_intrusive<DataTypeUInt64>(), "x");
+    columns.emplace_back(nullptr, std::make_shared<DataTypeUInt64>(), "x");
     return std::make_shared<const Block>(Block{columns});
 }
 

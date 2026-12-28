@@ -168,8 +168,7 @@ public:
             {
                 if (it != start_it)
                     wb << '\n';
-                wb << std::string(tab_cnt, '\t');
-                ++tab_cnt;
+                wb << std::string(tab_cnt++, '\t');
                 wb << *it << ':';
             }
             wb << '\t' << get<String>(key) << '\n';
@@ -441,7 +440,7 @@ void NamedCollectionFromSQL::update(const ASTAlterNamedCollectionQuery & alter_q
     for (const auto & [name, value, _] : create_query_ast.changes)
         result_changes_map.emplace(name, value);
 
-    UnorderedMapWithMemoryTracking<std::string, bool> result_overridability_map;
+    std::unordered_map<std::string, bool> result_overridability_map;
     for (const auto & [name, value] : alter_query.overridability)
         result_overridability_map.emplace(name, value);
     for (const auto & [name, value] : create_query_ast.overridability)

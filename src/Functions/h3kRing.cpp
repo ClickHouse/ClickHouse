@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Common/typeid_cast.h>
@@ -71,7 +71,7 @@ public:
         const auto & data_hindex = col_hindex->getData();
 
         /// ColumnUInt16 is sufficient as the max value of 2nd arg is checked (arg > 0 < 10000) in implementation below
-        auto cast_result = castColumnAccurate(non_const_arguments[1], make_intrusive<DataTypeUInt16>());
+        auto cast_result = castColumnAccurate(non_const_arguments[1], std::make_shared<DataTypeUInt16>());
         const auto * col_k = checkAndGetColumn<ColumnUInt16>(cast_result.get());
         if (!col_k)
             throw Exception(

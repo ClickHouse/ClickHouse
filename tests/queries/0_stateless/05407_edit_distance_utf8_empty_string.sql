@@ -14,10 +14,3 @@ SELECT editDistanceUTF8('a', '\xC3'); -- { serverError BAD_ARGUMENTS }
 
 -- editDistance counts bytes and is unchanged
 SELECT editDistance('', 'é'), editDistance('', '我是谁');
-
--- A constant against a column with empty rows
-SELECT s, editDistanceUTF8('我是谁', s), editDistanceUTF8(s, '我是谁'), editDistanceRatioUTF8('我是谁', s),
-    stringSimilarityRatioUTF8('我是谁', s), stringSimilarityRatioUTF8(materialize('我是谁'), s)
-FROM (SELECT arrayJoin(['', 'é', '', '我是谁', 'abc', '']) AS s);
-SELECT editDistanceUTF8('\xC3', materialize('')); -- { serverError BAD_ARGUMENTS }
-SELECT stringSimilarityRatioUTF8('\xC3', materialize('')); -- { serverError BAD_ARGUMENTS }

@@ -28,14 +28,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-[additional&#95;table&#95;filters](/ko/reference/settings/session-settings/additional#additional_table_filters)와 같은 `Map` 타입 설정의 값은 중괄호로 감싸서 작성하거나 [map](/ko/reference/functions/regular-functions/tuple-map-functions#map) 함수를 호출하는 형태로 작성합니다. 두 형식 모두 키와 값은 문자열 리터럴(String Literals)입니다.
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

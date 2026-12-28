@@ -71,12 +71,7 @@ public:
     }
 
     /// Call 0 is the commit's pre-check (absent, so the write is attempted), later calls the check after a refusal.
-    bool exists(const StoredObject &) const override
-    {
-        const size_t call = exists_calls;
-        ++exists_calls;
-        return exists_answer(call);
-    }
+    bool exists(const StoredObject &) const override { return exists_answer(exists_calls++); }
 
     std::string getName() const override { return "ThrowingObjectStorage"; }
     ObjectStorageType getType() const override { return ObjectStorageType::None; }
@@ -133,8 +128,7 @@ bool commitWithFailingWrite(WriteErrorThrower throw_write_error, ExistsAnswer ex
     Iceberg::IcebergPathResolver resolver(
         "/table",
         "/table",
-        Iceberg::BlobStorageDescription{
-            .type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
+        Iceberg::BlobStorageDescription{.type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false});
     GeneratedMetadataFileWithInfo metadata_file_info{
         .path = Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/v2.metadata.json"),
         .version = 2,

@@ -45,10 +45,7 @@ private:
 class FunctionBaseDynamicAdaptor final : public IFunctionBase
 {
 public:
-    /// dynamic_argument_index_ is the argument the adaptor executes per type. The resolver picks it, because a function
-    /// may handle some `Dynamic` arguments itself (see `IFunctionOverloadResolver::useDefaultImplementationForDynamicOrVariantArgument`).
-    FunctionBaseDynamicAdaptor(
-        std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_, size_t dynamic_argument_index_);
+    FunctionBaseDynamicAdaptor(std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_);
 
     String getName() const override { return function_overload_resolver->getName(); }
 
@@ -76,11 +73,7 @@ public:
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }
 
-    bool isBooleanValued() const override { return function_overload_resolver->isBooleanValued(); }
-
     bool isExpensive() const override { return function_overload_resolver->isExpensive(); }
-
-    const IFunctionOverloadResolver & getFunctionOverloadResolver() const { return *function_overload_resolver; }
 
 private:
     /// We remember the original IFunctionOverloadResolver to be able to build function for types inside Dynamic column.

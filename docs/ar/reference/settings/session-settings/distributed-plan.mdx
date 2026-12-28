@@ -20,15 +20,12 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 <ExperimentalBadge />
 
-<SettingsInfoBlock type="UInt64" default_value="0" />
+<SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "يُحدَّد عدد مهام القراءة افتراضيًا بناءً على عدد الصفوف المطلوب قراءتها وعدد العمال."}]}, {"id": "row-2","items": [{"label": "25.5"},{"label": "8"},{"label": "إعداد تجريبي جديد."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "8"},{"label": "إعداد تجريبي جديد."}]}]} />
 
-عدد المهام المستخدمة في القراءة المتوازية ضمن الاستعلام الموزّع. تُوزَّع المهام على العمال.
-
-عند ضبط القيمة على `0`، يُحدَّد العدد تلقائيًا: مهمة واحدة لكل `distributed_plan_min_rows_per_reader` صف تحدده عملية القراءة، بحد أدنى مهمة واحدة، وبحد أقصى يساوي عدد العمال.
-
-يستخدم مخطط الاستعلامات الموزع القائم على القواعد هذا الإعداد. أما مُحسِّن الاستعلامات القائم على التكلفة فيحدد مدى توزيع القراءة بناءً على التكلفة المقدّرة، ولا يستخدم هذا الإعداد.
+العدد الافتراضي للمهام اللازمة للقراءة المتوازية في استعلام موزّع. تُوزَّع المهام عبر النسخ المتماثلة.
+يستخدم المخطِّط الموزّع القائم على القواعد هذا الإعداد. ويختار محسن قائم على التكلفة مدى التوزيع للقراءة استنادًا إلى التكلفة المقدّرة، ولا يستخدم هذا الإعداد.
 
 ## distributed_plan_default_shuffle_join_bucket_count {#distributed_plan_default_shuffle_join_bucket_count}
 
@@ -58,23 +55,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 * `LZ4` — استخدام المرمِّز LZ4.
 * `LZ4HC` — استخدام المرمِّز LZ4HC بمستواه الافتراضي 9، وهو أبطأ في الضغط من `LZ4` بأضعاف كثيرة.
 * `ZSTD` — استخدام المرمِّز ZSTD بالمستوى المحدد في [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/ar/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level).
-
-## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="UInt64" default_value="65536" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "إعداد جديد: يُرسل التبادل التدفقي لخطة الاستعلام الموزّع الحزم الصغيرة لحالات التجميع معًا، بينما كانت الإصدارات السابقة تُرسل كل حزمة فورًا."}]}]} />
-
-يحتفظ التبادل التدفقي لخطة الاستعلام الموزّع بالحزم الصغيرة الخاصة بحاويات حالات التجميع ويُرسلها معًا، بحيث يمكن لعملية كتابة واحدة إلى المقبس أن تُرسل حزمًا عديدة. يُرسل الدفق الحزم المحتفظ بها عندما يبلغ حجمها هذا العدد من البايتات أو عندما ينتهي الإدخال الخاص به، وتُضمَّن فيها الحزمة التي تبلغ الحد. أما الحزمة التي يبلغ حجمها بمفردها هذا العدد من البايتات فلا يُحتفظ بها، بل يُرسلها الدفق منفردةً بعد الحزم المحتفظ بها.
-
-لا يحتفظ بالحزم إلا الدفق الذي يحتوي على عمود من حالات التجميع، ولا يُحتفظ إلا بحزم المقاطع التي تحمل رقم حاوية. ينتج التجميع الجزئي هذه المقاطع واحدًا تلو الآخر بعد قراءة جميع مدخلاته، ولذلك لا يوجد حد زمني للحزمة المحتفظ بها. ونظرًا إلى أن المستقبِل يتلقى الحزمة المحتفظ بها في وقت لاحق، فإن عملية الدمج التي تُنتج نتيجتها حاويةً تلو الأخرى (راجع `distributed_aggregation_memory_efficient`) تُنتج صفوفها الأولى متأخرةً. وتُعامَل بالطريقة نفسها النتيجة النهائية التي تحتوي هي ذاتها على عمود من الحالات (دالة تجميعية مع المُركِّب `-State`): فعندما تصل حاويةً تلو الأخرى، تنتظر الحزمة المحتفظ بها الحاويات التالية.
-
-القيم الممكنة:
-
-* 0 - تُرسَل كل حزمة فورًا.
-* عدد صحيح موجب - حجم الحزم المحتفظ بها بالبايتات الذي يُرسلها الدفق الواحد عند بلوغه.
 
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
@@ -165,17 +145,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 الحد الأقصى لعدد الصفوف لاستخدام broadcast join بدلًا من shuffle join ضمن خطة الاستعلام الموزعة.
 آلية استدلالية للمخطط الموزع القائم على القواعد. عند تمكين المُحسِّن القائم على التكلفة، يُحدَّد الاختيار بين broadcast وshuffle بناءً على التكلفة المقدّرة، ولا يكون لهذا الإعداد أي تأثير.
-
-## distributed_plan_min_rows_per_reader {#distributed_plan_min_rows_per_reader}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="1000000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1000000"},{"label": "إعداد تجريبي جديد."}]}]} />
-
-الحد الأدنى لعدد الصفوف في كل مهمة قراءة عندما تكون قيمة `distributed_plan_default_reader_bucket_count` مساوية لـ `0`.
-يُستخدم في مخطط الاستعلامات الموزع القائم على القواعد.
 
 ## distributed_plan_optimize_exchanges {#distributed_plan_optimize_exchanges}
 

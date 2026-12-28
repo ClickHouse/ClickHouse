@@ -134,18 +134,21 @@ def setup_consuming_table(table, subject):
 
 
 def count_streaming_starts(table):
-    return int(instance.count_in_log(f"test.{table}.*Started streaming to 1 attached views"))
+    # Occurrences of the "Started streaming" line for this table within the same window
+    # wait_for_log_line looks at, so we can wait for a fresh occurrence past the current ones.
+    filename = "/var/log/clickhouse-server/clickhouse-server.log"
+    result = instance.exec_in_container(
+        ["bash", "-c", f"tail -n10000 {filename} | grep -Ec 'test.{table}.*Started streaming to 1 attached views' || true"]
+    )
+    return int(result.strip() or 0)
 
 
 def start_and_wait_for_streaming(table, query=None):
-    # Polls instead of `wait_for_log_line`, which returns only once the server writes another line
-    # after the match, seconds later in a quiet log.
     seen = count_streaming_starts(table)
     instance.query(query or f"SYSTEM START test.{table}")
-    deadline = time.time() + 30
-    while count_streaming_starts(table) <= seen:
-        assert time.time() < deadline, f"test.{table} did not start streaming within 30s"
-        time.sleep(0.1)
+    instance.wait_for_log_line(
+        f"test.{table}.*Started streaming to 1 attached views", repetitions=seen + 1
+    )
 
 
 def wait_dst_count_at_least(table, expected):
@@ -421,10 +424,7 @@ def test_stop_aborts_inflight_block_pause_commits_it(nats_cluster):
     for verb in ["PAUSE", "STOP"]:
         table = f"nats_inflight_{verb.lower()}"
         subject = f"inflight_{verb.lower()}_subject"
-        # Wait for this table's streaming round to start so the in-flight block's flush window begins
-        # now; the messages published next are read into that block and held (not yet committed).
-        start_and_wait_for_streaming(
-            table,
+        instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
                 ENGINE = NATS
@@ -444,6 +444,9 @@ def test_stop_aborts_inflight_block_pause_commits_it(nats_cluster):
                 SELECT key, value FROM test.{table};
             """
         )
+        # Wait for this table's streaming round to start so the in-flight block's flush window begins
+        # now; the messages published next are read into that block and held (not yet committed).
+        instance.wait_for_log_line(f"test.{table}.*Started streaming to 1 attached views")
         nats_publish(nats_cluster, subject, 0, 5)
 
         time.sleep(2)  # the block is open with 5 rows, well within the 10s flush window
@@ -456,9 +459,9 @@ def test_stop_aborts_inflight_block_pause_commits_it(nats_cluster):
             # STOP aborts the in-flight block. With core NATS there is no redelivery, so the 5 rows
             # are lost permanently - they never appear, even after START.
             assert_dst_count_stable(table, 0, seconds=12)
-            start_and_wait_for_streaming(table)
-            # Longer than the new round's 10 s held block, so rows it read would be committed within it.
-            assert_dst_count_stable(table, 0, seconds=12)
+            instance.query(f"SYSTEM START test.{table}")
+            instance.wait_for_log_line(f"test.{table}.*Started streaming to 1 attached views")
+            assert_dst_count_stable(table, 0)
 
 
 def test_stop_during_insert_does_not_duplicate(nats_cluster):
@@ -1338,20 +1341,18 @@ def test_resubscribe_failure_backs_off(nats_cluster):
 
     marker = f"test.{table}.*Failed to subscribe consumer"
     before = int(instance.count_in_log(marker))
-    start = time.monotonic()
     instance.query(f"SYSTEM START test.{table}")
 
-    time.sleep(5)
+    window = 5
+    time.sleep(window)
     attempts = int(instance.count_in_log(marker)) - before
-    # Counting can be slow, and the server retries meanwhile: the counted attempts span at most `elapsed`.
-    elapsed = time.monotonic() - start
 
     # The failure must actually be injected, else the test proves nothing.
     assert attempts > 0, "resubscribe failure was not injected (stream delete had no effect)"
-    # Backoff is ~one attempt per RESCHEDULE_MS (500ms) => ~2 per second; a busy-loop would be far more.
-    assert attempts < 5 * elapsed, (
-        f"resubscribe appears to busy-spin: {attempts} subscribe attempts in {elapsed:.1f}s "
-        "(expected ~2 per second with 500ms backoff)"
+    # Backoff is ~one attempt per RESCHEDULE_MS (500ms) => ~10 over 5s; a busy-loop would be far more.
+    assert attempts < 25, (
+        f"resubscribe appears to busy-spin: {attempts} subscribe attempts in {window}s "
+        "(expected ~10 with 500ms backoff)"
     )
 
     # Server stays alive throughout.

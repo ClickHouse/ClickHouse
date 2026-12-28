@@ -1,11 +1,10 @@
 #pragma once
 
 #include <Interpreters/WindowDescription.h>
-
 #include <WindowFunctions/Common/WindowBounds.h>
 #include <WindowFunctions/Common/WindowFunctionRequirements.h>
 #include <WindowFunctions/IAggregateWindowFunction.h>
-#include <WindowFunctions/IGeneralWindowFunction_fwd.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 
 #include <Processors/Transforms/Window/Frame.h>
 #include <Processors/Transforms/Window/Partition.h>
@@ -20,7 +19,6 @@
 #include <Common/AlignedBuffer.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
-
 #include <Core/Block.h>
 
 #include <optional>
@@ -68,7 +66,10 @@ class WindowTransform final : public IProcessor
     void releaseUnusedBlocks();
 
 public:
-    WindowTransform(SharedHeader input_header_, SharedHeader output_header_, const WindowTransformParams & params_);
+    WindowTransform(
+        SharedHeader input_header_, SharedHeader output_header_,
+        const WindowDescription & window_description_, const VectorWithMemoryTracking<WindowFunctionDescription> & functions);
+
     ~WindowTransform() override;
 
     String getName() const override { return "WindowTransform"; }

@@ -96,7 +96,8 @@ def test_mutation_checks_set_row_policy_without_validation(started_cluster):
     )
 
     error = initiator.query_and_get_error(
-        "ALTER TABLE local_data_rp DELETE WHERE k IN local_set_rp"
+        "ALTER TABLE local_data_rp DELETE WHERE k IN local_set_rp",
+        settings={"validate_mutation_query": 0},
     )
 
     assert_set_policy_error(error, "default.local_set_rp")
@@ -491,14 +492,14 @@ def test_on_cluster_mutation_defers_worker_only_set_to_worker(started_cluster):
         initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
     )
 
-    # The entry carries the initiator's user at the default entry format too, so the worker checks it.
-    default_format_error = initial_user_initiator.query_and_get_error(
+    # The default entry format does not carry the initiator's user, so the worker would run the
+    # mutation without the submitting user's row policies: the initiator still rejects it.
+    unresolved_source_error = initial_user_initiator.query_and_get_error(
         "ALTER TABLE default.iu_data_rp ON CLUSTER initial_user_worker_only "
         "DELETE WHERE k IN iu_set_policy",
         user="iu_mutator",
     )
-    assert "UNKNOWN_TABLE" not in default_format_error
-    assert_set_policy_error(default_format_error, "default.iu_set_policy")
+    assert_missing_on_initiator_error(unresolved_source_error, "default.iu_set_policy")
     assert (
         initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
     )

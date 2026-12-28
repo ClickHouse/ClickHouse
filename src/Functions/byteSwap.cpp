@@ -19,7 +19,7 @@ T byteSwap(T x)
 }
 
 template <typename T>
-requires std::is_same_v<T, UInt128> || std::is_same_v<T, Int128> || std::is_same_v<T, UInt256> || std::is_same_v<T, Int256> || std::is_same_v<T, UInt512> || std::is_same_v<T, Int512>
+requires std::is_same_v<T, UInt128> || std::is_same_v<T, Int128> || std::is_same_v<T, UInt256> || std::is_same_v<T, Int256>
 T byteSwap(T x)
 {
     T dest{};
@@ -55,12 +55,6 @@ struct NameByteSwap
 };
 using FunctionByteSwap = FunctionUnaryArithmetic<ByteSwapImpl, NameByteSwap, true>;
 
-}
-
-template <>
-bool FunctionByteSwap::isInvolution(const ColumnsWithTypeAndName & sample_columns) const
-{
-    return isInteger(removeLowCardinalityAndNullable(sample_columns[0].type));
 }
 
 template <>

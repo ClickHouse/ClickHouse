@@ -12,9 +12,6 @@ ACCESS_DENIED: SELECT ON db.src
 ACCESS_DENIED: SELECT ON db.src, SELECT(id) ON db.src
 -- the destination needs INSERT
 ACCESS_DENIED: INSERT ON db.dst
--- through an Alias table, the target needs INSERT too
-ACCESS_DENIED: INSERT ON db.dst
-OK
 -- every table of this server that uses the path must be readable
 ACCESS_DENIED: SELECT ON db.src_r2
 -- allowed once all of them are readable
@@ -29,6 +26,7 @@ ACCESS_DENIED: SELECT on the tables that use the path, or SELECT ON *.*
 -- SELECT ON *.* allows a source no table of this server uses
 KEEPER_EXCEPTION
 -- a lazily loaded source is checked without loading it
+TableProxy
 ACCESS_DENIED: SELECT ON db1.lsrc
-NO_REPLICA_HAS_PART
-0	1
+NO_ACTIVE_REPLICAS
+TableProxy

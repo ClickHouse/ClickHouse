@@ -33,7 +33,7 @@ Block InterpreterExistsQuery::getSampleBlock()
 {
     return Block{{
         ColumnUInt8::create(),
-        make_intrusive<DataTypeUInt8>(),
+        std::make_shared<DataTypeUInt8>(),
         "result" }};
 }
 
@@ -122,7 +122,7 @@ QueryPipeline InterpreterExistsQuery::executeImpl()
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{
         ColumnUInt8::create(1, result),
-        make_intrusive<DataTypeUInt8>(),
+        std::make_shared<DataTypeUInt8>(),
         "result" }})));
 }
 

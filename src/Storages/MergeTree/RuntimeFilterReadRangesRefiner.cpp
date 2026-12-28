@@ -16,7 +16,6 @@ RuntimeFilterReadRangesRefiner::RuntimeFilterReadRangesRefiner(
     : metadata_snapshot(std::move(metadata_snapshot_))
     , context(std::move(context_))
     , descriptors(std::move(descriptors_))
-    , log(getLogger("RuntimeFilterReadRangesRefiner"))
 {
 }
 
@@ -55,10 +54,11 @@ MarkRanges RuntimeFilterReadRangesRefiner::refine(const MergeTreeReadTaskInfo & 
     if (!condition)
         return ranges;
 
+    RangesInDataPart part(info.data_part_info->getDataPart(), info.parent_part, info.part_index_in_query, info.part_starting_offset_in_query);
+    part.ranges = std::move(ranges);
+
     return MergeTreeDataSelectExecutor::markRangesFromPKRange(
-        *info.data_part_info,
-        ranges,
-        info.part_starting_offset_in_query,
+        part,
         metadata_snapshot,
         *condition,
         /*part_offset_condition=*/nullptr,
@@ -66,7 +66,7 @@ MarkRanges RuntimeFilterReadRangesRefiner::refine(const MergeTreeReadTaskInfo & 
         /*exact_ranges=*/nullptr,
         /*pk_to_minmax_slot=*/nullptr,
         context->getSettingsRef(),
-        log);
+        getLogger("RuntimeFilterReadRangesRefiner"));
 }
 
 }

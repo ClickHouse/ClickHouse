@@ -141,7 +141,7 @@ inline const char * skipWhitespacesUTF8(const char * pos, const char * end)
             {
                 pos += 2;
             }
-            else if (end - pos > 2
+            else if (pos + 2 < end
                      &&    ((upos[0] == 0xE1 && upos[1] == 0xA0 && upos[2] == 0x8E)
                             || (upos[0] == 0xE2
                                 &&    ((upos[1] == 0x80

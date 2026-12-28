@@ -5,10 +5,11 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -123,7 +124,9 @@ std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForPositiv
     ASTPtr sign_filter = makeASTOperator("equals", sign_indentifier, make_intrusive<ASTLiteral>(Field(static_cast<Int8>(1))));
     const auto & sign_column = header.getByName(sign_column_name);
 
-    return {analyzeExpressionToActions(sign_filter, {{sign_column.name, sign_column.type}}, context), sign_filter->getColumnName()};
+    auto syntax_result = TreeRewriter(context).analyze(sign_filter, {{sign_column.name, sign_column.type}});
+    auto actions = ExpressionAnalyzer(sign_filter, syntax_result, context).getActionsDAG(false);
+    return {std::make_shared<ExpressionActions>(std::move(actions)), sign_filter->getColumnName()};
 }
 
 std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForIsDeleted(const String & is_deleted_column_name, const Block & header, const ContextPtr & context)
@@ -133,7 +136,9 @@ std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForIsDelet
 
     const auto & is_deleted_column = header.getByName(is_deleted_column_name);
 
-    return {analyzeExpressionToActions(is_deleted_filter, {{is_deleted_column.name, is_deleted_column.type}}, context), is_deleted_filter->getColumnName()};
+    auto syntax_result = TreeRewriter(context).analyze(is_deleted_filter, {{is_deleted_column.name, is_deleted_column.type}});
+    auto actions = ExpressionAnalyzer(is_deleted_filter, syntax_result, context).getActionsDAG(false);
+    return {std::make_shared<ExpressionActions>(std::move(actions)), is_deleted_filter->getColumnName()};
 }
 
 }
@@ -177,14 +182,14 @@ Pipe buildFullFinalMergePipe(
                             { return std::make_shared<ExpressionTransform>(header, sorting_expr); });
     if (!out_projection)
         out_projection = createProjection(pipe.getHeader());
-    addMergingFinal(pipe, sort_description, std::move(merging_params), metadata_snapshot, max_block_size_rows, enable_vertical_final);
+    addMergingFinal(pipe, sort_description, merging_params, metadata_snapshot, max_block_size_rows, enable_vertical_final);
     return pipe;
 }
 
 Pipe buildDistributedFinalPipe(
     const VectorWithMemoryTracking<DistributedReadBucket> & lanes,
     const StorageMetadataPtr & metadata_snapshot,
-    const MergeTreeData::MergingParams & merging_params,
+    MergeTreeData::MergingParams merging_params,
     size_t max_block_size_rows,
     bool enable_vertical_final,
     ContextPtr context,

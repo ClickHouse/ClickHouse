@@ -8,7 +8,6 @@
 
 namespace DB
 {
-class ASTFunction;
 class BackupEntriesCollector;
 class RestorerFromBackup;
 class IUserDefinedSQLObjectsStorage;
@@ -38,9 +37,6 @@ public:
     /// Check if function with function_name registered.
     [[nodiscard]] bool has(const String & function_name) const;
 
-    /// Whether a SQL function has this name, or can be created with it.
-    [[nodiscard]] bool canHaveName(const String & function_name, const ContextPtr & query_context) const;
-
     /// Get all user defined functions registered names.
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 
@@ -64,8 +60,5 @@ private:
 };
 
 ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
-
-/// A node written with operator syntax is never a call of a SQL user-defined function, even if one has its name.
-bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function);
 
 }

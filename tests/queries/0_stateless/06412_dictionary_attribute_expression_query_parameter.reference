@@ -1,2 +1,0 @@
-('abc','k','(SELECT any(x) FROM secret)',7,'abc!','X')
-('abc','k','(SELECT any(x) FROM secret)',7,'abc!','X')

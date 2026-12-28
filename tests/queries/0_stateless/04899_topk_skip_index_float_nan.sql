@@ -88,3 +88,18 @@ SELECT 'idx anf nodyn', count() FROM (EXPLAIN indexes = 1 SELECT v FROM i_f64 OR
 SELECT 'idx anf', count() FROM (EXPLAIN indexes = 1 SELECT v FROM i_f64 ORDER BY v ASC NULLS FIRST LIMIT 1) WHERE explain ILIKE '%topk granules%';
 SELECT 'idx dnl', count() FROM (EXPLAIN indexes = 1 SELECT v FROM i_lead ORDER BY v DESC LIMIT 3) WHERE explain ILIKE '%topk granules%';
 
+-- A read the planner chose for TopK is kept out of plan-based parallel replicas, so a DESC read,
+-- which cannot use the index, must stay distributed while the ASC one stays local. NULLS FIRST,
+-- because DESC NULLS LAST is also refused for its nulls direction.
+SELECT 'prdist dnf', count() > 0 FROM (EXPLAIN SELECT v FROM i_f64 ORDER BY v DESC NULLS FIRST LIMIT 1
+    SETTINGS use_top_k_dynamic_filtering = 0, enable_parallel_replicas = 1,
+             parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
+             cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+             parallel_replicas_local_plan = 1, parallel_replicas_plan_based = 1,
+             automatic_parallel_replicas_mode = 0) WHERE explain LIKE '%ReadFromParallelReplicas%';
+SELECT 'prdist anl', count() FROM (EXPLAIN SELECT v FROM i_f64 ORDER BY v LIMIT 1
+    SETTINGS use_top_k_dynamic_filtering = 0, enable_parallel_replicas = 1,
+             parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
+             cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+             parallel_replicas_local_plan = 1, parallel_replicas_plan_based = 1,
+             automatic_parallel_replicas_mode = 0) WHERE explain LIKE '%ReadFromParallelReplicas%';

@@ -3,14 +3,10 @@ title: 'التثبيت المُدار ذاتيًا'
 sidebarTitle: 'نظرة عامة'
 description: 'ثبّت ClickHouse على بنيتك التحتية الخاصة.'
 doc_type: 'landing-page'
-keywords: ['تثبيت', 'مُدار ذاتيًا', 'Linux', 'MacOS', 'Windows', 'Docker', 'Kubernetes']
+keywords: ['تثبيت', 'مُدار ذاتيًا', 'Linux', 'MacOS', 'Windows', 'Docker']
 ---
 
 ثبّت ClickHouse على المنصة التي تديرها.
-
-<Note>
-  الملفات التنفيذية لنظام Linux الخاصة بمعماريتي `amd64` و`aarch64` مرتبطة ربطًا ثابتًا بمكتبة C ‏`musl`. ولا تُحلّ أسماء المضيفين إلا من خلال `/etc/hosts` وخوادم DNS المدرجة في `/etc/resolv.conf`؛ إذ لا يُستخدم Name Service Switch ‏(`/etc/nsswitch.conf`)، ومن ثمّ يتعذّر تحليل أسماء المضيفين التي لا توفرها سوى وحدات NSS مثل `sss` أو `mdns` أو `ldap`.
-</Note>
 
 ## التطوير المحلي {#local-development}
 
@@ -53,27 +49,5 @@ keywords: ['تثبيت', 'مُدار ذاتيًا', 'Linux', 'MacOS', 'Windows',
 
   <Card title="أنظمة Linux الأخرى" href="/ar/get-started/setup/self-managed/other-linux" icon="linux">
     تثبيت عام لتوزيعات Linux عبر tarball.
-  </Card>
-</CardGroup>
-
-## Kubernetes {#kubernetes}
-
-شغّل عناقيد ClickHouse وClickHouse Keeper على Kubernetes باستخدام ClickHouse Operator الرسمي.
-
-<CardGroup cols={2}>
-  <Card title="ClickHouse Operator" href="/ar/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
-    وظيفة المشغّل وكيفية إدارته لموارد `ClickHouseCluster` و`KeeperCluster`.
-  </Card>
-
-  <Card title="Helm" href="/ar/products/kubernetes-operator/install/helm" icon="box-archive">
-    ثبّت المشغّل من مخطط Helm الرسمي.
-  </Card>
-
-  <Card title="kubectl" href="/ar/products/kubernetes-operator/install/kubectl" icon="terminal">
-    ثبّت المشغّل من ملفات التعريف المرفقة بالإصدار.
-  </Card>
-
-  <Card title="OLM" href="/ar/products/kubernetes-operator/install/olm" icon="layer-group">
-    ثبّت المشغّل باستخدام Operator Lifecycle Manager.
   </Card>
 </CardGroup>

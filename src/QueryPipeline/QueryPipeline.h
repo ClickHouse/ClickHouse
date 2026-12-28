@@ -9,15 +9,18 @@
 
 #include <functional>
 
-#include <Processors/IProcessor_fwd.h>
+#include <list>
 #include <memory>
-#include <optional>
 
 namespace DB
 {
 
 class InputPort;
 class OutputPort;
+
+class IProcessor;
+using ProcessorPtr = std::shared_ptr<IProcessor>;
+using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 class QueryStatus;
 class StepProfiler;
@@ -120,8 +123,6 @@ public:
     void setProgressCallback(const ProgressCallback & callback);
     void setLimitsAndQuota(const StreamLocalLimits & limits, std::shared_ptr<const EnabledQuota> quota_);
     bool tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & result_bytes) const;
-    /// The value of rows_before_limit_at_least of the output format, if the pipeline is completed with one and has a limit.
-    std::optional<UInt64> tryGetRowsBeforeLimitAtLeast() const;
 
     void writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer);
     void finalizeWriteInQueryResultCache();
@@ -140,7 +141,6 @@ public:
 
     /// Existing resources are not released here, see move ctor for QueryPlanResourceHolder.
     void addResources(QueryPlanResourceHolder holder) { resources = std::move(holder); }
-    const QueryPlanResourceHolder & getResources() const { return resources; }
 
     /// Skip updating profile events.
     /// For merges in mutations it may need special logic, it's done inside ProgressCallback.

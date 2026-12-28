@@ -1,7 +1,6 @@
 -- A LATERAL subquery without GROUP BY must return the same -State aggregate states over Nullable arguments as the
 -- subquery itself, also for the restored row of an outer row with an empty input (issue #139688).
 
-SET force_primary_key_reverse_order = 0;
 SET allow_experimental_lateral_join = 1;
 
 SELECT '-- the queries from the issue';

@@ -73,7 +73,7 @@ Field evaluateFunction(const String & name, const VectorWithMemoryTracking<Typed
     }
 
     chassert(!args.empty());
-    auto result = function->execute(args, DB::make_intrusive<DataTypeUInt16>(), args[0].column->size(), false);
+    auto result = function->execute(args, std::make_shared<DataTypeUInt16>(), args[0].column->size(), false);
     return (*result)[0];
 }
 
@@ -82,7 +82,7 @@ Field evaluateFunction(const String & name, const VectorWithMemoryTracking<Strin
 {
     VectorWithMemoryTracking<TypedArgument> arguments;
     for (const auto & str : arguments_str)
-        arguments.push_back({DB::make_intrusive<DataTypeString>(), str});
+        arguments.push_back({std::make_shared<DataTypeString>(), str});
     return evaluateFunction(name, arguments);
 }
 
@@ -177,34 +177,34 @@ TEST(PortFunction, TwoArgumentWithDefault)
 
     // The original bug case: http://example.com:80 with default 443
     // Should return 80, NOT 44380
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:80"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(80));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:80"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(80));
 
     // Another explicit port
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:8080"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:8080"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
 
     // URL with no port should return default
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with empty port suffix should return default
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with non-digit suffix should return default
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:abc"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:abc"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with scheme + userinfo, no port: should return default (regression for sanitizer report)
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://user@example.com"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://user@example.com"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with scheme + userinfo + explicit port: should return that port
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://user@example.com:8080"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://user@example.com:8080"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
 }
 
 TEST(PortFunction, TwoArgumentOverflow)
 {
     // Port number overflow - 70000 is larger than UInt16 max (65535)
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:70000"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:70000"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // Very large port
-    EXPECT_EQ(evaluateFunction("port", {{DB::make_intrusive<DataTypeString>(), "http://example.com:99999"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("port", {{std::make_shared<DataTypeString>(), "http://example.com:99999"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 }
 
 TEST(PortFunction, TwoArgumentWithRFC)
@@ -212,20 +212,20 @@ TEST(PortFunction, TwoArgumentWithRFC)
     // Test two-argument form for portRFC
 
     // Explicit port with default
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://example.com:80"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(80));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://example.com:80"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(80));
 
     // URL with no port should return default
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://example.com"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://example.com"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // Empty port suffix should return default
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://example.com:"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://example.com:"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // Non-digit suffix should return default
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://example.com:xyz"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://example.com:xyz"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with scheme + userinfo, no port: should return default (regression for sanitizer report)
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://user@example.com"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://user@example.com"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(443));
 
     // URL with scheme + userinfo + explicit port: should return that port
-    EXPECT_EQ(evaluateFunction("portRFC", {{DB::make_intrusive<DataTypeString>(), "http://user@example.com:8080"}, {DB::make_intrusive<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
+    EXPECT_EQ(evaluateFunction("portRFC", {{std::make_shared<DataTypeString>(), "http://user@example.com:8080"}, {std::make_shared<DataTypeUInt16>(), UInt64(443)}}), UInt64(8080));
 }

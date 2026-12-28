@@ -21,11 +21,6 @@ The maximum number of jobs that can be scheduled on thread pool for parsing inpu
 A value of `0` means unlimited.
 </Note>
 
-## format_schema_cache_max_entries {#format_schema_cache_max_entries}
-
-<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
-The maximum number of schemas given in the `format_schema` setting with [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'string'` or `'query'` that are kept as files in the `__cache__` subdirectory of [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path), and the maximum number of compiled [Protobuf](/reference/formats/Protobuf/Protobuf) schemas kept in memory. When there are more, the least recently used ones are deleted. 0 means no limit. Applied at server startup.
-
 ## format_schema_path {#format_schema_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="No" />

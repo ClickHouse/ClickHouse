@@ -8,7 +8,7 @@ using namespace DB;
 
 TEST(SparseSerialization, OffsetsStreamHasNoType)
 {
-    auto type = DB::make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     auto serialization = SerializationSparse::create(type->getDefaultSerialization());
 
     bool offsets_have_type = true;

@@ -40,27 +40,15 @@ RUN arch="$(uname -m)" \
 # S3 (SeaweedFS) and Azure (azurite-rs) emulators, so fuzzed object storage queries reach the server
 # code instead of failing to connect. Keep the versions in sync with `ci/docker/stateless-test`.
 ARG SEAWEEDFS_VERSION=4.48
-ARG AZURITE_RS_VERSION=v0.1.0-1d92c4f
+ARG AZURITE_RS_VERSION=v0.1.0-1bc0ba9
 ARG TARGETARCH
-# Retried until the archive unpacks: GitHub's release CDN sometimes returns an error page with a 2xx status.
 RUN arch=${TARGETARCH:-amd64} \
-    && for attempt in 1 2 3 4 5; do \
-        curl -fL --connect-timeout 60 --max-time 600 \
-            "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
-        && tar -xzf /tmp/seaweedfs.tar.gz -C / weed && break; \
-        [ "$attempt" -lt 5 ] || exit 1; \
-        sleep 15; \
-    done \
+    && curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \
+        "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
+    && tar -xzf /tmp/seaweedfs.tar.gz -C / weed \
     && rm /tmp/seaweedfs.tar.gz \
     && chmod +x /weed \
-    && for attempt in 1 2 3 4 5; do \
-        curl -fsSL --connect-timeout 60 --max-time 600 \
-            "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" -o /tmp/azurite-rs.tar.gz \
-        && tar -xzf /tmp/azurite-rs.tar.gz -C /usr/local/bin/ && break; \
-        [ "$attempt" -lt 5 ] || exit 1; \
-        sleep 15; \
-    done \
-    && rm /tmp/azurite-rs.tar.gz \
+    && curl -fsSL "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" | tar -xz -C /usr/local/bin/ \
     && mv /usr/local/bin/azurite-rs-linux-${arch} /usr/local/bin/azurite-rs \
     && chmod +x /usr/local/bin/azurite-rs
 

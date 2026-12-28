@@ -1,10 +1,3 @@
-/// The sampling query profiler arms a POSIX timer that raises `SIGPROF` on a thread and walks
-/// that thread's stack from the signal context. Windows has neither the signal nor the
-/// context; the equivalent would be a timer thread plus `SuspendThread`/`GetThreadContext`,
-/// which is a different design rather than a port. See
-/// docs/en/development/build-cross-windows.md.
-#if !defined(OS_WINDOWS)
-
 #include <Common/QueryProfiler.h>
 
 #include <IO/WriteHelpers.h>
@@ -536,7 +529,7 @@ namespace
 
 template <typename ProfilerImpl>
 QueryProfilerBase<ProfilerImpl>::QueryProfilerBase(
-    [[maybe_unused]] UInt64 thread_id, [[maybe_unused]] int clock_type, [[maybe_unused]] UInt64 period, int pause_signal_)
+    [[maybe_unused]] UInt64 thread_id, [[maybe_unused]] int clock_type, [[maybe_unused]] UInt64 period, [[maybe_unused]] int pause_signal_)
     : log(getLogger("QueryProfiler")), pause_signal(pause_signal_)
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
@@ -609,14 +602,13 @@ QueryProfilerBase<ProfilerImpl>::QueryProfilerBase(
 
 
 template <typename ProfilerImpl>
-void QueryProfilerBase<ProfilerImpl>::setPeriod(UInt64 period_)
+void QueryProfilerBase<ProfilerImpl>::setPeriod([[maybe_unused]] UInt64 period_)
 {
 #if defined(SIGEV_THREAD_ID) && defined(OS_HAS_SIGNAL_HANDLERS)
     timer.set(period_);
 #elif defined(OS_DARWIN)
     ProfilerSampler::instance().setThreadPeriod(pthread_self(), pause_signal, period_);
 #else
-    UNUSED(period_);
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "QueryProfiler requires SIGEV_THREAD_ID");
 #endif
 }
@@ -676,5 +668,3 @@ void QueryProfilerCPU::signalHandler(int sig, siginfo_t * info, void * context)
 }
 
 }
-
-#endif

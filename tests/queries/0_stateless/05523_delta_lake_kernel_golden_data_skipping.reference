@@ -112,9 +112,9 @@ data-skipping-basic-stats-all-types-columnmapping-name	as_int = 0 AND as_string 
 data-skipping-basic-stats-all-types-columnmapping-name	as_int = 1 OR as_string = \'0\'	1	1	1
 data-skipping-change-stats-collected-across-versions	1	3	3	0
 data-skipping-change-stats-collected-across-versions	col1 = 0	3	3	3
-data-skipping-change-stats-collected-across-versions	col1 > 0	0	0	3
+data-skipping-change-stats-collected-across-versions	col1 > 0	0	0	1
 data-skipping-change-stats-collected-across-versions	col2 = 0	3	3	3
-data-skipping-change-stats-collected-across-versions	col2 > 0	0	0	3
+data-skipping-change-stats-collected-across-versions	col2 > 0	0	0	2
 data-skipping-change-stats-collected-across-versions	col2 IS NULL	0	0	3
 data-skipping-partition-and-data-column	1	4	4	0
 data-skipping-partition-and-data-column	part = 0	2	2	2

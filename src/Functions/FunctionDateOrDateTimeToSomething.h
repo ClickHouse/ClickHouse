@@ -22,14 +22,13 @@ public:
 
     [[nodiscard]] String getSignatureString() const override
     {
-        const String arg{firstArgumentTypeClass<Transform>()};
         if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
         {
             /// Timezone is optional. When the 2nd argument is present it is attached to the
             /// return type; otherwise the source argument's own time zone is propagated
             /// (e.g. `toStartOfHour(x::DateTime('UTC'))` stays `DateTime('UTC')`).
-            return "(T : " + arg + ") -> DateTime(timezoneOf(T))"
-                   " OR (T : " + arg + ", const tz String) -> DateTime(tz)";
+            return "(T : DateOrDateTime) -> DateTime(timezoneOf(T))"
+                   " OR (T : DateOrDateTime, const tz String) -> DateTime(tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
         {
@@ -47,8 +46,8 @@ public:
                 ? "scaleOf(T)"
                 : "max(scaleOf(T), " + min_scale + ")";
 
-            return "(T : " + arg + ") -> DateTime64(" + scale_expr + ", timezoneOf(T))"
-                   " OR (T : " + arg + ", const tz String) -> DateTime64(" + scale_expr + ", tz)";
+            return "(T : DateOrDateTime) -> DateTime64(" + scale_expr + ", timezoneOf(T))"
+                   " OR (T : DateOrDateTime, const tz String) -> DateTime64(" + scale_expr + ", tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeTime64>)
         {
@@ -66,11 +65,11 @@ public:
 
             /// DataTypeTime64 doesn't carry a timezone of its own, but the 2nd arg is still
             /// accepted. Since both branches return the same shape, an optional group works.
-            return "(T : " + arg + ", [const tz String]) -> Time64(" + scale_expr + ")";
+            return "(T : DateOrDateTime, [const tz String]) -> Time64(" + scale_expr + ")";
         }
         else
         {
-            return "(" + arg + ", [String]) -> " + ToDataType{}.getName();
+            return "(DateOrDateTime, [String]) -> " + ToDataType{}.getName();
         }
     }
 
@@ -121,7 +120,7 @@ public:
                     required.toLowercasedKeyword(),
                     interval_type.getName());
 
-            return make_intrusive<DataTypeInt64>();
+            return std::make_shared<DataTypeInt64>();
         }
 
         /// Preserve the legacy rejection of an explicitly provided empty timezone for the
@@ -143,7 +142,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         /// If result type is DateTime or DateTime64 we don't know the timezone and scale without argument types.
-        /// Keep this branch as the `if constexpr` so `make_intrusive<ToDataType>()` is not instantiated
+        /// Keep this branch as the `if constexpr` so `std::make_shared<ToDataType>()` is not instantiated
         /// for types without a default constructor (e.g. DataTypeDateTime64).
         if constexpr (std::is_same_v<ToDataType, DataTypeDateTime> || std::is_same_v<ToDataType, DataTypeTime> || std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>)
             return nullptr;
@@ -152,8 +151,8 @@ public:
             /// Extract-capable functions widen to Int64 for Interval; the narrow `ToDataType`
             /// would wrap an out-of-range interval. Int64 fits every supported result.
             if (this->acceptsIntervalArgument())
-                return make_intrusive<DataTypeInt64>();
-            return make_intrusive<ToDataType>();
+                return std::make_shared<DataTypeInt64>();
+            return std::make_shared<ToDataType>();
         }
     }
 
@@ -161,24 +160,24 @@ public:
     {
         const IDataType * from_type = arguments[0].type.get();
 
-        if (isInterval(*from_type))
+        if (isInterval(from_type))
             return executeOnInterval(arguments, result_type, input_rows_count);
-        if (isDate(*from_type))
+        if (isDate(from_type))
             return DateTimeTransformImpl<DataTypeDate, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isDate32(*from_type))
+        if (isDate32(from_type))
             return DateTimeTransformImpl<DataTypeDate32, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isTime(*from_type))
+        if (isTime(from_type))
             return DateTimeTransformImpl<DataTypeTime, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isTime64(*from_type))
+        if (isTime64(from_type))
         {
             const auto scale = static_cast<const DataTypeTime64 *>(from_type)->getScale();
             const TransformTime64<Transform> transformer(scale);
             return DateTimeTransformImpl<DataTypeTime64, ToDataType, decltype(transformer)>::execute(
                 arguments, result_type, input_rows_count, transformer);
         }
-        if (isDateTime(*from_type))
+        if (isDateTime(from_type))
             return DateTimeTransformImpl<DataTypeDateTime, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isDateTime64(*from_type))
+        if (isDateTime64(from_type))
         {
             const auto scale = static_cast<const DataTypeDateTime64 *>(from_type)->getScale();
             const TransformDateTime64<Transform> transformer(scale);

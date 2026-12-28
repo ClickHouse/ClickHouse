@@ -14,7 +14,7 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts;
 
 -- The identifiers are written explicitly into the inner tables, so they are declared as UInt64.
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12 TAGS INNER COLUMNS (id UInt64);
+CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64);
 
 -- A time series written through the table gets the time range of its samples.
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('host', 'h2'), [(toDateTime64(2000, 3), 3.)]);
@@ -29,8 +29,8 @@ INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts) (
 SELECT min_time, max_time FROM timeSeriesTimeRanges(ts) ORDER BY min_time;
 
 -- h1 is hidden from all the selectors: without the filter the results would be 5, 4 and 4.
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm', min_time = 0, max_time = 2500, return_columns = 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', min_time = 0, max_time = 2500, return_columns = 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', min_time = 0, max_time = 1500, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm', 0, 2500, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', 0, 2500, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', 0, 1500, 'samples');
 
 DROP TABLE ts;

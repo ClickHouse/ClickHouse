@@ -6,7 +6,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <IO/Operators.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -45,7 +44,7 @@ public:
         bool if_exists{false};   /// If this directive is used, one will not get an error if the table/database/dictionary to be renamed/exchanged doesn't exist.
     };
 
-    using Elements = VectorWithMemoryTracking<Element>;
+    using Elements = std::vector<Element>;
 
     bool exchange{false};   /// For EXCHANGE TABLES
     bool database{false};   /// For RENAME DATABASE

@@ -22,44 +22,50 @@ ColumnsDescription AsynchronousMetricLogElement::getColumnsDescription()
     {
         {
             "hostname",
-            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Hostname of the server executing the query."
         },
         {
             "clickhouse_version",
-            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Version of the ClickHouse server that produced the row."
         },
         {
             "system_processor",
-            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "CPU architecture of the ClickHouse server that produced the row."
         },
         {
             "event_date",
-            make_intrusive<DataTypeDate>(),
-            parseQuery(codec_parser, "(Delta(2), Default)", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            std::make_shared<DataTypeDate>(),
+            parseQuery(codec_parser, "(Delta(2), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event date."
         },
         {
             "event_time",
-            make_intrusive<DataTypeDateTime>(),
-            parseQuery(codec_parser, "(Delta(4), Default)", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            std::make_shared<DataTypeDateTime>(),
+            parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event time."
         },
         {
             "metric",
-            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Metric name."
         },
         {
             "key",
-            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "The key of a key-value metric, e.g. the CPU core number or the block device name. Empty for scalar metrics."
         },
         {
             "value",
-            make_intrusive<DataTypeFloat64>(),
+            std::make_shared<DataTypeFloat64>(),
+            parseQuery(codec_parser, "(ZSTD(3))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Metric value."
         }
     };
@@ -69,22 +75,14 @@ void AsynchronousMetricLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx]->insert(getFQDNOrHostName());
-    ++column_idx;
-    columns[column_idx]->insert(VERSION_STRING);
-    ++column_idx;
-    columns[column_idx]->insert(SYSTEM_PROCESSOR);
-    ++column_idx;
-    columns[column_idx]->insert(event_date);
-    ++column_idx;
-    columns[column_idx]->insert(event_time);
-    ++column_idx;
-    columns[column_idx]->insert(metric_name);
-    ++column_idx;
-    columns[column_idx]->insert(key);
-    ++column_idx;
-    columns[column_idx]->insert(value);
-    ++column_idx;
+    columns[column_idx++]->insert(getFQDNOrHostName());
+    columns[column_idx++]->insert(VERSION_STRING);
+    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
+    columns[column_idx++]->insert(event_date);
+    columns[column_idx++]->insert(event_time);
+    columns[column_idx++]->insert(metric_name);
+    columns[column_idx++]->insert(key);
+    columns[column_idx++]->insert(value);
 }
 
 void AsynchronousMetricLog::addValues(const AsynchronousMetricValues & values)

@@ -6,7 +6,7 @@
 # that they keep honoring `network_compression_method` without inheriting the rest of the session.
 # In particular a session-level `dialect` must not leak into them, because `Connection::sendQuery`
 # serializes every changed setting into the query packet and the server would then try to parse
-# these SQL queries as Kusto or PromQL.
+# these SQL queries as Kusto or PRQL.
 #
 # Dropping the session `dialect` is only half of it: the server takes the parser from the effective
 # `dialect` of the authenticated user, so a settings profile that defaults to a foreign dialect breaks
@@ -26,7 +26,7 @@ set profile "profile_$env(CLICKHOUSE_DATABASE)"
 
 log_user 0
 set timeout 60
-match_max -d 100000
+match_max 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }

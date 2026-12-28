@@ -8,7 +8,6 @@
 #include <IO/WriteIntText.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -21,6 +20,7 @@
 #include <fmt/core.h>
 #include <cstddef>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -43,9 +43,10 @@ void WriteBufferFromHTTPServerResponse::startSendHeaders()
 
     headers_started_sending = true;
 
-    WriteBufferFromOwnString header;
+    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
     response.writeStatus(header);
-    socketSendStr(header.str());
+    auto header_str = header.str();
+    socketSendBytes(header_str.data(), header_str.size());
 }
 
 void WriteBufferFromHTTPServerResponse::writeHeaderProgressImpl(const char * header_name, Progress::DisplayMode mode)
@@ -113,16 +114,10 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     writeHeaderSummary();
     writeExceptionCode();
 
-    /// Without a length or chunks, only closing the connection ends a body (RFC 9112, 6.3).
-    const auto status = response.getStatus();
-    const bool has_body = !is_http_method_head && status >= 200 && status != Poco::Net::HTTPResponse::HTTP_NO_CONTENT
-        && status != Poco::Net::HTTPResponse::HTTP_NOT_MODIFIED;
-    if (has_body && !response.getChunkedTransferEncoding() && !response.hasContentLength())
-        response.setKeepAlive(false);
-
-    WriteBufferFromOwnString header;
+    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
     response.writeHeaders(header);
-    socketSendStr(header.str());
+    auto header_str = header.str();
+    socketSendBytes(header_str.data(), header_str.size());
 
     headers_finished_sending = true;
 }
@@ -178,12 +173,6 @@ void WriteBufferFromHTTPServerResponse::onProgress(const Progress & progress, Co
     }
 
     accumulated_progress.incrementPiecewiseAtomically(progress);
-
-    /// Skip updates with nothing to show in X-ClickHouse-Progress: the async_accepted_* counters
-    /// are reported only in the summary. Note that elapsed_ns and memory_usage are not part of `empty`.
-    if (progress.empty() && !progress.elapsed_ns && !progress.memory_usage)
-        return;
-
     if (send_progress && (progress_watch.elapsed() >= send_progress_interval_ms * 1000000))
     {
         accumulated_progress.incrementElapsedNs(progress_watch.elapsed());
@@ -286,12 +275,6 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             // Set HTTP code and HTTP message. Add "X-ClickHouse-Exception-Code" header.
             // If it is not HEAD request send the message in the body.
             setExceptionCode(exception_code_);
-
-            /// Without a usable compression buffer (e.g. it has been canceled by a compression
-            /// failure before producing any output) the exception message below is written raw, so
-            /// the pending Content-Encoding must not be sent, or the body would be mislabeled.
-            if (!use_compression_buffer)
-                compression_method = CompressionMethod::None;
 
             auto & out = use_compression_buffer ? *compression_buffer : *this;
             writeString(message, out);
@@ -423,8 +406,6 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
     }
     catch (...)
     {
-        /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
-        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         tryLogCurrentException(__PRETTY_FUNCTION__, "Failed to send exception to the response write buffer.");
 
         if (use_compression_buffer)

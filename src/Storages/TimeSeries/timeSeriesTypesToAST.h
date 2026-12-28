@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/Decimal.h>
 
@@ -8,6 +7,7 @@
 namespace DB
 {
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 /// Converts a timestamp to SQL.
 /// The function assumes that `timestamp` uses the same decimal scale as `timestamp_data_type`.

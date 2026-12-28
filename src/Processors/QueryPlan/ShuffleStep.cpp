@@ -53,7 +53,7 @@ SharedHeader makeOutputHeader(const SharedHeader & input_header, const std::opti
     auto header = *input_header;
     if (header.has(key->column_name))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The shuffle key column {} already exists", key->column_name);
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     header.insert({type->createColumn(), type, key->column_name});
     return std::make_shared<const Block>(std::move(header));
 }
@@ -174,9 +174,7 @@ void ShuffleStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         {
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return totals_transform(header);
-            const size_t current_range_index = range_index;
-            ++range_index;
-            return std::make_shared<ShuffleTransform>(header, output_header, key_description, max_block_size, current_range_index, num_ranges);
+            return std::make_shared<ShuffleTransform>(header, output_header, key_description, max_block_size, range_index++, num_ranges);
         });
 
     if (pipeline.getNumStreams() > 1)

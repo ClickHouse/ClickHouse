@@ -307,17 +307,13 @@ struct AggregateFunctionMergedJSONPatchData
 
     void insertResultInto(
         IColumn & to,
-        const IDataType & result_type,
         const UnorderedMapWithMemoryTracking<String, SerializationPtr> & typed_path_serializations) const
     {
         auto & result_column = assert_cast<ColumnObject &>(to);
 
         if (entries.empty())
         {
-            if (result_type.isDefaultInsertTrivial())
-                result_column.insertDefault();
-            else
-                result_type.insertDefaultInto(result_column);
+            result_column.insertDefault();
             return;
         }
 
@@ -332,7 +328,7 @@ struct AggregateFunctionMergedJSONPatchData
                 ReadBufferFromString val_buf(entry.value_blob);
                 auto ser_it = typed_path_serializations.find(String(path));
                 if (ser_it != typed_path_serializations.end())
-                    ser_it->second->deserializeBinary(*typed_it->second, val_buf, getDefaultFormatSettings());
+                    ser_it->second->deserializeBinary(*typed_it->second, val_buf, {});
             }
             else
             {
@@ -340,11 +336,11 @@ struct AggregateFunctionMergedJSONPatchData
                 if (auto dynamic_it = result_column.getDynamicPathsPtrs().find(path);
                     dynamic_it != result_column.getDynamicPathsPtrs().end())
                 {
-                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_it->second, val_buf, getDefaultFormatSettings());
+                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_it->second, val_buf, {});
                 }
                 else if (auto * dynamic_path_column = result_column.tryToAddNewDynamicPath(path))
                 {
-                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_path_column, val_buf, getDefaultFormatSettings());
+                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_path_column, val_buf, {});
                 }
                 else
                 {
@@ -433,7 +429,7 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        this->data(place).insertResultInto(to, *this->result_type, typed_path_serializations);
+        this->data(place).insertResultInto(to, typed_path_serializations);
     }
 };
 

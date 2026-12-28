@@ -1,8 +1,0 @@
-nested, count only	5
-nested, full read	5	10
-empty, count only	0
-empty, full read	0
-appended blocks, count only	7
-appended blocks, full read	7	9
-compact, count only	4
-compact, full read	4	6

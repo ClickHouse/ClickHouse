@@ -1,15 +1,12 @@
 #pragma once
 
-#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
 #include <base/defines.h>
 #include <base/sort.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -18,7 +15,6 @@ struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
@@ -83,7 +79,7 @@ namespace detail
         void serialize(WriteBuffer & buf) const
         {
             writeBinaryLittleEndian(count, buf);
-            writeArrayLittleEndian(elems, count, buf);
+            buf.write(reinterpret_cast<const char *>(elems), count * sizeof(elems[0]));
         }
 
         void deserialize(ReadBuffer & buf)
@@ -92,7 +88,7 @@ namespace detail
             readBinaryLittleEndian(new_count, buf);
             if (new_count > TINY_MAX_ELEMS)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The number of elements {} for the 'tiny' kind of quantileTiming is exceeding the maximum of {}", new_count, TINY_MAX_ELEMS);
-            readArrayLittleEndian(elems, new_count, buf);
+            buf.readStrict(reinterpret_cast<char *>(elems), new_count * sizeof(elems[0]));
             count = new_count;
         }
 
@@ -169,7 +165,7 @@ namespace detail
         void serialize(WriteBuffer & buf) const
         {
             writeBinaryLittleEndian(elems.size(), buf);
-            writeArrayLittleEndian(elems.data(), elems.size(), buf);
+            buf.write(reinterpret_cast<const char *>(elems.data()), elems.size() * sizeof(elems[0]));
         }
 
         void deserialize(ReadBuffer & buf)
@@ -178,12 +174,9 @@ namespace detail
             readBinaryLittleEndian(size, buf);
             if (size > 10'000)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The number of elements {} for the 'medium' kind of quantileTiming is too large", size);
-            /// The 'medium' kind is created only when the 'tiny' one is full, and the state is then treated as nonempty.
-            if (size == 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The 'medium' kind of quantileTiming is empty");
 
             elems.resize(size);
-            readArrayLittleEndian(elems.data(), size, buf);
+            buf.readStrict(reinterpret_cast<char *>(elems.data()), size * sizeof(elems[0]));
         }
 
         UInt16 get(double level)
@@ -249,6 +242,8 @@ namespace detail
     #define BIG_SIZE ((BIG_THRESHOLD - SMALL_THRESHOLD) / BIG_PRECISION)
     #define BIG_PRECISION 16
 
+    #define SIZE_OF_LARGE_WITHOUT_COUNT ((SMALL_THRESHOLD + BIG_SIZE) * sizeof(UInt64))
+
 
     /** For a large number of values. The size is about 22 680 bytes.
       */
@@ -271,7 +266,7 @@ namespace detail
         {
             return static_cast<UInt16>(
                 (i * BIG_PRECISION) + SMALL_THRESHOLD
-                + common::subIgnoreOverflow(intHash32<0>(i) % BIG_PRECISION, BIG_PRECISION / 2));    /// A small randomization so that it is not noticeable that all the values are even.
+                + (intHash32<0>(i) % BIG_PRECISION - (BIG_PRECISION / 2)));    /// A small randomization so that it is not noticeable that all the values are even.
         }
 
         /// Lets you scroll through the histogram values, skipping zeros.
@@ -319,86 +314,40 @@ namespace detail
             memset(this, 0, sizeof(*this));
         }
 
-        /// A weight is a number of occurrences: a sum that does not fit is rejected instead of wrapping around, which
-        /// would make the state forget the dominant value.
-        static void addWeight(UInt64 & sum, UInt64 weight)
-        {
-            if (common::addOverflow(sum, weight, sum))
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The sum of weights in `quantileTimingWeighted` does not fit UInt64");
-        }
-
-        /// For a state that is filled only by this function, such as the one just created from a smaller kind: a count
-        /// that grows by one from zero cannot reach the maximum of `UInt64`.
         void insert(UInt64 x) noexcept
         {
-            ++count;
-
-            if (x < SMALL_THRESHOLD)
-                ++count_small[x];
-            else if (x < BIG_THRESHOLD)
-                ++count_big[(x - SMALL_THRESHOLD) / BIG_PRECISION];
+            insertWeighted(x, 1);
         }
 
-        /// For a state that may hold the sums of weights of another state or a deserialized one, whose counters may
-        /// already be the maximum of `UInt64`: a count that does not fit is rejected as in `insertWeighted`.
-        void insertChecked(UInt64 x)
+        void insertWeighted(UInt64 x, size_t weight) noexcept
         {
-            UInt64 * bin = nullptr;
-            if (x < SMALL_THRESHOLD)
-                bin = &count_small[x];
-            else if (x < BIG_THRESHOLD)
-                bin = &count_big[(x - SMALL_THRESHOLD) / BIG_PRECISION];
-
-            if (count == std::numeric_limits<UInt64>::max() || (bin && *bin == std::numeric_limits<UInt64>::max())) [[unlikely]]
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The sum of weights in `quantileTimingWeighted` does not fit UInt64");
-
-            ++count;
-            if (bin)
-                ++*bin;
-        }
-
-        void insertWeighted(UInt64 x, size_t weight)
-        {
-            addWeight(count, weight);
+            count += weight;
 
             if (x < SMALL_THRESHOLD)
-                addWeight(count_small[x], weight);
+                count_small[x] += weight;
             else if (x < BIG_THRESHOLD)
-                addWeight(count_big[(x - SMALL_THRESHOLD) / BIG_PRECISION], weight);
+                count_big[(x - SMALL_THRESHOLD) / BIG_PRECISION] += weight;
         }
 
-        /// The overflow is checked once after the loops, so that they are still vectorized.
-        void merge(const QuantileTimingLarge & rhs)
+        void merge(const QuantileTimingLarge & rhs) noexcept
         {
-            addWeight(count, rhs.count);
-
-            bool overflow = false;
+            count += rhs.count;
 
             for (size_t i = 0; i < SMALL_THRESHOLD; ++i)
-            {
-                count_small[i] = common::addIgnoreOverflow(count_small[i], rhs.count_small[i]);
-                overflow |= count_small[i] < rhs.count_small[i];
-            }
+                count_small[i] += rhs.count_small[i];
 
             for (size_t i = 0; i < BIG_SIZE; ++i)
-            {
-                count_big[i] = common::addIgnoreOverflow(count_big[i], rhs.count_big[i]);
-                overflow |= count_big[i] < rhs.count_big[i];
-            }
-
-            if (overflow)
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The sum of weights in `quantileTimingWeighted` does not fit UInt64");
+                count_big[i] += rhs.count_big[i];
         }
 
         void serialize(WriteBuffer & buf) const
         {
             writeBinaryLittleEndian(count, buf);
 
-            if (common::mulIgnoreOverflow(count, 2) > SMALL_THRESHOLD + BIG_SIZE)
+            if (count * 2 > SMALL_THRESHOLD + BIG_SIZE)
             {
-                /// Simple serialization for a heavily dense case: all the counters, `count_small` and then `count_big`.
-                writeArrayLittleEndian(count_small, SMALL_THRESHOLD, buf);
-                writeArrayLittleEndian(count_big, BIG_SIZE, buf);
+                /// Simple serialization for a heavily dense case.
+                buf.write(reinterpret_cast<const char *>(this) + sizeof(count), SIZE_OF_LARGE_WITHOUT_COUNT);
             }
             else
             {
@@ -431,10 +380,9 @@ namespace detail
         {
             readBinaryLittleEndian(count, buf);
 
-            if (common::mulIgnoreOverflow(count, 2) > SMALL_THRESHOLD + BIG_SIZE)
+            if (count * 2 > SMALL_THRESHOLD + BIG_SIZE)
             {
-                readArrayLittleEndian(count_small, SMALL_THRESHOLD, buf);
-                readArrayLittleEndian(count_big, BIG_SIZE, buf);
+                buf.readStrict(reinterpret_cast<char *>(this) + sizeof(count), SIZE_OF_LARGE_WITHOUT_COUNT);
             }
             else
             {
@@ -651,8 +599,6 @@ public:
                     medium.insert(x);
             }
             else
-                /// A state that rows are added to one by one is built from such rows, and its count grows by one, so the
-                /// unchecked insertion is enough and keeps this loop fast.
                 large->insert(x);
         }
     }
@@ -730,12 +676,12 @@ public:
         else if (kind == Kind::Large && rhs_kind == Kind::Tiny)
         {
             for (size_t i = 0; i < rhs.tiny.count; ++i)
-                large->insertChecked(rhs.tiny.elems[i]);
+                large->insert(rhs.tiny.elems[i]);
         }
         else if (kind == Kind::Large && rhs_kind == Kind::Medium)
         {
             for (const auto & elem : rhs.medium.elems)
-                large->insertChecked(elem);
+                large->insert(elem);
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Logical error in QuantileTiming::merge function: not all cases are covered");

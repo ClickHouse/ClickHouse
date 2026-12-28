@@ -15,11 +15,15 @@ doc_type: 'reference'
 | -- | -- | -- |
 | ✔  | ✔  |    |
 
-## 설명 {#description}
+<div id="description">
+  ## 설명
+</div>
 
 ClickHouse는 [MessagePack](https://msgpack.org/) 데이터 파일을 읽고 쓸 수 있습니다.
 
-## 데이터 타입 매핑 {#data-types-matching}
+<div id="data-types-matching">
+  ## 데이터 타입 매핑
+</div>
 
 | MessagePack 데이터 타입 (`INSERT`)                                      | ClickHouse 데이터 타입                                                             | MessagePack 데이터 타입 (`SELECT`)      |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------- |
@@ -39,12 +43,14 @@ ClickHouse는 [MessagePack](https://msgpack.org/) 데이터 파일을 읽고 쓸
 | `uint 32`                                                          | [`IPv4`](/ko/reference/data-types/ipv4)                                          | `uint 32`                          |
 | `bin 8`                                                            | [`String`](/ko/reference/data-types/string)                                      | `bin 8`                            |
 | `int 8`                                                            | [`Enum8`](/ko/reference/data-types/enum)                                         | `int 8`                            |
-| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`/`(U)Int512`](/ko/reference/data-types/int-uint)         | `bin 8`                            |
+| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`](/ko/reference/data-types/int-uint)                     | `bin 8`                            |
 | `int 32`                                                           | [`Decimal32`](/ko/reference/data-types/decimal)                                  | `int 32`                           |
 | `int 64`                                                           | [`Decimal64`](/ko/reference/data-types/decimal)                                  | `int 64`                           |
-| `bin 8`                                                            | [`Decimal128`/`Decimal256`/`Decimal512`](/ko/reference/data-types/decimal)       | `bin 8 `                           |
+| `bin 8`                                                            | [`Decimal128`/`Decimal256`](/ko/reference/data-types/decimal)                    | `bin 8 `                           |
 
-## 사용 예시 {#example-usage}
+<div id="example-usage">
+  ## 사용 예시
+</div>
 
 파일 &quot;.msgpk&quot;에 쓰는 예시:
 
@@ -54,7 +60,9 @@ $ clickhouse-client --query="INSERT INTO msgpack VALUES ([0, 1, 2, 3, 42, 253, 2
 $ clickhouse-client --query="SELECT * FROM msgpack FORMAT MsgPack" > tmp_msgpack.msgpk;
 ```
 
-## 포맷 설정 {#format-settings}
+<div id="format-settings">
+  ## 포맷 설정
+</div>
 
 | 설정                                                                                                                                 | 설명                                                      | 기본값   |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ----- |

@@ -18,6 +18,11 @@ namespace DB
 namespace
 {
 
+bool isControlOrDeleteASCII(char c)
+{
+    return isControlASCII(c) || c == 0x7F;
+}
+
 /// RFC 9110 OWS is SP or HTAB; `skipWhitespaceIfAny` and `Poco::trimRightInPlace` also take `\f` and `\v`.
 void skipOptionalWhitespace(ReadBuffer & in)
 {
@@ -54,7 +59,7 @@ void readHeaders(
     size_t max_value_length,
     size_t max_total_size)
 {
-    char ch = 0;
+    char ch = 0;  // silence uninitialized warning from gcc-*
     std::string name;
     std::string value;
 

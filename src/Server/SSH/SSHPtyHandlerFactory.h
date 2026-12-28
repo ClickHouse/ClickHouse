@@ -63,19 +63,21 @@ public:
         /// underscore because RFC 4253 forbids spaces and '-' in this field.
         ssh_bind.setBanner(std::string("ClickHouse_") + VERSION_STRING);
 
-        bool has_host_key = false;
-        for (const auto * setting_name : {"ssh_server.host_rsa_key", "ssh_server.host_ecdsa_key", "ssh_server.host_ed25519_key"})
-        {
-            const auto key_path = config.getString(setting_name, "");
-            if (key_path.empty())
-                continue;
-            ssh_bind.setHostKey(setting_name, key_path);
-            has_host_key = true;
-        }
-        if (!has_host_key)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Host key for ssh endpoint is not initialized");
+        String prefix = "ssh_server.";
+        auto rsa_key = config.getString(prefix + "host_rsa_key", "");
+        auto ecdsa_key = config.getString(prefix + "host_ecdsa_key", "");
+        auto ed25519_key = config.getString(prefix + "host_ed25519_key", "");
 
-        enable_client_options_passing = config.getBool("ssh_server.enable_client_options_passing", false);
+        if (rsa_key.empty() && ecdsa_key.empty() && ed25519_key.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Host key for ssh endpoint is not initialized");
+        if (!rsa_key.empty())
+            ssh_bind.setHostKey(rsa_key);
+        if (!ecdsa_key.empty())
+            ssh_bind.setHostKey(ecdsa_key);
+        if (!ed25519_key.empty())
+            ssh_bind.setHostKey(ed25519_key);
+
+        enable_client_options_passing = config.getBool(prefix + "enable_client_options_passing", false);
         if (enable_client_options_passing)
             LOG_WARNING(log, "Client options propagation is enabled. This is considered unsafe and shouldn't be used in production.");
     }

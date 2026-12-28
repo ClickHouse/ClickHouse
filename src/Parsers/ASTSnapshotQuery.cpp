@@ -12,7 +12,7 @@ namespace
 using Element = ASTSnapshotQuery::Element;
 using ElementType = ASTSnapshotQuery::ElementType;
 
-void formatExceptDatabases(const ExceptDatabaseNames & except_databases, WriteBuffer & ostr, const IAST::FormatSettings &)
+void formatExceptDatabases(const std::set<String> & except_databases, WriteBuffer & ostr, const IAST::FormatSettings &)
 {
     if (except_databases.empty())
         return;
@@ -29,7 +29,7 @@ void formatExceptDatabases(const ExceptDatabaseNames & except_databases, WriteBu
 }
 
 void formatExceptTables(
-    const ExceptTableNames & except_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names = false)
+    const std::set<DatabaseAndTableName> & except_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names = false)
 {
     if (except_tables.empty())
         return;

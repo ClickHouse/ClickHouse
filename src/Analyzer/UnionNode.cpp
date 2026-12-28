@@ -57,7 +57,7 @@ UnionNode::UnionNode(
     SettingsChanges settings_changes_,
     std::vector<String> default_settings_,
     NameToNameVector query_parameters_)
-    : ITableExpressionNode(QueryTreeNodeType::UNION, children_size)
+    : ITableExpressionNode(children_size)
     , context(std::move(context_))
     , union_mode(union_mode_)
     , settings_changes(std::move(settings_changes_))
@@ -181,16 +181,6 @@ void UnionNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
         else if (auto * union_node_typed = query_node->as<UnionNode>())
             union_node_typed->removeUnusedProjectionColumns(used_projection_columns_indexes);
     }
-
-    if (!projection_column_display_names.empty())
-    {
-        Names kept_display_names;
-        kept_display_names.reserve(used_projection_columns_indexes.size());
-        for (size_t i = 0; i < projection_column_display_names.size(); ++i)
-            if (used_projection_columns_indexes.contains(i))
-                kept_display_names.push_back(projection_column_display_names[i]);
-        projection_column_display_names = std::move(kept_display_names);
-    }
 }
 
 void UnionNode::addCorrelatedColumn(const QueryTreeNodePtr & correlated_column)
@@ -223,18 +213,8 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (is_recursive_cte)
         buffer << ", is_recursive_cte: " << is_recursive_cte;
 
-    if (is_removal_of_unused_columns_deferred)
-        buffer << ", is_removal_of_unused_columns_deferred: " << is_removal_of_unused_columns_deferred;
-
     if (recursive_cte_table)
         buffer << ", recursive_cte_table: " << recursive_cte_table->storage->getStorageID().getNameForLogs();
-
-    if (!recursive_cte_key_columns.empty())
-    {
-        buffer << ", recursive_cte_key_columns: ";
-        for (size_t i = 0; i < recursive_cte_key_columns.size(); ++i)
-            buffer << (i != 0 ? ", " : "") << recursive_cte_key_columns[i];
-    }
 
     if (!cte_name.empty())
         buffer << ", cte_name: " << cte_name;
@@ -276,10 +256,8 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && is_cte == rhs_typed.is_cte
         && is_materialized == rhs_typed.is_materialized
         && is_recursive_cte == rhs_typed.is_recursive_cte
-        && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
-        && projection_column_display_names == rhs_typed.projection_column_display_names
         && settings_changes == rhs_typed.settings_changes
         && default_settings == rhs_typed.default_settings
         && query_parameters == rhs_typed.query_parameters;
@@ -297,13 +275,6 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         auto full_name = recursive_cte_table->getStorageID().getFullNameNotQuoted();
         state.update(full_name.size());
         state.update(full_name);
-    }
-
-    state.update(recursive_cte_key_columns.size());
-    for (const auto & key_column_name : recursive_cte_key_columns)
-    {
-        state.update(key_column_name.size());
-        state.update(key_column_name);
     }
 
     state.update(cte_name.size());
@@ -347,11 +318,8 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->is_cte = is_cte;
     result_union_node->is_materialized = is_materialized;
     result_union_node->is_recursive_cte = is_recursive_cte;
-    result_union_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_union_node->recursive_cte_table = recursive_cte_table;
-    result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
-    result_union_node->projection_column_display_names = projection_column_display_names;
 
     return result_union_node;
 }
@@ -432,13 +400,6 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 
         auto with_element_ast = make_intrusive<ASTWithElement>();
         with_element_ast->name = cte_name;
-        if (!recursive_cte_key_columns.empty())
-        {
-            auto key_columns_list_ast = make_intrusive<ASTExpressionList>();
-            for (const auto & key_column_name : recursive_cte_key_columns)
-                key_columns_list_ast->children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
-            with_element_ast->key_columns = std::move(key_columns_list_ast);
-        }
         with_element_ast->subquery = make_intrusive<ASTSubquery>(std::move(result_query));
         with_element_ast->children.push_back(with_element_ast->subquery);
 

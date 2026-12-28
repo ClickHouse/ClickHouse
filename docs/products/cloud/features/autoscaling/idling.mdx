@@ -1,5 +1,6 @@
 ---
 sidebarTitle: 'Automatic idling'
+slug: /cloud/features/autoscaling/idling
 description: 'Understand automatic idling costs, connection delays, and adaptive idling in ClickHouse Cloud'
 keywords: ['idling', 'automatic idling', 'adaptive idling', 'cost savings', 'pause']
 title: 'Automatic idling'
@@ -40,6 +41,7 @@ ClickHouse Cloud implements adaptive idling to allow background maintenance to c
 
 Adaptive idling overrides the configured inactivity duration in the following cases:
 
+- When the number of parts exceeds the maximum active parts threshold (default: 10,000), the service isn't idled so that background maintenance can continue
 - When there are ongoing merge operations, the service isn't idled until those merges complete to avoid interrupting critical data consolidation
 - Additionally, the service also adapts idle timeouts based on server initialization time:
   - If server initialization time is less than 15 minutes, no adaptive timeout is applied and the customer-configured default idle timeout is used

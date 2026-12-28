@@ -1,7 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnVector.h>
 #include <Functions/IFunction.h>
@@ -31,33 +29,20 @@ public:
     [[nodiscard]] String getName() const override { return name; }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
-    /// A non-constant bit position out of range throws for some rows only. Wide bit positions are rejected for every row.
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
-    {
-        if (arguments.empty() || !isInteger(removeNullable(recursiveRemoveLowCardinality(arguments[0].type))))
-            return false;
-
-        bool has_non_const_position = false;
-        for (size_t i = 1; i < arguments.size(); ++i)
-        {
-            if (!isNativeUInt(removeNullable(recursiveRemoveLowCardinality(arguments[i].type))))
-                return false;
-            has_non_const_position |= !arguments[i].is_const;
-        }
-        return has_non_const_position;
-    }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     [[nodiscard]] String getSignatureString() const override
     {
-        /// The value can be a wide integer (up to 512 bits, see `executeImpl`),
-        /// but a bit position must be a native unsigned integer.
-        return "(Integer, NativeUInt, ...) -> UInt8";
+        /// Both positions match the legacy checks exactly: `isInteger` for the value and
+        /// `isUInt` for every bit position, so wide integers are accepted here and rejected
+        /// later by the column dispatch, as they have always been.
+        return "(Integer, UInt, ...) -> UInt8";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeUInt8>();
+        return std::make_shared<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -65,7 +50,7 @@ public:
         const auto * value_col = arguments.front().column.get();
 
         ColumnPtr res;
-        TypeListUtils::forEach(TypeListInt{}, [&]<typename T>(TypeList<T>)
+        TypeListUtils::forEach(TypeListNativeInt{}, [&]<typename T>(TypeList<T>)
         {
             if (!res)
                 res = execute<T>(arguments, result_type, value_col, input_rows_count);
@@ -140,36 +125,23 @@ private:
 
         for (size_t i = 1; i < arguments.size(); ++i)
         {
-            if (addToConstMaskImpl<UInt8>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt16>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt32>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt64>(mask, arguments[i].column.get()))
-                continue;
-
-            out_is_const = false;
-            return {};
+            if (auto pos_col_const = checkAndGetColumnConst<ColumnVector<ValueType>>(arguments[i].column.get()))
+            {
+                const auto pos = pos_col_const->getUInt(0);
+                if (pos < 8 * sizeof(ValueType))
+                    mask = static_cast<ValueType>(mask | (static_cast<ValueType>(1) << pos));
+                else
+                    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+                                   "The bit position argument {} is out of bounds for number", static_cast<UInt64>(pos));
+            }
+            else
+            {
+                out_is_const = false;
+                return {};
+            }
         }
 
         return mask;
-    }
-
-    template <typename PosType, typename ValueType>
-    bool NO_SANITIZE_UNDEFINED addToConstMaskImpl(ValueType & mask, const IColumn * const pos_col_untyped) const
-    {
-        if (const auto pos_col_const = checkAndGetColumnConst<ColumnVector<PosType>>(pos_col_untyped))
-        {
-            const auto pos = pos_col_const->template getValue<PosType>();
-            if (pos >= 8 * sizeof(ValueType))
-                throw Exception(
-                    ErrorCodes::PARAMETER_OUT_OF_BOUND,
-                    "The bit position argument {} is out of bounds for number",
-                    static_cast<UInt64>(pos));
-
-            mask = static_cast<ValueType>(mask | (static_cast<ValueType>(1) << pos));
-            return true;
-        }
-
-        return false;
     }
 
     template <typename ValueType>

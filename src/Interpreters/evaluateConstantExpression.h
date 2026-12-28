@@ -23,7 +23,7 @@ class ConstantValue;
 
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
-using EvaluateConstantExpressionResult = std::pair<Field, DataTypePtr>;
+using EvaluateConstantExpressionResult = std::pair<Field, std::shared_ptr<const IDataType>>;
 
 /** The value of a constant expression as an owning `ConstantValue` (size-1 const column + exact type).
   * Unlike `EvaluateConstantExpressionResult`, this keeps the precise SQL type (`UInt8`, `Float32`,

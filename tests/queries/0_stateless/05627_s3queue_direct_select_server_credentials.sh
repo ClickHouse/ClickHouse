@@ -25,8 +25,7 @@ $CLICKHOUSE_CLIENT -q "
         use_environment_credentials = 1
 "
 
-# Its S3 client may fetch the host's instance metadata credentials; transient HTTP errors there log an <Error>.
-$CLICKHOUSE_CLIENT --send_logs_level=fatal -q "
+$CLICKHOUSE_CLIENT -q "
     SET ast_fuzzer_any_query = 0;
     CREATE TABLE ${TABLE} (x UInt8) ENGINE = S3Queue(${NC}, format = 'TSV')
     SETTINGS mode = 'ordered', s3_allow_server_credentials_in_user_queries = 1

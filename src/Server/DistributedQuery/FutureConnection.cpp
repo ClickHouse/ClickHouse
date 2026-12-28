@@ -29,7 +29,7 @@ bool FutureConnection::isReady() const
     return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
-const FutureConnection::Connection & FutureConnection::getConnection()
+Poco::Net::Socket FutureConnection::getSocket()
 {
     if (!isReady())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FutureConnection does not have a ready future, check is Ready() before calling getSocket()");
@@ -38,17 +38,7 @@ const FutureConnection::Connection & FutureConnection::getConnection()
     return future.get();
 }
 
-Poco::Net::Socket FutureConnection::getSocket()
-{
-    return getConnection().socket;
-}
-
-UInt64 FutureConnection::getProtocolVersion()
-{
-    return getConnection().protocol_version;
-}
-
-void FutureConnection::setSocket(Poco::Net::Socket socket, UInt64 protocol_version)
+void FutureConnection::setSocket(Poco::Net::Socket socket)
 {
     /// First completion wins; a later setSocket/cancel is a no-op (the connection already paired
     /// or the query was torn down).
@@ -56,7 +46,7 @@ void FutureConnection::setSocket(Poco::Net::Socket socket, UInt64 protocol_versi
         return;
 
     LOG_TRACE(log, "Setting socket for FutureConnection");
-    promise.set_value(Connection{.socket = socket, .protocol_version = protocol_version});
+    promise.set_value(std::move(socket));
     notifyWaiter();
 }
 

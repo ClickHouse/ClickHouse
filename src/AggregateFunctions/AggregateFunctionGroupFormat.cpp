@@ -79,7 +79,7 @@ public:
         UInt64 serialization_protocol_version_,
         FormatSettings format_settings_)
         : IAggregateFunctionDataHelper<GroupFormatData, AggregateFunctionGroupFormat>(
-              argument_types_, parameters_, make_intrusive<DataTypeString>())
+              argument_types_, parameters_, std::make_shared<DataTypeString>())
         , format_name(std::move(format_name_))
         , format_settings(std::move(format_settings_))
         , serialization_protocol_version(serialization_protocol_version_)
@@ -302,7 +302,6 @@ AggregateFunctionPtr createAggregateFunctionGroupFormat(
     /// come from the enclosing query rather than from the group being formatted, putting
     /// misleading metadata into the resulting string.
     format_settings.write_statistics = false;
-    format_settings.write_utf8_bom = false;
 
     return std::make_shared<AggregateFunctionGroupFormat>(
         argument_types, parameters, std::move(format_name), serialization_protocol_version, std::move(format_settings));

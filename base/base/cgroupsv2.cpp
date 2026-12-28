@@ -59,7 +59,7 @@ fs::path cgroupV2PathOfProcess()
 #endif
 }
 
-std::optional<std::string> getCgroupsV2PathContainingFile(std::string_view file_name)
+std::optional<std::string> getCgroupsV2PathContainingFile([[maybe_unused]] std::string_view file_name)
 {
 #if defined(OS_LINUX)
     if (!cgroupsV2Enabled())
@@ -80,7 +80,6 @@ std::optional<std::string> getCgroupsV2PathContainingFile(std::string_view file_
     }
     return {};
 #else
-    UNUSED(file_name);
     return {};
 #endif
 }

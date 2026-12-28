@@ -41,7 +41,7 @@ private:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeFloat64>();
+        return std::make_shared<DataTypeFloat64>();
     }
 
     template <typename Type>
@@ -172,13 +172,13 @@ private:
 
         if (use_32bit)
         {
-            col_ptr_left = castColumn(col_left, make_intrusive<DataTypeFloat32>());
-            col_ptr_right = castColumn(col_right, make_intrusive<DataTypeFloat32>());
+            col_ptr_left = castColumn(col_left, std::make_shared<DataTypeFloat32>());
+            col_ptr_right = castColumn(col_right, std::make_shared<DataTypeFloat32>());
         }
         else
         {
-            col_ptr_left = castColumn(col_left, make_intrusive<DataTypeFloat64>());
-            col_ptr_right = castColumn(col_right, make_intrusive<DataTypeFloat64>());
+            col_ptr_left = castColumn(col_left, std::make_shared<DataTypeFloat64>());
+            col_ptr_right = castColumn(col_right, std::make_shared<DataTypeFloat64>());
         }
 
         ColumnPtr res;

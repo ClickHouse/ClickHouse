@@ -5,8 +5,6 @@
 
 #include <unordered_map>
 #include <vector>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -16,7 +14,7 @@ namespace DB
 /// example a sparse column or a `Tuple` with a sparse element. A writer that gets this map takes these from
 /// it and does not make them again.
 /// The key is the type object of a block column, so pass blocks whose columns have the type objects of the
-/// header. Only writers of one revision take this map (checked by the `NativeWriter` constructor).
+/// header. Only writers of the current protocol revision take this map.
 struct NativeWriterTypeCache
 {
     /// A `Tuple` can have a different kind for each element, so one type can have very many kinds. The
@@ -36,12 +34,10 @@ struct NativeWriterTypeCache
         DataTypePtr source;
         DataTypePtr type;
         String name;
-        VectorWithMemoryTracking<Serialization> serializations;
+        std::vector<Serialization> serializations;
     };
 
-    UnorderedMapWithMemoryTracking<const IDataType *, Entry> entries;
-    /// The revision of the writers that made `entries`, 0 before the first one.
-    UInt64 revision = 0;
+    std::unordered_map<const IDataType *, Entry> entries;
 };
 
 }

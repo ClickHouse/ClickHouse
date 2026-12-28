@@ -101,7 +101,6 @@ def forge(label, payload, children=(), version=VERSION, out_columns=()):
         print(label, {117: "INCORRECT_DATA", 48: "NOT_IMPLEMENTED"}.get(code, "other"))
 
 X8, X16 = (("x", U8),), (("x", U16),)
-XY = (("x", U8), ("y", U16))
 IN8 = [(INPUT, "x", U8, ())]
 FILL = vu(1) + sb("x") + bytes([9]) + sb("") + NUL * 3 + b"\x01\x01" + NUL  # x ASC WITH FILL STEP 1
 
@@ -114,10 +113,7 @@ forge("source not required", FILL + interpolate(IN8, [], [("x", "zz")]), [X8])
 forge("source type differs", FILL + interpolate(IN8, [], [("x", "x")]), [X16])
 forge("too few sources", FILL + interpolate(IN8, [], []), [X8])
 forge("result not in header", FILL + interpolate(IN8 + [(ALIAS, "y", U8, (0,))], [1], [("x", "x")]), [X8])
-# The result `y` is an alias of the `UInt8` input, which is a valid expression, while the header has `y` as
-# `UInt16`. An alias that declares another type than its child would be refused by `ActionsDAG::deserialize`
-# before the step sees it.
-forge("result type differs", FILL + interpolate(IN8 + [(ALIAS, "y", U8, (0,))], [1], [("x", "x")]), [XY])
+forge("result type differs", FILL + interpolate(IN8 + [(ALIAS, "x", U16, (0,))], [1], [("x", "x")]), [X8])
 forge("well-formed", FILL + NUL + vu(0), [X8], VERSION, X8)   # no INTERPOLATE, no sets
 PYEOF
 

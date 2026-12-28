@@ -2,7 +2,6 @@
 
 #include <Core/Types.h>
 #include <Parsers/IParser.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,7 +15,7 @@ bool parseAccessFlags(IParser::Pos & pos, Expected & expected, AccessFlags & acc
 /// Parses a list of privileges which can be written with lists of columns.
 /// For example "SELECT(a), INSERT(b, c), DROP".
 bool parseAccessFlagsWithColumns(IParser::Pos & pos, Expected & expected,
-                                 VectorWithMemoryTracking<std::pair<AccessFlags, Strings>> & access_and_columns);
+                                 std::vector<std::pair<AccessFlags, Strings>> & access_and_columns);
 
 /// Parses a list of privileges with columns and tables or databases or wildcards,
 /// For examples, "SELECT(a), INSERT(b,c) ON mydb.mytable, DROP ON mydb.*"

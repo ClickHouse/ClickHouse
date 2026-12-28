@@ -1,5 +1,4 @@
 #include <Columns/IColumn.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/ColumnNumbers.h>
 #include <Interpreters/castColumn.h>
 #include <Processors/Port.h>
@@ -20,13 +19,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-ScatterByPartitionTransform::ScatterByPartitionTransform(
-    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_, bool mix_hash_)
+ScatterByPartitionTransform::ScatterByPartitionTransform(SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_)
     : IProcessor(InputPorts{header}, OutputPorts{output_size_, header})
     , output_size(output_size_)
     , key_columns(std::move(key_columns_))
     , hash_cast_types(std::move(hash_cast_types_))
-    , mix_hash(mix_hash_)
     , hash(0)
 {
     if (!hash_cast_types.empty() && hash_cast_types.size() != key_columns.size())
@@ -240,15 +237,11 @@ void ScatterByPartitionTransform::generateOutputChunks()
         if (cast_type && !cast_type->equals(*hash_input_types[i]))
         {
             auto casted = castColumn({column, hash_input_types[i], ""}, cast_type);
-            replaceNegativeZeros(casted)->computeHashInto(0, num_rows, hash.data(), false);
+            casted->computeHashInto(0, num_rows, hash.data(), false);
         }
         else
-            replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
+            column->computeHashInto(0, num_rows, hash.data(), false);
     }
-
-    if (mix_hash)
-        for (auto & value : hash)
-            value = static_cast<UInt32>(intHash64(value));
 
     selector.resize(num_rows);
     mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());

@@ -25,6 +25,7 @@ namespace ErrorCodes
 {
 extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
+extern const int SUPPORT_IS_DISABLED;
 }
 
 MergeRuntimeFiltersStep::MergeRuntimeFiltersStep(
@@ -110,14 +111,13 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
             filter_column_type,
             geometry,
             /*filter_lookup_=*/nullptr,
-            settings.distributed_execution_formats.nativeRevision(),
             /*num_forward_destinations_=*/destination_streams.size()));
 
     /// All legs of one filter use exchanges of the same kind, so one serializer (none for a persisted
     /// exchange) serves every destination and the copies share its packets.
     pipeline->addSimpleTransform([&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id, /*advisory=*/ true);
+        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id);
     });
 
     if (destination_streams.size() > 1)
@@ -128,9 +128,7 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
         [&](const SharedHeader & header, Pipe::StreamType stream_type) -> ProcessorPtr
         {
             chassert(stream_type == Pipe::StreamType::Main);
-            const auto & destination_stream = destination_streams[next_sink];
-            ++next_sink;
-            return settings.exchange_lookup->createSink(header, destination_stream, /*advisory*/ true);
+            return settings.exchange_lookup->createSink(header, destination_streams[next_sink++], /*advisory*/ true);
         });
     if (next_sink != destination_streams.size())
         throw Exception(
@@ -149,8 +147,17 @@ void MergeRuntimeFiltersStep::serializeSettings(QueryPlanSerializationSettings &
 
 void MergeRuntimeFiltersStep::serialize(Serialization & ctx) const
 {
+    /// A peer below this version does not know the step name.
+    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES)
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "make_distributed_plan: cannot serialize a MergeRuntimeFiltersStep for query plan serialization version {}; "
+            "version {} or newer is required, and all nodes must run the same version",
+            ctx.version,
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES);
+
     writeStringBinary(filter_name, ctx.out);
-    encodeDataType(filter_column_type, ctx.out, ctx.data_type_encoding_version);
+    encodeDataType(filter_column_type, ctx.out);
     writeStringBinary(input_exchange_id, ctx.out);
     writeVectorBinary(source_buckets, ctx.out);
     writeVarUInt(fan_in, ctx.out);
@@ -164,6 +171,13 @@ void MergeRuntimeFiltersStep::serialize(Serialization & ctx) const
 
 QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
 {
+    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "MergeRuntimeFiltersStep is not part of query plan serialization version {}; the first version that carries it is {}",
+            ctx.version,
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES);
+
     if (!ctx.input_headers.empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "MergeRuntimeFiltersStep must have no input streams");
 
@@ -178,11 +192,10 @@ QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
     readVarUInt(fan_in, ctx.in);
     size_t num_outputs = 0;
     readVarUInt(num_outputs, ctx.in);
-    VectorWithMemoryTracking<Output> outputs;
+    VectorWithMemoryTracking<Output> outputs(num_outputs);
     size_t parent_outputs = 0;
-    for (size_t output_num = 0; output_num < num_outputs; ++output_num)
+    for (auto & output : outputs)
     {
-        auto & output = outputs.emplace_back();
         readStringBinary(output.exchange_id, ctx.in);
         readVectorBinary(output.destination_buckets, ctx.in);
         if (output.exchange_id.empty())

@@ -64,15 +64,13 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-테이블에 쓰기 위해 압축하기 전에, 비압축 데이터 블록의 최대 크기입니다. 기본값은 1,048,576(1 MiB)입니다. 더 작은 블록 크기를 지정하면 일반적으로 압축률은 약간 낮아지지만, 캐시 지역성(cache locality) 덕분에 압축 및 압축 해제 속도는 약간 향상되고 메모리 사용량은 줄어듭니다.
+테이블에 쓰기 위해 압축하기 전에, 압축되지 않은 데이터 블록의 최대 크기입니다. 기본값은 1,048,576(1 MiB)입니다. 더 작은 블록 크기를 지정하면 일반적으로 압축률은 약간 낮아지지만, 캐시 지역성(cache locality) 덕분에 압축 및 압축 해제 속도는 약간 향상되고 메모리 사용량은 줄어듭니다.
 
 <Note>
   이 설정은 전문가 수준의 설정이므로 ClickHouse를 이제 막 시작하는 단계라면 변경하지 않는 것이 좋습니다.
 </Note>
 
 압축용 블록(바이트로 구성된 메모리 청크)과 쿼리 처리용 블록(테이블의 행 집합)을 혼동하지 마십시오.
-
-압축 블록에는 최대 256 MiB의 비압축 데이터만 담을 수 있으므로, 256 MiB를 초과하는 값은 256 MiB로 처리됩니다. 코덱으로 압축한 결과가 512 MiB를 초과할 수 있으면 블록은 이보다 더 작게 만들어지며, 이러한 상황은 크기를 늘리는 코덱을 연쇄로 적용할 때에만 발생합니다. 이전 버전에서 더 큰 블록으로 기록된 데이터는 읽을 수 없습니다.
 
 ## max_consume_snapshots {#max_consume_snapshots}
 
@@ -91,9 +89,7 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "0"},{"label": "max_execution_time과 max_estimated_execution_time 분리"}]}]} />
 
 초 단위의 최대 쿼리 예상 실행 시간입니다. [`timeout_before_checking_execution_speed`](/ko/reference/settings/session-settings/other#timeout_before_checking_execution_speed)
-만료 시마다 각 데이터 블록에서 확인합니다. 현재 쿼리 실행 속도를 기준으로 외삽(extrapolation)하여 동작합니다.
-`timeout_before_checking_execution_speed`를 0으로 설정하면 이 설정은
-확인하지 않습니다.
+만료 시마다 각 데이터 블록에서 확인합니다.
 
 ## max_expanded_ast_elements {#max_expanded_ast_elements}
 
@@ -102,18 +98,6 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 별칭 및 애스터리스크 확장 후 노드 수를 기준으로 한 쿼리 구문 트리의 최대 크기입니다.
 
 이 제한은 `WITH` 원소(공통 테이블 표현식(common table expression) 및 별칭이 지정된 표현식)를 쿼리에 대입할 때 생성되는 노드 수에도 동일하게 적용됩니다. `SELECT` 쿼리, `CREATE VIEW` 및 `CREATE MATERIALIZED VIEW`, 전체 정의가 포함된 `ATTACH`, `ALTER TABLE ... MODIFY QUERY`, `ALTER TABLE ... UPDATE/DELETE` 및 경량 `UPDATE`의 뮤테이션 표현식, 분산 `INSERT ... SELECT`, 그리고 `UNION`의 모든 파트로 `WITH` 원소를 전파하는 경우 등 `WITH` 원소가 대입되는 모든 곳에 적용됩니다. 제한을 초과하면 쿼리가 `TOO_BIG_AST` 오류와 함께 실패합니다.
-
-## max_external_merge_fan_in {#max_external_merge_fan_in}
-
-<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "외부 정렬(sorting)에서 동시에 머지되는 임시 파일 수를 제한하는 새로운 설정입니다. 여기에는 `full_sorting_merge` JOIN을 위한 정렬, 외부 `DISTINCT` 및 외부 `LIMIT BY`가 포함됩니다. 남아 있는 인메모리 구간은 최종 머지에만 참여하며 이 제한에 포함되지 않습니다. 값이 `0`이면 기존처럼 팬인(fan-in)에 제한이 없습니다."}]}]} />
-
-외부 정렬(sorting)에서 동시에 머지되는 임시 파일 수를 제한합니다. 여기에는 `full_sorting_merge` 조인을 위한 정렬, 외부 `DISTINCT` 및 외부 `LIMIT BY`가 포함됩니다. 남아 있는 인메모리 구간은 최종 머지에만 참여하며 이 제한에 포함되지 않습니다. 파일 수가 이보다 많으면 디스크에서 중간 머지를 거쳐 줄어들며, 중간 머지는 재작성되는 데이터 양을 최소화하기 위해 가장 작은 파일부터 결합합니다.
-
-0이 아닌 값을 작게 지정할수록 활성 판독기 수는 줄어들지만 디스크 입출력(IO)이 더 많이 발생할 수 있습니다. 이 설정은 디스크 유출 임계값(spill threshold)을 변경하지 않으며 쿼리 전체의 메모리 사용량을 제한하지도 않습니다.
-
-가능한 값은 팬인 무제한을 의미하는 `0` 또는 `2` 이상의 정수입니다. `0`으로 설정하면 모든 임시 파일이 중간 머지 없이 곧바로 최종 머지에 참여합니다.
 
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
@@ -131,26 +115,6 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 * 양의 정수
 * 0 또는 1 — 비활성화됩니다. `SELECT` 쿼리는 단일 스레드로 실행됩니다.
-
-## max_generic_compression_threads {#max_generic_compression_threads}
-
-<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "gzip 출력 스트림을 여러 스레드에서 압축하는 새로운 설정이며, 기본값은 `auto`(CPU 코어 수)입니다. 이전 버전에서는 하나의 스레드에서 압축했습니다."}]}]} />
-
-출력 형식, 파일 또는 스토리지에 데이터를 쓸 때와 HTTP 쿼리 응답을 압축할 때 범용 스트림 압축 출력(현재는 `gzip`)을 압축하는 데 사용하는 최대 스레드 수입니다. HTTP 쿼리 응답은 `Content-Encoding: gzip`을 사용하는 경우와 `compression` 설정으로 선택한 응답 본문 코덱을 사용하는 경우 모두에 적용됩니다.
-
-출력은 표준 `gzip` 포맷을 그대로 유지하므로 어떤 압축 해제 도구로도 읽을 수 있으며, 쓰기 측만 병렬화됩니다. 서로 독립적인 블록은 공유 입출력 스레드 풀(IO Thread Pool)에서 병렬로 압축됩니다. 이 설정은 향후 다른 스트림 압축 방식에서도 사용할 수 있도록 범용적인 이름을 붙였습니다.
-
-가능한 값:
-
-* 0 또는 `auto` - CPU 코어 수(기본값). `clickhouse-client`와 `clickhouse-local`이 직접 압축하는 `INTO OUTFILE`에서는 클라이언트 머신의 CPU 코어 수입니다.
-* 1 - single-threaded 압축.
-* 1보다 큰 양의 정수 - 최대 해당 개수의 스레드에서 압축합니다.
-
-각 압축 스트림은 256 KiB 크기의 블록을 최대 이 값만큼(최대 256개) 버퍼링합니다. 블록 하나로 시작하여 출력량에 따라 늘어나므로, 값이 클수록 대용량 출력에서 메모리 사용량(memory usage)이 증가합니다. `9`보다 높은 `gzip` 레벨은 항상 하나의 스레드에서 압축됩니다.
-
-HTTP 쿼리 응답의 경우 압축 버퍼는 다른 HTTP 응답 형태 지정 설정(`enable_http_compression`, `http_zlib_compression_level`, `compression`)과 마찬가지로 쿼리 실행 전에 구성됩니다. 따라서 이 설정은 HTTP URL 매개변수 또는 사용자 프로필을 통해 지정해야 합니다. 쿼리 내 `SETTINGS` 절은 HTTP 응답 자체의 압축에는 영향을 주지 않습니다. 단, 쿼리가 기록하는 파일 및 스토리지에는 계속 적용됩니다(예: `INSERT INTO FUNCTION file(...)` 또는 `SELECT ... INTO OUTFILE`).
 
 ## max_http_get_redirects {#max_http_get_redirects}
 
@@ -191,8 +155,6 @@ Cloud 기본값: `10`.
 **추가 정보**
 
 이 옵션은 사용된 설정에 따라 결과가 달라질 수 있습니다.
-
-`parallel_replicas_mode`가 `sampling_key`이거나, 세그먼트가 2개 이상인 클러스터에서 사용자 지정 키 모드를 사용하면 각 레플리카는 해당 세그먼트 결과 중 자신이 담당하는 부분을 반환합니다. 세그먼트의 레플리카들은 initiator가 이 부분들을 직접 집계하거나 완전히 정렬하는 경우(예: `GROUP BY` 키가 없는 집계)에만 함께 사용됩니다. 그 밖의 경우, 예를 들어 `distributed_aggregation_memory_efficient`를 사용하는 `GROUP BY`나 `ORDER BY`에서는 세그먼트를 하나의 레플리카에서만 읽습니다.
 
 ### `SAMPLE` 키를 사용한 병렬 처리 {#parallel-processing-using-sample-key}
 

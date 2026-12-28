@@ -6,10 +6,8 @@
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>
-#include <array>
 #include <limits>
 #include <numeric>
-#include <Common/iota.h>
 
 namespace DB
 {
@@ -42,7 +40,7 @@ void parseBlock(
     if (const size_t zeros_bytes = PFor::matchZeros(pos, docs_in_block, end))
     {
         pos += zeros_bytes;
-        iota(doc_offsets.data(), docs_in_block, UInt64{0});
+        std::iota(doc_offsets.begin(), doc_offsets.begin() + docs_in_block, UInt64{0});
         total = docs_in_block;
     }
     else
@@ -100,17 +98,14 @@ void TextIndexBlockedPositionsCodec::Encoder::finishDocument(bool sorted)
     /// The first position of a document is stored absolute, the rest as deltas.
     std::adjacent_difference(first, last, first);
 
-    if (freq > 1)
-    {
-        frequency_exceptions.push_back(static_cast<UInt32>(docs_in_block));
-        frequency_exceptions.push_back(static_cast<UInt32>(freq - 1));
-    }
+    frequencies_minus_one.push_back(static_cast<UInt32>(freq - 1));
+    has_frequency_run |= freq > 1;
 
     ++docs_in_block;
     ++num_docs;
     open_document_begin = values.size();
 
-    if (docs_in_block == BLOCK_SIZE)
+    if (docs_in_block == BLOCK_DOCS)
         block_bytes.push_back(encodeBlock(staged));
 }
 
@@ -129,24 +124,16 @@ size_t TextIndexBlockedPositionsCodec::Encoder::encodeBlock(PaddedPODArray<UInt8
     out.resize(begin + PFor::maxCompressedBytes<UInt32>(docs_in_block) + PFor::maxCompressedBytes<UInt32>(values.size()));
     auto * block_begin = reinterpret_cast<uint8_t *>(out.data() + begin);
 
-    size_t offset = 0;
-    if (frequency_exceptions.empty())
-    {
-        offset = PFor::encodeZeros(docs_in_block, block_begin);
-    }
-    else
-    {
-        std::array<UInt32, BLOCK_SIZE> frequencies_minus_one{};
-        for (size_t i = 0; i < frequency_exceptions.size(); i += 2)
-            frequencies_minus_one[frequency_exceptions[i]] = frequency_exceptions[i + 1];
-        offset = PFor::encodeBlocks<UInt32>(std::span<const UInt32>(frequencies_minus_one.data(), docs_in_block), PFor::Delta::none, block_begin);
-    }
+    size_t offset = has_frequency_run
+        ? PFor::encodeBlocks<UInt32>(std::span<const UInt32>(frequencies_minus_one.data(), frequencies_minus_one.size()), PFor::Delta::none, block_begin)
+        : PFor::encodeZeros(docs_in_block, block_begin);
     offset += PFor::encodeBlocks<UInt32>(std::span<const UInt32>(values.data(), values.size()), PFor::Delta::none, block_begin + offset);
 
     chassert(offset <= out.size() - begin);
     out.resize(begin + offset);
     values.clear();
-    frequency_exceptions.clear();
+    frequencies_minus_one.clear();
+    has_frequency_run = false;
     open_document_begin = 0;
     docs_in_block = 0;
     return offset;
@@ -183,7 +170,7 @@ TextIndexBlockedPositionsCodec::Directory TextIndexBlockedPositionsCodec::readDi
 
     UInt64 num_blocks = 0;
     readVarUInt(num_blocks, in);
-    if (num_blocks != (dir.num_docs + BLOCK_SIZE - 1) / BLOCK_SIZE)
+    if (num_blocks != (dir.num_docs + BLOCK_DOCS - 1) / BLOCK_DOCS)
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupt text index positions: {} blocks for {} documents", num_blocks, dir.num_docs);
     if (dir.num_docs == 0)
@@ -262,8 +249,7 @@ void TextIndexBlockedPositionsCodec::emitRanks(
         const UInt64 lane_end = scratch.doc_offsets[rank + 1];
         /// Every document has at least one position, and its first one is absolute; the rest are deltas.
         UInt32 position = scratch.values[scratch.doc_offsets[rank]];
-        *out = position;
-        ++out;
+        *out++ = position;
         for (UInt64 k = scratch.doc_offsets[rank] + 1; k < lane_end; ++k)
         {
             /// The writer emits strictly increasing positions, so a zero delta or a wrap means corruption.
@@ -272,8 +258,7 @@ void TextIndexBlockedPositionsCodec::emitRanks(
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupt text index positions: positions do not increase within a document");
             position += delta;
-            *out = position;
-            ++out;
+            *out++ = position;
         }
 
         offsets.push_back(static_cast<UInt32>(out - positions.data()));
@@ -295,7 +280,7 @@ void TextIndexBlockedPositionsCodec::decodeAll(
     positions.clear();
     doc_offsets.push_back(0);
 
-    std::vector<UInt32> all_ranks(BLOCK_SIZE);
+    std::vector<UInt32> all_ranks(BLOCK_DOCS);
     for (size_t b = 0; b < dir.numBlocks(); ++b)
     {
         const size_t docs_in_block = dir.docsInBlock(b);

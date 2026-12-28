@@ -106,6 +106,10 @@ private:
 DataTypePtr tryGetCommonSubtypeForJoinKeys(
     const DataTypePtr & left_type, const DataTypePtr & right_type, bool force_support_conversion = false);
 
+/// Replaces a `Bool` of `type`, a common type of two JOIN keys, by `UInt8` where one of the keys has an `UInt8`
+/// in that place, so that a `Bool` key and an integer key are compared by value, as `=` does.
+DataTypePtr compareBoolKeysAsUInt8(DataTypePtr type, const DataTypePtr & left_type, const DataTypePtr & right_type);
+
 /** Removes the `Nullable` wrappers of the elements of a Tuple, recursively. Returns other types unchanged.
   *
   * The target of a JOIN key conversion must not have Nullable elements: `accurateCastOrNull` reports an
@@ -188,7 +192,7 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
 void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
 
 template <Fn<size_t(size_t)> Sharder>
-IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)
+IColumn::Selector hashToSelector(const PaddedPODArray<UInt32> & hashes, Sharder sharder)
 {
     size_t num_rows = hashes.size();
 
@@ -207,21 +211,11 @@ constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
     return isRightOrFull(kind) && strictness != JoinStrictness::Asof && strictness != JoinStrictness::Semi;
 }
 
-/// Whether joining each part of a split left input with the whole right input gives the join of the whole input.
-/// Not for RIGHT and FULL (unmatched right rows), INNER ANY and RIGHT SEMI (each right row used at most once), which
-/// depend on the whole left input, nor for PASTE, which pairs rows by position.
-constexpr bool canSplitLeftInput(JoinKind kind, JoinStrictness strictness)
-{
-    if (isLeft(kind) || isCrossOrComma(kind))
-        return true;
-    return isInner(kind) && strictness != JoinStrictness::Any;
-}
-
 bool hasNonJoinedBlocks(const TableJoin & table_join);
 
 /// Insert default values for rows marked in filter; the defaults of `default_type` if it is set.
 ColumnPtr filterWithBlanks(
-    ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter = false, const DataTypePtr & default_type = nullptr);
+    ColumnPtr src_column, const IColumn::Filter & filter, bool inverse_filter = false, const DataTypePtr & default_type = nullptr);
 
 }
 

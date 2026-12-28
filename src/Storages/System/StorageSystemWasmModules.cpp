@@ -39,12 +39,12 @@ namespace ErrorCodes
 ColumnsDescription StorageSystemWasmModules::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"name", make_intrusive<DataTypeString>(),
+        {"name", std::make_shared<DataTypeString>(),
             "Name of the WebAssembly module"},
-        {"code", make_intrusive<DataTypeString>(),
+        {"code", std::make_shared<DataTypeString>(),
             "Binary WebAssembly module code in raw format. "
             "This column is write-only and contains empty values when read."},
-        {"hash", make_intrusive<DataTypeUInt256>(),
+        {"hash", std::make_shared<DataTypeUInt256>(),
             "SHA256 hash of the module's binary code, used for integrity verification. "
             "Contains zero if the module exists on disk but is not currently loaded into memory"},
     };
@@ -111,23 +111,14 @@ void StorageSystemWasmModules::fillData(MutableColumns & res_columns, ContextPtr
         size_t column_idx = 0;
 
         if (columns_mask[0])
-        {
-            res_columns[column_idx]->insert(module_name);
-            ++column_idx;
-        }
+            res_columns[column_idx++]->insert(module_name);
 
         /// 'code' column is write-only, insert default value
         if (columns_mask[1])
-        {
-            res_columns[column_idx]->insertDefault();
-            ++column_idx;
-        }
+            res_columns[column_idx++]->insertDefault();
 
         if (columns_mask[2])
-        {
-            res_columns[column_idx]->insert(module_hash);
-            ++column_idx;
-        }
+            res_columns[column_idx++]->insert(module_hash);
     }
 }
 

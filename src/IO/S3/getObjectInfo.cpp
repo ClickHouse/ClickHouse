@@ -1,7 +1,6 @@
 #include <optional>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/Expect404ResponseScope.h>
-#include <Common/StringUtils.h>
 
 #if USE_AWS_S3
 
@@ -75,20 +74,11 @@ namespace
         ObjectInfo object_info;
         object_info.size = static_cast<size_t>(result.GetContentLength());
         object_info.is_size_known = result.ContentLengthHasBeenSet();
-        /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`. `PocoHTTPClient` detects it
-        /// from the response headers and marks the response in its user-defined metadata (dropping the same key
-        /// if it comes from the server). A transcoded response never has `Content-Length`.
-        const Aws::String transcoding_key(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
-        object_info.is_server_side_decompressed = !object_info.is_size_known && result.GetMetadata().contains(transcoding_key);
         object_info.last_modification_time = result.GetLastModified().Seconds();
         object_info.etag = result.GetETag();
 
         if (with_metadata)
-        {
             object_info.metadata = objectAttributesFromAwsMap(result.GetMetadata());
-            /// The marker is not a part of the metadata of the object.
-            object_info.metadata.erase(String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY));
-        }
 
         if (with_tags && result.GetTagCount() > 0)
             object_info.tags = getObjectTags(client, bucket, key, version_id);
@@ -110,22 +100,11 @@ bool isAuthenticationError(Aws::S3::S3Errors error)
         || error == Aws::S3::S3Errors::INVALID_SIGNATURE;
 }
 
-static std::string_view getMessageWithoutTrailingPeriod(const Aws::S3::S3Error & error)
+static String getAuthenticationErrorHint(Aws::S3::S3Errors error)
 {
-    std::string_view message = error.GetMessage();
-    trimRight(message, '.');
-    return message;
-}
-
-static String getAuthenticationErrorHint(const Aws::S3::S3Error & error)
-{
-    if (!isAuthenticationError(error.GetErrorType()))
-        return "";
-    /// The SDK leaves the exception name empty when it guessed the error from the status code alone (no response body).
-    if (error.GetExceptionName().empty())
-        return " S3 did not say why. The credentials or permissions may be wrong, or, for a requester-pays bucket,"
-               " the `x-amz-request-payer: requester` header may be missing.";
-    return " Please check your AWS credentials and permissions.";
+    if (isAuthenticationError(error))
+        return " Please check your AWS credentials and permissions.";
+    return "";
 }
 
 ObjectAttributes getObjectTags(
@@ -144,10 +123,10 @@ ObjectAttributes getObjectTags(
             "Failed to get object tags of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
             key,
             bucket,
-            getMessageWithoutTrailingPeriod(error),
+            error.GetMessage(),
             error.GetResponseCode(),
             error.GetErrorType(),
-            getAuthenticationErrorHint(error));
+            getAuthenticationErrorHint(error.GetErrorType()));
     }
 
     for (const auto & tag : tag_outcome.GetResult().GetTagSet())
@@ -178,10 +157,10 @@ ObjectInfo getObjectInfoIfExists(
         "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
         key,
         bucket,
-        getMessageWithoutTrailingPeriod(error),
+        error.GetMessage(),
         error.GetResponseCode(),
         error.GetErrorType(),
-        getAuthenticationErrorHint(error));
+        getAuthenticationErrorHint(error.GetErrorType()));
 }
 
 ObjectInfo getObjectInfo(
@@ -204,10 +183,10 @@ ObjectInfo getObjectInfo(
         "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
         key,
         bucket,
-        getMessageWithoutTrailingPeriod(error),
+        error.GetMessage(),
         error.GetResponseCode(),
         error.GetErrorType(),
-        getAuthenticationErrorHint(error));
+        getAuthenticationErrorHint(error.GetErrorType()));
 }
 
 size_t getObjectSize(
@@ -237,8 +216,8 @@ bool objectExists(
 
     throw S3Exception(error.GetErrorType(),
         "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key, bucket, getMessageWithoutTrailingPeriod(error), error.GetResponseCode(),
-        error.GetErrorType(), getAuthenticationErrorHint(error));
+        key, bucket, error.GetMessage(), error.GetResponseCode(),
+        error.GetErrorType(), getAuthenticationErrorHint(error.GetErrorType()));
 }
 
 void checkObjectExists(

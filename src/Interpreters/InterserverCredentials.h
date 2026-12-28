@@ -8,8 +8,6 @@
 namespace DB
 {
 
-class HTTPServerRequest;
-
 /// InterserverCredentials implements authentication using a CurrentCredentials, which
 /// is configured, e.g.
 ///    <interserver_http_credentials>
@@ -34,10 +32,6 @@ public:
     using UserWithPassword = std::pair<std::string, SecretString>;
     using CheckResult = std::pair<std::string, bool>;
     using CurrentCredentials = std::vector<UserWithPassword>;
-
-    /// Throws `REQUIRED_PASSWORD` unless the request carries the interserver Basic credentials
-    /// (or carries none while the server has none configured).
-    static void checkBasicAuthentication(const HTTPServerRequest & request, const InterserverCredentials * server_credentials);
 
     InterserverCredentials(const InterserverCredentials &) = delete;
 

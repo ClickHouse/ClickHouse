@@ -2,9 +2,9 @@
 sidebarTitle: 'JWT 인증 설정'
 slug: /cloud/security/jwt-authentication-setup
 title: 'JWT 인증 설정'
-description: 'ClickHouse Cloud 서비스는 콘솔에서, ClickHouse 프라이빗 클러스터는 서버 구성에서 JWT(JWKS) 인증 공급자를 구성하는 방법'
+description: '콘솔에서 ClickHouse Cloud 서비스별 JWT(JWKS) 인증 provider를 구성하는 방법'
 doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'ClickHouse 프라이빗', 'JWT', 'JWKS', 'authentication', 'identity provider', 'RS256']
+keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', '인증', 'IdP(Identity Provider)', 'RS256']
 ---
 
 import { EnterprisePlanFeatureBadge } from "/snippets/ko/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
@@ -13,155 +13,101 @@ import { VersionBadge } from "/snippets/ko/components/VersionBadge/VersionBadge.
 
 <VersionBadge minVersion="26.4" />
 
-데이터베이스 비밀번호 대신 JSON Web Token(JWT)으로 ClickHouse 연결을 인증할 수 있습니다. IdP(Identity Provider)가 수명이 짧은 토큰을 발급하면, ClickHouse는 직접 구성한 URL에 있는 JSON Web Key Set(JWKS) 문서의 공개 키로 각 토큰을 검증합니다.
+<EnterprisePlanFeatureBadge feature="사용자 정의 IdP(Identity Provider)를 통한 JWT 인증" />
 
-이 가이드는 ClickHouse Cloud와 ClickHouse 프라이빗을 모두 다룹니다. **Cloud** 또는 **프라이빗**을 선택하면 사용 중인 배포 환경에 맞는 단계를 확인할 수 있습니다. JWT의 구조, 필수 클레임, 역할 및 권한 부여 클레임, 임시 사용자에 대한 자세한 내용은 [JWT 인증](/ko/concepts/features/security/external-authenticators/jwt) 참고 문서를 확인하십시오.
+<Tip>
+  이 가이드에서는 Cloud 콘솔에서 JWKS provider를 구성하는 방법을 다룹니다. JWT 생성 방법과 JWT의 구조(필수 클레임, 역할 및 권한 부여 클레임, 임시 사용자의 작동 방식)에 관해서는 [JWT 인증](/ko/concepts/features/security/external-authenticators/jwt) 참고 문서를 참조하십시오.
+</Tip>
+
+ClickHouse Cloud에서는 자체 JSON Web Key Set(JWKS) 엔드포인트를 통해 검증된 JSON Web Token(JWT)으로 서비스 연결을 인증할 수 있습니다. 데이터베이스 자격 증명을 관리하는 대신 IdP(Identity Provider)가 단기간 유효한 토큰을 발급하며, ClickHouse는 구성한 JWKS URL에 게시된 공개 키를 사용해 이를 검증합니다.
+
+ClickHouse Cloud 콘솔의 **설정 → Security**에서 서비스별로 JWKS provider를 직접 구성할 수 있습니다.
 
 <Tip>
   **Microsoft Entra ID를 사용하는 경우**
 
-  [Microsoft Entra ID를 사용한 JWT 인증](/ko/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id) 가이드를 참고하십시오. 이 가이드에서는 Entra ID 설정, ClickHouse 구성, Entra ID 앱 역할을 ClickHouse 역할에 매핑하는 방법을 다룹니다.
+  Entra ID 구성 방법, 입력해야 할 provider 설정값, Entra ID 앱 역할을 ClickHouse 역할에 매핑하는 방법은 [Microsoft Entra ID를 사용한 JWT 인증](/ko/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id) 문서를 참조하십시오.
 </Tip>
+
+<div id="before-you-begin">
+  ## 시작하기 전에
+</div>
+
+서비스에 JWT 제공자를 구성하려면 다음이 필요합니다.
+
+* **Enterprise** 플랜의 조직
+* **ClickHouse 버전 26.4 이상**을 실행하는 서비스
+* 서비스에서 `control-plane:service:manage` permission을 가진 역할(예: **관리자** 또는 **Service admin**). 이 permission이 없는 멤버에게는 이 섹션이 읽기 전용으로 표시됩니다.
+* 최소 1개의 **RSA** 키(`RS256`) 또는 버전 26.8 이상의 서비스에서는 **EC** 키(`ES256`, `ES384`, `ES512`)를 게시하는 공개적으로 접근 가능한 **HTTPS** JWKS URL
+
+<Note>
+  JWKS 기반 provider는 **RSA** 키와 버전 26.8부터 P-256, P-384, P-521 곡선의 **EC** 키를 허용합니다. JWKS 문서에 다른 키 타입이 포함될 수는 있지만, 사용 가능한 키가 최소 1개 있어야 합니다.
+</Note>
 
 ## 작동 방식 {#how-it-works}
 
-IdP(Identity Provider) 또는 애플리케이션이 JWT를 생성하고 자신의 **개인 키**로 서명합니다. 토큰은 ClickHouse가 요구하는 [토큰 형식](/ko/concepts/features/security/external-authenticators/jwt#token-claims)을 따라야 합니다. 그러면 ClickHouse가 JWKS URL에 있는 **공개** 키로 토큰을 검사합니다.
+클라이언트(IdP(Identity Provider) 또는 애플리케이션)는 JWT를 생성하고 **private key**로 서명합니다. 토큰은 예상되는 [토큰 형식](/ko/concepts/features/security/external-authenticators/jwt#token-claims)을 따라야 합니다. 이후 ClickHouse는 JWKS URL에 게시된 **공개** 키를 사용하여 토큰을 검증합니다.
 
-1. ClickHouse는 토큰의 `kid`(키 ID) 헤더를 읽고 JWKS 문서에서 해당 ID를 가진 키를 찾습니다.
-2. ClickHouse는 해당 키로 토큰 서명을 검사합니다. 그런 다음 `iss`(발급자) 및 `aud`(대상) 클레임을 구성된 값과 비교합니다.
-3. 모든 검사를 통과하면 연결은 임시 사용자로 실행됩니다. 이 사용자의 접근 권한은 토큰의 `clickhouse:grants` 및 `clickhouse:roles` 클레임에 따라 정해집니다. 임시 사용자는 권한 상한을 초과하는 권한을 받지 않습니다. ClickHouse Cloud에서는 `default` 사용자가 권한 상한입니다. ClickHouse Private에서는 `permission_limit`으로 권한 상한을 설정합니다. 자세한 내용은 [접근 권한](/ko/concepts/features/security/external-authenticators/jwt#access-rights)을 참조하십시오.
+1. ClickHouse는 토큰의 `kid`(key ID) header를 읽고 문서에서 일치하는 key를 선택합니다.
+2. 해당 공개 키로 토큰 서명을 검증하고, `iss`(issuer) 및 `aud`(audience) 클레임을 provider 구성과 대조합니다.
+3. 검증에 성공하면 연결은 임시 사용자로 실행됩니다. 이 사용자의 접근 권한은 토큰의 `clickhouse:grants` 및 `clickhouse:roles` 클레임에서 가져오며, permission limit(`default` 사용자)을 초과할 수 없습니다. 자세한 내용은 [접근 권한](/ko/concepts/features/security/external-authenticators/jwt#access-rights)을 참조하십시오.
 
-<View title="Cloud">
-  <EnterprisePlanFeatureBadge feature="사용자 지정 IdP(Identity Provider)를 사용한 JWT 인증" />
+ClickHouse는 provider를 추가하거나 업데이트할 때 JWKS URL을 검증하고 가져옵니다. 따라서 구성이 잘못되었거나 연결할 수 없는 URL은 사전에 거부됩니다.
 
-  ClickHouse Cloud에서는 Cloud 콘솔의 **Settings → 보안**에서 서비스별로 JWKS 제공자를 직접 구성합니다.
+<div id="add-a-jwt-provider">
+  ## JWT 제공자 추가
+</div>
 
-  ## 시작하기 전에 {#before-you-begin}
+<Steps>
+  <Step title="서비스 보안 설정 열기" id="open-security-settings">
+    서비스로 이동하여 **설정**를 열고 **Security** 섹션으로 스크롤합니다. **JWT authentication** 카드를 찾습니다.
 
-  서비스에 제공자를 구성하려면 다음이 필요합니다.
+    <div className="ch-image-lg">
 
-  * **Enterprise** 플랜을 사용하는 조직
-  * **ClickHouse 버전 26.4 이상**을 실행하는 서비스
-  * 서비스에 대한 `control-plane:service:manage` 권한(permission)이 있는 역할(예: **관리자** 또는 **Service admin**). 이 권한이 없는 멤버에게는 해당 섹션이 읽기 전용으로 표시됩니다.
-  * 최소 1개의 **RSA** 키(`RS256`)를 게시하며 공개적으로 연결할 수 있는 **HTTPS** JWKS URL. 버전 26.8 이상의 서비스에서는 **EC** 키(`ES256`, `ES384`, `ES512`)도 사용할 수 있습니다.
+    <Frame>
 
-  <Note>
-    JWKS 기반 제공자는 **RSA** 키를 허용하며, 버전 26.8부터는 P-256, P-384, P-521 곡선의 **EC** 키도 허용합니다. JWKS 문서에 다른 유형의 키가 포함되어 있어도 되지만, 사용 가능한 키가 최소 1개는 있어야 합니다.
-  </Note>
+    ![서비스 보안 설정의 JWT authentication 섹션](/images/cloud/security/jwt/jwt-section.png)
 
-  ## 제공자 추가 {#add-a-jwt-provider}
+    </Frame>
 
-  <Steps>
-    <Step title="서비스 보안 설정 열기" id="open-security-settings">
-      서비스로 이동하여 **설정**를 열고 **보안** 섹션으로 스크롤합니다. **JWT 인증** 카드를 찾습니다.
+    </div>
+  </Step>
 
-      <div className="ch-image-lg">
-        <Frame>
-          ![서비스 보안 설정의 JWT 인증 섹션](/images/cloud/security/jwt/jwt-section.png)
-        </Frame>
-      </div>
-    </Step>
+  <Step title="provider 플라이아웃 열기" id="open-flyout">
+    **Set up JWT 제공자**를 선택합니다(이미 provider가 있는 경우 **Manage JWT 제공자**). 입력할 새 provider 양식이 표시된 플라이아웃이 열립니다.
+  </Step>
 
-    <Step title="provider 플라이아웃 열기" id="open-flyout">
-      **Set up 제공자**를 선택합니다(이미 제공자가 있는 경우 **Manage 제공자**). 입력할 새 제공자 양식이 표시된 플라이아웃이 열립니다.
-    </Step>
+  <Step title="provider 세부 정보 입력" id="fill-provider-details">
+    provider 양식을 작성하고 **Save**를 선택합니다.
 
-    <Step title="provider 세부 정보 입력" id="fill-provider-details">
-      제공자 양식을 작성하고 **Save**를 선택합니다.
+    | 필드                      | 설명                                                                                                        |
+    | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+    | **Name**                | 서비스 내에서 이 provider를 식별하는 고유한 이름입니다. 생성 후에는 변경할 수 없습니다.                                                    |
+    | **Issuer**              | 수신 토큰의 예상 `iss` 클레임입니다.                                                                                   |
+    | **Audience**            | 수신 토큰의 예상 `aud` 클레임입니다.                                                                                   |
+    | **JWKS URL**            | 토큰 서명 검증에 사용하는 공개 키를 게시하는 공개 HTTPS URL입니다.                                                                |
+    | **Roles claim** (선택 사항) | ClickHouse 역할을 읽어 올 토큰 클레임입니다. 기본 클레임 이름인 `clickhouse:roles`를 사용하려면 비워 둡니다. 토큰에 지정된 역할은 서비스에 이미 존재해야 합니다. |
+  </Step>
 
-      | 필드                      | 설명                                                                                                        |
-      | ----------------------- | --------------------------------------------------------------------------------------------------------- |
-      | **Name**                | 서비스 내에서 이 제공자를 식별하는 고유한 이름입니다. 생성 후에는 변경할 수 없습니다.                                                         |
-      | **Issuer**              | 수신 토큰의 예상 `iss` 클레임입니다.                                                                                   |
-      | **Audience**            | 수신 토큰의 예상 `aud` 클레임입니다.                                                                                   |
-      | **JWKS URL**            | 토큰 서명 검증에 사용하는 공개 키를 게시하는 공개 HTTPS URL입니다.                                                                |
-      | **Roles claim** (선택 사항) | ClickHouse 역할을 읽어 올 토큰 클레임입니다. 기본 클레임 이름인 `clickhouse:roles`를 사용하려면 비워 둡니다. 토큰에 지정된 역할은 서비스에 이미 존재해야 합니다. |
+  <Step title="필요한 경우 provider 추가" id="add-more-providers">
+    **Add another provider**를 사용하여 추가 provider를 구성합니다. 서비스당 제공자는 최대 5개까지 설정할 수 있습니다.
+  </Step>
+</Steps>
 
-      ClickHouse는 제공자를 추가하거나 업데이트할 때 JWKS URL을 검증하고 키를 가져오므로, 잘못 구성되었거나 연결할 수 없는 URL은 미리 거부됩니다.
-    </Step>
+<Warning>
+  JWT 제공자를 삭제하면 해당 provider용으로 발급된 토큰은 즉시 허용되지 않으며, 해당 토큰으로 계속 인증하는 모든 워크로드가 작동을 멈춥니다.
+</Warning>
 
-    <Step title="필요한 경우 provider 추가" id="add-more-providers">
-      **Add another 제공자**를 사용하여 추가 제공자를 구성합니다. 서비스당 제공자는 최대 5개까지 설정할 수 있습니다.
-    </Step>
-  </Steps>
+<div id="limits">
+  ## 제한 사항
+</div>
 
-  <Warning>
-    제공자를 삭제하면 해당 제공자용으로 발급된 토큰은 즉시 허용되지 않으며, 해당 토큰으로 계속 인증하는 모든 워크로드가 작동을 멈춥니다.
-  </Warning>
-
-  ## 제한 사항 {#limits}
-
-  * 서비스당 제공자는 최대 **5개**입니다.
-  * JWKS 제공자는 **RSA** 키(`RS256`)를 허용하며, 버전 26.8부터는 **EC** 키(`ES256`, `ES384`, `ES512`)도 허용합니다.
-  * JWKS URL은 공개 HTTPS 엔드포인트여야 합니다. 프라이빗, 내부 또는 링크 로컬 주소는 거부됩니다.
-</View>
-
-<View title="프라이빗">
-  ClickHouse Private에서는 클러스터의 서버 구성에서 JWT 인증을 구성합니다. 서버 구성은 `ClickHouseCluster` 리소스 또는 Helm 설정값에서 변경할 수 있습니다.
-
-  ## 시작하기 전에 {#before-you-begin}
-
-  클러스터에 JWT 인증을 구성하려면 다음이 필요합니다.
-
-  * **ClickHouse 26.4 이상**을 실행하는 ClickHouse Private 클러스터
-  * `ClickHouseCluster` 리소스 또는 Helm 릴리스의 설정값에서 클러스터의 서버 구성을 변경할 수 있는 권한(permission)
-  * 클러스터에서 접근할 수 있는 **HTTPS** JWKS URL. 이 URL은 **RSA** 키(`RS256`)를 1개 이상 게시해야 합니다. 버전 26.8 이상의 클러스터에서는 **EC** 키(`ES256`, `ES384`, `ES512`)를 대신 게시해도 됩니다.
-
-  ## JWT 인증자 구성 {#configure-jwt-authenticator}
-
-  클러스터 서버 구성의 `user_directories`에 `jwt` 엔트리를 추가하십시오. 이 엔트리에는 다음 설정이 있습니다.
-
-  | 설정                           | 설명                                                                                                                   |
-  | ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-  | `aud`                        | 각 토큰의 `aud` 클레임에 있어야 하는 값입니다.                                                                                        |
-  | `iss`                        | 각 토큰의 `iss` 클레임에 있어야 하는 값입니다.                                                                                        |
-  | `jwks.url`                   | JWKS 문서의 HTTPS URL입니다. ClickHouse는 이 문서의 공개 키로 토큰 서명을 검증합니다.                                                         |
-  | `jwks.update_interval_ms`    | ClickHouse가 키를 다시 가져오는 인터벌(밀리초)입니다. 예시에서는 `300000`(5분)을 사용합니다.                                                       |
-  | `permission_limit.user`      | JWT 사용자 권한의 상한이 되는 사용자입니다(예: `default`). 이 가이드에서는 이를 `permission_limit` 사용자라고 합니다.                                   |
-  | `remap_claims.roles` (선택 사항) | ClickHouse 역할 이름이 담긴 토큰 클레임입니다. 설정하지 않으면 ClickHouse는 `clickhouse:roles` 클레임을 사용합니다. 토큰에 포함된 각 역할은 클러스터에 미리 존재해야 합니다. |
-
-  <Tabs>
-    <Tab title="ClickHouseCluster 리소스" id="clickhousecluster-resource">
-      `ClickHouseCluster` 리소스의 `spec.extraConfig.server` 아래에 구성을 추가하십시오.
-
-      ```yaml
-      spec:
-        extraConfig:
-          server:
-            user_directories:
-              jwt:
-                aud: "<AUDIENCE>"
-                iss: "<ISSUER>"
-                jwks:
-                  url: "<JWKS_URL>"
-                  update_interval_ms: 300000
-                permission_limit:
-                  user: default
-      ```
-    </Tab>
-
-    <Tab title="Helm 설정값" id="helm-values">
-      Helm 릴리스 설정값의 `server.config` 아래에 구성을 추가하십시오.
-
-      ```yaml
-      server:
-        config:
-          user_directories:
-            jwt:
-              aud: "<AUDIENCE>"
-              iss: "<ISSUER>"
-              jwks:
-                url: "<JWKS_URL>"
-                update_interval_ms: 300000
-              permission_limit:
-                user: default
-      ```
-    </Tab>
-  </Tabs>
-</View>
+* 서비스당 JWT 제공자는 최대 **5개**까지 사용할 수 있습니다.
+* JWKS 제공자는 **RSA 키**(`RS256`) 및 버전 26.8부터 **EC 키**(`ES256`, `ES384`, `ES512`)를 지원합니다.
+* JWKS URL은 Public HTTPS endpoint여야 합니다. Private, 내부 또는 link-local 주소는 거부됩니다.
 
 <div id="related">
-  ## 관련 문서 {#related}
+  ## 관련 문서
 </div>
 
 * [JWT 인증](/ko/concepts/features/security/external-authenticators/jwt) — 토큰 클레임, 임시 사용자 및 클라이언트 사용법.

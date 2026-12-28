@@ -1,6 +1,7 @@
 ---
 title: 'Integrating OpenTelemetry for data collection'
 description: 'Integrating OpenTelemetry and ClickHouse for observability'
+slug: /observability/integrating-opentelemetry
 keywords: ['Observability', 'OpenTelemetry']
 show_related_blogs: true
 doc_type: 'guide'
@@ -174,7 +175,7 @@ You can follow the [official instructions](https://opentelemetry.io/docs/collect
 Once installed, the OTel Collector can be run with the following commands:
 
 ```bash
-./otelcol-contrib --config config-structured-logs.yaml
+./otelcol-contrib --config config-logs.yaml
 ```
 
 Assuming the use of the structured logs, messages will take the following form on the output:

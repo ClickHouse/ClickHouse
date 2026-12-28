@@ -32,7 +32,7 @@ public:
     {
         if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is in Beta. "
+                            "Natural language processing function '{}' is experimental. "
                             "Set `allow_experimental_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionTextClassificationString>();

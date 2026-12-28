@@ -305,8 +305,7 @@ ReplicatedMergeTreeTableMetadata ReplicatedMergeTreeTableMetadata::parseAndNorma
             has_implicit = true;
         else
             explicit_indices.emplace_back(IndexDescription::getIndexFromAST(
-                index, columns, /* is_implicitly_created */ false, escape_index_filenames, context,
-                /* validate_expressions = */ false));
+                index, columns, /* is_implicitly_created */ false, escape_index_filenames, context));
     }
 
     if (has_implicit)
@@ -633,7 +632,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         auto partition_key_ast = new_metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key_ast.get());
         new_metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            new_metadata.columns, partition_key_ast, minmax_columns, new_metadata.primary_key, new_metadata.sorting_key, &new_metadata.partition_key, context));
+            new_metadata.columns, partition_key_ast, minmax_columns, new_metadata.primary_key, &new_metadata.partition_key, context));
     }
 
     if (!sampling_expression_changed && new_metadata.sampling_key.definition_ast != nullptr)
