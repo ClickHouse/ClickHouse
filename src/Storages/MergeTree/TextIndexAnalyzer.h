@@ -123,6 +123,9 @@ public:
     /// Attaches a scan-discovered `token` to every pattern query whose regex matches it.
     /// Returns true if any pattern matched.
     bool addTokenToPatterns(std::string_view token);
+    /// Number of tokens that matched a hasTokenPrefix/Like/Match pattern.
+    [[nodiscard]] size_t getNumPerTokenPatternTokens() const { return num_per_token_pattern_tokens; }
+    [[nodiscard]] bool hasPerTokenPatterns() const { return !per_token_patterns.empty(); }
     /// One key range per pattern, or nothing when some pattern can match tokens anywhere in the dictionary.
     [[nodiscard]] std::optional<std::vector<TokenKeyRange>> getPatternTokenKeyRanges() const;
     [[nodiscard]] bool canFilterTokensByLiterals() const;
@@ -173,6 +176,8 @@ private:
     AbslFlatHashMap<String, QueryHashes> queries_by_token;
     /// Pattern queries grouped by their compiled regex; static for the analyzer's lifetime.
     AbslFlatHashMap<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
+    /// Patterns of hasTokenPrefix/Like/Match. Only these are capped.
+    AbslFlatHashSet<const OptimizedRegularExpression *> per_token_patterns;
     std::vector<TextIndexDictionaryDFA::Cursor> pattern_cursors;
 
     /* Fields updated dynamically during text index analysis. */
@@ -184,6 +189,8 @@ private:
     AbslFlatHashSet<String> missing_tokens;
     /// Tokens whose posting list has been added (embedded or read from disk).
     AbslFlatHashSet<String> tokens_with_postings;
+    /// Tokens that matched one of `per_token_patterns`.
+    size_t num_per_token_pattern_tokens = 0;
     /// Row ranges still readable after the analysis of the primary key and prior skip indexes.
     std::optional<ReadableRows> readable_rows;
 };

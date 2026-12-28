@@ -1,0 +1,46 @@
+full scan array	16	16	16
+full scan splitByNonAlpha	0	0	0
+tuple map with_buckets tupleElement(t, n)[k] hasTokenPrefix	16	16	16	16
+tuple map with_buckets tupleElement(t, n)[k] hasTokenLike	16	16	16	16
+tuple map with_buckets tupleElement(t, n)[k] hasTokenMatch	16	16	16	16
+tuple map with_buckets t.1[k] hasTokenPrefix	16	16	16	16
+tuple map with_buckets t.1[k] hasTokenLike	16	16	16	16
+tuple map with_buckets t.1[k] hasTokenMatch	16	16	16	16
+tuple map basic tupleElement(t, n)[k] hasTokenPrefix	16	16	16	16
+tuple map basic tupleElement(t, n)[k] hasTokenLike	16	16	16	16
+tuple map basic tupleElement(t, n)[k] hasTokenMatch	16	16	16	16
+tuple map basic t.1[k] hasTokenPrefix	16	16	16	16
+tuple map basic t.1[k] hasTokenLike	16	16	16	16
+tuple map basic t.1[k] hasTokenMatch	16	16	16	16
+tuple map expression tupleElement(t, n)[k] hasTokenPrefix	16	16	16	16
+tuple map expression tupleElement(t, n)[k] hasTokenLike	16	16	16	16
+tuple map expression tupleElement(t, n)[k] hasTokenMatch	16	16	16	16
+tuple map expression t.n[k] hasTokenPrefix	16	16	16	16
+tuple map expression t.n[k] hasTokenLike	16	16	16	16
+tuple map expression t.n[k] hasTokenMatch	16	16	16	16
+tuple map expression t.1[k] hasTokenPrefix	16	16	16	16
+tuple map expression t.1[k] hasTokenLike	16	16	16	16
+tuple map expression t.1[k] hasTokenMatch	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenPrefix	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenLike	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenMatch	16	16	16	16
+nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenPrefix	16	16	16	16
+nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenLike	16	16	16	16
+nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenMatch	16	16	16	16
+nullable tuple map tupleElement(t, n)[k] hasTokenPrefix	0	0	0	0
+nullable tuple map tupleElement(t, n)[k] hasTokenLike	0	0	0	0
+nullable tuple map tupleElement(t, n)[k] hasTokenMatch	0	0	0	0
+nullable tuple map tupleElement(t, n)[k] hasTokenPrefix	8	8	8	8
+map tuple tupleElement(m[n], k) hasTokenPrefix	16	16	16	16
+map tuple tupleElement(m[n], k) hasTokenLike	16	16	16	16
+map tuple tupleElement(m[n], k) hasTokenMatch	16	16	16	16
+map map m[n][k] hasTokenPrefix	16	16	16	16
+map map m[n][k] hasTokenLike	16	16	16	16
+map map m[n][k] hasTokenMatch	16	16	16	16
+claimed map tuple tupleElement(m[n], k) hasTokenPrefix	16	16	16	16
+claimed map tuple tupleElement(m[n], k) hasTokenLike	16	16	16	16
+claimed map tuple tupleElement(m[n], k) hasTokenMatch	16	16	16	16
+claimed map tuple `m.key_n`.k hasTokenPrefix	0	0	0	0
+claimed map tuple `m.key_n`.k hasTokenLike	0	0	0	0
+claimed map tuple `m.key_n`.k hasTokenMatch	0	0	0	0
+claimed map tuple `m.key_n`.k hasTokenPrefix	16	16	16	16
