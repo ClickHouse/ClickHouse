@@ -1,5 +1,6 @@
 #include <Interpreters/PlanDocumentExporter.h>
 
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/ConstantNode.h>
@@ -32,6 +33,7 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -803,13 +805,71 @@ private:
 
     /// A document runs with the settings of one query. A function can take its behaviour from a setting, so with the
     /// value of another scope the same text can give other rows. The plan has the context of each query that it is made of.
-    static void checkHasOneScopeOfSettings(const QueryPlan & plan)
+    void checkHasOneScopeOfSettings(const QueryPlan & plan) const
     {
         for (const auto & query_context : plan.getInterpretersContexts())
+        {
             if (query_context->settingsDifferFromEnclosingScope())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Plan document: a `SETTINGS` clause of a subquery or a view changes the value of a setting, which has no "
                     "form in a plan document. Set the value for the whole query");
+            checkSettingsOfDefiner(*query_context);
+        }
+    }
+
+    /// A view with `SQL SECURITY DEFINER` runs with the settings of the profile of its definer.
+    void checkSettingsOfDefiner(const Context & query_context) const
+    {
+        if (!query_context.isSQLSecurityOverriddenBody() || !query_context.getUserID())
+            return;
+
+        /// The query of a view has no limits of the result, as a subquery has none.
+        auto context_of_subquery = Context::createCopy(context);
+        updateContextForSubqueryExecution(context_of_subquery);
+        auto context_of_view = Context::createCopy(query_context.shared_from_this());
+        updateContextForSubqueryExecution(context_of_view);
+
+        for (const auto & change : query_context.getAccess()->getDefaultSettings())
+            if (context_of_view->getSettingsRef().get(change.name) != context_of_subquery->getSettingsRef().get(change.name))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the definer of a view gives another value to the setting `{}` than this query, which has no form "
+                    "in a plan document", change.name);
+    }
+
+    /// Whether the read computes a column from a `DEFAULT` that can give other values when the read passes other rows to
+    /// it, such as `rowNumberInAllBlocks`.
+    static bool computesDefaultsFromRowsOfRead(SourceStepWithFilter & read)
+    {
+        if (const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read))
+            return merge_tree_read->computesColumnsNonDeterministically(DeterminismScope::OneQuery);
+
+        /// The tables of a `Merge` table have their own defaults.
+        if (auto * read_from_merge = typeid_cast<ReadFromMerge *>(&read))
+            return std::ranges::any_of(read_from_merge->getChildPlans(/*for_explain=*/ false),
+                [](const QueryPlan * plan) { return hasReadThatComputesDefaultsFromItsRows(*plan->getRootNode()); });
+
+        const auto & snapshot = read.getStorageSnapshot();
+        return snapshot && !getNonDeterministicDefaults(
+            read.getOutputHeader()->getNames(), snapshot->metadata->getColumns(), [](const String &) { return true; },
+            read.getContext(), DeterminismScope::OneQuery).empty();
+    }
+
+    static bool hasReadThatComputesDefaultsFromItsRows(const QueryPlan::Node & plan_node)
+    {
+        checkStackSize();
+        auto * read = dynamic_cast<SourceStepWithFilter *>(plan_node.step.get());
+        return (read && computesDefaultsFromRowsOfRead(*read))
+            || std::ranges::any_of(plan_node.children, [](const auto * child) { return hasReadThatComputesDefaultsFromItsRows(*child); });
+    }
+
+    /// `PREWHERE` drops rows before the read computes its defaults. A `read` node does not say when its condition runs.
+    static void checkPrewhereDoesNotChangeDefaults(IQueryPlanStep & step)
+    {
+        auto * read = dynamic_cast<SourceStepWithFilter *>(&step);
+        if (read && read->getPrewhereInfo() && computesDefaultsFromRowsOfRead(*read))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the plan reads a table with `PREWHERE` and computes a column from a `DEFAULT` that depends on the "
+                "rows of the read. A plan document does not say which of them is first");
     }
 
     /// Names all kinds of such steps at once: a reader then sees everything that the plan needs.
@@ -936,6 +996,8 @@ private:
                     "in a plan document");
             return withColumnsOf(exportSavedInput(*node_of_save_step->second), *step.getOutputHeader());
         }
+
+        checkPrewhereDoesNotChangeDefaults(*plan_node.step);
 
         if (const auto * window = typeid_cast<const WindowStep *>(&step))
         {

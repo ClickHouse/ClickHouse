@@ -1318,7 +1318,8 @@ private:
         return false;
     }
 
-    /// Whether a node above uses the order in which the node at `index` returns its rows.
+    /// Whether a node above uses the order in which the node at `index` returns its rows. The result of the document
+    /// also uses it: the user gets the rows in this order.
     [[nodiscard]] bool isOrderUsedAbove(size_t index) const
     {
         for (auto consumer = consumer_of_node[index]; consumer; consumer = consumer_of_node[*consumer])
@@ -1331,7 +1332,7 @@ private:
             if (!keepsOrderOfInput(node))
                 return false;
         }
-        return false;
+        return true;
     }
 
     /// The rows of `input` must come sorted by `order`: in one stream, or, with `partition_columns`, with all rows
@@ -1357,6 +1358,11 @@ private:
             is_sorted ? "they can be in more than one stream" : "it does not find this order for them");
     }
 
+    static bool isSortedInOneStream(const QueryPlanOptimizations::SortingProperty & property)
+    {
+        return property.sort_scope == QueryPlanOptimizations::SortingProperty::SortScope::Global && !property.sort_description.empty();
+    }
+
     /// `DISTINCT` by all columns of the input. The two steps of the plan are the same as the planner makes for
     /// `SELECT DISTINCT`: the first removes a part of the equal rows in each stream, the second removes the rest.
     /// A `partial` node is only the first of them.
@@ -1374,7 +1380,8 @@ private:
 
         auto step = std::make_unique<DistinctStep>(header, settings, /*limit_hint_=*/ 0, header->getNames(), /*pre_distinct_=*/ false);
         step->setStepDescription("DISTINCT");
-        if (isOrderUsedAbove(index))
+        /// After it saved rows on disk, the step puts them in the order of its input again.
+        if (isOrderUsedAbove(index) && isSortedInOneStream(QueryPlanOptimizations::getSortingProperty(*plan.getRootNode())))
             step->preserveInputOrder();
         plan.addStep(std::move(step));
         return plan;
@@ -1499,9 +1506,8 @@ private:
         auto step = std::make_unique<LimitByStep>(
             header, LimitByStep::Settings(context->getSettingsRef()), node.limit.value_or(0), node.offset, node.keys);
         /// After it saved rows on disk, the step puts them in this order again.
-        using Scope = QueryPlanOptimizations::SortingProperty::SortScope;
         auto property = QueryPlanOptimizations::getSortingProperty(*plan.getRootNode());
-        if (property.sort_scope == Scope::Global && !property.sort_description.empty())
+        if (isSortedInOneStream(property))
             step->preserveInputOrder(std::move(property.sort_description));
         plan.addStep(std::move(step));
         return plan;
