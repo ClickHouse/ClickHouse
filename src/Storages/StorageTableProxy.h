@@ -50,6 +50,8 @@ public:
         StorageInMemoryMetadata cached_metadata;
         cached_metadata.setColumns(std::move(cached_columns));
         setInMemoryMetadata(cached_metadata);
+        const auto own_metadata = IStorage::getInMemoryMetadataPtr(nullptr, false);
+        metadata_before_load = own_metadata;
     }
 
     /// The proxy is an implementation detail, so report the engine from the `CREATE` query until
@@ -296,6 +298,37 @@ public:
         storage->drop();
     }
 
+    /// A table that is not loaded yet is refreshed when its first snapshot is taken.
+    void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override
+    {
+        if (auto loaded = tryGetNested())
+            loaded->updateExternalDynamicMetadataIfExists(query_context);
+    }
+
+    /// A query must read with the metadata and the data it was analyzed with, whatever is altered or inserted in between.
+    StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto snapshot = storage->getStorageSnapshot(resolveMetadata(*storage, base_metadata, query_context), query_context);
+        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
+    }
+
+    StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto snapshot = storage->getStorageSnapshotWithoutData(resolveMetadata(*storage, base_metadata, query_context), query_context);
+        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
+    }
+
+    /// The snapshot from `getStorageSnapshot` already has the metadata and the data of the loaded table:
+    /// the methods of that table only expect a snapshot with it as its `storage`.
+    StorageSnapshotPtr getNestedSnapshot(const StoragePtr & storage, const StorageSnapshotPtr & proxy_snapshot, ContextPtr context) const override
+    {
+        if (!proxy_snapshot)
+            return StorageProxy::getNestedSnapshot(storage, proxy_snapshot, context);
+        return std::make_shared<StorageSnapshot>(*storage, proxy_snapshot->metadata, proxy_snapshot->data);
+    }
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -468,6 +501,18 @@ private:
         return features ? features->check_database_rename_fn : nullptr;
     }
 
+    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes.
+    /// A data lake table has no table state until it is refreshed, and another query may have loaded it without a refresh yet.
+    StorageMetadataPtr resolveMetadata(IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
+    {
+        const bool is_never_refreshed = storage.isDataLake() && !base_metadata->datalake_table_state;
+        if (base_metadata != metadata_before_load && !is_never_refreshed)
+            return base_metadata;
+        storage.updateExternalDynamicMetadataIfExists(query_context);
+        const auto loaded_metadata = storage.getInMemoryMetadataPtr(query_context, false);
+        return StorageMetadataPtr(loaded_metadata);
+    }
+
     /// The storage of a table that was never loaded, built without startup for `DROP` and kept so that
     /// `dropInnerTableIfAny` and `drop` work on the same one. Null when it cannot be built.
     StoragePtr tryGetNestedForDrop()
@@ -499,6 +544,7 @@ private:
         return nested;
     }
 
+    StorageMetadataPtr metadata_before_load; /// Reported by `getInMemoryMetadataPtr` until the table is loaded.
     mutable std::recursive_mutex nested_mutex; /// Guards `get_nested`, `built_for_drop` and loading `nested`.
     /// Guards `nested` for the callers that hold the database mutex. `nested` is written while holding both mutexes.
     /// Nothing that may take `nested_mutex` or a database mutex is called while holding it.
