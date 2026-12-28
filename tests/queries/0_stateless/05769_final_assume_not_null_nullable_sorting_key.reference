@@ -5,10 +5,14 @@ lambda	[]
 prewhere kept	1
 row policy	[]
 skip index	[]
-skip index expand	1
-skip index expand kept off	0
 skip index hint	[]
+one granule	[2]
+one granule lambda	[2]
+one granule without FINAL	[2]
+skipped for assumeNotNull(k) = 3	['Name: ia','Granules: 0/1']
+skipped for k = 2	['Name: ik','Granules: 0/1']
 partitions	['1','2']
+partitions merged	[2]
 partition pruning	[]
-partition pruning off	1	2
-partition pruning kept	1	0
+partition pruning off	0
+partition pruning kept	1

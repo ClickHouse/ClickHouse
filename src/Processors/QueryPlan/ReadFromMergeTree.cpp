@@ -3070,7 +3070,8 @@ static bool isPartitionKeyDeterminedByPrimaryKey(const MergeTreeData & data, con
             return false;
     }
 
-    return true;
+    /// likewise every NULL is one key, but `assumeNotNull` puts each into the partition of the value stored under it
+    return !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key_expression->getActionsDAG());
 }
 
 bool ReadFromMergeTree::doNotMergePartsAcrossPartitionsFinal() const
@@ -4195,12 +4196,10 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
                                                     && MergeTreeDataSelectExecutor::isRPNSizeAllowedForSkipIndexesForDisjunctions(
                                                         indexes.key_condition_rpn_template->generateUnsubstituted().getRPN().size(), settings);
 
-    /// `filter.dag` is what the skip indexes analyze, with the arguments of `indexHint` expanded into it
     indexes.use_skip_indexes_if_final_exact_mode = indexes.use_skip_indexes && !skip_indexes.empty()
                                                         && is_final
                                                         && settings[Setting::use_skip_indexes_if_final_exact_mode]
-                                                        && (!areAllSkipIndexColumnsInPrimaryKey(primary_key, skip_indexes)
-                                                            || (filter.dag && filter.dag->dag && QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(*filter.dag->dag)));
+                                                        && !areAllSkipIndexColumnsInPrimaryKey(primary_key, skip_indexes);
 
     indexes.skip_indexes = std::move(skip_indexes);
 }

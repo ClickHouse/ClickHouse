@@ -18,6 +18,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Storages/VirtualColumnUtils.h>
 
 namespace DB
@@ -691,6 +692,15 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     return *result_node;
 }
 
+/// The index stores all NULLs of a granule as one entry, but `assumeNotNull` returns the value stored under each one.
+static bool readsValueUnderNull(const ActionsDAG::Node & node)
+{
+    /// a folded lambda still runs on the stored entries, any other constant does not
+    if (node.column && !WhichDataType(node.result_type).isFunction())
+        return false;
+    return QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node);
+}
+
 const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDAG::Node & node, ActionsDAG & result_dag, const ContextPtr & context, std::unordered_map<String, const ActionsDAG::Node *> & key_column_inputs) const
 {
     /// Function, literal or column
@@ -701,6 +711,9 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
 
     if (node_to_check->column)
     {
+        if (readsValueUnderNull(*node_to_check))
+            return nullptr;
+
         /// A function folded to a constant still keeps its argument subtree, which may
         /// reference columns absent from this index's granule block. Re-add it as a leaf
         /// constant so cloneSubDAG does not pull those foreign inputs into `actions`. Reuse the
@@ -770,7 +783,7 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
         return result_node;
     }
 
-    if (node.type != ActionsDAG::ActionType::FUNCTION)
+    if (node.type != ActionsDAG::ActionType::FUNCTION || readsValueUnderNull(node))
         return nullptr;
 
     const auto & arguments = node.children;
@@ -884,7 +897,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     }
     if (node.column)
     {
-        return !atomic && tryGetConstantCondition(node).value_or(true);
+        return readsValueUnderNull(*node_to_check) || (!atomic && tryGetConstantCondition(node).value_or(true));
     }
     if (node_to_check->type == ActionsDAG::ActionType::FUNCTION && !node_to_check->function_base->isDeterministicInScopeOfQuery())
         return true;
@@ -893,6 +906,8 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
         auto column_name = tree_node.getColumnName();
         if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
             return false;
+        if (readsValueUnderNull(node))
+            return true;
 
         auto function_name = node.function_base->getName();
         const auto & arguments = getArguments(node, nullptr, nullptr);
