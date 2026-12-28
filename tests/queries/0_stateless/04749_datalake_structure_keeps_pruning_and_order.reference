@@ -52,3 +52,6 @@
 5
 5
 5
+-- paimon: names are matched in any case also in a file written before a schema change
+10	25
+10	25

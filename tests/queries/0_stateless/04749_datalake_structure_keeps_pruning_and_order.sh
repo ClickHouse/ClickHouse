@@ -18,6 +18,10 @@ NEST="${USER_FILES_PATH}/${CLICKHOUSE_DATABASE}_nest"
 mkdir -p "${USER_FILES_PATH}"
 cp -r "${CUR_DIR}/data_minio/paimon_all_types" "${PAIMONP}"
 cp -r "${CUR_DIR}/data_minio/iceberg_nested_sort_order" "${NEST}"
+# The same table after another column was renamed: its files belong to schema 0 and the table to schema 1.
+cp -r "${PAIMONP}" "${PAIMONP}_renamed"
+sed '0,/"id" : 0/s//"id" : 1/; s/"f_char"/"f_char_renamed"/' "${PAIMONP}/schema/schema-0" > "${PAIMONP}_renamed/schema/schema-1"
+sed -i 's/"schemaId" : 0/"schemaId" : 1/' "${PAIMONP}_renamed/snapshot/snapshot-1"
 
 CH="${CLICKHOUSE_CLIENT}"
 
@@ -233,5 +237,8 @@ SELECT '-- paimon: a nullable partition key declared non-nullable is not pruned 
 SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') WHERE f_date = toDate('1970-01-01') SETTINGS use_paimon_partition_pruning = 1, input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') WHERE f_date = toDate('1970-01-01') SETTINGS use_paimon_partition_pruning = 0, input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT countIf(f_date = toDate('1970-01-01')) FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_date Date') SETTINGS input_format_null_as_default = 1, parallel_replicas_for_cluster_engines = 0;
+SELECT '-- paimon: names are matched in any case also in a file written before a schema change';
+SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}', 'Parquet', 'F_INT Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
+SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}_renamed', 'Parquet', 'F_INT Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
 SQL
-rm -rf "${PAIMONP}" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28"
+rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28"

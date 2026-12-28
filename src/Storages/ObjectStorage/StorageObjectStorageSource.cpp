@@ -778,23 +778,33 @@ static bool allowsMissingColumns(const String & format_name, const FormatSetting
     return true;
 }
 
-/// Converts the columns whose type differs in `output_header`, by the rules that the reader of the format has.
-class CastToRequestedTypesTransform final : public ISimpleTransform
+/// Whether the reader of the format matches names in any case. A column mapper finds the columns by their ids instead,
+/// which leaves only the elements of a tuple in ORC to be matched by name.
+static bool matchesNamesInAnyCase(const String & format_name, const FormatSettings & format_settings, bool has_column_mapper)
+{
+    const auto format = Poco::toLower(format_name);
+    if (format == "orc")
+        return format_settings.orc.case_insensitive_column_matching;
+    return format == "parquet" && !has_column_mapper && format_settings.parquet.case_insensitive_column_matching;
+}
+
+/// Gives the columns the names and types of `output_header`. The types are converted by the rules of the format reader.
+class ConvertToRequestedColumnsTransform final : public ISimpleTransform
 {
 public:
-    CastToRequestedTypesTransform(
-        SharedHeader input_header, SharedHeader output_header, const String & format_name, const FormatSettings & format_settings_)
+    ConvertToRequestedColumnsTransform(
+        SharedHeader input_header, SharedHeader output_header, const FormatSettings & format_settings_, bool match_names_in_any_case)
         : ISimpleTransform(std::move(input_header), std::move(output_header), false)
         , format_settings(format_settings_)
         , cast_settings{
               .null_as_default = format_settings.null_as_default,
-              .case_insensitive = Poco::toLower(format_name) == "orc" && format_settings.orc.case_insensitive_column_matching,
+              .case_insensitive = match_names_in_any_case,
               .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
               .format_settings = &format_settings}
     {
     }
 
-    String getName() const override { return "CastToRequestedTypesTransform"; }
+    String getName() const override { return "ConvertToRequestedColumnsTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
@@ -3611,9 +3621,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// before the fallback filters below, which may reference it.
         if (schema_changed)
         {
-            const Block & header_after_transform = builder.getHeader();
+            Block requested_header = builder.getHeader();
             const auto file_format = object_info->getFileFormat().value_or(configuration->format);
             const auto file_format_settings = format_settings ? *format_settings : getFormatSettings(context_);
+            const bool match_names_in_any_case
+                = matchesNamesInAnyCase(file_format, file_format_settings, /*has_column_mapper=*/ !reads_file_under_own_names);
             NamesAndTypesList columns_with_synthesized;
             NameSet seen_names;
             bool has_synthesized_columns = false;
@@ -3630,6 +3642,26 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (stripped_prewhere_info)
                 add_filter_inputs(stripped_prewhere_info->prewhere_actions);
 
+            bool has_columns_to_convert = false;
+            if (match_names_in_any_case && reads_file_under_own_names)
+            {
+                auto rename_to = [](Block & block, const String & name)
+                {
+                    auto columns = block.getColumnsWithTypeAndName();
+                    columns[block.getPositionByName(name, /*case_insensitive=*/ true)].name = name;
+                    block = Block(std::move(columns));
+                };
+                for (const auto & wanted_column : wanted_columns)
+                {
+                    const auto name = wanted_column.getNameInStorage();
+                    if (requested_header.has(name) || !requested_header.has(name, /*case_insensitive=*/ true))
+                        continue;
+                    rename_to(requested_header, name);
+                    rename_to(current_lake_header, name);
+                    has_columns_to_convert = true;
+                }
+            }
+
             for (const auto & wanted_column : wanted_columns)
             {
                 /// Keyed by name in storage: several requested subcolumns can share one parent.
@@ -3640,9 +3672,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 /// not emit it: the reader resolves it by field id, so it denotes that physical
                 /// column rather than a missing one, and filters on it are evaluated there. It is
                 /// kept out of the list below too, which is what any column in it is created from.
-                const bool emitted = header_after_transform.has(name_in_storage);
+                const bool emitted = requested_header.has(name_in_storage);
                 if (!emitted
-                    && (tryGetColumnOrSubcolumnType(header_after_transform, name_in_storage)
+                    && (tryGetColumnOrSubcolumnType(requested_header, name_in_storage)
                         || tryGetColumnOrSubcolumnType(initial_header, name_in_storage)))
                     continue;
                 if (!emitted && !allowsMissingColumns(file_format, file_format_settings))
@@ -3656,8 +3688,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// The transform emits the lake's own types, so a column declared with another type is converted as the
             /// reader of a current file converts it. A type taken from the lake is left alone: an older file may hold
             /// the column as optional although the current schema requires it.
-            Block requested_header = header_after_transform;
-            bool has_columns_to_cast = false;
             for (const auto & wanted_column : wanted_columns)
             {
                 const auto name_in_storage = wanted_column.getNameInStorage();
@@ -3670,18 +3700,18 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     continue;
                 column.type = requested_type;
                 column.column = requested_type->createColumn();
-                has_columns_to_cast = true;
+                has_columns_to_convert = true;
             }
 
-            if (has_columns_to_cast)
+            if (has_columns_to_convert)
             {
                 builder.addSimpleTransform([&](const SharedHeader & header)
                 {
-                    return std::make_shared<CastToRequestedTypesTransform>(
+                    return std::make_shared<ConvertToRequestedColumnsTransform>(
                         header,
                         std::make_shared<const Block>(requested_header),
-                        file_format,
-                        file_format_settings);
+                        file_format_settings,
+                        match_names_in_any_case);
                 });
             }
 
