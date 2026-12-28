@@ -43,6 +43,8 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/Utils.h>
 #include <Storages/StorageAlias.h>
+#include <Storages/StorageProxy.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -395,8 +397,8 @@ namespace
 
 /// Collects the names that the replicas may resolve as the tables a query reads: every identifier of the query,
 /// of the `additional_table_filters` values, of the bodies of the SQL UDFs it calls and of the stored queries
-/// of the views it reads (the replicas expand them, the forwarded text has only their names), also of parameterized views
-/// and of views behind an `Alias`. When a filter does not parse here, its tables are unknown, and all temporary tables are needed.
+/// of the views it reads (the replicas expand them, the forwarded text has only their names), also of views behind an `Alias`.
+/// When a source can read tables that these texts do not name, or a filter does not parse here, all temporary tables are needed.
 class ReadIdentifierNamesCollector
 {
 public:
@@ -409,6 +411,23 @@ public:
 
     ReadIdentifierNamesCollector(const ContextPtr & context_, IdentifierNameSet & names_) : context(context_), names(names_) {}
 
+    void collect(const ASTPtr & query, const Map & additional_filters, ParserLimits limits)
+    {
+        pending.emplace_back(query, limits);
+        visitAdditionalFilters(additional_filters, limits);
+
+        /// Not recursive: no limit bounds the depth of a chain of SQL UDFs or of a parsed filter.
+        while (!pending.empty() && !needs_all_tables)
+        {
+            const auto [ast, ast_limits] = std::move(pending.back());
+            pending.pop_back();
+            visit(*ast, ast_limits);
+        }
+    }
+
+    [[nodiscard]] bool needsAllTables() const { return needs_all_tables; }
+
+private:
     void visit(const IAST & ast, ParserLimits limits)
     {
         /// The `SETTINGS` of a query apply to its whole subtree, so the replica parses its filters with these limits.
@@ -429,14 +448,15 @@ public:
         }
         else if (const auto * table_expression = ast.as<ASTTableExpression>())
         {
-            /// A parameterized view is read as a table function: `FROM v(param = value)`.
+            /// A cluster function reads only its files. Others can read tables that the text does not name (`merge`, `remote`,
+            /// `eval`), and so can a parameterized view, `FROM v(param = value)`, which is not in the factory.
             if (table_expression->table_function)
-                if (const auto * table_function = table_expression->table_function->as<ASTFunction>())
-                {
-                    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
-                        table_function->name, table_function->isCompoundName(), context);
-                    visitStorage(StorageID(database_name, table_name), limits);
-                }
+            {
+                const auto * function = table_expression->table_function->as<ASTFunction>();
+                const auto table_function = function ? TableFunctionFactory::instance().tryGet(function->name, context) : nullptr;
+                if (!table_function || !table_function->isClusterFunction())
+                    needs_all_tables = true;
+            }
         }
         else if (const auto * function = ast.as<ASTFunction>())
         {
@@ -447,11 +467,11 @@ public:
 
             if (visited_functions.insert(function->name).second)
                 if (auto create_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-                    visit(*create_function, limits);
+                    pending.emplace_back(std::move(create_function), limits);
         }
 
         for (const auto & child : ast.children)
-            visit(*child, limits);
+            pending.emplace_back(child, limits);
     }
 
     void visitAdditionalFilters(const Map & additional_filters, ParserLimits limits)
@@ -476,13 +496,10 @@ public:
                 needs_all_tables = true;
                 continue;
             }
-            visit(*filter_ast, limits);
+            pending.emplace_back(std::move(filter_ast), limits);
         }
     }
 
-    bool needsAllTables() const { return needs_all_tables; }
-
-private:
     static void applyParserLimits(const SettingsChanges & changes, ParserLimits & limits)
     {
         if (const auto * value = changes.tryGet("max_query_size"))
@@ -505,20 +522,24 @@ private:
         storage_id = context->tryResolveStorageID(storage_id);
         if (!storage_id)
             return;
-        auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
-        /// An `Alias` reads its target, which may be a view (not another `Alias`).
+        auto storage = unwrapStorageProxy(DatabaseCatalog::instance().tryGetTable(storage_id, context));
+        /// An `Alias` reads its target, which may be a view.
         if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
-            storage = alias->tryGetTargetTable();
+            storage = unwrapStorageProxy(alias->tryGetTargetTable());
+        /// The tables that e.g. a `Merge` or a `Distributed` table reads may be views as well.
+        if (storage && storage->readsFromOtherTables())
+            needs_all_tables = true;
         if (!storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
             return;
         const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
         /// A `View` keeps only `inner_query`, a materialized view also `select_query`.
         if (const auto & inner_query = metadata->getSelectQuery().inner_query)
-            visit(*inner_query, limits);
+            pending.emplace_back(inner_query, limits);
     }
 
     ContextPtr context;
     IdentifierNameSet & names;
+    VectorWithMemoryTracking<std::pair<ASTPtr, ParserLimits>> pending;
     UnorderedSetWithMemoryTracking<String> visited_functions;
     UnorderedSetWithMemoryTracking<String> visited_views;
     bool needs_all_tables = false;
@@ -538,8 +559,7 @@ Tables getExternalTablesUsedInQuery(const ASTPtr & query, const ContextPtr & con
 
     IdentifierNameSet names;
     ReadIdentifierNamesCollector collector(context, names);
-    collector.visit(*query, limits);
-    collector.visitAdditionalFilters(settings[Setting::additional_table_filters].value, limits);
+    collector.collect(query, settings[Setting::additional_table_filters].value, limits);
     if (collector.needsAllTables())
         return external_tables;
 

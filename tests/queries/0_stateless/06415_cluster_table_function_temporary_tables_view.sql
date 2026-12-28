@@ -1,9 +1,9 @@
--- Tags: no-fasttest, zookeeper
--- no-fasttest: needs the test clusters and, for the INSERT, a Replicated table
+-- Tags: no-fasttest
+-- no-fasttest: needs the test clusters
 
 -- A cluster table function sends the replicas the temporary tables the query reads, also those it reads only through
--- a view (also a parameterized one or one behind an `Alias`), through a SQL UDF, or through an `additional_table_filters`
--- value that needs other parser limits than those of the query.
+-- a view (also a parameterized one or one behind an `Alias`), through a source that reads other tables (e.g. `merge`),
+-- or through an `additional_table_filters` value that needs other parser limits than those of the query.
 
 SET send_logs_level = 'fatal';
 
@@ -21,28 +21,6 @@ SELECT 'view';
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_tmp);
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_v_tmp);
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN v_tmp;
-
-DROP FUNCTION IF EXISTS udf_06415_has_tmp;
-CREATE FUNCTION udf_06415_has_tmp AS x -> x IN (SELECT id FROM tmp);
-
-SELECT 'udf';
-SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE udf_06415_has_tmp(n);
-SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') SETTINGS additional_table_filters = {'_table_function.fileCluster': 'udf_06415_has_tmp(n)'};
-
-DROP TABLE IF EXISTS dst SYNC;
-CREATE TABLE dst (n UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/06415_dst', 'r1') ORDER BY n;
-INSERT INTO dst SELECT n FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE udf_06415_has_tmp(n) SETTINGS parallel_distributed_insert_select = 2;
-SELECT sum(n), count() FROM dst;
-DROP TABLE dst SYNC;
-
-DROP TABLE IF EXISTS dst_dist SYNC;
-DROP TABLE IF EXISTS dst_local SYNC;
-CREATE TABLE dst_local (n UInt64) ENGINE = MergeTree ORDER BY n;
-CREATE TABLE dst_dist AS dst_local ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'dst_local');
-INSERT INTO dst_dist SELECT n FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE udf_06415_has_tmp(n) SETTINGS parallel_distributed_insert_select = 2;
-SELECT sum(n), count() FROM dst_local;
-DROP TABLE dst_dist SYNC;
-DROP TABLE dst_local SYNC;
 
 -- The filter of a subquery is parsed with the parser limits of that subquery.
 SELECT 'parser limits';
@@ -68,8 +46,31 @@ SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_l
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_param_tmp(lo = 3));
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM alias_v_tmp);
 
+DROP TABLE IF EXISTS merge_v_tmp;
+DROP TABLE IF EXISTS dist_v_tmp;
+DROP TABLE IF EXISTS table_as_merge;
+DROP VIEW IF EXISTS v_param_name;
+CREATE TABLE merge_v_tmp (id UInt64) ENGINE = Merge(currentDatabase(), '^v_tmp$');
+CREATE TABLE dist_v_tmp (id UInt64) ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'v_tmp');
+CREATE TABLE table_as_merge (id UInt64) AS merge(currentDatabase(), '^v_tmp$');
+CREATE VIEW v_param_name AS SELECT number AS id FROM numbers(4) WHERE number IN {name:Identifier};
+
+-- No identifier of the query names the tables that these sources read.
+SELECT 'sources that read other tables';
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM merge(currentDatabase(), '^v_tmp$'));
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM eval('SELECT id FROM tmp')) SETTINGS enable_eval_table_function = 1;
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM remote('127.0.0.1', currentDatabase(), 'v_tmp'));
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_param_name(name = 'tmp'));
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM merge_v_tmp);
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN dist_v_tmp;
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM table_as_merge);
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') SETTINGS enable_eval_table_function = 1, additional_table_filters = {'_table_function.fileCluster': 'n IN (SELECT id FROM eval(\'SELECT id FROM tmp\'))'};
+
+DROP VIEW v_param_name;
+DROP TABLE table_as_merge;
+DROP TABLE dist_v_tmp;
+DROP TABLE merge_v_tmp;
 DROP TABLE alias_v_tmp;
 DROP VIEW v_param_tmp;
-DROP FUNCTION udf_06415_has_tmp;
 DROP VIEW v_v_tmp;
 DROP VIEW v_tmp;

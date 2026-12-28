@@ -41,10 +41,12 @@ SELECT sum(n), count() FROM dst_local;
 DROP TABLE dst_dist SYNC;
 DROP TABLE dst_local SYNC;
 
--- A temporary table the query does not read is not sent, also when a filter has its name in a string, in another name,
--- or in an entry that does not parse.
+-- A filter that nothing reads may be malformed.
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05292.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM tmp) SETTINGS additional_table_filters = {'malformed': 'n IN (SELECT id FROM tmp'};
+
+-- A temporary table the query does not read is not sent, also when a filter has its name in a string or in another name.
 CREATE TEMPORARY TABLE unused (v UInt64) AS SELECT rand64() FROM numbers(200000);
-SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05292.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM tmp) SETTINGS log_comment = '05292_unused', additional_table_filters = {'_table_function.fileCluster': 'n != length(\'unused\')', 'other_table': 'unused_id > 0', 'malformed': 'n IN (SELECT v FROM unused'};
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05292.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM tmp) SETTINGS log_comment = '05292_unused', additional_table_filters = {'_table_function.fileCluster': 'n != length(\'unused\')', 'other_table': 'unused_id > 0'};
 SYSTEM FLUSH LOGS query_log;
 SELECT count() > 0 AND max(ProfileEvents['NetworkSendBytes']) < 500000 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05292_unused' AND type = 'QueryFinish' AND is_initial_query;
