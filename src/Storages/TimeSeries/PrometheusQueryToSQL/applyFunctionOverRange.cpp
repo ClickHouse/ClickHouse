@@ -318,7 +318,7 @@ SQLQueryPiece makeInstantVectorGridFromRange(
     }
     else if (drop_metric_name)
     {
-        res = dropMetricName(std::move(res), context);
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
     }
 
     return res;

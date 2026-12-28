@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1932,7 +1932,7 @@ private:
     void savingThreadFunction() override;
 
     /// flushImpl can be executed only in saving_thread.
-    void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
+    void flushImpl(SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
     ASTPtr getCreateTableQuery();
     ASTPtr getCreateUnionTableQuery();
 
