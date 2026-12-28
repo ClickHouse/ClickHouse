@@ -8,6 +8,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitors.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -527,13 +528,15 @@ void MergeTreePartition::create(const StorageMetadataPtr & metadata_snapshot, Bl
         if (element.name.starts_with(modulo_legacy_function_name))
             partition_column.name = "modulo" + partition_column.name.substr(std::strlen(modulo_legacy_function_name));
 
-        partition_column.column->get(row, value[i++]);
+        partition_column.column->get(row, value[i]);
+        ++i;
     }
 }
 
 NamesAndTypesList MergeTreePartition::executePartitionByExpression(
     const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context, std::optional<size_t> key_element)
 {
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto adjusted_partition_key = adjustPartitionKey(metadata_snapshot, context);
     auto expression = adjusted_partition_key.expression;
     auto key_columns = adjusted_partition_key.sample_block.getNamesAndTypesList();

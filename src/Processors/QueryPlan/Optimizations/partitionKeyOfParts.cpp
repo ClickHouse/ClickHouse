@@ -44,7 +44,10 @@ bool partsFollowPartitionKey(
     Block block;
     size_t column_index = 0;
     for (const auto & column : minmax_columns)
-        block.insert({std::move(columns[column_index++]), column.type, column.name});
+    {
+        block.insert({std::move(columns[column_index]), column.type, column.name});
+        ++column_index;
+    }
 
     /// The values of a row in `block` can be from different rows of the part. An element of several columns could
     /// throw for them (`intDiv(1, a + b)`), so the elements that are not checked must not be computed.
@@ -63,7 +66,10 @@ bool partsFollowPartitionKey(
             Row value(partition_columns.size());
             size_t position = 0;
             for (const auto & column : partition_columns)
-                block.getByName(column.name).column->get(row, value[position++]);
+            {
+                block.getByName(column.name).column->get(row, value[position]);
+                ++position;
+            }
 
             if (key_element)
             {
