@@ -1,0 +1,9 @@
+normal projection, three partitions
+4373750
+normal projection, its index leaves one partition
+2	2500
+aggregate projection, limit of the table
+0	2248500
+1	2250000
+partitions in the query log
+['0','1','2']
