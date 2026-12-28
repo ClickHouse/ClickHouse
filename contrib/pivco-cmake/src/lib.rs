@@ -1,9 +1,16 @@
 //! C FFI over the `pivco` crate for the ClickHouse `PIVCO` compression codec, see `include/pivco.h`.
 
+use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
 use std::{ptr, slice};
 
-use pivco::{ByteDecoder, ByteOptions, DEFAULT_BYTE_BLOCK_SIZE};
+use pivco::{ByteDecoder, ByteEncoder, ByteOptions, DEFAULT_BYTE_BLOCK_SIZE};
+
+// The buffers of a coder serve all blocks of a thread. A call takes the coder out, so a panic drops it.
+thread_local! {
+    static ENCODER: Cell<Option<ByteEncoder>> = const { Cell::new(None) };
+    static DECODER: Cell<Option<ByteDecoder>> = const { Cell::new(None) };
+}
 
 fn options_for_level(level: i32) -> Option<ByteOptions> {
     Some(match level {
@@ -41,7 +48,9 @@ pub unsafe extern "C" fn pivco_compress(
     let compress = || {
         let input = if src_size == 0 { &[] } else { slice::from_raw_parts(src, src_size as usize) };
         let mut out = Vec::new();
-        pivco::compress_bytes_into(input, options_for_level(level)?, &mut out).ok()?;
+        let mut encoder = ENCODER.take().unwrap_or_default();
+        encoder.compress_into(input, options_for_level(level)?, &mut out).ok()?;
+        ENCODER.set(Some(encoder));
         if out.len() as u64 > dst_capacity {
             return None;
         }
@@ -59,7 +68,10 @@ pub unsafe extern "C" fn pivco_decompress(src: *const u8, src_size: u64, dst: *m
         let input = slice::from_raw_parts(src, src_size as usize);
         let mut empty = [];
         let output = if dst_size == 0 { &mut empty[..] } else { slice::from_raw_parts_mut(dst, dst_size as usize) };
-        matches!(ByteDecoder::new().decompress_into(input, output), Ok(size) if size as u64 == dst_size)
+        let mut decoder = DECODER.take().unwrap_or_default();
+        let result = decoder.decompress_into(input, output);
+        DECODER.set(Some(decoder));
+        matches!(result, Ok(size) if size as u64 == dst_size)
     };
     panic::catch_unwind(AssertUnwindSafe(decompress)).unwrap_or(false)
 }
