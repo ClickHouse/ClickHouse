@@ -39,6 +39,103 @@ std::shared_ptr<User> makeUser(const String & name)
 
 }
 
+namespace DB::ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+    extern const int SYNTAX_ERROR;
+}
+
+TEST(AccessEntityIO, RejectsExplicitFunctionGrantsWhenDisabled)
+{
+    for (const char * definition : {
+             "ATTACH ROLE r; ATTACH GRANT FUNCTION ON hex TO r;",
+             "ATTACH USER u; ATTACH REVOKE FUNCTION ON * FROM u;",
+             "ATTACH USER u IDENTIFIED WITH plaintext_password BY 'p' GRANTS (FUNCTION ON hex);"})
+    {
+        SCOPED_TRACE(definition);
+        try
+        {
+            deserializeAccessEntity(definition);
+            ADD_FAILURE() << "Expected SUPPORT_IS_DISABLED";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+        }
+    }
+
+    EXPECT_NO_THROW(deserializeAccessEntity("ATTACH ROLE r; ATTACH GRANT ALL ON *.* TO r;"));
+}
+
+TEST(AccessEntityIO, RejectsFunctionGrantFilters)
+{
+    for (const char * definition : {
+             "ATTACH ROLE r; ATTACH GRANT FUNCTION ON hex('.*') TO r;",
+             "ATTACH USER u; ATTACH REVOKE EXECUTE FUNCTION ON hex('') FROM u;"})
+    {
+        SCOPED_TRACE(definition);
+        try
+        {
+            deserializeAccessEntity(definition);
+            ADD_FAILURE() << "Expected SYNTAX_ERROR";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::SYNTAX_ERROR);
+        }
+    }
+}
+
+TEST(AccessEntityIO, DistinguishExplicitFunctionGrantAfterGlobalRevoke)
+{
+    AccessRights rights;
+    rights.grantWithGrantOption(AccessType::ALL);
+    rights.revoke(AccessType::SELECT);
+
+    /// Use the same mask as storage when explicit `FUNCTION` grants are enabled.
+    const auto implicit_grants = rights.getElements(AccessFlags::allFlags());
+    ASSERT_EQ(implicit_grants.size(), 2);
+    EXPECT_EQ(implicit_grants.front().access_flags, AccessType::ALL);
+    EXPECT_TRUE(implicit_grants.front().grant_option);
+    EXPECT_EQ(AccessRights(implicit_grants), rights);
+
+    rights.revoke(AccessType::FUNCTION);
+    rights.grantWithGrantOption(AccessType::FUNCTION);
+    const auto explicit_grants = rights.getElements(AccessFlags::allFlags());
+    bool found_function = false;
+    for (const auto & element : explicit_grants)
+    {
+        EXPECT_NE(element.access_flags, AccessType::ALL);
+        if (element.access_flags == AccessType::FUNCTION)
+        {
+            found_function = true;
+            EXPECT_TRUE(element.anyParameter());
+            EXPECT_TRUE(element.grant_option);
+        }
+    }
+    EXPECT_TRUE(found_function);
+}
+
+TEST(AccessEntityIO, RoundTripImplicitFunctionGrant)
+{
+    for (const char * grants : {
+             "ATTACH GRANT ALL ON *.* TO r; ATTACH REVOKE SELECT ON db.t FROM r;",
+             "ATTACH GRANT ALL ON *.* TO r; ATTACH GRANT INSERT ON *.* TO r WITH GRANT OPTION; "
+             "ATTACH REVOKE SELECT ON *.* FROM r; ATTACH GRANT SELECT ON db.t TO r;",
+             "ATTACH GRANT ALL ON *.* TO r WITH GRANT OPTION; ATTACH REVOKE GRANT OPTION FOR SELECT ON *.* FROM r; "
+             "ATTACH REVOKE INSERT ON db.t FROM r;"})
+    {
+        SCOPED_TRACE(grants);
+        auto role = deserializeAccessEntity(String{"ATTACH ROLE r; "} + grants);
+        auto stored = serializeAccessEntity(*role);
+        SCOPED_TRACE(stored);
+
+        EXPECT_NE(stored.find("GRANT ALL ON *.*"), String::npos);
+        EXPECT_EQ(stored.find("FUNCTION ON"), String::npos);
+        EXPECT_EQ(*role, *deserializeAccessEntity(stored));
+    }
+}
+
 TEST(AccessEntityIO, RejectsQueryParameters)
 {
     EXPECT_THROW(deserializeAccessEntity("ATTACH ROLE {r:Identifier};"), Exception);

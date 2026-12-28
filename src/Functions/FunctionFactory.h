@@ -50,6 +50,12 @@ public:
 
     [[nodiscard]] bool has(const std::string & name) const;
 
+    /// Resolve aliases first, then the case of the target, as in `tryGetImpl`. Keep unknown names for UDFs.
+    [[nodiscard]] String resolveNameOrAlias(const String & name) const
+    {
+        return getCanonicalNameIfAny(getAliasToOrName(name));
+    }
+
     /// Throws an exception if not found.
     [[nodiscard]] FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const;
 

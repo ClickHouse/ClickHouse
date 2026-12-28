@@ -13,6 +13,7 @@ set(DBMS_FUNCTIONS
     FunctionVariantAdaptor.cpp # IFunctionOverloadResolver::build, IExecutableFunction::execute... (For Variant type support)
     TypeMismatchStrictness.cpp # shouldThrowOnVariantTypeMismatch, shouldThrowOnDynamicTypeMismatch (Used by the Variant/Dynamic adaptors above)
     FunctionFactory.cpp # FunctionFactory::instance() (Many AST visitors, analyzer passes, some storages...)
+    FunctionAccessCheck.cpp # Used by `requireFunctionGrantIfListed` in `Interpreters/checkFunctionAccess.cpp`
     FunctionHelpers.cpp # convertConstTupleToConstantElements, checkAndGetColumnConstStringOrFixedString, checkAndGetNestedArrayOffset ...)
     FunctionsLogical.cpp # createInternalFunctionAndOverloadResolve / createInternalFunctionOrOverloadResolver ... (Multiple)
     if.cpp # createInternalFunctionIfOverloadResolver (Used by MultiIfToIfPass.cpp)
@@ -67,6 +68,7 @@ extract_into_parent_list(clickhouse_functions_headers dbms_headers
     ComparisonOrderDomain.h
     IFunction.h
     FunctionFactory.h
+    FunctionAccessCheck.h
     FunctionHelpers.h
     extractTimeZoneFromFunctionArguments.h
     FunctionsLogical.h

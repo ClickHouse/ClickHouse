@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -28,9 +29,6 @@ namespace DB::QueryPlanOptimizations
 
 /// Copies filter conjuncts across equi-join keys so the other side can prune its primary key or skip data by statistics.
 /// Limited to `Expression`/`Filter` chains, see `isTransparentForPropagation`
-
-/// Defined in partialJoinFilterPushDown.cpp
-void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
 
 namespace
 {
@@ -306,7 +304,7 @@ size_t tryPropagateToSide(
         propagated_dag = std::move(novel_dag);
     }
 
-    addFilterOnTop(*join_node, target_idx, nodes, std::move(*propagated_dag));
+    addFilterOnTop(*join_node, target_idx, nodes, std::move(*propagated_dag), *source_filter);
     join_node->children[target_idx]->step->setStepDescription("Propagated equi-join filter");
     return 1;
 }

@@ -48,6 +48,7 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     node.step = std::make_unique<ExpressionStep>(node.children.at(0)->step->getOutputHeader(),
                                                  std::move(split_actions.first));
     node.step->setStepDescription(*parent);
+    node.step->setViewContext(parent->getViewContext());
     array_join_step->updateInputHeader(node.step->getOutputHeader());
 
     QueryPlanStepPtr new_step;
@@ -62,6 +63,7 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     }
 
     new_step->setStepDescription(fmt::format("{} [split]", parent->getStepDescription()), settings.max_step_description_length);
+    new_step->setViewContext(parent->getViewContext());
     parent = std::move(new_step);
     return 3;
 }

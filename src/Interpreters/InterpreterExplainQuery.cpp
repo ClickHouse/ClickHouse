@@ -1517,7 +1517,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 plan = std::move(interpreter).extractQueryPlan();
             }
 
-            auto optimization_settings = makeSubstraitCompatibleOptimizationSettings(context);
+            auto optimization_settings = makeSubstraitCompatibleOptimizationSettings(plan, context);
             optimization_settings.is_explain = true;
             optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
             plan.optimize(optimization_settings);

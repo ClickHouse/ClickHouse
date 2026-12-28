@@ -488,7 +488,7 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     auto * filter_step = typeid_cast<FilterStep *>(parent.get());
     auto * join_step = typeid_cast<JoinStepLogical *>(child.get());
 
-    if (!filter_step || !join_step)
+    if (!filter_step || !join_step || filter_step->getViewContext() != join_step->getViewContext())
         return 0;
 
     auto & join_operator = join_step->getJoinOperator();
@@ -569,6 +569,7 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
         if (filter_step->removesFilterColumn())
             filter_dag.removeFromOutputs(filter_step->getFilterColumnName());
         parent_node->step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(filter_dag));
+        parent_node->step->setViewContext(join_step->getViewContext());
     }
 
     return 2;

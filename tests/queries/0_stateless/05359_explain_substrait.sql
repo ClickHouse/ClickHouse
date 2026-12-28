@@ -25,4 +25,8 @@ EXPLAIN SUBSTRAIT SELECT DISTINCT name FROM (SELECT name FROM t_substrait ORDER 
 SELECT 'The same with a filter between the sort and the DISTINCT';
 EXPLAIN SUBSTRAIT SELECT DISTINCT id FROM (SELECT id FROM t_substrait ORDER BY id) WHERE id > 0; -- { serverError NOT_IMPLEMENTED }
 
+-- Mandatory plan passes still need the Substrait context when optional optimizations are disabled.
+SET ignore_format_null_for_explain = 0;
+EXPLAIN SUBSTRAIT SELECT id FROM t_substrait SETTINGS query_plan_enable_optimizations = 0 FORMAT Null;
+
 DROP TABLE t_substrait;

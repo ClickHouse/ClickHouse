@@ -114,6 +114,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     else
         residual_step = std::make_unique<FilterStep>(array_join_output, std::move(residual), filter->getFilterColumnName(), filter->removesFilterColumn());
     residual_step->setStepDescription(*filter);
+    residual_step->setViewContext(filter->getViewContext());
     parent = std::move(residual_step);
 
     return 2;

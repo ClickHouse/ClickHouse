@@ -1003,7 +1003,7 @@ void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context)
     context->setSetting("make_distributed_plan", false); /// The exchange steps of a distributed plan have no Substrait form.
 }
 
-QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context)
+QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(QueryPlan & plan, const ContextPtr & context)
 {
     auto context_without_optimizations = Context::createCopy(context);
     context_without_optimizations->setSetting("query_plan_enable_optimizations", false);
@@ -1019,6 +1019,9 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
         settings.*optimization = from_query_settings.*optimization;
 
     settings.keep_logical_steps = true;
+
+    /// `QueryPlanOptimizationSettings` holds only a weak reference to its context.
+    plan.addInterpreterContext(std::move(context_without_optimizations));
     return settings;
 }
 
