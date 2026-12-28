@@ -992,6 +992,18 @@ static const char digits100[201] =
     "80818283848586878889"
     "90919293949596979899";
 
+/// Writes exactly 10 bytes in YYYY-MM-DD format. `Date` is `LocalDate` or `LocalDateTime`.
+template <char delimiter, typename Date>
+inline void writeDateTextUnchecked(const Date & date, char * pos)
+{
+    memcpy(pos, &digits100[date.year() / 100 * 2], 2);
+    memcpy(pos + 2, &digits100[date.year() % 100 * 2], 2);
+    pos[4] = delimiter;
+    memcpy(pos + 5, &digits100[date.month() * 2], 2);
+    pos[7] = delimiter;
+    memcpy(pos + 8, &digits100[date.day() * 2], 2);
+}
+
 /// in YYYY-MM-DD format
 template <char delimiter = '-'>
 inline void writeDateText(const LocalDate & date, WriteBuffer & buf)
@@ -1000,12 +1012,7 @@ inline void writeDateText(const LocalDate & date, WriteBuffer & buf)
     {
         /// `char` may alias `buf`, so updating the position after every byte would go through memory each time.
         char * pos = buf.position();
-        memcpy(pos, &digits100[date.year() / 100 * 2], 2);
-        memcpy(pos + 2, &digits100[date.year() % 100 * 2], 2);
-        pos[4] = delimiter;
-        memcpy(pos + 5, &digits100[date.month() * 2], 2);
-        pos[7] = delimiter;
-        memcpy(pos + 8, &digits100[date.day() * 2], 2);
+        writeDateTextUnchecked<delimiter>(date, pos);
         buf.position() = pos + 10;
     }
     else
@@ -1039,12 +1046,7 @@ inline void writeDateTimeText(const LocalDateTime & datetime, WriteBuffer & buf)
     {
         /// See the comment in `writeDateText`.
         char * pos = buf.position();
-        memcpy(pos, &digits100[datetime.year() / 100 * 2], 2);
-        memcpy(pos + 2, &digits100[datetime.year() % 100 * 2], 2);
-        pos[4] = date_delimeter;
-        memcpy(pos + 5, &digits100[datetime.month() * 2], 2);
-        pos[7] = date_delimeter;
-        memcpy(pos + 8, &digits100[datetime.day() * 2], 2);
+        writeDateTextUnchecked<date_delimeter>(datetime, pos);
         pos[10] = between_date_time_delimiter;
         memcpy(pos + 11, &digits100[datetime.hour() * 2], 2);
         pos[13] = time_delimeter;
