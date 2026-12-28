@@ -1071,7 +1071,10 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             /// which `considerEnablingParallelReplicas` sets from the plan the replicas will run.
             pipeline.addSimpleTransform(
                 [&](const SharedHeader &)
-                { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description, dataflow_cache_updater); });
+                {
+                    return std::make_shared<MergingAggregatedBucketTransform>(
+                        transform_params, memoryBoundMergingWillBeUsed(), required_sort_description, dataflow_cache_updater);
+                });
 
             if (memoryBoundMergingWillBeUsed())
             {
