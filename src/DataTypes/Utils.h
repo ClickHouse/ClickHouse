@@ -40,4 +40,38 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 
+/** Returns true if row `n` of `lhs` (of type `lhs_type`) and row `m` of `rhs` (of type `rhs_type`) are the same value.
+  *
+  * Unlike `Field::operator==` and `IColumn::compareAt`, it is exact: a function of the same value gives the same result.
+  * - `Const`, `Sparse`, `LowCardinality` and `Nullable` do not change a value. A NULL is the same value only as another NULL.
+  * - The integers of all types are compared by their values: `toUInt8(1)` and `toInt32(1)` are the same value.
+  * - The floating point values are compared by their bits: `0.` and `-0.` are other values, and so are NaNs with other
+  *   payloads. Values of other floating point types are the same if the conversion to `Float64` gives the same bits.
+  * - `Array`, `Tuple` and `Map` are compared by their elements. `Variant` needs the same type, and `Dynamic` needs the same
+  *   types of the values (`isSameTypeWithTimeZones`): `CAST(toDateTime(0), 'Dynamic')` and `CAST(toUInt32(0), 'Dynamic')` are
+  *   other values, and so are `CAST(toDateTime(0), 'Dynamic')` with other values of `session_timezone`.
+  * - The other types without floating point values (strings, dates, decimals, enums, ...) need equal types (`IDataType::equals`)
+  *   and are compared with `compareAt`.
+  * In all other cases, e.g. for `JSON` or an aggregate function state, the result is false.
+  *
+  * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
+  * and the caller checks the types if a function depends on them, e.g. with `isSameTypeWithTimeZones`.
+  *
+  * A false result for the same value is allowed, mostly for values of other types, and must not give wrong results: the caller
+  * only loses a match, e.g. the index analysis does not use the key. A true result for other values gives wrong results.
+  */
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
+
+/** Whether `lhs` and `rhs` are the same type (`isSameType`) with the same time zones of their `DateTime` and `DateTime64` types
+  * without an explicit time zone. The name of such a type does not tell its time zone, which comes from `session_timezone` or
+  * the server when the type is created, but functions such as `toString` write the values in it. Compare the types of constants
+  * with it: a constant of the key and a constant of the query can be created with other time zones.
+  */
+bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs);
+
+/// Whether the `DateTime` and `DateTime64` types without an explicit time zone in `lhs` and in `rhs` have the same time zones,
+/// in the order of the type trees. Unlike `isSameTypeWithTimeZones`, the types can differ otherwise, e.g. in `Nullable` and
+/// `LowCardinality`, which do not change the order of the `DateTime` types in the tree.
+bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs);
+
 }
