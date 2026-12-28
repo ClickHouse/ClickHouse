@@ -279,6 +279,7 @@ namespace FailPoints
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
+    extern const char rmt_mutations_finalizing_task_skip[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char replicated_table_remove_zk_before_get_children[];
@@ -4673,6 +4674,16 @@ bool StorageReplicatedMergeTree::partIsAssignedToBackgroundOperation(const DataP
     return queue.isVirtualPart(part);
 }
 
+static bool hasUncommittedUpdate(const CommittingBlocksSet & committing_blocks, Int64 min_block, Int64 max_block)
+{
+    for (auto it = committing_blocks.upper_bound(min_block); it != committing_blocks.end() && it->number < max_block; ++it)
+    {
+        if (it->op == CommittingBlock::Op::Update || it->op == CommittingBlock::Op::Unknown)
+            return true;
+    }
+    return false;
+}
+
 void StorageReplicatedMergeTree::mergeSelectingTask()
 {
     if (!is_leader)
@@ -4863,6 +4874,16 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             if (!merge_predicate)
                 merge_predicate = queue.getMergePredicate(zookeeper, PartitionIdsHint{});
 
+            const bool supports_lightweight_update = supportsLightweightUpdate().has_value();
+
+            /// Committing blocks of a partition, read after a mutation with version `valid_up_to` was loaded.
+            struct PartitionCommittingBlocks
+            {
+                Int64 valid_up_to = -1;
+                CommittingBlocksSet blocks;
+            };
+            std::unordered_map<String, PartitionCommittingBlocks> committing_blocks_by_partition;
+
             /// Choose a part to mutate.
             DataPartsVector data_parts = getDataPartsVectorForInternalUsage();
             for (const auto & part : data_parts)
@@ -4877,6 +4898,28 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 auto expected = merge_predicate->getExpectedMutationVersion(part);
                 if (!expected)
                     continue;
+
+                if (supports_lightweight_update)
+                {
+                    const auto & partition_id = part->info.getPartitionId();
+                    auto & cached = committing_blocks_by_partition[partition_id];
+                    if (cached.valid_up_to < expected->first)
+                    {
+                        std::optional<PartitionIdsHint> partition_ids_hint = PartitionIdsHint{partition_id};
+                        auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                        auto it = committing_blocks.find(partition_id);
+                        cached = {expected->first, it != committing_blocks.end() ? std::move(it->second) : CommittingBlocksSet{}};
+                    }
+
+                    /// The patch of an uncommitted update below the version is not in the log yet: a replica could mutate without it.
+                    if (hasUncommittedUpdate(cached.blocks, part->info.min_block, expected->first))
+                    {
+                        LOG_DEBUG(log, "Will not mutate part {} to version {} yet because a lightweight update with a lower block number "
+                            "is not committed yet", part->name, expected->first);
+                        queue.addPartsPostponeReasons(part->name, PostponeReasons::PENDING_LIGHTWEIGHT_UPDATE);
+                        continue;
+                    }
+                }
 
                 create_result = createLogEntryToMutatePart(
                     *part,
@@ -4943,7 +4986,12 @@ void StorageReplicatedMergeTree::mutationsFinalizingTask()
             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {}), cannot finalize mutations", replica_path);
         }
 
-        needs_reschedule = queue.tryFinalizeMutations(zookeeper);
+        bool skip = false;
+        fiu_do_on(FailPoints::rmt_mutations_finalizing_task_skip, { skip = true; });
+        if (skip)
+            needs_reschedule = true;
+        else
+            needs_reschedule = queue.tryFinalizeMutations(zookeeper);
     }
     catch (...)
     {
@@ -8018,12 +8066,15 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
         for (const auto & part_name : active_parts_names)
         {
             command.partition = make_intrusive<ASTLiteral>(part_name);
+            /// These are the table's own active parts, which may keep the function their column had
+            /// before an `ALTER` changed it through a plain type.
             attachPartitionImpl(
                 command,
                 metadata_snapshot,
                 getContext(),
                 /* allow_attach_while_readonly */ true,
-                /* deduplicate_part */ false);
+                /* deduplicate_part */ false,
+                /* check_simple_aggregate_functions */ false);
         }
     }
 
@@ -8142,7 +8193,12 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context)
 {
     return attachPartitionImpl(
-        command, metadata_snapshot, query_context, /* allow_attach_while_readonly */ false, /* deduplicate_part */ true);
+        command,
+        metadata_snapshot,
+        query_context,
+        /* allow_attach_while_readonly */ false,
+        /* deduplicate_part */ true,
+        /* check_simple_aggregate_functions */ true);
 }
 
 PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
@@ -8150,7 +8206,8 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr query_context,
     bool allow_attach_while_readonly,
-    bool deduplicate_part)
+    bool deduplicate_part,
+    bool check_simple_aggregate_functions)
 {
     if (!allow_attach_while_readonly)
         assertNotReadonly();
@@ -8158,7 +8215,9 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachPartition");
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// An attached part keeps its metadata version, so the newer `RENAME COLUMN` and `DROP COLUMN` apply to it.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, check_simple_aggregate_functions, /* pending_metadata_mutations_apply */ true);
 
     /// TODO Allow to use quorum here.
     ReplicatedMergeTreeSink output(
@@ -8236,6 +8295,16 @@ void StorageReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & new_na
                         "Cannot move Replicated table to Ordinary database, because zookeeper_path contains implicit "
                         "'uuid' macro. If you really want to rename table, you should edit metadata file first "
                         "and restart server or reattach the table.");
+}
+
+void StorageReplicatedMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    /// The name is in use only in `EXCHANGE DATABASES`. A table of the other database may own the path this table would get.
+    if (zookeeper_info.depends_on_database_name && DatabaseCatalog::instance().isDatabaseExist(new_database_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange the database of Replicated table {} with {}, because zookeeper_path or replica name of the table "
+            "contains implicit 'database' macro. The table would use another path in ZooKeeper after it is loaded again",
+            getStorageID().getNameForLogs(), backQuoteIfNeed(new_database_name));
 }
 
 void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
