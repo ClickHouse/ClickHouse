@@ -965,13 +965,14 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     }
     if (!compare)
     {
-        for (const SQLTable * t : shapeTables())
+        for (const auto & entry : filterCollection<SQLTable>(attached_shape_tables))
         {
-            DB::Strings cols = shapeColumns(*t);
+            const SQLTable & t = entry.get();
+            DB::Strings cols = shapeColumns(t);
 
             if (!cols.empty())
             {
-                sources.push_back({t->getDatabaseName(), t->getBaseName(false), std::move(cols), "", t->isMergeTreeFamily(false)});
+                sources.push_back({t.getDatabaseName(), t.getBaseName(false), std::move(cols), "", t.isMergeTreeFamily(false)});
             }
         }
     }

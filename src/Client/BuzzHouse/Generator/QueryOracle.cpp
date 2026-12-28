@@ -4,10 +4,13 @@
 #include <Common/checkStackSize.h>
 #include <Common/re2.h>
 
+#include <fstream>
+
 namespace DB
 {
 namespace ErrorCodes
 {
+extern const int BUZZHOUSE;
 extern const int BUZZHOUSE_ORACLE;
 }
 }
@@ -1987,6 +1990,71 @@ void QueryOracle::replaceQueryWithTablePeers(
         /// Store exactly the `FINAL` rows: a merge on insert would drop all-zero `SummingMergeTree` rows
         StatementGenerator::appendSetting(ins->mutable_setting_values(), "optimize_on_insert", "0");
         peer_queries.emplace_back(next2);
+    }
+}
+
+/// The rows of a result file in TabSeparated, in sorted order, so that results in other orders compare equal
+static DB::Strings readSortedLines(const std::filesystem::path & path)
+{
+    std::ifstream in(path);
+    if (!in)
+    {
+        throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Cannot open the result file {}", path.generic_string());
+    }
+    DB::Strings res;
+    String line;
+    while (std::getline(in, line))
+    {
+        res.emplace_back(std::move(line));
+    }
+    std::ranges::sort(res);
+    return res;
+}
+
+bool QueryOracle::generateDistributedShapeQueries(RandomGenerator & rg, StatementGenerator & gen, DB::Strings & setup, String & query)
+{
+    setup = gen.generateShapeSetup(rg);
+    query = gen.generateShapedQuery(rg);
+    /// The runs are compared even when `compare_success_results` is off: they are the same query over tables whose rows
+    /// do not change in between
+    can_test_oracle_result = gen.takeCompareShapeRuns();
+    shape_first_rows.clear();
+    return gen.takeRepeatStatement();
+}
+
+void QueryOracle::processDistributedShapeSetupResult(StatementGenerator & gen, const bool had_setup) const
+{
+    if (had_setup)
+    {
+        /// A failed statement may leave a write unfinished, such as a mutation queued by a `DELETE` that timed out,
+        /// so the tables are dropped and created again on the next shaped query, and no runs are compared until then
+        gen.setShapeTablesCreated(other_steps_success);
+    }
+}
+
+void QueryOracle::processFirstDistributedShapeResult(const StatementGenerator & gen)
+{
+    if (other_steps_success && can_test_oracle_result)
+    {
+        shape_first_rows = readSortedLines(gen.shapeResultFile());
+    }
+}
+
+void QueryOracle::processSecondDistributedShapeResult(const StatementGenerator & gen, const bool success)
+{
+    if (success && other_steps_success && can_test_oracle_result)
+    {
+        const DB::Strings second_rows = readSortedLines(gen.shapeResultFile());
+
+        if (shape_first_rows != second_rows)
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::BUZZHOUSE_ORACLE,
+                "Distributed shapes: the run that automatic parallel replicas decided on returned other rows than the run that "
+                "collected the statistics ({} rows and {} rows)",
+                second_rows.size(),
+                shape_first_rows.size());
+        }
     }
 }
 

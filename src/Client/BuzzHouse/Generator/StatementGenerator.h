@@ -1044,6 +1044,10 @@ public:
     const std::function<bool(const SQLDictionary &)> attached_dictionaries = [](const SQLDictionary & d) { return d.isAttached(); };
     const std::function<bool(const SQLTable &)> has_mergeable_tables
         = [](const SQLTable & t) { return t.isAttached() && t.isMergeTreeFamily(true) && t.can_run_merges; };
+    /// The tables of the fuzzer a shaped query may read. The runs that read them are not compared, so they need not be
+    /// deterministic. The replicas do not see the temporary tables of the session
+    const std::function<bool(const SQLTable &)> attached_shape_tables
+        = [](const SQLTable & t) { return t.isAttached() && t.isMergeTreeFamily(true) && !t.is_temp; };
     /// Hypothetical (WHAT-IF) indexes and projections are only supported on MergeTree family tables
     /// whose `StorageID` resolves to a non-nil UUID: tables in `Ordinary` and `Shared` databases
     /// (including the default database on cloud runs) have none, and the interpreter rejects
@@ -1153,8 +1157,6 @@ public:
     /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
     bool takeCompareShapeRuns() { return std::exchange(compare_shape_runs, false); }
     [[nodiscard]] std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
-    /// The tables `generateShapedQuery` reads
-    std::vector<const SQLTable *> shapeTables();
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }

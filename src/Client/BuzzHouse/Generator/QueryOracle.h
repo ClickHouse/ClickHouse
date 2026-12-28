@@ -71,6 +71,8 @@ private:
 
     std::unordered_set<String> found_tables;
     DB::Strings nsettings;
+    /// The rows of the first run of a shaped query, when its runs are compared
+    DB::Strings shape_first_rows;
 
     /// Generator state guards for the oracles, nested to get the `StatementGenerator` friendship
     class OracleGenerationScope;
@@ -154,6 +156,15 @@ public:
     ///                  (run as admin after reconnect → explicit WHERE equivalent to policy filter)
     /// Both counts must be equal.  No setup or teardown needed — the policy already exists.
     void generateRowPolicyOracleQueries(RandomGenerator & rg, StatementGenerator & gen, SQLQuery & sq1, SQLQuery & sq2);
+
+    /// Distributed shapes oracle: a small query over `MergeTree` tables in one of the shapes that run differently on
+    /// parallel replicas, after the statements that create or change the tables of the shapes when needed. Returns whether
+    /// the query runs twice: automatic parallel replicas decides the second run on the statistics the first one collected,
+    /// and the two runs of some of them must return the same rows
+    bool generateDistributedShapeQueries(RandomGenerator & rg, StatementGenerator & gen, DB::Strings & setup, String & query);
+    void processDistributedShapeSetupResult(StatementGenerator & gen, bool had_setup) const;
+    void processFirstDistributedShapeResult(const StatementGenerator & gen);
+    void processSecondDistributedShapeResult(const StatementGenerator & gen, bool success);
 
     /// Dump and read table oracle
     void dumpTableContent(

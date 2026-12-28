@@ -3704,17 +3704,27 @@ void StatementGenerator::generateNextQuery(RandomGenerator & rg, const bool in_p
     SQLMask[static_cast<size_t>(SQLOp::CreateHypotheticalProjection)]
         = totalHypotheticalProjections() < this->fc.max_hypothetical_projections
         && collectionHas<SQLTable>(attached_tables_for_create_hypotheticals);
-    SQLGen.setEnabled(SQLMask);
-
     /// The distributed shapes go into SELECTs only, and read rows inserted before: keep a share of both statements
-    /// whatever distribution was drawn
-    const bool shapes = !in_parallel && !fc.parallel_replicas_clusters.empty();
-    const uint32_t shapes_pick = shapes ? rg.nextMediumNumber() : 100;
-    const auto next_op = shapes && shapes_pick < 26
-        ? SQLOp::SelectQuery
-        : (shapes && has_tables && shapes_pick < 36 ? SQLOp::Insert : static_cast<SQLOp>(SQLGen.nextOp()));
+    /// whatever distribution was drawn, disabling the other statements now and then
+    if (!in_parallel && !fc.parallel_replicas_clusters.empty() && rg.nextMediumNumber() < 36)
+    {
+        /// A copy: some entries of the mask are never reset, and `generateAttach` reads it
+        std::vector<bool> mask = SQLMask;
 
-    switch (next_op) /// drifts over time
+        for (size_t i = 0; i < mask.size(); i++)
+        {
+            const auto op = static_cast<SQLOp>(i);
+
+            mask[i] = mask[i] && (op == SQLOp::SelectQuery || op == SQLOp::Insert);
+        }
+        SQLGen.setEnabled(mask);
+    }
+    else
+    {
+        SQLGen.setEnabled(SQLMask);
+    }
+
+    switch (static_cast<SQLOp>(SQLGen.nextOp())) /// drifts over time
     {
         case SQLOp::CreateTable: generateNextCreateTable(rg, in_parallel, sq->mutable_create_table()); break;
         case SQLOp::CreateView: generateNextCreateView(rg, sq->mutable_create_view()); break;
