@@ -5,7 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
+#include <Storages/TimeSeries/getTimeSeriesMetricFamilySuffixes.h>
 
 
 namespace DB

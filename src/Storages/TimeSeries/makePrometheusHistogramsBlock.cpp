@@ -7,11 +7,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
-#include <Common/logger_useful.h>
 #include <Core/AccurateComparison.h>
-#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
@@ -25,7 +22,6 @@
 namespace ProfileEvents
 {
     extern const Event PrometheusRemoteWriteHistograms;
-    extern const Event PrometheusRemoteWriteDroppedHistograms;
 }
 
 namespace DB
@@ -372,26 +368,6 @@ template Block makePrometheusHistogramsBlock<prometheus::TimeSeries>(
     std::span<const prometheus::TimeSeries * const>, size_t, const StorageInMemoryMetadata &);
 template Block makePrometheusHistogramsBlock<io::prometheus::write::v2::TimeSeries>(
     std::span<const io::prometheus::write::v2::TimeSeries * const>, size_t, const StorageInMemoryMetadata &);
-
-
-void dropPrometheusHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage)
-{
-    if (!num_histograms)
-        return;
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedHistograms, num_histograms);
-
-    static const LoggerPtr log = getLogger("PrometheusRemoteWriteProtocol");
-    LOG_WARNING(
-        LogFrequencyLimiter(log, 60),
-        "{}: Dropped {} native histogram samples: the table stores no histograms because its version {} is older than {}. "
-        "To store native histograms, create a table of version {} or later and move the data into it",
-        time_series_storage.getStorageID().getNameForLogs(),
-        num_histograms,
-        time_series_storage.getVersion(),
-        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
-        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
-}
 
 }
 

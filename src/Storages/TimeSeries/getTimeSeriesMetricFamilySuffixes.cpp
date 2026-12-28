@@ -1,4 +1,4 @@
-#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
+#include <Storages/TimeSeries/getTimeSeriesMetricFamilySuffixes.h>
 
 
 namespace DB

@@ -377,7 +377,7 @@ public:
     {
 #if USE_PROMETHEUS_PROTOBUFS
         /// Unsupported content types and encodings get 415 Unsupported Media Type.
-        const Version version = getVersion(request);
+        const ProtocolVersion protocol_version = getProtocolVersion(request);
 
         /// The remote-write 1.0 spec mandates snappy, but some senders can also compress with zstd.
         const String content_encoding = request.get("Content-Encoding", "");
@@ -396,12 +396,12 @@ public:
         Counts counts;
         try
         {
-            switch (version)
+            switch (protocol_version)
             {
-                case Version::V1:
+                case ProtocolVersion::V1:
                     writeV1(protocol, std::move(decompressing_buf));
                     break;
-                case Version::V2:
+                case ProtocolVersion::V2:
                     counts = writeV2(protocol, std::move(decompressing_buf), response);
                     break;
             }
@@ -446,13 +446,13 @@ public:
 private:
     using Counts = PrometheusRemoteWriteProtocol::Counts;
 
-    enum class Version
+    enum class ProtocolVersion
     {
         V1,
         V2,
     };
 
-    static Version getVersion(const HTTPServerRequest & request)
+    static ProtocolVersion getProtocolVersion(const HTTPServerRequest & request)
     {
         const String content_type = request.get("Content-Type", "");
         String media_type;
@@ -462,12 +462,12 @@ private:
         if (media_type == "application/x-protobuf")
         {
             if (!parameters.has("proto"))
-                return Version::V1;
+                return ProtocolVersion::V1;
             const String & proto = parameters["proto"];
             if (proto == "prometheus.WriteRequest")
-                return Version::V1;
+                return ProtocolVersion::V1;
             if (proto == "io.prometheus.write.v2.Request")
-                return Version::V2;
+                return ProtocolVersion::V2;
         }
 
         throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,

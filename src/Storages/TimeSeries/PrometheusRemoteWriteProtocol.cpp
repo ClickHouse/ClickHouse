@@ -24,12 +24,12 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/makePrometheusHistogramsBlock.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/TimeSeries/getTimeSeriesMetricFamilySuffixes.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <prompb/io/prometheus/write/v2/types.pb.h>
 
@@ -39,6 +39,8 @@
 
 namespace ProfileEvents
 {
+    extern const Event PrometheusRemoteWriteHistograms;
+    extern const Event PrometheusRemoteWriteDroppedHistograms;
     extern const Event PrometheusRemoteWriteDroppedExemplars;
 }
 
@@ -354,7 +356,7 @@ Block makeBlock(
 /// Whether a time series of a request gets a row: whether it has a sample the table stores. A series without one would
 /// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
 /// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
-/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
+/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `reportDroppedHistograms`), or a series sent without any sample.
 template <typename TimeSeriesProto>
 bool hasSamplesToWrite(const TimeSeriesProto & time_series, bool store_histograms)
 {
@@ -500,6 +502,27 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     finishExecutedQuery(io, {});
 }
 
+/// Counts the histogram samples of a request which a table storing no histograms drops (a table of a version older than
+/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`) and logs a warning. The rest of the request is written,
+/// because rejecting the request would make the sender drop its float samples too.
+void reportDroppedHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage, const LoggerPtr & log)
+{
+    if (!num_histograms)
+        return;
+    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
+    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedHistograms, num_histograms);
+
+    LOG_WARNING(
+        LogFrequencyLimiter(log, 60),
+        "{}: Dropped {} native histogram samples: the table stores no histograms because its version {} is older than {}. "
+        "To store native histograms, create a table of version {} or later and move the data into it",
+        time_series_storage.getStorageID().getNameForLogs(),
+        num_histograms,
+        time_series_storage.getVersion(),
+        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
+        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+}
+
 }
 
 
@@ -579,7 +602,7 @@ void PrometheusRemoteWriteProtocol::write(PreparedRequest request)
         counts.time_series,
         counts.metrics_metadata);
 
-    dropPrometheusHistograms(counts.dropped_histograms, *time_series_storage);
+    reportDroppedHistograms(counts.dropped_histograms, *time_series_storage, log);
 
     insertBlock(std::move(request.block), *time_series_storage, getContext(), [num_dropped_exemplars = counts.dropped_exemplars]
     {
