@@ -18,11 +18,6 @@
 
 #if USE_ICU
 #  include <Common/ICUBreakIterator.h>
-
-/// ICU renames its entry points via self-referential macros (e.g. `u_errorName` expands to
-/// `U_ICU_ENTRY_POINT_RENAME(u_errorName)`), which trips `-Wdisabled-macro-expansion`.
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 #endif
 
 namespace DB
@@ -1309,7 +1304,3 @@ void IcuTokenizer::substringToTokens(
 #endif
 
 }
-
-#if USE_ICU
-#  pragma clang diagnostic pop
-#endif

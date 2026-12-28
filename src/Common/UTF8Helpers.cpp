@@ -14,6 +14,10 @@
 #    include <unicode/umutablecptrie.h>
 #    include <unicode/uset.h>
 #    include <unicode/utf8.h>
+
+/// ICU renames its entry points via self-referential macros (e.g. `u_errorName` expands to
+/// `U_ICU_ENTRY_POINT_RENAME(u_errorName)`), which trips `-Wdisabled-macro-expansion`.
+#    pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 #endif
 
 #include <algorithm>

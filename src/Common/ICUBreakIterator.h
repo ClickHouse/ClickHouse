@@ -25,10 +25,10 @@ public:
     bool hasText(const char * data) const { return text_data == data; }
 
     /// The first boundary after `pos`, or `UBRK_DONE` at the end of the text.
-    Int32 following(size_t pos) { return ubrk_following(iterator, static_cast<Int32>(pos)); }
+    Int32 following(size_t pos);
 
     /// The status of the rule of the last boundary, e.g. whether a word is a number or letters.
-    [[nodiscard]] Int32 ruleStatus() const { return ubrk_getRuleStatus(iterator); }
+    [[nodiscard]] Int32 ruleStatus() const;
 
 private:
     explicit ICUBreakIterator(UBreakIterator * iterator_) : iterator(iterator_) {}

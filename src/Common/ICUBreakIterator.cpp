@@ -10,6 +10,10 @@
 #include <limits>
 #include <memory>
 
+/// ICU renames its entry points via self-referential macros (e.g. `u_errorName` expands to
+/// `U_ICU_ENTRY_POINT_RENAME(u_errorName)`), which trips `-Wdisabled-macro-expansion`.
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+
 namespace DB
 {
 
@@ -64,6 +68,16 @@ void ICUBreakIterator::setText(const char * data, size_t size)
     if (U_FAILURE(status))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set the text of an ICU break iterator: {}", u_errorName(status));
     text_data = data;
+}
+
+Int32 ICUBreakIterator::following(size_t pos)
+{
+    return ubrk_following(iterator, static_cast<Int32>(pos));
+}
+
+Int32 ICUBreakIterator::ruleStatus() const
+{
+    return ubrk_getRuleStatus(iterator);
 }
 
 }
