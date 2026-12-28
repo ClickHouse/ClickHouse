@@ -26,6 +26,8 @@ function cleanup()
         DROP VIEW IF EXISTS view_invoker;
         DROP VIEW IF EXISTS view_definer_of_two;
         DROP VIEW IF EXISTS view_none_of_two;
+        DROP VIEW IF EXISTS view_overlay_definer;
+        DROP VIEW IF EXISTS view_overlay_none;
         DROP TABLE IF EXISTS alias;
         DROP TABLE IF EXISTS alias_2;
         DROP DATABASE IF EXISTS ${ov};
@@ -55,6 +57,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE alias_2 ENGINE = Alias('${src}', '${data_file}');
     CREATE VIEW view_definer_of_two DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT a.c1, b.c2 FROM alias AS a, alias_2 AS b;
     CREATE VIEW view_none_of_two SQL SECURITY NONE AS SELECT a.c1, b.c2 FROM alias AS a, alias_2 AS b;
+    CREATE VIEW view_overlay_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM ${ov}.\`${data_file}\`;
+    CREATE VIEW view_overlay_none SQL SECURITY NONE AS SELECT * FROM ${ov}.\`${data_file}\`;
     CREATE USER ${user} IDENTIFIED WITH no_password;
     GRANT SELECT ON *.* TO ${user};
 "
@@ -86,6 +90,10 @@ function check()
     # Each alias of the body is resolved for the view.
     run "SELECT * FROM view_definer_of_two"
     run "SELECT * FROM view_none_of_two"
+    # The table of an `Overlay` in the body is resolved for the view, also when the view is classified before it is read.
+    run "SELECT * FROM view_overlay_definer"
+    run "SELECT * FROM view_overlay_none"
+    run "EXPLAIN SELECT * FROM view_overlay_definer" | sed 's/neither/explained/'
     # What a view may read does not extend to the rest of the query.
     run "SELECT * FROM view_definer AS v, alias AS a"
     run "SELECT * FROM alias AS a, view_definer AS v"
