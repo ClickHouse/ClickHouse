@@ -31,6 +31,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
@@ -359,6 +360,9 @@ struct QueryGraphBuilder
         /// query in `optimizeJoinLogicalImpl`, which also counts the tables: only DPsub can plan such a
         /// group, and it turns down more tables than `DPSUB_MAX_RELATIONS`.
         bool allow_semi_anti_flattening = false;
+        /// The columns that the join conditions of the plan read, the only ones the relations load the statistics of.
+        /// Unset keeps the statistics of every column, for readers of the join result statistics other than its parents.
+        std::optional<NameSet> join_condition_columns;
 
         BuilderContext(
             const QueryPlanOptimizationSettings & optimization_settings_,
@@ -459,7 +463,13 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
 
-void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+/// `narrow_relation_statistics`: load the statistics only of the columns in the join conditions, not of all columns of the relations.
+void optimizeJoinLogicalImpl(
+    JoinStepLogical * join_step,
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    bool narrow_relation_statistics);
 
 constexpr bool isInnerOrCross(JoinKind kind)
 {
@@ -650,7 +660,8 @@ static size_t addChildQueryGraph(
                 return count;
             }
             /// Optimize child subplan before continuing to get size estimation
-            optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            optimizeJoinLogicalImpl(
+                child_join_step, *join_node, nodes, graph.context->optimization_settings, /*narrow_relation_statistics=*/false);
         }
     }
 
@@ -666,13 +677,18 @@ static size_t addChildQueryGraph(
         auto * child_join_step = typeid_cast<JoinStepLogical *>(child_node->step.get());
         if (child_join_step && !child_join_step->isOptimized())
         {
-            optimizeJoinLogicalImpl(child_join_step, *child_node, nodes, graph.context->optimization_settings);
+            optimizeJoinLogicalImpl(
+                child_join_step, *child_node, nodes, graph.context->optimization_settings, /*narrow_relation_statistics=*/false);
         }
     }
 
     graph.inputs.push_back(node);
+    const auto & join_condition_columns = graph.context->join_condition_columns;
     RelationStats stats = estimateReadRowsCount(
-        *node, RelationStatsOptions{.find_single_node_read = &graph.context->optimization_settings.find_single_node_read});
+        *node,
+        RelationStatsOptions{
+            .find_single_node_read = &graph.context->optimization_settings.find_single_node_read,
+            .required_columns = join_condition_columns ? &*join_condition_columns : nullptr});
 
     std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
     if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
@@ -1128,6 +1144,26 @@ static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & r
     return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
+/// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
+static bool coversSortingKey(const QueryPlan::Node & node, const NameSet & columns)
+{
+    const QueryPlan::Node * reading_node = nullptr;
+    NameSet read_columns;
+    for (String name : columns)
+    {
+        const auto * current = findColumnThroughRenames(node, name);
+        if (!current || !typeid_cast<const ReadFromMergeTree *>(current->step.get()))
+            continue;
+        reading_node = current;
+        read_columns.insert(name);
+    }
+    if (!reading_node)
+        return false;
+    const auto & sorting_key = typeid_cast<const ReadFromMergeTree &>(*reading_node->step).getStorageMetadata()->getSortingKey();
+    return !sorting_key.column_names.empty()
+        && std::ranges::all_of(sorting_key.column_names, [&](const auto & name) { return read_columns.contains(name); });
+}
+
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
 static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
     const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const VectorWithMemoryTracking<NameSet> & candidates)
@@ -1241,6 +1277,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             query_graph.prepared_storage_relations.set(i);
     }
 
+    query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
+    {
+        return relation < inputs.size() && coversSortingKey(*inputs[relation], columns);
+    };
+
     /// The joins of this graph may become sort-merge joins unless their own `join_algorithm` is explicit without it.
     if (const auto & context = *query_graph_builder.context; context.optimization_settings.query_plan_join_order_use_interesting_orders)
     {
@@ -1259,10 +1300,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     Strings relations_without_statistics;
     Strings relations_estimated_from_data_lake_metadata;
     VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_without_statistics(query_graph.relation_stats.size());
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
         leaf_imprecise[i] = rel.imprecise_estimate;
+        leaf_without_statistics[i] = isMissingStatisticsSource(rel.source);
 
         relation_infos[BitSet().set(i)] = RelationEstimateInfo{
             .name = rel.table_name.empty() ? fmt::format("R{}", i) : rel.table_name,
@@ -1305,7 +1348,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Global expression actions DAG is not set");
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
-    const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
+    ++optimization_settings.join_reorder_next_cluster_id;
+    const UInt64 cluster_id = optimization_settings.join_reorder_next_cluster_id;
 
     std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
     if (!join_swap_table && query_graph.relation_stats.size() == 2
@@ -1362,6 +1406,41 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     auto join_settings = std::move(query_graph_builder.context->join_settings);
     auto sorting_settings = std::move(query_graph_builder.context->sorting_settings);
+
+    /// A hash join row store reads `avg_bytes` of its right `String` columns, which joins do not change and narrowed relations lack.
+    const bool add_right_string_column_stats
+        = query_graph_builder.context->join_condition_columns.has_value() && join_settings.enable_hash_join_row_store;
+    UnorderedMapWithMemoryTracking<size_t, UnorderedMapWithMemoryTracking<String, ColumnStats>> string_column_stats_of_relations;
+    auto get_right_relation_info = [&](const BitSet & right_rels)
+    {
+        RelationEstimateInfo info = relation_infos[right_rels];
+        if (!add_right_string_column_stats)
+            return info;
+
+        for (const size_t relation : right_rels)
+        {
+            auto [string_column_stats, inserted] = string_column_stats_of_relations.try_emplace(relation);
+            const auto & relation_info = relation_infos.at(BitSet().set(relation));
+            /// Statistics from a hint or randomized ones are not estimated from the read.
+            if (inserted
+                && (relation_info.source == RowEstimateSource::Statistics || relation_info.source == RowEstimateSource::HashTableCache))
+            {
+                NameSet missing_columns = getStringColumnNames(*input_nodes[relation]->step->getOutputHeader());
+                std::erase_if(missing_columns, [&](const String & name) { return relation_info.column_stats.contains(name); });
+                if (!missing_columns.empty())
+                    string_column_stats->second = estimateReadRowsCount(
+                        *input_nodes[relation],
+                        RelationStatsOptions{
+                            .find_single_node_read = &optimization_settings.find_single_node_read,
+                            .required_columns = &missing_columns,
+                            .only_avg_bytes = true})
+                        .column_stats;
+            }
+            for (const auto & [name, stats] : string_column_stats->second)
+                info.column_stats.try_emplace(name, stats);
+        }
+        return info;
+    };
 
     /// After applying OUTER joins some columns may change their types (in case of join_use_nulls or JOIN USING)
     /// We need to track this change, this map tracks input columns and how they are transformed
@@ -1653,11 +1732,17 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
+            bool estimated_without_statistics = false;
             for (size_t i = 0; i < leaf_imprecise.size(); ++i)
+            {
                 if (entry->relations.test(i))
+                {
                     imprecise_estimate |= leaf_imprecise[i];
+                    estimated_without_statistics |= leaf_without_statistics[i];
+                }
+            }
 
-            join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
+            join_step->setInputRelations(relation_infos[left_rels], get_right_relation_info(right_rels));
             relation_infos[entry->relations] = RelationEstimateInfo{
                 .name = join_step->getReadableRelationName(),
                 .estimated_rows = entry->estimated_rows,
@@ -1669,6 +1754,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             join_step->setOptimized(
                 entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
                 estimate_assumes_unique_key);
+            join_step->setEstimatedWithoutStatistics(estimated_without_statistics);
 
             auto & new_node = nodes.emplace_back();
 
@@ -1912,6 +1998,58 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
     }
 }
 
+/// The inputs that the join conditions under `root` read, and the columns that a projection merged into the join graph
+/// traces them to (see `traceActionsDAGLineage`): a join graph looks up the statistics of a relation by these names only.
+static NameSet collectJoinConditionColumns(const QueryPlan::Node & root)
+{
+    NameSet columns;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    StackWithMemoryTracking<const ActionsDAG::Node *> actions_to_visit;
+    StackWithMemoryTracking<const QueryPlan::Node *> plan_nodes_to_visit;
+    plan_nodes_to_visit.push(&root);
+    while (!plan_nodes_to_visit.empty())
+    {
+        const auto * plan_node = plan_nodes_to_visit.top();
+        plan_nodes_to_visit.pop();
+        for (const auto * child : plan_node->children)
+            plan_nodes_to_visit.push(child);
+
+        if (const auto * expression_step = typeid_cast<const ExpressionStep *>(plan_node->step.get()))
+        {
+            for (const auto * output : expression_step->getExpression().getOutputs())
+            {
+                if (!columns.contains(output->result_name))
+                    continue;
+                const ActionsDAG::Node * node = output;
+                while (node->type != ActionsDAG::ActionType::INPUT && describeActionsDAGLineageHop(*node))
+                    node = node->children.front();
+                if (node->type == ActionsDAG::ActionType::INPUT)
+                    columns.insert(node->result_name);
+            }
+            continue;
+        }
+
+        const auto * join_step = typeid_cast<const JoinStepLogical *>(plan_node->step.get());
+        if (!join_step)
+            continue;
+
+        for (const auto & condition : join_step->getJoinOperator().expression)
+            actions_to_visit.push(condition.getNode());
+        while (!actions_to_visit.empty())
+        {
+            const auto * action = actions_to_visit.top();
+            actions_to_visit.pop();
+            if (!visited.insert(action).second)
+                continue;
+            if (action->type == ActionsDAG::ActionType::INPUT)
+                columns.insert(action->result_name);
+            for (const auto * child : action->children)
+                actions_to_visit.push(child);
+        }
+    }
+    return columns;
+}
+
 void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
@@ -1922,7 +2060,7 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical should have exactly 2 children, but has {}", node.children.size());
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinOptimizeMicroseconds);
-    optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings);
+    optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings, /*narrow_relation_statistics=*/true);
 }
 
 /// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `IDataType::equals` says that
@@ -1937,7 +2075,12 @@ static bool keysHaveSameTypes(const JoinOperator & join_operator)
     });
 }
 
-void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeJoinLogicalImpl(
+    JoinStepLogical * join_step,
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    bool narrow_relation_statistics)
 {
     for (auto * child : node.children)
     {
@@ -2004,6 +2147,9 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     QueryGraphBuilder query_graph_builder(optimization_settings, node, join_step->getJoinSettings(), join_step->getSortingSettings());
     query_graph_builder.context->stats_hint = join_step->getTableStatsHint();
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
+    /// The distributed planner reads the statistics of any column of a join result.
+    if (narrow_relation_statistics && !optimization_settings.make_distributed_plan)
+        query_graph_builder.context->join_condition_columns = collectJoinConditionColumns(node);
 
     /// The step above `node` keeps the input header it took from this join.
     auto replaced_header = node.step->getOutputHeader();

@@ -380,7 +380,7 @@ protected:
 
             UInt64 num_rows = columns.empty() ? 0 : columns.front()->size();
             if (!columns.empty())
-                fillVirtualColumns(columns, num_rows);
+                fillVirtualColumns();
 
             if (block_start_rows)
             {
@@ -402,7 +402,9 @@ private:
             return (*parallel_execution_index)++;
         }
 
-        return execution_index++;
+        const size_t res = execution_index;
+        ++execution_index;
+        return res;
     }
 
     void fillPhysicalColumns(const Block & src, Columns & result_columns) const
@@ -621,7 +623,10 @@ private:
                         size_t pos = 0;
                         for (auto & passed : combined_mask)
                             if (passed)
-                                passed = (*filter_description.data)[pos++];
+                            {
+                                passed = (*filter_description.data)[pos];
+                                ++pos;
+                            }
                         chassert(pos == filter_description.data->size());
                     }
                 }
@@ -675,7 +680,7 @@ private:
         return chunk;
     }
 
-    void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+    void fillVirtualColumns() const
     {
         if (!virtual_columns.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
