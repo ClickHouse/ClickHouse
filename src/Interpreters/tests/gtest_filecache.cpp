@@ -1879,8 +1879,6 @@ TEST_F(FileCacheTest, CachedReadBufferReadBigAtPastEndOfFile)
     }
 }
 
-/// A read from the cache file of a segment which is still being downloaded returns only the bytes below
-/// the write offset, even if the file is already longer: the rest can belong to an append in progress.
 TEST_F(FileCacheTest, CachedReadBufferStopsAtWriteOffset)
 {
     TestQueryScope query_scope;
@@ -1918,7 +1916,6 @@ TEST_F(FileCacheTest, CachedReadBufferStopsAtWriteOffset)
     auto probe = cache->getOrSet(key, 0, data.size(), data.size(), {}, 0, user);
     ASSERT_EQ(probe->size(), 1);
 
-    /// The first reader downloads bytes [0, 2) and stops mid-segment.
     auto first_reader = make_cached_buffer(2);
     ASSERT_TRUE(first_reader->next());
     ASSERT_EQ(probe->front().state(), State::PARTIALLY_DOWNLOADED);
@@ -1943,7 +1940,6 @@ TEST_F(FileCacheTest, CachedReadBufferStopsAtWriteOffset)
     ASSERT_TRUE(second_reader->next());
     EXPECT_EQ(std::string(second_reader->buffer().begin(), second_reader->buffer().end()), data.substr(0, 2));
 
-    /// Without the unfinished append the second reader downloads the rest.
     fs::resize_file(cache_file_path, 2);
     WriteBufferFromOwnString result;
     copyData(*second_reader, result);
