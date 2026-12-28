@@ -28,7 +28,8 @@ $CLICKHOUSE_CLIENT --opentelemetry-traceparent "00-$trace_id-0000000000000073-01
     --opentelemetry_trace_cpu_scheduling=1 \
     -q "INSERT INTO FUNCTION remote('127.0.0.2', $CLICKHOUSE_DATABASE.t_shard) VALUES (1), (100)" 2>&1 | grep -o -m1 "VIOLATED_CONSTRAINT"
 
-# CPU_LEASE_START is written by the thread that runs on the slot, CPU_LEASE_STOP by the thread that releases it.
+# CPU_LEASE_START is written by the thread that runs on the slot. The thread that releases it writes CPU_LEASE_STOP, or
+# CPU_LEASE_DOWNSCALED if it tries to renew the slot after the query has failed (a slow thread does).
 # Every slot is released before the client gets the exception.
 $CLICKHOUSE_CLIENT -nm -q "
     SYSTEM FLUSH LOGS opentelemetry_span_log;
@@ -41,7 +42,7 @@ $CLICKHOUSE_CLIENT -nm -q "
         SELECT
             attribute['lease_id'] AS lease_id,
             groupUniqArrayIf(attribute['clickhouse.thread_id'], operation_name = 'CPU_LEASE_START') AS start_threads,
-            groupUniqArrayIf(attribute['clickhouse.thread_id'], operation_name = 'CPU_LEASE_STOP') AS stop_threads
+            groupUniqArrayIf(attribute['clickhouse.thread_id'], operation_name IN ('CPU_LEASE_STOP', 'CPU_LEASE_DOWNSCALED')) AS stop_threads
         FROM system.opentelemetry_span_log
         WHERE finish_date >= yesterday() AND trace_id = UUIDNumToString(toFixedString(unhex('$trace_id'), 16))
         GROUP BY lease_id
