@@ -3,6 +3,8 @@
 #include <Parsers/IParser.h>
 #include <Common/IntervalKind.h>
 
+#include <string_view>
+
 
 namespace DB
 {
@@ -14,4 +16,7 @@ bool parseIntervalKind(IParser::Pos & pos, Expected & expected, IntervalKind & r
   * or a `tuple` of them for several pairs. Returns nullptr if the string is not such a sequence of pairs.
   */
 ASTPtr tryParseIntervalString(std::string_view value);
+
+/// Whether `parseIntervalKind` reads `word` written as a bare word as an interval kind, as `second` or `d`.
+bool isIntervalKindKeyword(std::string_view word);
 }

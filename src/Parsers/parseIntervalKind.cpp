@@ -128,4 +128,12 @@ ASTPtr tryParseIntervalString(std::string_view value)
     return tuple;
 }
 
+bool isIntervalKindKeyword(std::string_view word)
+{
+    Tokens tokens(word.data(), word.data() + word.size());
+    IParser::Pos pos(tokens, /*max_depth_=*/0, /*max_backtracks_=*/0);
+    Expected expected;
+    IntervalKind kind;
+    return parseIntervalKind(pos, expected, kind) && !pos.isValid();
+}
 }
