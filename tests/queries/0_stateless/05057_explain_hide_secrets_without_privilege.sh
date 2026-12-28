@@ -64,20 +64,25 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN QUERY TREE SELECT * FROM $d
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN SYNTAX SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN PIPELINE header = 1 SELECT * FROM $db.sorted_view $new_settings"
 
-function expect_refused()
+# The old analyzer can now explain the query because the view plan is sealed.
+function expect_sealed_view()
 {
-      ${CLICKHOUSE_CLIENT} --user "$user" --query "$1" 2>&1 | grep -o 'ACCESS_DENIED'
+    local plan
+    plan=$(${CLICKHOUSE_CLIENT} --user "$user" --query "$1") || return 1
+    if [[ $plan == *ReadFromSealedView* && $plan != *"$key"* && $plan != *private_plaintext* && $plan != *"encrypt("* && $plan != *customer_token* ]]; then
+        echo ReadFromSealedView
+    else
+        echo "Unexpected view plan"
+    fi
 }
 
-
-# old analyzer never masks, so EXPLAIN of a secret-bearing plan is refused
 old_settings="SETTINGS enable_analyzer = 0"
-expect_refused "EXPLAIN actions = 1 SELECT * FROM $db.encrypted_view $old_settings"
-expect_refused "EXPLAIN actions = 1 SELECT * FROM $db.nested_const_view $old_settings"
-expect_refused "EXPLAIN actions = 1 SELECT * FROM $db.where_const_view $old_settings"
-expect_refused "EXPLAIN header = 1 SELECT * FROM $db.encrypted_view $old_settings"
-expect_refused "EXPLAIN PIPELINE header = 1 SELECT * FROM $db.sorted_view $old_settings"
-expect_refused "EXPLAIN PIPELINE SELECT * FROM $db.sorted_view $old_settings"
+expect_sealed_view "EXPLAIN actions = 1 SELECT * FROM $db.encrypted_view $old_settings"
+expect_sealed_view "EXPLAIN actions = 1 SELECT * FROM $db.nested_const_view $old_settings"
+expect_sealed_view "EXPLAIN actions = 1 SELECT * FROM $db.where_const_view $old_settings"
+expect_sealed_view "EXPLAIN header = 1 SELECT * FROM $db.encrypted_view $old_settings"
+expect_sealed_view "EXPLAIN PIPELINE header = 1 SELECT * FROM $db.sorted_view $old_settings"
+expect_sealed_view "EXPLAIN PIPELINE SELECT * FROM $db.sorted_view $old_settings"
 
 echo "-- the view itself stays usable for the restricted user"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT count() FROM $db.encrypted_view"
