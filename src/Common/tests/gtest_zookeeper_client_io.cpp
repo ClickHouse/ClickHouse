@@ -75,6 +75,9 @@ public:
     /// ends the pause started by a read of /stall
     void resume() { stalled = false; }
 
+    bool closeReceived() const { return close_received; }
+    size_t getsOfX() const { return gets_of_x; }
+
 private:
     void run()
     {
@@ -114,6 +117,11 @@ private:
 
             auto error = Coordination::Error::ZOK;
             std::string body;
+            if (op == Coordination::OpNum::Close)
+            {
+                close_received = true;
+                throw Poco::IOException("session closed");
+            }
             if (op == Coordination::OpNum::Auth)
             {
                 if (auth_reply == AuthReply::Close)
@@ -135,6 +143,8 @@ private:
             {
                 while (request.contains("/stall") && stalled && !stop)
                     std::this_thread::sleep_for(1ms);
+                if (request.contains("/x"))
+                    ++gets_of_x;
                 error = Coordination::Error::ZNONODE;
             }
             send(toWire(static_cast<int32_t>(16 + body.size())) + toWire(xid) + toWire(Poco::Int64{1})
@@ -197,6 +207,8 @@ private:
     Poco::Net::StreamSocket socket;
     std::atomic<bool> stop{false};
     std::atomic<bool> stalled{true};
+    std::atomic<bool> close_received{false};
+    std::atomic<size_t> gets_of_x{0};
     std::thread thread;
 };
 
@@ -329,7 +341,8 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
     std::thread finalizer([&] { zookeeper.finalize("test"); });
     SCOPE_EXIT({
         keeper.resume();
-        finalizer.join();
+        if (finalizer.joinable())
+            finalizer.join();
     });
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_MS / 2);
@@ -347,6 +360,13 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
         EXPECT_EQ(e.code, Coordination::Error::ZSESSIONEXPIRED);
     }
     EXPECT_LT(std::chrono::steady_clock::now(), deadline) << "The request waited for a place in the queue";
+
+    keeper.resume();
+    finalizer.join();
+    while (!keeper.closeReceived() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    EXPECT_TRUE(keeper.closeReceived());
+    EXPECT_EQ(keeper.getsOfX(), 0);
 }
 
 /// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
