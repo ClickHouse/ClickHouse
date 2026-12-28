@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest
+# Tags: zookeeper, no-fasttest, no-replicated-database
 # no-fasttest: `s3Cluster` is not in the fast test build
+# no-replicated-database: without `enable_read_write_grants`, the replicated access storage drops the URL filter of a grant
 
 # Without the needed privilege, a query that names a cluster gives the same error whether the cluster exists or not.
 
