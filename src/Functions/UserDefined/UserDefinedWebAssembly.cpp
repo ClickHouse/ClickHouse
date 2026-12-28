@@ -345,7 +345,9 @@ public:
 
             {
                 WriteBufferFromStringWithMemoryTracking buf(input_data);
-                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty());
+                auto format_settings = getFormatSettings(context);
+                format_settings.write_utf8_bom = false;
+                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty(), format_settings);
                 formatBlock(out, block);
             }
 
@@ -702,7 +704,9 @@ private:
     {
         auto block = getArgumentsBlock(arguments, start_idx, length);
         NullWriteBuffer measure_buf;
-        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty());
+        auto format_settings = getFormatSettings(context);
+        format_settings.write_utf8_bom = false;
+        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty(), format_settings);
         measure_out->write(block);
         measure_out->finalize();
         return measure_buf.count();
@@ -1114,6 +1118,7 @@ FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::get(const Str
         wasm_func = it->second.function;
     }
 
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
     auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
@@ -1129,6 +1134,7 @@ FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::tryGet(const 
         wasm_func = it->second.function;
     }
 
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
     auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
