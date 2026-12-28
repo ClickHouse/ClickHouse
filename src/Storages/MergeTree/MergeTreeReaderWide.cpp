@@ -1322,8 +1322,8 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
     }
 
     /// The copies are kept by the cache, the large ones in the arena of `JemallocCacheArena::getHugePageArenaIndex`.
-    /// The thread switches to it once per call at most, and only for a copy of at least a huge page: a switch costs
-    /// more than copying a granule of a small column, which the arena does not back with huge pages anyway.
+    /// The thread switches to it once per call at most, and only for a copy of at least a huge page: for a granule
+    /// of a small column, a switch costs more than the huge pages of the arena save.
     std::optional<ScopedJemallocThreadArena> cache_arena;
     auto use_cache_arena = [&](size_t bytes)
     {
