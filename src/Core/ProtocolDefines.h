@@ -201,10 +201,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   written only at the value of the release that ships it or above. A change to the bytes a step
 ///   writes in `IQueryPlanStep::serialize` is a new version of the step, with that value as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
-/// - The data of the tasks follows the formats version that the initiator sends with every task (`DistributedPlanFormats.h`):
+/// - The data of the tasks follows the formats version that the initiator sends with every task (`DistributedExecutionFormats.h`):
 ///   the `Native` revision and the version of the read-bucket marks. A change of a format is a new formats version,
 ///   allocated on master. Its entry never changes, and a version backported to a release branch goes to every newer
-///   release branch too. Setting `distributed_plan_formats_version` to an older version turns the formats back.
+///   release branch too. Setting `distributed_execution_formats_version` to an older version turns the formats back.
 /// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
 ///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
 ///   between releases, but never on a release branch.
@@ -284,6 +284,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
+/// First query-plan serialization version that carries the `read_in_order_use_buffering` and
+/// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
+/// a worker takes their defaults. They are backported to this release at its own version: they are not `IMPORTANT`, so a
+/// peer that does not know them skips them.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = 23;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.

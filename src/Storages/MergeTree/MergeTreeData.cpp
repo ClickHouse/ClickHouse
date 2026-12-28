@@ -36,9 +36,9 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
-#include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -1383,6 +1383,21 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     return estimator_builder.getEstimator();
 }
 
+ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
+    const RangesInDataParts & parts, ContextPtr local_context) const
+{
+    if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
+        return nullptr;
+
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
+        return nullptr;
+
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    for (const auto & part : parts)
+        estimator_builder.incrementRowCount(part.data_part->rows_count);
+    return estimator_builder.getEstimatorWithoutColumnStatistics();
+}
+
 void MergeTreeData::loadStatisticsOfPartsInParallel(
     size_t num_parts,
     size_t max_threads,
@@ -1853,6 +1868,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
+                    textIndexCheckProperties(index, effective_settings, old_index, *getSettings());
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it
@@ -11258,6 +11274,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    size_t num_entries = 0;
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11292,6 +11310,19 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 part->checkConsistency(/*require_part_metadata=*/true);
         }
 
+        /// Smart pointers to the data part and to the storage itself, held by the entries of the part for as long as
+        /// we'll be using them.
+        std::shared_ptr<const void> files_holder;
+        if (hold_storage_and_part_ptrs)
+        {
+            auto storage_and_part = std::make_pair(shared_from_this(), part);
+            if (hold_table_lock)
+                files_holder
+                    = std::make_shared<const std::pair<decltype(storage_and_part), TableLockHolder>>(storage_and_part, table_lock);
+            else
+                files_holder = std::make_shared<const decltype(storage_and_part)>(storage_and_part);
+        }
+
         BackupEntries backup_entries_from_part;
         part->getDataPartStorage().backup(
             part->checksums,
@@ -11299,6 +11330,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             data_path_in_backup,
             backup_settings,
             make_temporary_hard_links,
+            files_holder,
             backup_entries_from_part,
             &temp_dirs,
             false, false);
@@ -11311,6 +11343,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 joinBackupPath(data_path_in_backup, part->name),
                 backup_settings,
                 make_temporary_hard_links,
+                files_holder,
                 backup_entries_from_part,
                 &temp_dirs,
                 projection_part.is_broken,
@@ -11351,17 +11384,12 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             }
         }
 
-        if (hold_storage_and_part_ptrs)
-        {
-            /// Wrap backup entries with smart pointers to data parts and to the storage itself
-            /// (we'll be holding those smart pointers for as long as we'll be using the backup entries).
-            auto storage_and_part = std::make_pair(shared_from_this(), part);
-            if (hold_table_lock)
-                wrapBackupEntriesWith(backup_entries_from_part, std::make_pair(storage_and_part, table_lock));
-            else
-                wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
-        }
+        /// Each implementation of `backup` passes the holder to the entries it creates, so that the part is kept by them, not
+        /// by this function. This catches an implementation that drops it for a whole part.
+        chassert(!files_holder || backup_entries_from_part.empty() || !isSharedPtrUnique(files_holder));
 
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();

@@ -298,6 +298,8 @@ public:
     /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
     /// archive is not loaded yet, the part is assumed to have them.
     bool mayHaveStatistics(const NameSet & columns) const;
+    /// Whether the part has files with statistics. Nothing is read from disk, and the cost does not depend on the number of columns.
+    bool hasAnyStatistics() const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -673,6 +675,9 @@ public:
     bool hasProjection() const { return !projection_parts.empty(); }
 
     bool hasBrokenProjection(const String & projection_name) const;
+
+    /// The projection part lacks a column that the projection has now: its description changed after the part was written.
+    bool hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
 
     /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
     String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;

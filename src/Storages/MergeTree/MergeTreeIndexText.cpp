@@ -14,6 +14,7 @@
 #include <Common/Logger.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -316,6 +317,18 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
 UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
 {
     /// `deserializeTokenInfo` checked that the range is not inverted.
@@ -325,7 +338,9 @@ UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// This is the only check of the decoded row ids: their order inside the segment is not verified.
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode.
 void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
     const auto & range = ranges[segment_idx];
@@ -870,6 +885,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -1037,6 +1055,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
@@ -2958,6 +2978,43 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
     /// Create the postprocessor for validation.
     /// This validates the token transformation expression (always String -> String).
     MergeTreeIndexTextPostprocessor postprocessor(postprocessor_ast, index);
+}
+
+namespace
+{
+
+/// Whether the posting lists of a text index with positions are written without a codec, so without the block index of phrase search.
+bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const MergeTreeSettings & settings)
+{
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    if (!extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS))
+        return false;
+
+    String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
+        .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
+    return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
+}
+
+}
+
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
+{
+    if (index.type != TEXT_INDEX_NAME)
+        return;
+
+    /// Nothing is inherited from an index of another type.
+    if (old_index && old_index->type != TEXT_INDEX_NAME)
+        old_index = nullptr;
+
+    if (hasPositionsWithoutPostingListCodec(index, settings)
+        && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
+            "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
+            backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
+    }
 }
 
 }

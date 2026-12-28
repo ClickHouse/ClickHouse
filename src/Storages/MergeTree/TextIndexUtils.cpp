@@ -760,7 +760,7 @@ void MergeTextIndexesTask::checkRowIdsInPart(std::span<const UInt32> row_ids, si
     if (!merged_part_offsets || row_ids.empty())
         return;
 
-    /// The row ids are sorted by the format, so the last one bounds them all.
+    /// The row ids are sorted by the format (deserialization verifies it), so the last one bounds them all.
     /// The offsets map has an entry per row of the part, and a row id beyond it would be looked up outside of the map.
     size_t part_rows = merged_part_offsets->getPartRowsCount(part_index);
 
@@ -862,7 +862,7 @@ bool MergeTextIndexesTask::advancePostingsCursor(PostingsMergeCursor & cursor)
         cursor.row_ids.clear();
         readPostingsSegment(source, cursor.next_segment, cursor.row_ids);
 
-        /// Deserialization rejects an empty segment and a segment outside its row range; the order inside is not verified.
+        /// Deserialization rejects an empty segment, a segment outside its row range and row ids out of order.
         chassert(!cursor.row_ids.empty());
         adjustPartOffsets(cursor);
 

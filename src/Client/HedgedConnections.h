@@ -116,6 +116,11 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "sendMergeTreeAllRangesAnnouncementResponse is not supported with HedgedConnections");
     }
 
+    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics &) override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "sendDataflowStatistics is not supported with HedgedConnections");
+    }
+
     Packet receivePacket() override;
 
     Packet receivePacketUnlocked(AsyncCallback async_callback) override;

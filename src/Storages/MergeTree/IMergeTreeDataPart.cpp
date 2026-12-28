@@ -1806,6 +1806,18 @@ bool IMergeTreeDataPart::mayHaveStatistics(const NameSet & columns) const
     return !getStatisticsFilesToLoad(columns, packed_reader).empty();
 }
 
+bool IMergeTreeDataPart::hasAnyStatistics() const
+{
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+        return true;
+
+    /// The files are sorted by name, so the ones with the prefix are adjacent. The data of a column named `statistics_...` can be among them.
+    for (auto it = checksums.files.lower_bound(String(STATS_FILE_PREFIX)); it != checksums.files.end() && it->first.starts_with(STATS_FILE_PREFIX); ++it)
+        if (it->first.ends_with(STATS_FILE_SUFFIX))
+            return true;
+    return false;
+}
+
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
 {
     if (!cache || cleared_data_in_caches)
@@ -4333,6 +4345,25 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     if (it == projection_parts.end())
         return false;
     return it->second->is_broken;
+}
+
+bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    auto it = projection_parts.find(projection.name);
+    if (it == projection_parts.end())
+        return false;
+
+    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+    {
+        if (it->second->tryGetColumn(column.name))
+            return false;   /// the projection part has it
+        if (tryGetColumn(column.name))
+            return true;    /// the parent part has it, the projection part does not
+        if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+        return true;        /// not a table column, e.g. `sum(plus(d, 1))`
+    });
 }
 
 String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const

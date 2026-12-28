@@ -25,7 +25,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT sum(k) FROM t
     SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, enable_cascades_optimizer = 0,
         distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 2, max_rows_to_group_by = 0,
-        ast_fuzzer_runs = 0, distributed_plan_formats_version = 1, log_comment = '${CLICKHOUSE_DATABASE}_version_1'"
+        ast_fuzzer_runs = 0, distributed_execution_formats_version = 1, log_comment = '${CLICKHOUSE_DATABASE}_version_1'"
 # The worker logs the URI of every request; its `query_id` is the distributed query id of the worker tasks. The cleanup of the query
 # on the worker can still be on its way when the query returns, so the check is repeated until every request is logged.
 for _ in {1..60}
