@@ -916,7 +916,8 @@ TEST(KeeperSnapshotCompressionLevel, WindowLogFindsDistantRepeats)
         bool finds_repeats;
     };
     const std::vector<Case> cases{
-        {-5, {}, true}, {1, {}, true}, {3, {}, true}, {1, 23, true}, {1, 27, true}, {1, 21, false}, {1, 10, false}, {1, 0, false}, {3, 0, false}};
+        {-5, {}, true}, {1, {}, true}, {3, {}, true}, {1, 23, true}, {1, 27, true}, {1, 21, false}, {1, 10, false}, {1, 0, false}, {3, 0, false},
+        {9, 10, true}}; /// The window of level 9 (4 MiB) is wider than the configured one.
     for (const auto & [level, window_log, finds_repeats] : cases)
     {
         SCOPED_TRACE(fmt::format("level {}, window_log {}", level, window_log ? std::to_string(*window_log) : "default"));
