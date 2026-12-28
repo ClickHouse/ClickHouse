@@ -31,8 +31,8 @@ namespace DB
 {
 
 /// The frozen producer compiles a probe loop for each aggregation method and row selection.
-/// `Producer.cpp` and `ProducerMapsWithKeyOnlyTwin.cpp` share these definitions so they can
-/// instantiate the kernels in separate translation units while keeping the loops inlined.
+/// The map and set kernels share these definitions so the probe loops stay inlined even
+/// when the kernels are instantiated in separate translation units.
 namespace adaptive_producer_detail
 {
     /// Whether a batch that keeps the bytes of its keys holds as many of them as it may, so that the kernel stages it

@@ -31,13 +31,14 @@ namespace ErrorCodes
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
 }
 
-/// The map kernels with a key-only twin account for about half the object size. Instantiate them in
-/// `ProducerMapsWithKeyOnlyTwin.cpp` to keep each object under the size limit of the release build.
+/// The map kernels for ordinary and indexed keys are large with debug information. Compile them
+/// separately and split the indexed maps by key representation. The set kernels stay here.
 #define M(NAME) extern INSTANTIATE_ADAPTIVE_FROZEN_KERNEL(NAME)
 APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
 #undef M
 #define M(NAME) extern INSTANTIATE_ADAPTIVE_FROZEN_INDEXED_KERNEL(NAME)
 APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
+APPLY_FOR_SINGLE_STRING_KEY_MAPS(M)
 #undef M
 extern INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL(keys128)
 extern INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL(nullable_keys128)
