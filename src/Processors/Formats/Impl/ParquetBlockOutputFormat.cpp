@@ -3,6 +3,7 @@
 #if USE_PARQUET
 
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Columns/IColumn.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
@@ -19,7 +20,13 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char parquet_writer_throw_while_filling_task[];
 }
 
 using namespace Parquet;
@@ -384,6 +391,15 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
         Task t(&r, i, this);
         t.column_type = header.getByPosition(i).type;
         t.column_name = header.getByPosition(i).name;
+
+        /// Without `workers` no encoder thread runs yet.
+        if (workers)
+        {
+            fiu_do_on(FailPoints::parquet_writer_throw_while_filling_task,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while filling a Parquet encoding task");
+            });
+        }
 
         /// Defer concatenating the columns to the threads.
         size_t bytes = 0;

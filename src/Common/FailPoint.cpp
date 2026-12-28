@@ -20,6 +20,7 @@ namespace DB
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
     ONCE(parquet_read_manager_throw_after_row_group_read) \
+    ONCE(parquet_writer_throw_while_filling_task) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(projection_calculation_ignore_lightweight_delete_mask) \

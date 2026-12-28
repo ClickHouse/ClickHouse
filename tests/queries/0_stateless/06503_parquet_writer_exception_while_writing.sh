@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: needs a failpoint, and starts many processes.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,14 +23,14 @@ function timestamps()
     echo "if(number = $1, '2263-01-01 00:00:00', '2020-01-01 00:00:00')::DateTime64(7) AS t"
 }
 
-# Which thread meets the exception depends on timing, so run the query up to $1 times, but not longer than $2 seconds.
-# Every run must fail with the error $3, which makes the exit code $4.
+# What the other threads do at the moment of the exception depends on timing, so run the command in the last arguments
+# up to $1 times, but not longer than $2 seconds. Every run must fail with the error $3, which makes the exit code $4.
 function check_reports_error()
 {
     local runs=$1 deadline=$((SECONDS + $2)) error=$3 expected_code=$4 i code
     shift 4
     for ((i = 0; i < runs && SECONDS < deadline; ++i)); do
-        timeout 120 $CLICKHOUSE_LOCAL "${WRITER_SETTINGS[@]}" "$@" > /dev/null 2> "$STDERR_FILE"
+        timeout 60 "$@" > /dev/null 2> "$STDERR_FILE"
         code=$?
         if ((code != expected_code)) || ! grep -q -F "($error)" "$STDERR_FILE"; then
             echo "$error: exit code $code"
@@ -40,17 +42,14 @@ function check_reports_error()
     echo "$error: OK"
 }
 
-# The exception comes from any allocation, also from one between two columns of a row group.
-# With these format settings the encoder threads allocate less, so the thread that writes meets more of the exceptions.
-check_reports_error 60 40 MEMORY_LIMIT_EXCEEDED 241 \
-    --output_format_parquet_compression_method=none --output_format_parquet_max_dictionary_size=0 \
-    --output_format_parquet_write_page_index=0 --output_format_parquet_write_bloom_filter=0 \
-    --max_threads=4 --max_untracked_memory=0 --memory_tracker_fault_probability=0.0001 \
-    -q "SELECT number $MORE_COLUMNS FROM numbers(2000) FORMAT Parquet"
+# The exception comes while the writing thread prepares the encoding of a column and the encoder threads run.
+check_reports_error 10 30 FAULT_INJECTED 198 \
+    $CLICKHOUSE_LOCAL "${WRITER_SETTINGS[@]}" --max_threads=4 \
+    -q "SYSTEM ENABLE FAILPOINT parquet_writer_throw_while_filling_task; SELECT number $MORE_COLUMNS FROM numbers(200) FORMAT Parquet"
 
 # The exception comes from the encoding of one column, in an encoder thread or in the thread that writes.
 check_reports_error 20 20 VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE 65 \
-    --max_threads=2 \
+    $CLICKHOUSE_LOCAL "${WRITER_SETTINGS[@]}" --max_threads=2 \
     -q "SELECT $(timestamps 100) $MORE_COLUMNS FROM numbers(200) FORMAT Parquet"
 
 # The first row group is written, the second one fails. The file must not get a footer, which ends with `PAR1`.
