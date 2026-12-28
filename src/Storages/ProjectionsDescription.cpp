@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/FailPoint.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -65,6 +66,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_PROJECTION;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
@@ -72,6 +74,11 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace Setting
+{
+    extern const SettingsBool cast_keep_nullable;
 }
 
 namespace MergeTreeSetting
@@ -291,6 +298,19 @@ std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
     return {std::move(planner), std::move(source_columns)};
 }
 
+/// the sorting key of a normal projection: the last `ORDER BY` expression, as before
+QueryTreeNodePtr getSortingKeyNode(const QueryNode & query_node)
+{
+    /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
+    auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
+    if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+        sort_expression = constant_node->getSourceExpression();
+
+    /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
+    const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
+    return order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
+}
+
 Block makeEmptyBlock(const NamesAndTypes & columns)
 {
     Block block;
@@ -335,6 +355,12 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     /// The local disk passes paths to C APIs, which truncate them at the first NUL, so `..\0` would act as `..`.
     if (projection_definition->name.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
+
+    /// The maximum length of a file name (255) minus the longest affixes: `delete_tmp_<name>_<block number>.tmp_proj`.
+    static constexpr size_t max_name_length = 214;
+    if (mode == LoadingStrictnessLevel::CREATE && projection_definition->name.size() > max_name_length)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of projection name is {}, current length is {}",
+            max_name_length, projection_definition->name.size());
 
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
@@ -486,6 +512,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
+    /// the projection is analyzed with the server's `cast_keep_nullable`, and the writer derives its key with it
+    auto projection_key_context = Context::createCopy(key_context);
+    projection_key_context->setSetting(
+        "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
+    key_context = projection_key_context;
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();
@@ -504,6 +535,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
+    /// The projection is computed in the time zone of background merges, so its columns have this time zone, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
@@ -515,18 +548,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         ast_options.fully_qualified_identifiers = false;
 
         /// Expand aliases in projection ORDER BY using the Analyzer-resolved query tree.
-        /// the sorting key is the last `ORDER BY` expression, as before
         if (projection_order_by)
         {
-            /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
-            auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
-            if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
-                sort_expression = constant_node->getSourceExpression();
-
-            /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
-            const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
-            const auto & key_node = order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
-            projection_order_by = key_node->toAST(ast_options);
+            projection_order_by = getSortingKeyNode(query_node)->toAST(ast_options);
             projection_order_by->setAlias({});
         }
 
@@ -617,7 +641,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         result.sample_block.erase("_part_offset");
         result.sample_block.insert(std::move(new_column));
         result.with_parent_part_offset = true;
-        std::erase_if(result.required_columns, [](const String & s) { return s.contains("_part_offset"); });
+        std::erase(result.required_columns, "_part_offset");
     }
 
     /// Track whether projection stores _block_number/_block_offset from the parent table.
@@ -723,6 +747,8 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.name = MINMAX_COUNT_PROJECTION_NAME;
     result.query_ast = select_query->cloneToASTSelect();
 
+    /// The values of the partition key have the time zone of background merges, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
     result.sample_block = planner.getHeaderOfAggregateProjection();
 
@@ -773,6 +799,20 @@ void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
     return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
+}
+
+ProjectionDescription::KeyAndWhere
+ProjectionDescription::getKeyAndWhere(const StorageInMemoryMetadata & table_metadata, const ContextPtr & context) const
+{
+    auto query_tree = buildProjectionQueryTree(query_ast, createQuerySource(table_metadata), createContextForStoredDefinition(context));
+    const auto & query_node = query_tree->as<QueryNode &>();
+
+    ConvertToASTOptions ast_options;
+    ast_options.fully_qualified_identifiers = false;
+    ast_options.use_source_expression_for_constants = true;
+
+    auto key_node = query_node.hasOrderBy() ? getSortingKeyNode(query_node) : query_node.getGroupByNode();
+    return {key_node->toAST(ast_options), query_node.hasWhere() ? query_node.getWhere()->toAST(ast_options) : nullptr};
 }
 
 Block ProjectionDescription::calculate(
@@ -895,6 +935,8 @@ Block ProjectionDescription::calculateByQuery(
     auto sink = std::make_shared<ProjectionDataSink>(builder->getSharedHeader(), block.rows());
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     pipeline.complete(sink);
+    /// One block: run on the calling thread, so the thread-local state of the caller applies to the projection expressions.
+    pipeline.setNumThreads(1);
     CompletedPipelineExecutor executor(pipeline);
     executor.execute();
 
