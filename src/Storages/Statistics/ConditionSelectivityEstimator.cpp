@@ -806,7 +806,7 @@ void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator(const NameSet & required_columns) const
 {
     if (!has_data)
         return nullptr;
@@ -817,7 +817,11 @@ ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstima
     for (const auto & [column_name, column_estimator] : column_estimators)
     {
         for (auto & [subcolumn_name, subcolumn_stats] : column_estimator.stats->getSubcolumnsStatistics())
-            subcolumns_statistics.emplace_back(column_name + "." + subcolumn_name, std::move(subcolumn_stats));
+        {
+            String name = column_name + "." + subcolumn_name;
+            if (required_columns.empty() || required_columns.contains(name))
+                subcolumns_statistics.emplace_back(std::move(name), std::move(subcolumn_stats));
+        }
     }
 
     /// A column whose name is the one of the subcolumn keeps its own statistics.

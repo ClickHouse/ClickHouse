@@ -1434,7 +1434,7 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
             parts_statistics[part_index] = {};
         });
 
-    return estimator_builder.getEstimator();
+    return estimator_builder.getEstimator(required_columns_set);
 }
 
 ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
