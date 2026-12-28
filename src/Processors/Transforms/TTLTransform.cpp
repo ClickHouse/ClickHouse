@@ -217,7 +217,6 @@ TTLTransform::TTLTransform(
     , log(getLogger(storage_.getLogName() + " (TTLTransform)"))
 {
     const auto & storage_columns = metadata_snapshot_->getColumns();
-    const auto & column_defaults = storage_columns.getDefaults();
 
     if (ttl_skip_flags)
     {
@@ -226,11 +225,12 @@ TTLTransform::TTLTransform(
             ttl_row_position_column_name = "_" + ttl_row_position_column_name;
     }
 
-    auto build_default_expr = [&](const String & name)
+    auto build_default_expr = [metadata_snapshot = metadata_snapshot_, storage_context = storage_.getContext()](const String & name)
     {
-        if (!column_defaults.contains(name))
+        const auto & columns = metadata_snapshot->getColumns();
+        if (!columns.hasDefault(name))
             return std::pair<ExpressionActionsPtr, String>{};
-        return buildDefaultExpression(name, storage_columns, storage_.getContext());
+        return buildDefaultExpression(name, columns, storage_context);
     };
 
     bool share_nested = (*storage_.getSettings())[MergeTreeSetting::share_nested_offsets];
@@ -318,7 +318,6 @@ TTLTransform::TTLTransform(
         if (expired_columns_map.contains(name))
             return;
 
-        auto [default_expression, default_column_name] = build_default_expr(name);
         auto physical_column = storage_columns.tryGetPhysical(name);
         algorithms.emplace_back(std::make_unique<TTLColumnAlgorithm>(
             getExpressions(description, subqueries_for_sets, context),
@@ -327,8 +326,7 @@ TTLTransform::TTLTransform(
             current_time_,
             force_,
             name,
-            default_expression,
-            default_column_name,
+            [build_default_expr, name] { return build_default_expr(name); },
             isCompactPart(data_part),
             physical_column && shares_nested_offsets(*physical_column)));
     };
