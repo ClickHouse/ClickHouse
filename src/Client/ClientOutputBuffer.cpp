@@ -2,7 +2,6 @@
 
 #include <IO/PlatformFileIO.h>
 #include <Common/ErrnoException.h>
-#include <Common/KernelFileDescriptor.h>
 #include <Common/ProfileEvents.h>
 
 #include <algorithm>
@@ -44,7 +43,7 @@ static int openNonBlocking(int fd, bool is_terminal)
 
     char path[PATH_MAX] = ""; /// It stays empty, and `open` fails, if there is no path.
 #if defined(OS_LINUX)
-    (void)::snprintf(path, sizeof(path), "/proc/self/fd/%d", toKernelFileDescriptor(fd));
+    (void)::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
 #elif defined(OS_DARWIN)
     ::fcntl(fd, F_GETPATH, path);
 #else
