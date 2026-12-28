@@ -190,6 +190,46 @@ void withOrderingValues(TypeIndex type, const IColumn & column, F && f)
     chassert(ordered);
 }
 
+/// Writes one rank per logical row in `[begin, end)` to a separate buffer. Passing the bounds and
+/// complement by value lets the compiler vectorize the plain loop even when it does not inline the
+/// type dispatch lambda.
+template <RowSelectionOrderingValue T>
+void fillRanks(
+    const IColumn & column,
+    const ColumnIndex * value_indexes,
+    size_t begin,
+    size_t end,
+    Int64 complement,
+    Int64 * __restrict ranks)
+{
+    using OrderingColumn = ColumnVectorOrDecimal<T>;
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        chassert(!value_indexes);
+
+        /// For a row without a stored value, `getValueIndex` returns zero, the position of the default.
+        const auto & values = assert_cast<const OrderingColumn &>(sparse->getValuesColumn()).getData();
+        auto iterator = sparse->getIterator(begin);
+        for (size_t i = begin; i < end; ++i, ++iterator)
+            ranks[i] = orderedImage(values[iterator.getValueIndex()]) ^ complement;
+        return;
+    }
+
+    const auto & data = assert_cast<const OrderingColumn &>(column).getData();
+    if (value_indexes)
+    {
+        value_indexes->visitIndexes([&](const auto & indexes)
+        {
+            for (size_t i = begin; i < end; ++i)
+                ranks[i] = orderedImage(data[indexes[i]]) ^ complement;
+        });
+        return;
+    }
+
+    for (size_t i = begin; i < end; ++i)
+        ranks[i] = orderedImage(data[i]) ^ complement;
+}
+
 }
 
 void fillOrderedImages(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images)
@@ -232,30 +272,7 @@ void AdaptiveRowSelectionRanks::fill(size_t begin, size_t end)
     const Int64 complement = ordering->largest ? 0 : -1;
     const bool ordered = withOrderingValueType(ordering->type, [&]<typename T>(std::type_identity<T>)
     {
-        using OrderingColumn = ColumnVectorOrDecimal<T>;
-        if (const auto * sparse = typeid_cast<const ColumnSparse *>(column))
-        {
-            chassert(!value_indexes);
-            /// The values of a sparse column start with the default, which `getValueIndex` gives the rows
-            /// without a value.
-            const auto & values = assert_cast<const OrderingColumn &>(sparse->getValuesColumn()).getData();
-            auto iterator = sparse->getIterator(begin);
-            for (size_t i = begin; i < end; ++i, ++iterator)
-                ranks[i] = orderedImage(values[iterator.getValueIndex()]) ^ complement;
-            return;
-        }
-        const auto & data = assert_cast<const OrderingColumn &>(*column).getData();
-        if (value_indexes)
-        {
-            value_indexes->visitIndexes([&](const auto & indexes)
-            {
-                for (size_t i = begin; i < end; ++i)
-                    ranks[i] = orderedImage(data[indexes[i]]) ^ complement;
-            });
-            return;
-        }
-        for (size_t i = begin; i < end; ++i)
-            ranks[i] = orderedImage(data[i]) ^ complement;
+        fillRanks<T>(*column, value_indexes, begin, end, complement, ranks.data());
     });
     chassert(ordered);
 }
