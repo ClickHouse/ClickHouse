@@ -10,6 +10,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Storages/KeyDescription.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -143,6 +144,14 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     /// default; ATTACH / startup / RESTORE / replicated-DDL replay must load pre-existing
     /// `{_partition_id}` tables as wildcard (see `initPartitionStrategy`).
     configuration->is_create_query = args.mode == LoadingStrictnessLevel::CREATE;
+
+    if (!configuration->is_replayed_definition)
+    {
+        configuration->initPartitionStrategy(partition_by, args.columns, context);
+
+        if (order_by && configuration->is_create_query && configuration->isDataLakeConfiguration() && !args.columns.empty())
+            KeyDescription::getKeyFromAST(order_by, args.columns, {}, context);
+    }
 
 #if CLICKHOUSE_CLOUD
     /// The tables of the system log pipeline must never abort the startup when server-managed credentials are
