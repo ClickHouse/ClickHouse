@@ -556,8 +556,7 @@ StorageMaterializedView::StorageMaterializedView(
             target_table_id = StorageID(db_name, inner_name);
     }
 
-    /// Only a new definition is checked: not a view from a backup, which would fail the whole restore,
-    /// and not the copy that a refresh makes of a target that is a view (a context with a parent table).
+    /// A context with a parent table means that a refresh creates this view, as the copy of its target.
     if (!fixed_uuid && is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable())
     {
         if (auto target = tryGetTargetTable(); target && !copyHasItsOwnRows(target))
