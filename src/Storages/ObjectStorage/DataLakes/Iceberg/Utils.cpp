@@ -620,8 +620,21 @@ void removeObjectThroughCacheLayers(const ObjectStoragePtr & object_storage, con
     while (auto underlying = layers.back()->getUnderlying())
         layers.push_back(std::move(underlying));
 
+    std::exception_ptr first_exception;
     for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer)
-        (*layer)->removeObjectIfExists(object);
+    {
+        try
+        {
+            (*layer)->removeObjectIfExists(object);
+        }
+        catch (...)
+        {
+            if (!first_exception)
+                first_exception = std::current_exception();
+        }
+    }
+    if (first_exception)
+        std::rethrow_exception(first_exception);
 }
 
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
