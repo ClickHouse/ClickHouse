@@ -17,6 +17,8 @@ node = cluster.add_instance(
         "multi_read",
         "list_with_stat_and_data",
         "check_stat",
+        "create_if_not_exists",
+        "try_remove",
     ],
 )
 
@@ -290,15 +292,9 @@ def test_attach_part_clears_tmp_txn_version(started_cluster):
 def test_packed_part_stale_txn_version_guard(started_cluster):
     # Converted from stateless test 04507_packed_part_stale_txn_version_guard.sh.
     #
-    # Regression test for packed part storage losing the stale `txn_version.txt.tmp` guard.
-    #
-    # When a transaction stores version metadata, `VersionMetadataOnDisk::storeInfoToDataPartStorage`
-    # calls `createFile` for `txn_version.txt.tmp` first, relying on it to throw if a stale tmp file
-    # is already there (a leftover from a crashed write). For full part storage `createFile` maps to
-    # `DiskLocal::createFile` and throws `CANNOT_CREATE_FILE`. For packed storage `createFile` used
-    # to be a silent no-op, so the stale tmp was overwritten and the guard was lost. This test
-    # forces packed storage, plants a stale tmp file, then triggers a version-metadata store via
-    # part removal: the removal must be rejected by the guard, exactly as it is for full storage.
+    # A stale `txn_version.txt.tmp` (a leftover from a crashed write) in a packed part must not
+    # block a non-transactional removal: the removal re-reads the part's version metadata first,
+    # which removes the leftover as loading does, and then stores the removal TID.
     node.query("DROP TABLE IF EXISTS packed_stale_tmp SYNC")
 
     # min_bytes_for_full_part_storage forces packed storage (the whole part in a single data.packed).
@@ -338,22 +334,19 @@ def test_packed_part_stale_txn_version_guard(started_cluster):
         user="root",
     )
 
-    # Removing the part stores a removal TID, which goes through the createFile stale-tmp guard.
-    # With the stale tmp present the removal must be rejected (as it is for full storage), not
-    # silently accepted.
-    error = node.query_and_get_error(
-        "ALTER TABLE packed_stale_tmp DROP PART 'all_1_1_0'"
-    )
-    assert "File exists" in error
-
-    # The rejected removal must leave the part and its row intact.
+    node.query("ALTER TABLE packed_stale_tmp DROP PART 'all_1_1_0'")
+    assert node.query("SELECT count() FROM packed_stale_tmp") == "0\n"
     assert (
-        node.query(
-            "SELECT count() FROM system.parts"
-            " WHERE database = 'default' AND table = 'packed_stale_tmp' AND active"
-        )
-        == "1\n"
+        node.exec_in_container(
+            ["bash", "-c", f"test -e {part_path}txn_version.txt.tmp && echo exists || echo gone"],
+            privileged=True,
+            user="root",
+        ).strip()
+        == "gone"
     )
-    assert node.query("SELECT count() FROM packed_stale_tmp") == "1\n"
+    # The re-read logged the leftover before removing it.
+    assert node.contains_in_log(
+        "default.packed_stale_tmp .*|all_1_1_0, found file txn_version.txt.tmp .* content: incomplete"
+    )
 
     node.query("DROP TABLE packed_stale_tmp SYNC")
