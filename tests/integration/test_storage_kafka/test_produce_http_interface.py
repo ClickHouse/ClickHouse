@@ -251,6 +251,36 @@ def test_kafka_produce_http_interface_single_column_format(kafka_cluster):
         k.kafka_delete_topic(admin_client, topic)
 
 
+def test_kafka_messages_without_utf8_bom(kafka_cluster):
+    # The messages are parts of one stream, so `output_format_write_utf8_bom` has no effect on them.
+    admin_client = k.get_admin_client(kafka_cluster)
+
+    topic = "messages_without_utf8_bom"
+    k.kafka_create_topic(admin_client, topic)
+
+    instance.query(
+        f"""
+        CREATE TABLE test.kafka_writer (value String)
+            ENGINE = Kafka
+            SETTINGS kafka_broker_list = 'kafka1:19092',
+                    kafka_topic_list = '{topic}',
+                    kafka_group_name = '{topic}',
+                    kafka_format = 'CSV',
+                    kafka_max_rows_per_message = 1;
+        """
+    )
+    instance.query(
+        "INSERT INTO test.kafka_writer SETTINGS output_format_write_utf8_bom = 1 VALUES ('a'), ('b')"
+    )
+
+    messages = k.kafka_consume_with_retry(
+        kafka_cluster, topic, expected_messages=2, need_decode=False
+    )
+    assert sorted(messages) == [b'"a"\n', b'"b"\n']
+
+    k.kafka_delete_topic(admin_client, topic)
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
