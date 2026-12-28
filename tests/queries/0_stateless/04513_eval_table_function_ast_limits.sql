@@ -85,3 +85,10 @@ SELECT n FROM (SELECT n FROM eval('SELECT {y:UInt64} AS n') SETTINGS param_y = '
 SELECT n FROM (SELECT n FROM eval('SELECT {z:Nullable(UInt64)} AS n') SETTINGS param_z = '1'); -- { serverError UNKNOWN_QUERY_PARAMETER }
 SELECT n FROM (SELECT n FROM eval('SELECT {y:Nullable(UInt64)} AS n') SETTINGS param_y = '5'); -- { serverError UNKNOWN_QUERY_PARAMETER }
 SELECT n FROM eval('SELECT {z:Nullable(UInt64)} AS n');
+
+-- The generated query's own SETTINGS are clamped to the settings constraints, same as the SETTINGS of a `view`
+-- or a subquery, so under `readonly = 1` they are dropped instead of rejecting the query.
+SELECT * FROM view(SELECT 1 AS x SETTINGS max_result_rows = 100) SETTINGS readonly = 1;
+SELECT * FROM eval('SELECT 2 AS x SETTINGS max_result_rows = 100') SETTINGS readonly = 1;
+-- The limits are read from the clamped settings, so a dropped inner `max_ast_elements` does not reject the query.
+SELECT count() FROM eval('SELECT 1 + 2 + 3 + 4 + 5 SETTINGS max_ast_elements = 5') SETTINGS readonly = 1;

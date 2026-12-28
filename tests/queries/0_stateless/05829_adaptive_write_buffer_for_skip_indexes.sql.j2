@@ -1,0 +1,42 @@
+-- Tags: no-distributed-cache, no-azure-blob-storage
+-- - kept in sync with 05829_adaptive_write_buffer_for_skip_indexes_allocations, which cannot
+--   measure the allocations on those backends (see 03770)
+-- Random settings limits: min_columns_to_activate_adaptive_write_buffer=(1,1); min_bytes_for_wide_part=(0,0)
+
+-- Text index streams are per-file. Parts must stay consistent with adaptive write buffers for
+-- them (the default) and without them. The allocations of the two modes are compared in
+-- 05829_adaptive_write_buffer_for_skip_indexes_allocations.
+
+{% for v in [0, 1] %}
+DROP TABLE IF EXISTS skip_indexes_adaptive_wb_{{ v }};
+
+CREATE TABLE skip_indexes_adaptive_wb_{{ v }}
+(
+    s1 Array(String),
+    s2 Array(String),
+    s3 Array(String),
+    s4 Array(String),
+    INDEX t1 s1 TYPE text(tokenizer = 'array') GRANULARITY 1000,
+    INDEX t2 s2 TYPE text(tokenizer = 'array') GRANULARITY 1000,
+    INDEX t3 s3 TYPE text(tokenizer = 'array') GRANULARITY 1000,
+    INDEX t4 s4 TYPE text(tokenizer = 'array') GRANULARITY 1000
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS use_adaptive_write_buffer_for_skip_indexes = {{ v }}, min_columns_to_activate_adaptive_write_buffer = 1, min_bytes_for_wide_part = 0;
+
+INSERT INTO skip_indexes_adaptive_wb_{{ v }}
+SELECT
+    [concat('token', toString(number % 3))],
+    [concat('other', toString(number % 3))],
+    [concat('third', toString(number % 3))],
+    [concat('fourth', toString(number % 4))]
+FROM numbers(1000);
+
+SELECT count(), countIf(has(s1, 'token1')), countIf(has(s4, 'fourth1')) FROM skip_indexes_adaptive_wb_{{ v }};
+
+CHECK TABLE skip_indexes_adaptive_wb_{{ v }} SETTINGS check_query_single_value_result = 1;
+{% endfor %}
+
+{% for v in [0, 1] %}
+DROP TABLE IF EXISTS skip_indexes_adaptive_wb_{{ v }};
+{% endfor %}

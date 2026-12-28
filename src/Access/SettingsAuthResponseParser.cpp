@@ -1,6 +1,7 @@
 #include <Access/SettingsAuthResponseParser.h>
 
 #include <Access/resolveSetting.h>
+#include <Core/BaseSettings.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -10,6 +11,38 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+/// A custom setting takes the JSON value itself. A string in the dump format, like `'text'` or `UInt64_15`, is decoded as before.
+Field customSettingValue(const String & key, const Poco::Dynamic::Var & value)
+{
+    if (value.isBoolean())
+        return value.extract<bool>();
+    if (value.isInteger())
+        return value.isSigned() ? Field(value.convert<Int64>()) : Field(value.convert<UInt64>());
+    if (value.isNumeric())
+        return value.extract<Float64>();
+    if (!value.isString())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' takes a JSON string, number or boolean", key);
+
+    const auto & str = value.extract<String>();
+    try
+    {
+        return Field::restoreFromDump(str, /* plain_string_fallback = */ true);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("while setting '{}' to value '{}'", key, BaseSettingsHelpers::formatValueForErrorMessage(str));
+        throw;
+    }
+}
+}
 
 SettingsAuthResponseParser::Result
 SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, ReadBuffer * body) const
@@ -59,8 +92,10 @@ SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, Read
                 bool is_dump = dump.starts_with('\'') && tryReadQuotedString(unquoted, buf) && buf.eof();
                 result.settings.insert(result.settings.begin(), SettingChange{key, Field(is_dump ? unquoted : name)});
             }
-            else
+            else if (settingIsBuiltin(key))
                 result.settings.emplace_back(key, settingStringToValueUtil(key, value));
+            else
+                result.settings.emplace_back(key, customSettingValue(key, value));
         }
     }
     catch (...)
