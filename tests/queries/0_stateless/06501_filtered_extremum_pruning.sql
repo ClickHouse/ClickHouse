@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas, no-fasttest
+-- Tags: no-parallel-replicas, no-fasttest, no-parallel
+-- Other tests can clear the query condition cache between the two reads.
 -- Uses system.query_log to check actual MergeTree reads.
 DROP TABLE IF EXISTS filtered_extrema;
 CREATE TABLE filtered_extrema
@@ -66,3 +67,29 @@ INSERT INTO filtered_extrema_proj SELECT number % 100, number FROM numbers(20000
 SELECT max(k) FROM filtered_extrema_proj WHERE g = 7
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_move_to_prewhere = 1;
 DROP TABLE filtered_extrema_proj;
+
+-- Start cold. The first half has no matches, while the second half contains matches
+-- that a running minmax threshold can skip. Only the former may be cached for count().
+DROP TABLE IF EXISTS filtered_extrema_cache;
+CREATE TABLE filtered_extrema_cache
+(
+    k UInt64,
+    v UInt64,
+    flag UInt32,
+    INDEX v_idx v TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO filtered_extrema_cache SELECT number, number, number >= 524288 FROM numbers(1048576);
+
+SET max_threads = 4, optimize_move_to_prewhere = 1, enable_parallel_replicas = 0;
+SELECT min(v) FROM filtered_extrema_cache PREWHERE flag = 1;
+SELECT min(v) FROM filtered_extrema_cache PREWHERE flag = 1 SETTINGS log_comment = 'filtered_extrema_repeat';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['QueryConditionCacheHits'] > 0, read_rows <= 524288
+FROM system.query_log
+WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'filtered_extrema_repeat'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
+SELECT count() FROM filtered_extrema_cache PREWHERE flag = 1;
+SELECT max(v) FROM filtered_extrema_cache PREWHERE flag = 1;
+DROP TABLE filtered_extrema_cache;

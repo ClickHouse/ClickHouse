@@ -506,7 +506,7 @@ void MergeTreeRangeReader::ReadResult::checkInternalConsistency() const
     }
 }
 
-MarkRanges MergeTreeRangeReader::ReadResult::computeUnmatchedMarkRanges() const
+MarkRanges MergeTreeRangeReader::ReadResult::computeUnmatchedMarkRanges(bool only_read_granules) const
 {
     if (rows_per_granule.empty())
         return {};
@@ -536,7 +536,7 @@ MarkRanges MergeTreeRangeReader::ReadResult::computeUnmatchedMarkRanges() const
     {
         for (size_t i = 0; i < i_start; ++i)
         {
-            if (rows_per_granule[i] == 0)
+            if (rows_per_granule[i] == 0 && (!only_read_granules || raw_rows_per_granule[i] != 0))
                 emit(*in_progress_start_mark + i);
         }
     }
@@ -553,7 +553,7 @@ MarkRanges MergeTreeRangeReader::ReadResult::computeUnmatchedMarkRanges() const
                && started_ranges[range_idx + 1].num_granules_read_before_start <= i)
             ++range_idx;
 
-        if (rows_per_granule[i] == 0)
+        if (rows_per_granule[i] == 0 && (!only_read_granules || raw_rows_per_granule[i] != 0))
         {
             size_t offset = i - started_ranges[range_idx].num_granules_read_before_start;
             emit(started_ranges[range_idx].range.begin + offset);
