@@ -136,7 +136,6 @@ std::future<IAsynchronousReader::Result> ThreadPoolRemoteFSReader::submit(Reques
             }
             catch (...)
             {
-                /// Decided here because the thread that gets the exception may belong to another query, or to none.
                 if (isCurrentExceptionCancellation())
                     fd->setCancelledByOwner();
                 throw;
