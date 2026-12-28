@@ -26,9 +26,7 @@ void MySQLPacketPayloadWriteBuffer::startNewPacket()
     total_left -= payload_length;
 
     out.write(reinterpret_cast<char *>(&payload_length), 3);
-    const uint8_t old_sequence_id = sequence_id;
-    ++sequence_id;
-    out.write(old_sequence_id);
+    out.write(sequence_id++);
     bytes += 4;
 }
 

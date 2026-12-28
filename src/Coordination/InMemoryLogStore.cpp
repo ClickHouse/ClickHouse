@@ -81,12 +81,11 @@ nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>> InMemoryLogStore::log_e
             if (entry == logs.end())
             {
                 entry = logs.find(0);
-                chassert(0);
+                assert(0);
             }
             src = entry->second;
         }
-        (*ret)[cc] = makeClone(src);
-        ++cc;
+        (*ret)[cc++] = makeClone(src);
     }
     return ret;
 }
@@ -129,7 +128,7 @@ nuraft::ptr<nuraft::buffer> InMemoryLogStore::pack(uint64_t index, Int32 cnt)
             std::lock_guard l(logs_lock);
             le = logs[ii];
         }
-        chassert(le.get());
+        assert(le.get());
         nuraft::ptr<nuraft::buffer> buf = le->serialize();
         uint64_total += buf->size();
         returned_logs.push_back(buf);
@@ -188,15 +187,6 @@ bool InMemoryLogStore::compact(uint64_t last_log_index)
             logs.erase(entry);
     }
 
-    start_idx = last_log_index + 1;
-    return true;
-}
-
-bool InMemoryLogStore::discard_all(uint64_t last_log_index)
-{
-    std::lock_guard l(logs_lock);
-    /// Keep the dummy entry at index 0.
-    logs.erase(logs.upper_bound(0), logs.end());
     start_idx = last_log_index + 1;
     return true;
 }

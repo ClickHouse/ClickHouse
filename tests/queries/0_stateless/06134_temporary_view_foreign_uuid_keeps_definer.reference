@@ -1,8 +1,0 @@
-other creates a temporary view with the UUID of v
-TABLE_ALREADY_EXISTS
-owner is still the definer of v
-HAVE_DEPENDENT_OBJECTS
-other is the definer of nothing
-OK
-a temporary view with a free explicit UUID still works
-42

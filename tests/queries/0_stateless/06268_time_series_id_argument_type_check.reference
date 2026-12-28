@@ -1,6 +1,0 @@
-accepted: UUID identifier
-{'__name__':'http_requests','region':'eu'}
-accepted: Nullable identifier, the NULL row is skipped
-\N
-{'region':'eu'}
-rejected: not a comparable non-Nullable identifier type

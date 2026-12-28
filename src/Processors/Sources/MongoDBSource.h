@@ -4,33 +4,28 @@
 
 #if USE_MONGODB
 #include <Common/JSONBuilder.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Core/MongoDB/BSON.h>
-#include <Core/MongoDB/Client.h>
-#include <Core/MongoDB/URI.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
+#include <Storages/StorageMongoDB.h>
+
+#include <mongocxx/client.hpp>
+#include <mongocxx/collection.hpp>
+#include <mongocxx/cursor.hpp>
+#include <mongocxx/database.hpp>
 
 namespace DB
 {
 
-class RemoteHostFilter;
-
-/// Reads the documents of a MongoDB collection that match a query, and converts them to blocks.
-/// The connection is made and the query is sent when the first block is requested.
+/// Creates MongoDB connection and cursor, converts it to a stream of blocks
 class MongoDBSource final : public ISource
 {
 public:
-    /// The remote host filter, if given, must outlive the source.
     MongoDBSource(
-        std::shared_ptr<const MongoDB::URI> uri_,
-        const String & collection_name_,
-        BSON::Document query_,
-        MongoDB::FindOptions options_,
+        const mongocxx::uri & uri,
+        const std::string & collection_name,
+        const bsoncxx::document::view_or_value & query,
+        const mongocxx::options::find & options,
         SharedHeader sample_block_,
-        UInt64 max_block_size_,
-        const RemoteHostFilter * remote_host_filter = nullptr);
+        const UInt64 & max_block_size_);
 
     ~MongoDBSource() override;
 
@@ -38,26 +33,17 @@ public:
 
 private:
     static void insertDefaultValue(IColumn & column, const IColumn & sample_column);
-    void insertValue(IColumn & column, size_t idx, const DataTypePtr & type, const String & name, const BSON::Element & value);
+    void insertValue(IColumn & column, const size_t & idx, const DataTypePtr & type, const std::string & name, const bsoncxx::document::element & value);
 
     Chunk generate() override;
 
-    const String database;
-    const String collection_name;
-    const BSON::Document query;
-    const MongoDB::FindOptions options;
-
-    /// The cursor refers to the client, so it is declared after it and is destroyed before it.
-    MongoDB::Client client;
-    std::unique_ptr<MongoDB::Cursor> cursor;
+    mongocxx::client client;
+    mongocxx::database database;
+    mongocxx::collection collection;
+    mongocxx::cursor cursor;
 
     Block sample_block;
-    /// The positions of the columns by the names of the fields of a document.
-    UnorderedMapWithMemoryTracking<std::string_view, size_t> column_positions;
-    /// Whether a column has got a value from the current document.
-    VectorWithMemoryTracking<UInt8> filled;
-    /// For the columns of arrays: the number of nested dimensions, the type and the default value of the elements.
-    UnorderedMapWithMemoryTracking<size_t, std::pair<size_t, std::pair<DataTypePtr, Field>>> arrays_info;
+    std::unordered_map<size_t, std::pair<size_t, std::pair<DataTypePtr, Field>>> arrays_info;
     const UInt64 max_block_size;
     bool all_read = false;
 

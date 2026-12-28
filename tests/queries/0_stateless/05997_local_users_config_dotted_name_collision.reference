@@ -1,5 +1,0 @@
-GRANT SELECT ON system.one TO `collision.role`
-GRANT SELECT ON system.numbers TO `collision.role`
-ACCESS_ENTITY_ALREADY_EXISTS
-role `collision.role` from users_xml has the same name as role `collision.role` in local_directory
-GRANT SELECT ON system.one TO `collision.role`

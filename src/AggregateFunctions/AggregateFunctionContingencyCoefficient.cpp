@@ -11,7 +11,7 @@ namespace DB
 namespace
 {
 
-struct ContingencyData : CrossTabAggregateData
+struct ContingencyData : CrossTabData
 {
     static const char * getName()
     {
@@ -33,7 +33,7 @@ struct ContingencyData : CrossTabAggregateData
     *   = sqrt(φ² / (φ² + 1)).
     **/
 
-    [[nodiscard]] Float64 getResult() const
+    Float64 getResult() const
     {
         if (count < 2)
             return std::numeric_limits<Float64>::quiet_NaN();
@@ -43,15 +43,13 @@ struct ContingencyData : CrossTabAggregateData
     }
 };
 
-
 }
 
-void registerAggregateFunctionContingency(AggregateFunctionFactory & factory);
 void registerAggregateFunctionContingency(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description = R"(
 The `contingency` function calculates the [contingency coefficient](https://en.wikipedia.org/wiki/Contingency_table#Cram%C3%A9r's_V_and_the_contingency_coefficient_C), a value that measures the association between two columns in a table.
-The computation is similar to the [`cramersV`](/reference/functions/aggregate-functions/cramersV) function but with a different denominator in the square root.
+The computation is similar to the [`cramersV`](/sql-reference/aggregate-functions/reference/cramersv) function but with a different denominator in the square root.
     )";
     FunctionDocumentation::Syntax syntax = "contingency(column1, column2)";
     FunctionDocumentation::Arguments arguments = {
@@ -74,12 +72,12 @@ FROM
         number % 4 AS b
     FROM
         numbers(150)
-);
+)
         )",
         R"(
-┌─────cramersV(a, b)─┬─contingency(a, b)─┐
-│ 0.5798088336225178 │ 0.708607540104077 │
-└────────────────────┴───────────────────┘
+┌──────cramersV(a, b)─┬───contingency(a, b)─┐
+│ 0.41171788506213564 │ 0.05812725261759165 │
+└─────────────────────┴─────────────────────┘
         )"
     }
     };

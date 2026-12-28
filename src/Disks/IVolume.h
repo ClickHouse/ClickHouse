@@ -5,8 +5,6 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <limits>
-
 namespace DB
 {
 
@@ -52,7 +50,7 @@ public:
             bool perform_ttl_move_on_insert_ = true,
             VolumeLoadBalancing load_balancing_ = VolumeLoadBalancing::ROUND_ROBIN)
         : disks(std::move(disks_))
-        , name(std::move(name_))
+        , name(name_)
         , max_data_part_size(max_data_part_size_)
         , perform_ttl_move_on_insert(perform_ttl_move_on_insert_)
         , load_balancing(load_balancing_)
@@ -100,7 +98,7 @@ protected:
 
 public:
     /// Volume priority. Maximum UInt64 value by default (lowest possible priority)
-    UInt64 volume_priority = std::numeric_limits<UInt64>::max();
+    UInt64 volume_priority;
     /// Max size of reservation, zero means unlimited size
     UInt64 max_data_part_size = 0;
     /// Should a new data part be synchronously moved to a volume according to ttl on insert

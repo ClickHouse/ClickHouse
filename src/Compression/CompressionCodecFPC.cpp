@@ -1,22 +1,22 @@
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/registerCompressionCodecs.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
-#include <Common/SipHash.h>
-#include <Common/transformEndianness.h>
+#include <Common/typeid_cast.h>
+#include <IO/WriteHelpers.h>
 
 #include <span>
 #include <bit>
 #include <concepts>
-#include <cstring>
-#include <base/sanitizer_defs.h>
 
 
 namespace DB
 {
+
+template <typename T>
+using VectorWithMemoryTracking = std::vector<T, AllocatorWithMemoryTracking<T>>;
 
 /// An implementation of the FPC codec for floating-point values described in the paper
 ///   M. Burtscher, P. Ratanaworabhan: "FPC: A high-speed compressor for double-precision floating-point data" (2008).
@@ -27,8 +27,7 @@ class CompressionCodecFPC : public ICompressionCodec
 public:
     CompressionCodecFPC(UInt8 float_width_, UInt8 compression_level_);
 
-    [[nodiscard]] uint8_t getMethodByte() const override;
-    [[nodiscard]] ASTPtr getCodecDescription() const override;
+    uint8_t getMethodByte() const override;
 
     void updateHash(SipHash & hash) const override;
 
@@ -40,12 +39,12 @@ protected:
 
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
 
-    [[nodiscard]] UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
+    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 
-    [[nodiscard]] bool isCompression() const override { return true; }
-    [[nodiscard]] bool isGenericCompression() const override { return false; }
-    [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
-    [[nodiscard]] String getDescription() const override { return "High Throughput Compression of Double-Precision Floating-Point Data."; }
+    bool isCompression() const override { return true; }
+    bool isGenericCompression() const override { return false; }
+    bool isFloatingPointTimeSeriesCodec() const override { return true; }
+    String getDescription() const override { return "High Throughput Compression of Double-Precision Floating-Point Data."; }
 
 private:
     static constexpr UInt32 HEADER_SIZE = 2;
@@ -72,25 +71,17 @@ uint8_t CompressionCodecFPC::getMethodByte() const
 
 void CompressionCodecFPC::updateHash(SipHash & hash) const
 {
-    getCodecDescription()->updateTreeHash(hash, /*ignore_aliases=*/ true);
-    hash.update(float_width);
+    getCodecDesc()->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 CompressionCodecFPC::CompressionCodecFPC(UInt8 float_width_, UInt8 compression_level_)
     : float_width(float_width_)
     , compression_level(compression_level_)
 {
+    setCodecDescription("FPC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(compression_level))});
 }
 
-ASTPtr CompressionCodecFPC::getCodecDescription() const
-{
-    return makeCodecDescription("FPC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(compression_level))});
-}
-
-/// The reserve size wraps `UInt32` for a long codec chain, and that wrap is load-bearing:
-/// `getCheckedReserveSize` in `CompressionCodecMultiple` rejects the chain precisely by noticing
-/// that a codec reserved less than its own input. `04812_codec_chain_reserve_overflow` pins it.
-UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW CompressionCodecFPC::getMaxCompressedDataSize(UInt32 uncompressed_size) const
+UInt32 CompressionCodecFPC::getMaxCompressedDataSize(UInt32 uncompressed_size) const
 {
     auto float_count = (uncompressed_size + float_width - 1) / float_width;
     if (float_count % 2 != 0)
@@ -101,14 +92,9 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW CompressionCodecFPC::getMaxCompressedDataSi
 namespace
 {
 
-bool isApplicableToType(const IDataType & column_type)
-{
-    return WhichDataType(column_type).isNativeFloat();
-}
-
 UInt8 getFloatByteWidth(const IDataType & column_type)
 {
-    if (!isApplicableToType(column_type))
+    if (!WhichDataType(column_type).isNativeFloat())
         throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Codec 'FPC' is not applicable for {} because the data type is not Float*",
@@ -139,11 +125,10 @@ void registerCodecFPC(CompressionCodecFactory & factory)
             if (!literal || literal->value.getType() != Field::Types::Which::UInt64)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "1st argument of codec 'FPC' must be unsigned integer");
 
-            UInt64 user_level = literal->value.safeGet<UInt64>();
-            if (user_level < 1 || user_level > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
+            level = static_cast<UInt8>(literal->value.safeGet<UInt8>());
+            if (level < 1 || level > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "Codec 'FPC' level must be between {} and {}",
                                 1, static_cast<int>(CompressionCodecFPC::MAX_COMPRESSION_LEVEL));
-            level = static_cast<UInt8>(user_level);
 
             if (arguments->children.size() == 2)
             {
@@ -160,7 +145,7 @@ void registerCodecFPC(CompressionCodecFactory & factory)
 
         return std::make_shared<CompressionCodecFPC>(float_width, level);
     };
-    factory.registerCompressionCodecWithType("FPC", method_code, codec_builder, {.is_applicable_to_type = isApplicableToType});
+    factory.registerCompressionCodecWithType("FPC", method_code, codec_builder);
 }
 
 namespace
@@ -177,13 +162,11 @@ public:
     }
 
     [[nodiscard]]
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     TUInt predict() const noexcept
     {
         return table[hash] + prev_value;
     }
 
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void add(TUInt value) noexcept
     {
         table[hash] = value - prev_value;
@@ -259,6 +242,7 @@ class FPCOperation
     static constexpr std::byte DFCM_BIT_1 = DFCM_BIT << 4;
     static constexpr std::byte DFCM_BIT_2 = DFCM_BIT;
     static constexpr UInt32 MAX_ZERO_BYTE_COUNT = 0b111u;
+    static constexpr std::endian ENDIAN = std::endian::little;
     static constexpr size_t CHUNK_SIZE = 64;
 
 public:
@@ -304,39 +288,22 @@ private:
         return values_count % 2 == 0 ? values_count : values_count + 1;
     }
 
-    /// The values are little-endian in the data, compressed or not, on every platform.
-    static void toNativeEndian(std::span<TUInt> values)
-    {
-        for (TUInt & value : values)
-            transformEndianness<std::endian::native, std::endian::little>(value);
-    }
-
-    static void toLittleEndian(std::span<TUInt> values)
-    {
-        for (TUInt & value : values)
-            transformEndianness<std::endian::little, std::endian::native>(value);
-    }
-
     size_t importChunk(std::span<const std::byte> values, std::span<TUInt> current_chunk)
     {
         auto chunk_view = std::as_writable_bytes(current_chunk);
         if (chunk_view.size() <= values.size())
         {
             memcpy(chunk_view.data(), values.data(), chunk_view.size());
-            toNativeEndian(current_chunk);
             return chunk_view.size() / VALUE_SIZE;
         }
 
         memset(chunk_view.data(), 0, chunk_view.size());
         memcpy(chunk_view.data(), values.data(), values.size());
-        toNativeEndian(current_chunk);
         return ceilBytesToEvenValues(values.size());
     }
 
-    /// Changes the byte order of the values in the chunk: the next chunk is decoded over it.
-    void exportChunk(std::span<TUInt> current_chunk)
+    void exportChunk(std::span<const TUInt> current_chunk)
     {
-        toLittleEndian(current_chunk);
         auto chunk_view = std::as_bytes(current_chunk).first(std::min(result.size(), current_chunk.size_bytes()));
         memcpy(result.data(), chunk_view.data(), chunk_view.size());
         result = result.subspan(chunk_view.size());
@@ -406,11 +373,8 @@ private:
         auto tail_size1 = VALUE_SIZE - zero_byte_count1;
         auto tail_size2 = VALUE_SIZE - zero_byte_count2;
 
-        /// The leading zero bytes of a value are dropped: they are the last bytes of its little-endian form.
-        transformEndianness<std::endian::little, std::endian::native>(compressed_value1);
-        transformEndianness<std::endian::little, std::endian::native>(compressed_value2);
-        memcpy(result.data() + 1, &compressed_value1, tail_size1);
-        memcpy(result.data() + 1 + tail_size1, &compressed_value2, tail_size2);
+        memcpy(result.data() + 1, valueTail(compressed_value1, zero_byte_count1), tail_size1);
+        memcpy(result.data() + 1 + tail_size1, valueTail(compressed_value2, zero_byte_count2), tail_size2);
         result = result.subspan(1 + tail_size1 + tail_size2);
     }
 
@@ -467,10 +431,8 @@ private:
         TUInt value1 = 0;
         TUInt value2 = 0;
 
-        memcpy(&value1, bytes.data() + 1, tail_size1);
-        memcpy(&value2, bytes.data() + 1 + tail_size1, tail_size2);
-        transformEndianness<std::endian::native, std::endian::little>(value1);
-        transformEndianness<std::endian::native, std::endian::little>(value2);
+        memcpy(valueTail(value1, zero_byte_count1), bytes.data() + 1, tail_size1);
+        memcpy(valueTail(value2, zero_byte_count2), bytes.data() + 1 + tail_size1, tail_size2);
 
         auto is_dfcm_predictor1 = std::to_integer<unsigned char>(bytes.front() & DFCM_BIT_1) != 0;
         auto is_dfcm_predictor2 = std::to_integer<unsigned char>(bytes.front() & DFCM_BIT_2) != 0;
@@ -478,6 +440,18 @@ private:
         second = decompressValue(value2, is_dfcm_predictor2);
 
         return expected_size;
+    }
+
+    static void* valueTail(TUInt& value, UInt32 compressed_size)
+    {
+        if constexpr (ENDIAN == std::endian::little)
+        {
+            return &value;
+        }
+        else
+        {
+            return reinterpret_cast<std::byte*>(&value) + compressed_size;
+        }
     }
 
     DfcmPredictor<TUInt> dfcm_predictor;

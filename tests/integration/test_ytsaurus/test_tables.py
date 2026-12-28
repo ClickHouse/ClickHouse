@@ -1,10 +1,13 @@
 import pytest
-from helpers.cluster import ClickHouseCluster, is_arm
+from helpers.cluster import ClickHouseCluster
 
 from .yt_helpers import YtsaurusURIHelper, YTsaurusCLI
+from helpers.cluster import is_arm
 
-# The `ytsaurus_backend` docker image is amd64-only.
+
 if is_arm():
+    # skip due to no arm support for ytsaurus-backend docker image
+    # https://github.com/ytsaurus/ytsaurus/blob/main/BUILD.md
     pytestmark = pytest.mark.skip
 
 
@@ -329,29 +332,6 @@ def test_disable_schema_check(started_cluster):
     yt.remove_table(table_path)
 
 
-def test_table_function_disable_schema_check(started_cluster):
-    table_path = "//tmp/table"
-    yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
-    # A strict schema, so that the schema check actually compares the column types.
-    yt.create_table(
-        table_path,
-        '{"a":1,"b":2}\n{"a":2,"b":4}',
-        schema={"a": "int32", "b": "int32"},
-    )
-    query = f"SELECT * FROM ytsaurus('{yt_uri_helper.uri}', '{table_path}', '{yt_uri_helper.token}', 'a String, b String')"
-
-    assert "doesn't match with yt table" in instance.query_and_get_error(query)
-    assert "doesn't match with yt table" in instance.query_and_get_error(
-        query + " SETTINGS ytsaurus_check_table_schema = 1"
-    )
-    assert (
-        instance.query(query + " SETTINGS ytsaurus_check_table_schema = 0")
-        == "1\t2\n2\t4\n"
-    )
-
-    yt.remove_table(table_path)
-
-
 def test_ytsaurus_multiple_tables(started_cluster):
     table_path = "//tmp/table"
     yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
@@ -553,7 +533,7 @@ def test_yt_named_collection(started_cluster):
     )
 
     instance.query(
-        "CREATE TABLE yt_test(a Int32, b Int32) ENGINE=YTsaurus(ytsaurus_nc)"
+        f"CREATE TABLE yt_test(a Int32, b Int32) ENGINE=YTsaurus(ytsaurus_nc)"
     )
 
     assert instance.query("SELECT * FROM yt_test") == "10\t20\n20\t40\n"
@@ -564,7 +544,7 @@ def test_yt_named_collection(started_cluster):
     instance.wait_for_log_line("Get list of heavy proxies from path")
 
     assert (
-        instance.query("SELECT * FROM ytsaurus(ytsaurus_nc, 'a Int32, b Int32')")
+        instance.query(f"SELECT * FROM ytsaurus(ytsaurus_nc, 'a Int32, b Int32')")
         == "10\t20\n20\t40\n"
     )
 

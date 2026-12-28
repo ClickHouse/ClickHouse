@@ -29,9 +29,10 @@ void BackupCoordinationCleaner::cleanup(bool throw_if_error)
     try
     {
         LOG_TRACE(log, "Removing nodes from ZooKeeper");
-        with_retries.retryLoop("removeAllNodes", WithRetries::kindForThrowIfError(throw_if_error),
-            [&](const WithRetries::FaultyKeeper & zookeeper)
+        auto holder = with_retries.createRetriesControlHolder("removeAllNodes", WithRetries::kindForThrowIfError(throw_if_error));
+        holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
         {
+            with_retries.renewZooKeeper(zookeeper);
             zookeeper->removeRecursive(zookeeper_path);
         });
 

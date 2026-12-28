@@ -2,12 +2,9 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <string_view>
 
-#include <base/unaligned.h>
 #include <Common/Arena.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -30,11 +27,7 @@ inline DB::CompressionCodecPtr getCompressionCodecEncrypted(DB::EncryptionMethod
 }
 
 using namespace DB;
-static ContextMutablePtr context;
-
-extern "C" int LLVMFuzzerInitialize(int *, char ***);
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
-
+ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***)
 {
     if (context)
@@ -69,11 +62,11 @@ Fuzzing data consists of:
 
     read_key() will cosist of following steps:
         if (2):
-            read 8 byte to know size
+            read 4 byte to know size
+            if multiple_keys:
+                read id
         else:
             size is chosen correctly according to algorithm
-        if multiple_keys:
-            read id
 
         read size_bytes as a key
 
@@ -91,8 +84,6 @@ Fuzzing data consists of:
                 set current_key
 
         same for AES_256_GCM_SIV with (5) and (6) instead of (3) and (4)
-
-    the rest of the input: a 2-byte decompressed size, then the compressed block, which both codecs decrypt
 
     This class read data and generate xml documentation.
 */
@@ -117,15 +108,12 @@ private:
     bool generateAlgorithmKeys(AutoPtr<Poco::XML::Element>& document_root, std::string name,
                                uint8_t mask_for_algo, uint8_t mask_for_multiple_keys);
 
-    /// Take the next count bytes and step over them.
-    /// Returns false and sets the error if they would not leave at least one byte of the input.
-    bool take(size_t count, std::string_view & bytes);
-
-    /// Read the next 8 bytes as an integer, as take() does.
-    bool readUInt64(uint64_t & value);
+    /// move on count bytes stream and increase counter
+    /// returns false if some errors occuried
+    bool next(ssize_t count=1);
 
     /// Create a key from data
-    bool generateKey(const std::string & name, bool multiple);
+    ssize_t generateKey(std::string name, bool multiple=false);
 
     const uint8_t * data;
 
@@ -141,9 +129,8 @@ private:
     bool error;
 };
 
-XMLGenerator::XMLGenerator(const uint8_t * Data, size_t& Size): data(Data), start_size(Size), keys_size(0),
-                          xml_document(new Poco::XML::Document), conf(new Poco::Util::XMLConfiguration()),
-                          first_byte(0), error(false) {}
+XMLGenerator::XMLGenerator(const uint8_t * Data, size_t& Size): data(Data), start_size(Size),
+                          conf(new Poco::Util::XMLConfiguration()), error(false) {}
 
 size_t XMLGenerator::keySize() const { return keys_size; }
 
@@ -151,27 +138,26 @@ const Poco::AutoPtr<Poco::Util::XMLConfiguration>& XMLGenerator::getResult() con
 
 bool XMLGenerator::hasError() const { return error; }
 
-bool XMLGenerator::take(size_t count, std::string_view & bytes)
+bool XMLGenerator::next(ssize_t count)
 {
-    if (count >= start_size - keys_size)
+    /// If negative step - something went wrong
+    if (count == -1)
     {
         error = true;
         return false;
     }
 
-    bytes = {reinterpret_cast<const char *>(data), count};
-    data += count;
+    /// move data and increase counter
     keys_size += count;
-    return true;
-}
 
-bool XMLGenerator::readUInt64(uint64_t & value)
-{
-    std::string_view bytes;
-    if (!take(sizeof(value), bytes))
+    /// If get after eof
+    if (keys_size >= start_size)
+    {
+        error = true;
         return false;
+    }
+    data += count;
 
-    value = unalignedLoad<uint64_t>(bytes.data());
     return true;
 }
 
@@ -180,7 +166,7 @@ bool XMLGenerator::readUInt64(uint64_t & value)
 or
 <key id=..>key</key>
 */
-bool XMLGenerator::generateKey(const std::string & name, bool multiple)
+ssize_t XMLGenerator::generateKey(std::string name, bool multiple)
 {
     /// set traditional key size for algorithms
     uint64_t size = 0;
@@ -192,63 +178,64 @@ bool XMLGenerator::generateKey(const std::string & name, bool multiple)
     /// try to read size from data
     if (first_byte & 0x40)
     {
-        if (!readUInt64(size))
-            return false;
+        size = *(reinterpret_cast<const uint64_t*>(data));
+        if (!next(8))
+            return -1;
     }
     /// if it is not defined, leave
     if (!size)
-    {
-        error = true;
-        return false;
-    }
+        return -1;
 
-    AutoPtr<Poco::XML::Element> key_holder(xml_document->createElement("key"));
+    AutoPtr<Poco::XML::Element> key_holder;
     if (multiple)
     {
         /// multiple keys have ids.
-        uint64_t id = 0;
-        if (!readUInt64(id))
-            return false;
+        uint64_t id = *(reinterpret_cast<const uint64_t*>(data));
+        if (!next(8))
+            return -1;
 
-        key_holder->setAttribute("id", Poco::XML::toXMLString(std::to_string(id)));
+        key_holder = xml_document->createElement("key[id=" + std::to_string(id) + "]");
+
     }
-
-    std::string_view key_bytes;
-    if (!take(size, key_bytes))
-        return false;
-
-    AutoPtr<Text> key(xml_document->createTextNode(Poco::XML::toXMLString(std::string(key_bytes))));
+    else
+    {
+        key_holder = xml_document->createElement("key");
+    }
+    AutoPtr<Text> key(xml_document->createTextNode(std::string(data, data + size)));
     key_holder->appendChild(key);
     algo->appendChild(key_holder);
-    return true;
+
+    if (!next(size))
+        return -1;
+    return size;
 }
 
 bool XMLGenerator::generateAlgorithmKeys(
     AutoPtr<Poco::XML::Element>& document_root, std::string name, uint8_t mask_for_algo, uint8_t mask_for_multiple_keys)
 {
     /// check if algorithm is enabled, then add multiple keys or single key
-    if (!(first_byte & mask_for_algo))
-        return true;
-
-    algo = xml_document->createElement(Poco::XML::toXMLString(name));
-    document_root->appendChild(algo);
-
-    if (first_byte & mask_for_multiple_keys)
+    if (first_byte & mask_for_algo)
     {
-        uint64_t count = 0;
-        if (!readUInt64(count))
-            return false;
+        algo = xml_document->createElement(name);
+        document_root->appendChild(algo);
 
-        for (size_t i = 0; i < count; ++i)
+        if (first_byte & mask_for_multiple_keys)
         {
-            if (!generateKey(name, true))
+            uint64_t count = *(reinterpret_cast<const uint64_t*>(data));
+            if (!next(8))
+                return false;
+
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (!next(generateKey(name)))
+                    return false;
+            }
+        }
+        else
+        {
+            if (!next(generateKey(name)))
                 return false;
         }
-    }
-    else
-    {
-        if (!generateKey(name, false))
-            return false;
     }
 
     /// add nonce
@@ -257,16 +244,13 @@ bool XMLGenerator::generateAlgorithmKeys(
         uint64_t nonce_size = 12;
         if (first_byte & 0x80)
         {
-            if (!readUInt64(nonce_size))
+            nonce_size = *(reinterpret_cast<const uint64_t*>(data));
+            if (!next(8))
                 return false;
         }
 
-        std::string_view nonce_bytes;
-        if (!take(nonce_size, nonce_bytes))
-            return false;
-
         AutoPtr<Poco::XML::Element> nonce_holder(xml_document->createElement("nonce"));
-        AutoPtr<Text> nonce(xml_document->createTextNode(Poco::XML::toXMLString(std::string(nonce_bytes))));
+        AutoPtr<Text> nonce(xml_document->createTextNode(std::string(data, data + nonce_size)));
         nonce_holder->appendChild(nonce);
         algo->appendChild(nonce_holder);
     }
@@ -274,12 +258,12 @@ bool XMLGenerator::generateAlgorithmKeys(
     /// add current key id
     if (first_byte & 0x01)
     {
-        uint64_t current_key = 0;
-        if (!readUInt64(current_key))
+        uint64_t current_key = *(reinterpret_cast<const uint64_t*>(data));
+        if (!next(8))
             return false;
 
-        AutoPtr<Poco::XML::Element> cur_key_holder(xml_document->createElement("current_key_id"));
-        AutoPtr<Text> cur_key(xml_document->createTextNode(Poco::XML::toXMLString(std::to_string(current_key))));
+        AutoPtr<Poco::XML::Element> cur_key_holder(xml_document->createElement("nonce"));
+        AutoPtr<Text> cur_key(xml_document->createTextNode(std::to_string(current_key)));
         cur_key_holder->appendChild(cur_key);
         algo->appendChild(cur_key_holder);
     }
@@ -293,21 +277,13 @@ void XMLGenerator::generate()
     xml_document->appendChild(document_root);
 
     /// read first byte for parsing
-    std::string_view byte;
-    if (!take(1, byte))
+    first_byte = *data;
+    if (!next())
         return;
-    first_byte = static_cast<uint8_t>(byte[0]);
 
-    /// Without an algorithm section, Configuration::load keeps the keys of the previous input.
-    if (!(first_byte & (0x20 | 0x08)))
-    {
-        error = true;
+    if (!generateAlgorithmKeys(document_root, "aes_128_gmc_siv", 0x20, 0x10))
         return;
-    }
-
-    if (!generateAlgorithmKeys(document_root, "aes_128_gcm_siv", 0x20, 0x10))
-        return;
-    if (!generateAlgorithmKeys(document_root, "aes_256_gcm_siv", 0x08, 0x04))
+    if (!generateAlgorithmKeys(document_root, "aes_256_gmc_siv", 0x08, 0x04))
         return;
 
     conf->load(xml_document);
@@ -331,34 +307,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         if (generator.hasError())
             return 0;
 
-        /// Not tryLoad: a rejected config would leave the keys of the previous input in this singleton.
-        DB::CompressionCodecEncrypted::Configuration::instance().load(*generator.getResult(), "");
+        auto config = generator.getResult();
+        auto codec_128 = getCompressionCodecEncrypted(DB::AES_128_GCM_SIV);
+        auto codec_256 = getCompressionCodecEncrypted(DB::AES_256_GCM_SIV);
+        DB::CompressionCodecEncrypted::Configuration::instance().tryLoad(*config, "");
 
-        data += generator.keySize();
-        size -= generator.keySize();
+        size_t data_size = size - generator.keySize();
 
-        if (size < sizeof(UInt16))
-            return 0;
-        const UInt16 decompressed_size = unalignedLoad<UInt16>(data);
-        /// `ICompressionCodec::decompress` rejects a zero decompressed size before it reaches the codec.
-        if (decompressed_size == 0)
-            return 0;
-        data += sizeof(UInt16);
-        size -= sizeof(UInt16);
+        std::string input = std::string(reinterpret_cast<const char*>(data), data_size);
+        fmt::print(stderr, "Using input {} of size {}, output size is {}. \n", input, data_size, input.size() - 31);
 
-        for (const auto method : {DB::AES_128_GCM_SIV, DB::AES_256_GCM_SIV})
-        {
-            auto codec = getCompressionCodecEncrypted(method);
-            DB::Memory<> memory(decompressed_size + codec->getAdditionalSizeAtTheEndOfBuffer());
-            try
-            {
-                codec->doDecompressData(reinterpret_cast<const char *>(data), static_cast<UInt32>(size), memory.data(), decompressed_size);
-            }
-            catch (...)
-            {
-                // Ok
-            }
-        }
+        DB::Memory<> memory;
+        memory.resize(input.size() + codec_128->getAdditionalSizeAtTheEndOfBuffer());
+        codec_128->doDecompressData(input.data(), static_cast<UInt32>(input.size()), memory.data(), static_cast<UInt32>(input.size()) - 31);
+
+        memory.resize(input.size() + codec_128->getAdditionalSizeAtTheEndOfBuffer());
+        codec_256->doDecompressData(input.data(), static_cast<UInt32>(input.size()), memory.data(), static_cast<UInt32>(input.size()) - 31);
     }
     catch (...)
     {
