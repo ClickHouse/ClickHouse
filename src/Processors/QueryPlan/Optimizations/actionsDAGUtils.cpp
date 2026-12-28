@@ -1,3 +1,5 @@
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -16,6 +18,7 @@
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
@@ -66,6 +69,20 @@ static bool readsArgumentNames(const ActionsDAG & lambda_dag)
             return true;
     }
     return false;
+}
+
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag)
+{
+    const auto & time_zone = DateLUT::instance().getTimeZone();
+    return std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            return false;
+        if (hasImplicitTimeZoneOtherThan(*node.result_type, time_zone))
+            return true;
+        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+        return capture && usesOtherImplicitTimeZone(capture->getActionsDAGForSemanticAnalysis());
+    });
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
@@ -164,7 +181,7 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
-    if (!inner_type.equals(outer_type))
+    if (!inner_type.equals(outer_type) || !haveSameImplicitTimeZones(inner_type, outer_type))
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))
@@ -385,11 +402,13 @@ static MatchedTrees::Matches matchTreesImpl(
                         {
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
-                            /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// the DAG was built with, and differently-typed results are not one calculation. Neither are the
+                            /// results in other implicit time zones, which `IDataType::equals` ignores.
                             /// The same structure gives the same value for a function that reads the names of its arguments only
                             /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
                                 && parent->result_type->equals(*frame.node->result_type)
+                                && haveSameImplicitTimeZones(*parent->result_type, *frame.node->result_type)
                                 && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
                                     || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {

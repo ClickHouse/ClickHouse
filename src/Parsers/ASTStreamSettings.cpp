@@ -73,11 +73,18 @@ void formatTimeSettings(
     IAST::FormatState & state,
     IAST::FormatStateStacked frame)
 {
-    wb << "WATERMARK FOR " << backQuoteIfNeed(node.event_time_column) << " AS ";
-    node.watermark_expression->format(wb, format_settings, state, std::move(frame));
+    if (node.proctime)
+    {
+        wb << "PROCTIME";
+    }
+    else
+    {
+        wb << "WATERMARK FOR " << backQuoteIfNeed(node.event_time_column) << " AS ";
+        node.watermark_expression->format(wb, format_settings, state, std::move(frame));
+    }
 
-    if (node.idle_timeout.count() > 0)
-        wb << " IDLE TIMEOUT INTERVAL " << static_cast<Int64>(node.idle_timeout.count()) << " MILLISECOND";
+    if (node.idle_timeout)
+        wb << " IDLE TIMEOUT INTERVAL " << static_cast<Int64>(node.idle_timeout->count()) << " MILLISECOND";
 }
 
 void formatWindow(WriteBuffer & wb, const WindowSettings & node)
@@ -119,9 +126,12 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
     hash_state.update(time != nullptr);
     if (time)
     {
+        hash_state.update(time->proctime);
         hash_state.update(time->event_time_column.size());
         hash_state.update(time->event_time_column);
-        hash_state.update(time->idle_timeout.count());
+        hash_state.update(time->idle_timeout.has_value());
+        if (time->idle_timeout)
+            hash_state.update(time->idle_timeout->count());
     }
     hash_state.update(window != nullptr);
     if (window)
@@ -162,7 +172,8 @@ void ASTStreamSettings::setCursor(CursorTreeNodePtr cursor_)
 void ASTStreamSettings::setTime(TimeSettingsPtr time_)
 {
     time = std::move(time_);
-    children.push_back(time->watermark_expression);
+    if (time->watermark_expression)
+        children.push_back(time->watermark_expression);
 }
 
 void ASTStreamSettings::setWindow(WindowSettingsPtr window_)
@@ -223,7 +234,7 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
 
 void ASTStreamSettings::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
 {
-    if (time)
+    if (time && time->watermark_expression)
         f(nullptr, &time->watermark_expression);
 }
 
@@ -245,9 +256,17 @@ void ASTStreamSettings::writeJSON(WriteBuffer & out) const
 
     if (time)
     {
-        w.writeString("watermark_column", time->event_time_column);
-        w.writeChild("watermark_expression", time->watermark_expression);
-        w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(time->idle_timeout.count()));
+        if (time->proctime)
+        {
+            w.writeInt("proctime", 1);
+        }
+        else
+        {
+            w.writeString("event_time_column", time->event_time_column);
+            w.writeChild("watermark_expression", time->watermark_expression);
+        }
+
+        w.writeInt("idle_timeout", static_cast<Int64>(time->idle_timeout.value_or(std::chrono::milliseconds{0}).count()));
     }
 
     if (window)
@@ -311,31 +330,50 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
         setCursor(buildCursorTree(map));
     }
 
-    if (!r.has("watermark_column") && (r.has("watermark_expression") || r.has("watermark_idle_timeout_ms")))
+    if (r.has("proctime") && (r.has("event_time_column") || r.has("watermark_expression")))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`StreamSettings` 'watermark_expression' and 'watermark_idle_timeout_ms' require 'watermark_column' during AST JSON deserialization");
+            "`StreamSettings` 'proctime' cannot be set together with 'event_time_column' or 'watermark_expression' during AST JSON deserialization");
 
-    if (r.has("watermark_column"))
+    if (!r.has("event_time_column") && r.has("watermark_expression"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`StreamSettings` 'watermark_expression' requires 'event_time_column' during AST JSON deserialization");
+
+    if (!r.has("event_time_column") && !r.has("proctime") && r.has("idle_timeout"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`StreamSettings` 'idle_timeout' requires 'event_time_column' or 'proctime' during AST JSON deserialization");
+
+    if (r.has("proctime") || r.has("event_time_column"))
     {
-        auto column = r.getString("watermark_column");
-        if (column.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`StreamSettings` 'watermark_column' must be a non-empty string during AST JSON deserialization");
+        auto new_time_settings = std::make_shared<TimeSettings>();
 
-        auto expression = r.readChild("watermark_expression");
-        if (!expression)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`StreamSettings` 'watermark_expression' must be present when 'watermark_column' is set during AST JSON deserialization");
+        if (r.has("proctime"))
+        {
+            new_time_settings->proctime = true;
+        }
+        else
+        {
+            auto column = r.getString("event_time_column");
+            if (column.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`StreamSettings` 'event_time_column' must be a non-empty string during AST JSON deserialization");
 
-        auto idle_timeout_ms = r.getInt("watermark_idle_timeout_ms");
+            auto expression = r.readChild("watermark_expression");
+            if (!expression)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`StreamSettings` 'watermark_expression' must be present when 'event_time_column' is set during AST JSON deserialization");
+
+            new_time_settings->event_time_column = std::move(column);
+            new_time_settings->watermark_expression = std::move(expression);
+        }
+
+        auto idle_timeout_ms = r.getInt("idle_timeout");
         if (idle_timeout_ms < 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`StreamSettings` 'watermark_idle_timeout_ms' must be non-negative during AST JSON deserialization");
+                "`StreamSettings` 'idle_timeout' must be non-negative during AST JSON deserialization");
 
-        auto new_time_settings = std::make_shared<TimeSettings>();
-        new_time_settings->event_time_column = std::move(column);
-        new_time_settings->watermark_expression = std::move(expression);
-        new_time_settings->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+        if (idle_timeout_ms > 0)
+            new_time_settings->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+
         setTime(std::move(new_time_settings));
     }
 
