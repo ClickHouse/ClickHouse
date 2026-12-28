@@ -710,8 +710,8 @@ void executeQuery(
     if (!remote_shards.empty())
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
-        scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
+        /// Assign, not emplace: a stale `_shard_count` of an enclosing distributed query must not leak into this one.
+        scalars["_shard_count"] = Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}};
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -1359,7 +1359,8 @@ void executeQueryWithParallelReplicas(
     }
 }
 
-QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr context)
+QueryPlanPtr createParallelReplicasPlan(
+    QueryPlanPtr plan_fragment, ContextPtr context, const std::function<QueryPlanPtr()> & make_local_plan_fragment)
 {
     if (!plan_fragment->isInitialized())
         return nullptr;
@@ -1385,9 +1386,8 @@ QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr c
         /// is sent (either locally from here or from remote replicas over the network).
         coordinator->setSnapshotReplicaNum(local_replica_index);
 
-        auto plan_fragment_clone = std::make_unique<QueryPlan>(plan_fragment->clone());
         auto local_plan
-            = createLocalPlanFragmentForParallelReplicas(new_context, std::move(plan_fragment_clone), coordinator, local_replica_index);
+            = createLocalPlanFragmentForParallelReplicas(new_context, make_local_plan_fragment(), coordinator, local_replica_index);
 
         auto remote_plan = createRemotePlanFragmentForParallelReplicas(
             new_context, std::move(plan_fragment), coordinator, cluster, connection_pools, local_replica_index);

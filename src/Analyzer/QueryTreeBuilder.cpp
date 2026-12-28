@@ -61,7 +61,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_shuffle_query;
     extern const SettingsBool any_join_distinct_right_table_keys;
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
@@ -133,6 +132,7 @@ private:
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        bool is_recursive = false;
         Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
@@ -303,15 +303,7 @@ void applyQueryLevelSettings(
     if (!set_query.query_parameters.empty())
     {
         query_parameters.insert(query_parameters.end(), set_query.query_parameters.begin(), set_query.query_parameters.end());
-        /// `ParserSetQuery` appends one entry per occurrence, and `ReplaceQueryParameterVisitor`
-        /// substitutes with last-wins semantics (`insert_or_assign` over the same vector). Build the
-        /// map with the same last-wins rule - a range-constructed `NameToNameMap` would keep the FIRST
-        /// binding, so `SETTINGS param_x = '1', param_x = '2'` would substitute `{x:...}` as `2` in the
-        /// AST while `Context::getQueryParameters` still reported `1`.
-        NameToNameMap query_parameters_map;
-        for (const auto & [parameter_name, parameter_value] : set_query.query_parameters)
-            query_parameters_map.insert_or_assign(parameter_name, parameter_value);
-        updated_context->addQueryParameters(query_parameters_map);
+        updated_context->addQueryParameters(set_query.getQueryParametersMap());
     }
 
     /// The clause of a query inside the body of a `SQL SECURITY DEFINER` / `NONE` view must not turn parallel replicas back on.
@@ -366,6 +358,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setIsRecursiveCTE(cte_data.is_recursive);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
@@ -434,6 +427,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setIsRecursiveCTE(cte_data.is_recursive);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
@@ -472,7 +466,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
             select_settings->as<ASTSetQuery &>(), updated_context, settings_changes, default_settings, query_parameters);
 
     const auto enable_order_by_all = updated_context->getSettingsRef()[Setting::enable_order_by_all];
-    const auto allow_experimental_shuffle_query = updated_context->getSettingsRef()[Setting::allow_experimental_shuffle_query];
 
     auto current_query_tree = std::make_shared<QueryNode>(
         std::move(updated_context), std::move(settings_changes), std::move(default_settings), std::move(query_parameters));
@@ -490,10 +483,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     current_query_tree->setIsGroupByWithGroupingSets(select_query_typed.group_by_with_grouping_sets);
     current_query_tree->setIsGroupByAll(select_query_typed.group_by_all);
     current_query_tree->setIsLimitByAll(select_query_typed.limit_by_all);
-
-    if (select_query_typed.shuffle && !allow_experimental_shuffle_query)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for `SHUFFLE` is disabled (turn on setting `allow_experimental_shuffle_query`)");
-
     current_query_tree->setIsShuffle(select_query_typed.shuffle);
     current_query_tree->setIsLimitAfterAll(select_query_typed.limit_after_all);
     /// order_by_all flag in AST is set w/o consideration of `enable_order_by_all` setting
@@ -1111,7 +1100,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings->unordered = ast_stream_settings.unordered;
                     stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
-                    stream_settings->watermark = ast_stream_settings.watermark;
+                    stream_settings->time = ast_stream_settings.time;
                     stream_settings->window = ast_stream_settings.window;
                 }
 
@@ -1141,12 +1130,14 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 const auto & select_with_union_query = subquery_expression.children[0];
 
                 /// Views store CTE references in FROM as subqueries with cte_name set (ApplyWithSubqueryVisitor).
-                /// Propagate it so qualified identifiers like `cte_name.column` still bind, as they do when
-                /// a CTE reference is resolved from the WITH section directly.
+                /// Propagate it so qualified `cte_name.column` identifiers still bind as they do from a WITH
+                /// section, and so a copy of a recursive element binds its self-reference to itself, not by name.
                 auto node = buildSelectWithUnionExpression(
                     select_with_union_query,
                     true /*is_subquery*/,
-                    CommonTableExpressionData{.cte_name = subquery_expression.cte_name},
+                    CommonTableExpressionData{
+                        .cte_name = subquery_expression.cte_name,
+                        .is_recursive = subquery_expression.recursive_with},
                     select_query.aliases(),
                     context);
                 node->setAlias(subquery_expression.tryGetAlias());
