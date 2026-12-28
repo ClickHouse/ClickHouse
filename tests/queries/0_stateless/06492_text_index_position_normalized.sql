@@ -29,7 +29,8 @@ INSERT INTO tab VALUES
     (1, 'ERROR-42'), (2, 'MYERROR-420'), (3, 'error-42'), (4, 'ERROR/42'), (5, 'MYERRORS'),
     (6, 'job[OK]done'), (7, 'job(OK)done'), (8, 'job[ok]done'),
     (9, '[ЁЛКАМИ]'), (10, '[ёлками]'), (11, '\xC2ERROR-42'), (12, 'café'),
-    (13, 'Вход«Админ»выполнен'), (14, '«админ»'), (15, '«Администратор»'), (16, '«СуперАдмин»'), (17, ' Админ ');
+    (13, 'Вход«Админ»выполнен'), (14, '«админ»'), (15, '«Администратор»'), (16, '«СуперАдмин»'), (17, ' Админ '),
+    (18, '«_АдМин42_\t»'), (19, '«админ42»');
 
 -- The needle also occurs inside longer words and after a malformed UTF-8 leading byte.
 SELECT 'no index', arraySort(groupArray(id)) FROM tab WHERE position(raw, 'ERROR-42') > 0 SETTINGS use_skip_indexes = 0;
@@ -52,6 +53,9 @@ SELECT 'whole token', arraySort(groupArray(id)) FROM tab WHERE position(raw, '[O
 -- A guillemet proves a boundary even at the start or end of the needle.
 SELECT 'quoted', arraySort(groupArray(id)) FROM tab WHERE position(raw, '«Админ»') > 0
     SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0, max_rows_to_read = 3;
+-- Consecutive ASCII and multibyte separators preserve both boundaries.
+SELECT 'mixed separators', arraySort(groupArray(id)) FROM tab WHERE position(raw, '«_АдМин42_\t»') > 0
+    SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0, max_rows_to_read = 2;
 SELECT 'left', arraySort(groupArray(id)) FROM tab WHERE position(raw, '«Админ') > 0;
 SELECT 'right', arraySort(groupArray(id)) FROM tab WHERE position(raw, 'Админ»') > 0;
 SELECT count() FROM tab WHERE position(raw, '«»') > 0; -- { serverError INDEX_NOT_USED }

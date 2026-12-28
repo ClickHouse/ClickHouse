@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
 #include <Functions/checkHyperscanRegexp.h>
@@ -1381,26 +1382,44 @@ static bool isSubstringSearchFunction(std::string_view function_name)
         || function_name == "countSubstringsCaseInsensitiveUTF8";
 }
 
-/// Lowercasing these letters does not depend on the surrounding text. For example, Greek capital sigma
-/// would be unsafe here because the next letter can change its lowercase form.
-static bool isSupportedNormalizedNeedle(const String & needle)
+/// For ASCII and Russian letters lowercasing preserves word boundaries and is independent of context.
+/// Replace runs of separators while validating the entire needle, even beyond the token budget.
+/// This avoids compiling the Unicode regexp for each index condition.
+static ColumnPtr normalizePositionNeedle(const String & needle, const ContextPtr & context)
 {
     const auto * bytes = reinterpret_cast<const UInt8 *>(needle.data());
     if (needle.empty() || !UTF8::isValidUTF8(bytes, needle.size()))
-        return false;
+        return {};
 
+    String words;
+    words.reserve(needle.size());
     for (size_t i = 0; i < needle.size();)
     {
         const size_t length = UTF8::seqLength(bytes[i]);
+        bool word = !isTokenSeparator(needle[i]);
         if (length > 1)
         {
             const auto cp = UTF8::convertUTF8ToCodePoint(needle.data() + i, length);
-            if (!cp || !((*cp >= U'А' && *cp <= U'я') || *cp == U'Ё' || *cp == U'ё' || *cp == U'«' || *cp == U'»'))
-                return false;
+            if (!cp)
+                return {};
+            word = (*cp >= U'А' && *cp <= U'я') || *cp == U'Ё' || *cp == U'ё';
+            if (!word && *cp != U'«' && *cp != U'»')
+                return {};
         }
+        if (word)
+            words.append(needle, i, length);
+        else if (words.empty() || words.back() != ' ')
+            words += ' ';
         i += length;
     }
-    return true;
+
+    if (words == " ")
+        return {};
+
+    auto type = make_intrusive<DataTypeString>();
+    ColumnsWithTypeAndName arguments{{type->createColumnConst(1, Field(words)), type, "needle"}};
+    auto lower = FunctionFactory::instance().get("lowerUTF8", context)->build(arguments);
+    return lower->execute(arguments, type, 1, false);
 }
 
 bool MergeTreeIndexConditionText::tryNormalizedPosition(const RPNBuilderTreeNode & haystack, const String & needle, RPNElement & out) const
@@ -1418,14 +1437,17 @@ bool MergeTreeIndexConditionText::tryNormalizedPosition(const RPNBuilderTreeNode
     if (!node)
         return false;
     const auto * input = node->getWithoutAlias();
-    if (input->type != ActionsDAG::ActionType::INPUT || !isString(input->result_type) || !isIndexExpression(*input)
-        || !isSupportedNormalizedNeedle(needle))
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(input->result_type) || !isIndexExpression(*input))
+        return false;
+
+    const auto column = normalizePositionNeedle(needle, getContext());
+    if (!column)
         return false;
 
     /// Only a separator inside the needle proves a word boundary. For example, `ERROR-42` can occur in
     /// `MYERROR-420`, so `error` is a suffix and `42` is a prefix. The normalizer preserves a space at
     /// either end if there was a separator there. The single-byte splitter also works on malformed rows.
-    const String normalized = preprocessor->processConstant(needle);
+    const std::string_view normalized = column->getDataAt(0);
     VectorWithMemoryTracking<String> words;
     std::string_view partial;
     RegexpMatchKind kind = RegexpMatchKind::Substring;
