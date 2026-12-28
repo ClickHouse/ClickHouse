@@ -291,6 +291,48 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
     if (!has_distinct_values)
         return std::nullopt;
 
+    /// The row groups with values, by their maximums and by their minimums, with the running sums of their rows, so that
+    /// the rows that overlap a sampled row group are found by binary search rather than by a scan of all row groups:
+    /// with `statistics.distinct_count`, every row group is sampled, and a scan for each would take quadratic time.
+    /// The bounds were checked above, so `malformed` is not expected; as above, it would make the overlaps unknown.
+    struct Bound
+    {
+        const String * value;
+        UInt64 rows;
+    };
+    VectorWithMemoryTracking<Bound> maximums;
+    VectorWithMemoryTracking<Bound> minimums;
+    for (const auto & row_group : row_groups)
+    {
+        if (row_group.non_null_rows == 0)
+            continue;
+        maximums.push_back({&row_group.bounds->second, row_group.non_null_rows});
+        minimums.push_back({&row_group.bounds->first, row_group.non_null_rows});
+    }
+    bool malformed = false;
+    auto less = [&](const String & lhs, const String & rhs)
+    {
+        const auto result = compareParquetStatisticsValues(order, lhs, rhs);
+        if (!result)
+            malformed = true;
+        return result && *result < 0;
+    };
+    auto by_value = [&](const Bound & lhs, const Bound & rhs) { return less(*lhs.value, *rhs.value); };
+    std::sort(maximums.begin(), maximums.end(), by_value);
+    std::sort(minimums.begin(), minimums.end(), by_value);
+    if (malformed)
+        return std::nullopt;
+    /// The element `i` is the sum of the rows of the first `i` bounds.
+    auto running_sums = [](const VectorWithMemoryTracking<Bound> & bounds)
+    {
+        VectorWithMemoryTracking<UInt64> result(bounds.size() + 1);
+        for (size_t i = 0; i < bounds.size(); ++i)
+            result[i + 1] = result[i] + bounds[i].rows;
+        return result;
+    };
+    const auto rows_by_maximums = running_sums(maximums);
+    const auto rows_by_minimums = running_sums(minimums);
+
     /// The sum of the shares of the sampled row groups of the distinct values of the rows that overlap them.
     double shares = 0;
     UInt64 sampled_rows = 0;
@@ -298,19 +340,16 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
     {
         if (!sample.distinct_values || sample.non_null_rows == 0)
             continue;
-        UInt64 overlapping_rows = 0;
-        for (const auto & other : row_groups)
-        {
-            if (other.non_null_rows == 0)
-                continue;
-            /// Touching bounds overlap: the row groups may share the value.
-            const auto other_max_sample_min = compareParquetStatisticsValues(order, other.bounds->second, sample.bounds->first);
-            const auto sample_max_other_min = compareParquetStatisticsValues(order, sample.bounds->second, other.bounds->first);
-            if (!other_max_sample_min || !sample_max_other_min)
-                return std::nullopt;
-            if (*other_max_sample_min >= 0 && *sample_max_other_min >= 0)
-                overlapping_rows += other.non_null_rows;
-        }
+        /// Touching bounds overlap: the row groups may share the value. The overlapping row groups are those that begin
+        /// not after the sample ends, except those that end before it begins (all of which begin before it ends).
+        const size_t ending_before = std::partition_point(
+            maximums.begin(), maximums.end(), [&](const Bound & other) { return less(*other.value, sample.bounds->first); }) - maximums.begin();
+        const size_t beginning_not_after = std::partition_point(
+            minimums.begin(), minimums.end(), [&](const Bound & other) { return !less(sample.bounds->second, *other.value); }) - minimums.begin();
+        if (malformed)
+            return std::nullopt;
+        /// At least the rows of the sample itself.
+        const UInt64 overlapping_rows = rows_by_minimums[beginning_not_after] - rows_by_maximums[ending_before];
         const UInt64 distinct_values = estimateDistinctValuesFromSample(sample.non_null_rows, *sample.distinct_values, overlapping_rows);
         shares += static_cast<double>(distinct_values) * static_cast<double>(sample.non_null_rows) / static_cast<double>(overlapping_rows);
         sampled_rows += sample.non_null_rows;
