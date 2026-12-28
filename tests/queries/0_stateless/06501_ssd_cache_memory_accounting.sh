@@ -6,6 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -e
 dir=$(mktemp -d "$CLICKHOUSE_TMP/ssd_cache.XXXXXX")
+dir=$(cd "$dir" && pwd)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
 
@@ -18,7 +19,7 @@ SOURCE(CLICKHOUSE(TABLE 'src_id')) LIFETIME(100000)
 LAYOUT(SSD_CACHE(BLOCK_SIZE 4096 FILE_SIZE 16777216 WRITE_BUFFER_SIZE 1048576 PATH './ssd_simple'));
 
 SELECT dictGet('d_simple', 'v', toUInt64(1)) FORMAT Null;
-SELECT bytes_allocated < 16777216 FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_simple';
+SELECT bytes_allocated >= 1048576 AND bytes_allocated < 16777216 FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_simple';
 
 CREATE DICTIONARY d_short (k String, v UInt64 DEFAULT 0) PRIMARY KEY k
 SOURCE(CLICKHOUSE(TABLE 'src')) LIFETIME(100000)
