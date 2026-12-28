@@ -53,6 +53,7 @@
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -3754,7 +3755,11 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
     {
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
-        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(ctx->context->getReadSettings());
+
+        auto read_settings = ctx->context->getReadSettings();
+        setMergeCachePolicy(read_settings, *ctx->data->getSettings());
+        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(std::move(read_settings));
+
         const auto & indexes = build_text_index_transform->getIndexes();
 
         for (const auto & index : indexes)
