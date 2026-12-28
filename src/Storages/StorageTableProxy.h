@@ -8,10 +8,17 @@
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <base/scope_guard.h>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int UNFINISHED;
+}
 
 /// Lazily creates underlying storage for tables in databases with `lazy_load_tables` setting.
 /// Similar to `StorageTableFunctionProxy`, but for real on-disk tables.
@@ -80,6 +87,13 @@ public:
 
         LOG_TRACE(log, "Loading lazy table on first access");
 
+        load_state = LoadState::Loading;
+        /// The next access tries again if the load fails.
+        SCOPE_EXIT({
+            if (load_state != LoadState::Loaded)
+                load_state = LoadState::NotLoaded;
+        });
+
         auto nested_storage = get_nested();
         nested_storage->startup();
         {
@@ -88,7 +102,7 @@ public:
             std::lock_guard rename_lock{rename_mutex};
             nested_storage->renameInMemory(getStorageID());
             nested = nested_storage;
-            is_loaded.store(true, std::memory_order_release);
+            load_state = LoadState::Loaded;
         }
         get_nested = {};
         return nested;
@@ -99,9 +113,9 @@ public:
     /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
     [[nodiscard]] StoragePtr getLoadedTable() const
     {
-        if (!is_loaded.load(std::memory_order_acquire))
+        if (load_state != LoadState::Loaded)
             return nullptr;
-        /// Assigned once, before `is_loaded` is set, and never changed after that.
+        /// Assigned once, before `load_state` becomes `Loaded`, and never changed after that.
         return nested;
     }
 
@@ -222,11 +236,23 @@ public:
     }
 
     /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
+    ///
+    /// Never waits for a load in progress: `RENAME DATABASE` calls this while holding the database mutex and
+    /// the DDL guards of the database, and loading a table may need any of them. A table that is being loaded is
+    /// not skipped, because it may turn out to forbid the rename. `DDLWorker` retries `UNFINISHED`.
     void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            nested->checkTableCanBeRenamedByDatabaseRename(new_database_name);
+        switch (load_state.load())
+        {
+            case LoadState::NotLoaded:
+                return;
+            case LoadState::Loading:
+                throw Exception(ErrorCodes::UNFINISHED,
+                    "Cannot rename the database of table {} to {}, because the table is being loaded. Try again later",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(new_database_name));
+            case LoadState::Loaded:
+                nested->checkTableCanBeRenamedByDatabaseRename(new_database_name);
+        }
     }
 
     void checkTableCanBeDropped(ContextPtr query_context) const override
@@ -281,10 +307,18 @@ public:
     }
 
 private:
+    enum class LoadState : uint8_t
+    {
+        NotLoaded,
+        Loading,
+        Loaded,
+    };
+
     mutable std::recursive_mutex nested_mutex; /// Guards both `get_nested` and `nested`.
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
-    mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
+    /// Changed under `nested_mutex`, read without it. `Loaded` is set once `nested` has been assigned, see `getLoadedTable`.
+    mutable std::atomic<LoadState> load_state{LoadState::NotLoaded};
     /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
     /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
     mutable std::mutex rename_mutex;
