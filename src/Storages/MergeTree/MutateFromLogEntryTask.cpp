@@ -170,7 +170,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
     }
 
     /// TODO - some better heuristic?
-    size_t estimated_space_for_result = CompactionStatistics::estimateNeededDiskSpace({source_part}, false);
+    size_t estimated_space_for_result = CompactionStatistics::estimateNeededDiskSpaceForMutation(source_part);
 
     /// Selection reserved on the disk of the part it saw, while the source part was resolved again just
     /// above. A move that passed its own checks before this entry existed commits at an arbitrary later
