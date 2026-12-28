@@ -118,7 +118,7 @@ SELECT product(x) != toFloat64(toDecimal64('0.1', 1) * toDecimal64('0.2', 1))
 FROM VALUES('x Decimal64(1)', (0.1), (0.2));
 
 SELECT 'Float64 input arithmetic';
-SELECT product(x) > 0, arrayProduct(groupArray(x)) = 0
+SELECT product(x) > 0, product(x) = 18446744073709551616.
 FROM VALUES('x UInt64', (9223372036854775808), (2));
 
 SELECT 'distinct with dense input';
