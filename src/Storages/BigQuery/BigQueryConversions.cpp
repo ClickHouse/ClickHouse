@@ -61,8 +61,7 @@ T parseStrict(const String & text, const BigQueryField & field)
 
 /// BigQuery returns a GEOGRAPHY value as WKT, and it is mapped to the ClickHouse `Geometry` type, which is
 /// a `Variant` of the geometric types, so the shape of the WKT text selects the variant.
-/// `GEOMETRYCOLLECTION` is a valid GEOGRAPHY shape that has no ClickHouse counterpart;
-/// it is rejected as unsupported instead of being silently coerced to another shape.
+/// A `GEOMETRYCOLLECTION` is read into the `GeometryCollection` variant, with nested collections flattened.
 void insertGeographyValue(IColumn & column, const DataTypePtr & type, const BigQueryField & field, const String & text)
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);
@@ -119,12 +118,15 @@ void insertGeographyValue(IColumn & column, const DataTypePtr & type, const BigQ
     /// The longer prefixes are matched first, because `multilinestring` also starts with `multi`
     /// and `linestring` is a prefix of nothing else only after `multilinestring` is excluded.
     if (shape.starts_with("geometrycollection"))
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "The BigQuery GEOGRAPHY field '{}' contains a value that is not supported by the ClickHouse "
-            "`Geometry` type: '{}'", field.name, text);
-
-    if (shape.starts_with("multipoint"))
+    {
+        /// It is also how BigQuery writes an empty geography: `GEOMETRYCOLLECTION EMPTY`.
+        Geo::GeometryCollection collection;
+        read_wkt(collection);
+        GeometryCollectionSerializer serializer;
+        serializer.add(collection);
+        insert_geometry("GeometryCollection", serializer);
+    }
+    else if (shape.starts_with("multipoint"))
     {
         Geo::MultiPoint multipoint;
         read_wkt(multipoint);
@@ -187,10 +189,18 @@ String geographyWKT(const DataTypePtr & type, const IColumn & column, size_t row
     /// A single row is cut out, because the converters work on whole columns.
     auto value_column = column_variant.getVariantByGlobalDiscriminator(discriminator).cut(column_variant.offsetAt(row), 1);
 
-    const GeometryKind kind = getGeometryKind(variant_type);
-    ColumnGeometries geometries(value_column, kind, RingCorrection::None, 1);
     WriteBufferFromOwnString out;
-    writeWKT(out, geometries.get(0), kind);
+    if (isGeometryCollection(variant_type))
+    {
+        ColumnGeometryCollections collections(*value_column);
+        writeWKT(out, collections, 0);
+    }
+    else
+    {
+        const GeometryKind kind = getGeometryKind(variant_type);
+        ColumnGeometries geometries(value_column, kind, RingCorrection::None, 1);
+        writeWKT(out, geometries.get(0), kind);
+    }
     return out.str();
 }
 

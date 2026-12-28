@@ -72,7 +72,8 @@ void writeCapnProtoHeader(WriteBuffer & buf)
 void writeFieldDefinition(WriteBuffer & buf, const String & type_name, const String & column_name, size_t & field_index, size_t indent)
 {
     writeIndent(buf, indent);
-    writeString(fmt::format("{} @{} : {};\n", getSchemaFieldName(column_name), field_index++, type_name), buf);
+    writeString(fmt::format("{} @{} : {};\n", getSchemaFieldName(column_name), field_index, type_name), buf);
+    ++field_index;
 }
 
 void startEnum(WriteBuffer & buf, const String & enum_name, size_t indent)
