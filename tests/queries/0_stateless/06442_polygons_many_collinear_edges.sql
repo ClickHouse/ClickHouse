@@ -1,5 +1,8 @@
 -- Many collinear edges meet at one point of these self-overlapping rings. The polygon overlay must survive that.
 
+-- The Stress test's fuzzer can turn `range(60)` into a million points. The overlay then runs for tens of minutes, and this version cannot stop it.
+SET ast_fuzzer_runs = 0;
+
 SELECT 'Cartesian';
 WITH [[arrayMap(i -> (toFloat64(i % 4 = 3), if(i % 2 = 0, 100. + i, 1. * i)), range(60))]]::MultiPolygon AS p
 SELECT length(polygonsUnionCartesian(p, p));
