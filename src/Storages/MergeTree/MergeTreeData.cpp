@@ -8679,7 +8679,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
                     /// A missing new subcolumn means the ALTER removes it (e.g. drops a Tuple element);
                     /// a changed type must be safe for the key representation, same as a top-level key column.
-                    if (!new_subcolumn || !isSafeForKeyConversion(old_subcolumn->type.get(), new_subcolumn->type.get()))
+                    /// Equal types with other names, as `DateTime` with another time zone, are safe only for a key that is the
+                    /// subcolumn itself: an expression such as `toHour(x.dt)` gives other values. The subcolumns used in
+                    /// expressions are in `columns_alter_type_forbidden`.
+                    const bool changes_key_expression = new_subcolumn && columns_alter_type_forbidden.contains(subcolumn)
+                        && old_subcolumn->type->equals(*new_subcolumn->type)
+                        && old_subcolumn->type->getName() != new_subcolumn->type->getName();
+                    if (!new_subcolumn || changes_key_expression
+                        || !isSafeForKeyConversion(old_subcolumn->type.get(), new_subcolumn->type.get()))
                         throw Exception(
                             ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                             "ALTER of column {} is forbidden because its subcolumn {} is part of a key expression and the ALTER "
