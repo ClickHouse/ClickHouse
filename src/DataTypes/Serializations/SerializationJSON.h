@@ -65,6 +65,9 @@ public:
 
     void serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const override;
+    void serializeTextJSONWithPathSettings(
+        const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
+        const PathFormatSettingsSelector & path_settings_selector) const override;
     void deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
 
     void serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
@@ -72,7 +75,9 @@ public:
     void deserializeObject(IColumn & column, std::string_view object, const FormatSettings & settings) const override;
 
 private:
-    void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty = false, size_t indent = 0) const;
+    void serializeTextImpl(
+        const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
+        bool pretty = false, size_t indent = 0, const PathFormatSettingsSelector * path_settings_selector = nullptr) const;
 
     std::unique_ptr<JSONExtractTreeNode<Parser>> json_extract_tree;
     /// Pool of parser objects to make SerializationJSON thread safe.

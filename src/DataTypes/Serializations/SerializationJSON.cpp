@@ -117,7 +117,9 @@ void writeJSONKey(std::string_view key, WriteBuffer & ostr, const FormatSettings
 }
 
 template <typename Parser>
-void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty, size_t indent) const
+void SerializationJSON<Parser>::serializeTextImpl(
+    const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
+    bool pretty, size_t indent, const PathFormatSettingsSelector * path_settings_selector) const
 {
     const auto & column_object = assert_cast<const ColumnObject &>(column);
 
@@ -242,31 +244,32 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
         }
 
         /// Serialize value of current path.
+        const FormatSettings & value_settings = path_settings_selector ? (*path_settings_selector)(path_info.path) : settings;
         if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
         {
             if (pretty)
-                typed_paths_serializations.at(String(path_info.path))->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
+                typed_paths_serializations.at(String(path_info.path))->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, value_settings, indent + current_prefix.size() + 1);
             else
-                typed_paths_serializations.at(String(path_info.path))->serializeTextJSON(*path_info.column, path_info.row, ostr, settings);
+                typed_paths_serializations.at(String(path_info.path))->serializeTextJSON(*path_info.column, path_info.row, ostr, value_settings);
         }
         else if (default_path_type)
         {
             /// With `DEFAULT PATH TYPE T` the iterator returns non-nullable values of non-typed paths.
             if (pretty)
-                default_path_values_serialization->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
+                default_path_values_serialization->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, value_settings, indent + current_prefix.size() + 1);
             else
-                default_path_values_serialization->serializeTextJSON(*path_info.column, path_info.row, ostr, settings);
+                default_path_values_serialization->serializeTextJSON(*path_info.column, path_info.row, ostr, value_settings);
         }
         else if (path_info.type == ColumnObject::SortedPathsIterator::PathType::SHARED_DATA)
         {
-            SerializationDynamic::serializeBinaryEncodedValueTextJSON(it.getCurrentSharedDataValue(), ostr, settings, pretty, indent + current_prefix.size() + 1);
+            SerializationDynamic::serializeBinaryEncodedValueTextJSON(it.getCurrentSharedDataValue(), ostr, value_settings, pretty, indent + current_prefix.size() + 1);
         }
         else
         {
             if (pretty)
-                dynamic_serialization->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
+                dynamic_serialization->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, value_settings, indent + current_prefix.size() + 1);
             else
-                dynamic_serialization->serializeTextJSON(*path_info.column, path_info.row, ostr, settings);
+                dynamic_serialization->serializeTextJSON(*path_info.column, path_info.row, ostr, value_settings);
         }
     }
 
@@ -395,6 +398,14 @@ template <typename Parser>
 void SerializationJSON<Parser>::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
 {
     serializeTextImpl(column, row_num, ostr, settings, true, indent);
+}
+
+template <typename Parser>
+void SerializationJSON<Parser>::serializeTextJSONWithPathSettings(
+    const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
+    const PathFormatSettingsSelector & path_settings_selector) const
+{
+    serializeTextImpl(column, row_num, ostr, settings, false, 0, &path_settings_selector);
 }
 
 template <typename Parser>

@@ -291,13 +291,32 @@ bool DataTypeObject::shouldSkipPath(std::string_view path, bool use_partial_matc
         if (path == skip_path || (path.size() > skip_path.size() && path.starts_with(skip_path) && path[skip_path.size()] == '.'))
             return true;
     }
+
+    /// Match the parser and `CAST` semantics: `SKIP REGEXP` is tested at every object level starting
+    /// from the empty root path, so a match on any ancestor drops its entire subtree.
+    auto matches_regexp = [use_partial_match_for_regexps](std::string_view prefix, const String & pattern)
+    {
+        const re2::StringPiece piece(prefix.data(), prefix.size());
+        return use_partial_match_for_regexps
+            ? re2::RE2::PartialMatch(piece, pattern)
+            : re2::RE2::FullMatch(piece, pattern);
+    };
+
     for (const auto & pattern : path_regexps_to_skip)
     {
-        const bool matched = use_partial_match_for_regexps
-            ? re2::RE2::PartialMatch(path, pattern)
-            : re2::RE2::FullMatch(path, pattern);
-        if (matched)
+        if (matches_regexp({}, pattern))
             return true;
+
+        for (size_t pos = 0;;)
+        {
+            size_t dot = path.find('.', pos);
+            std::string_view prefix = dot == std::string_view::npos ? path : path.substr(0, dot);
+            if (matches_regexp(prefix, pattern))
+                return true;
+            if (dot == std::string_view::npos)
+                break;
+            pos = dot + 1;
+        }
     }
     return false;
 }
@@ -1072,9 +1091,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
 
             /// A matching T / X / Nullable(T) hint is redundant, but retain the boundary
             /// between the JSON path and a subcolumn of T (e.g. Array.size0).
+            /// Resolve the hint through `DataTypeFactory` so equivalent spellings and aliases
+            /// (e.g. `Decimal(10,2)`, `Tuple(Int64,String)`, `INTEGER`) match the canonical name.
             if (!split.type_hint.empty())
             {
-                auto normalized_hint = removeJSONTypeParameters(split.type_hint);
+                const auto hint_type = DataTypeFactory::instance().tryGet(split.type_hint);
+                auto normalized_hint = removeJSONTypeParameters(hint_type ? hint_type->getName() : split.type_hint);
                 if (normalized_hint == removeJSONTypeParameters(default_path_type->getName())
                     || normalized_hint == removeJSONTypeParameters(values_type->getName())
                     || (!is_nullable_default && default_path_type->canBeInsideNullable()

@@ -590,3 +590,20 @@ insert into function file(concat(currentDatabase(), '_05338_variant.parquet'), '
 select v1 from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet', 'v1 JSON(DEFAULT PATH TYPE Int64)') settings input_format_parquet_use_native_reader_v3 = 1; -- { serverError NOT_IMPLEMENTED }
 select v1, toTypeName(v1.a.b) from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet', 'v1 JSON(a JSON(DEFAULT PATH TYPE Int64))') settings input_format_parquet_use_native_reader_v3 = 1;
 select v2 from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet', 'v2 JSON(a JSON(DEFAULT PATH TYPE Int64))') settings input_format_parquet_use_native_reader_v3 = 1; -- { serverError INCORRECT_DATA }
+-- Type hints on DEFAULT PATH TYPE resolve aliases and whitespace-equivalent spellings, preserving nested subcolumns.
+select j.a.:`Decimal(10,2)`, toTypeName(j.a.:`Decimal(10,2)`) from (select CAST('{"a":1.25}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as j);
+select j.a.:`INTEGER`, j.a.:`Nullable(INTEGER)`, toTypeName(j.a.:`INTEGER`) from (select CAST('{"a":42}' as JSON(DEFAULT PATH TYPE Int32)) as j);
+select j.a.:`Tuple(Int64,String)`, j.a.:`Tuple(Int64,String)`.1, j.a.:`Tuple(Int64,String)`.2 from (select CAST('{"a":[7,"ok"]}' as JSON(DEFAULT PATH TYPE Tuple(Int64, String))) as j);
+-- DataTypeObject::shouldSkipPath matches ancestor prefixes of SKIP REGEXP just like the parser and CAST.
+select groupArrayInsertAt(CAST('{"a":{"b":1},"c":2}' as JSON))(CAST('{"c":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
+select groupArrayInsertAt(CAST('{"a":{"b":"bad"},"c":2}' as JSON))(CAST('{"c":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
+select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', CAST('{"a":{"b":1},"ab":2}' as JSON)) settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
+-- Per-path round-trip formatting: DateTime -> String stays Simple even when a sibling typed path is DateTime,
+-- Decimal -> Dynamic stays Float64 even when a sibling typed path is Decimal, and nested/Array/Dynamic/Tuple cases preserve precision & instants.
+select j.a, j.b from (select CAST(CAST('{"a":"2020-01-01 08:00:00","b":"2020-01-01 08:00:00"}' as JSON(a DateTime('Asia/Shanghai'), b DateTime('Asia/Shanghai'))) as JSON(a DateTime('Asia/Shanghai'), DEFAULT PATH TYPE String)) as j);
+select j.a, dynamicType(j.b), j.b from (select CAST(CAST('{"a":"12345678901234567.89","b":"2.5"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as JSON(a Decimal(20, 2))) as j);
+select CAST(CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as JSON(`a.b` Decimal(20, 2))).a.b;
+select CAST(CAST('{"a":["12345678901234567.89"]}' as JSON(DEFAULT PATH TYPE Array(Decimal(20, 2)))) as JSON(DEFAULT PATH TYPE Array(String))).a;
+select toUnixTimestamp(CAST(CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as JSON(a Dynamic)).a::DateTime('UTC'));
+select toUnixTimestamp(CAST(CAST('{"a":{"b":"2024-01-01 00:00:00"}}' as JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE DateTime('Asia/Tokyo')))) as JSON(a JSON)).a.b::DateTime('UTC')) = toUnixTimestamp(CAST('2024-01-01 00:00:00' as DateTime('Asia/Tokyo')));
+select CAST(CAST(tuple(toDecimal128('12345678901234567.89', 2)) as Tuple(a Decimal(20, 2))) as JSON(DEFAULT PATH TYPE String)).a;

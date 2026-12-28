@@ -754,6 +754,9 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         FormatSettings full_settings;
         full_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp = false;
         EXPECT_EQ(convertFieldToType(src, *json_skip_re, nullptr, full_settings), Field(Object{{"ab", Int64(2)}, {"c", Int64(3)}}));
+        EXPECT_EQ(
+            convertFieldToType(Field(Object{{"a.b", Int64(1)}, {"ab", Int64(2)}}), *json_skip_re, nullptr, full_settings),
+            Field(Object{{"ab", Int64(2)}}));
     }
 
     /// Strict mode rejects lossy JSON path conversions (e.g. Int64(9007199254740993) -> Float64 and raw Bool byte 2)
@@ -819,6 +822,19 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         ASSERT_NE(conv_str, nullptr);
         const auto & var_col = assert_cast<const ColumnVariant &>(*conv_str);
         EXPECT_EQ(assert_cast<const DataTypeVariant &>(*var_str_u8).getVariant(var_col.globalDiscriminatorAt(0))->getName(), "String");
+
+        /// Strict conversion permits missing non-nullable typed paths of the destination (including non-zero Enum defaults)
+        /// to materialize as their default value while still rejecting dropped SKIP paths.
+        const auto json_typed_u64 = type_factory.get("JSON(x UInt64)");
+        const auto json_typed_enum = type_factory.get("JSON(e Enum8('k' = 1, 'm' = 2))");
+        const auto json_skip_a = type_factory.get("JSON(SKIP a)");
+        const ColumnPtr strict_typed_u64 = convertColumnToTypeOrNull(*src_plain, json_plain, json_typed_u64, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
+        ASSERT_NE(strict_typed_u64, nullptr);
+        EXPECT_EQ((*strict_typed_u64)[0], Field(Object{{"a", Int64(1)}, {"x", UInt64(0)}}));
+        const ColumnPtr strict_typed_enum = convertColumnToTypeOrNull(*src_plain, json_plain, json_typed_enum, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
+        ASSERT_NE(strict_typed_enum, nullptr);
+        EXPECT_EQ((*strict_typed_enum)[0], Field(Object{{"a", Int64(1)}, {"e", Int64(1)}}));
+        EXPECT_EQ(convertColumnToTypeOrNull(*src_plain, json_plain, json_skip_a, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
 
         /// Same-type JSON(DEFAULT PATH TYPE Bool) with raw byte 2 is rejected in strict mode.
         auto raw_bool = json_bool->createColumn();

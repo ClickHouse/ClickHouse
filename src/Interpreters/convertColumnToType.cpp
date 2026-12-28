@@ -756,7 +756,14 @@ ColumnPtr castSingleRowColumn(
     return func_cast->execute(arguments, to, 1, /*dry_run=*/false)->convertToFullColumnIfConst();
 }
 
-using ObjectLeafMap = std::unordered_map<String, std::pair<ColumnPtr, DataTypePtr>>;
+struct ObjectLeafEntry
+{
+    ColumnPtr column;
+    DataTypePtr type;
+    bool is_typed_path = false;
+};
+
+using ObjectLeafMap = std::unordered_map<String, ObjectLeafEntry>;
 
 /// Flattens every present non-NULL leaf path in row 0 of `col_obj` into `out`, recursing through
 /// nested `DataTypeObject` paths (typed, dynamic, or shared) so nested and flattened `JSON` shapes
@@ -765,7 +772,7 @@ void flattenObjectLeaves(const String & prefix, const ColumnObject & col_obj, co
 {
     checkStackSize();
 
-    auto emit_leaf = [&](std::string_view path, ColumnPtr leaf_col, DataTypePtr leaf_type)
+    auto emit_leaf = [&](std::string_view path, ColumnPtr leaf_col, DataTypePtr leaf_type, bool is_typed)
     {
         if (leaf_col->isNullAt(0))
             return;
@@ -788,13 +795,13 @@ void flattenObjectLeaves(const String & prefix, const ColumnObject & col_obj, co
             return;
         }
 
-        out.emplace(std::move(full_path), std::make_pair(std::move(leaf_col), std::move(leaf_type)));
+        out.emplace(std::move(full_path), ObjectLeafEntry{std::move(leaf_col), std::move(leaf_type), is_typed});
     };
 
     for (const auto & [path, path_type] : type_obj.getTypedPaths())
     {
         if (auto it = col_obj.getTypedPaths().find(path); it != col_obj.getTypedPaths().end())
-            emit_leaf(path, it->second, path_type);
+            emit_leaf(path, it->second, path_type, /*is_typed=*/true);
     }
 
     const size_t shared_end = col_obj.getSharedDataOffsets()[0];
@@ -806,18 +813,18 @@ void flattenObjectLeaves(const String & prefix, const ColumnObject & col_obj, co
             if (path_col->isNullAt(0))
                 continue;
             auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValue(*path_col, 0);
-            emit_leaf(path, val_col->cut(val_row, 1), values_type);
+            emit_leaf(path, val_col->cut(val_row, 1), values_type, /*is_typed=*/false);
         }
 
         const auto [shared_paths, shared_values] = col_obj.getSharedDataPathsAndValues<IColumn>();
         for (size_t i = 0; i < shared_end; ++i)
-            emit_leaf(shared_paths->getDataAt(i), shared_values->cut(i, 1), values_type);
+            emit_leaf(shared_paths->getDataAt(i), shared_values->cut(i, 1), values_type, /*is_typed=*/false);
     }
     else
     {
         const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
         for (const auto & [path, path_col_ptr] : col_obj.getDynamicPaths())
-            emit_leaf(path, path_col_ptr, dynamic_type);
+            emit_leaf(path, path_col_ptr, dynamic_type, /*is_typed=*/false);
 
         const auto [shared_paths, shared_values] = col_obj.getSharedDataPathsAndValues();
         for (size_t i = 0; i < shared_end; ++i)
@@ -827,15 +834,17 @@ void flattenObjectLeaves(const String & prefix, const ColumnObject & col_obj, co
             auto val_type = decodeDataType(buf);
             auto tmp_col = val_type->createColumn();
             val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
-            emit_leaf(shared_paths->getDataAt(i), ColumnPtr(std::move(tmp_col)), std::move(val_type));
+            emit_leaf(shared_paths->getDataAt(i), ColumnPtr(std::move(tmp_col)), std::move(val_type), /*is_typed=*/false);
         }
     }
 }
 
 /// Checks whether a `JSON -> JSON` cast result `dst_obj` preserves every leaf value of `src_obj`
 /// under the requested `strict` / `convert_inexact_floats` contract. Flattening both sides symmetrically
-/// catches dropped paths (`SKIP` / `SKIP REGEXP` / `type_json_skip_invalid_typed_paths`), synthesized
-/// extra typed defaults, lossy float/decimal/bool coercions, and flattened nested-object descendants.
+/// catches dropped paths (`SKIP` / `SKIP REGEXP` / `type_json_skip_invalid_typed_paths`), non-default
+/// synthesized paths, lossy float/decimal/bool coercions, and flattened nested-object descendants,
+/// while still permitting missing non-nullable typed paths of `to_obj` to materialize as their default
+/// value (as required by `WHERE json_col IN (CAST('...' AS JSON), ...)`).
 bool isObjectConversionExact(
     const ColumnObject & src_obj,
     const DataTypeObject & from_obj,
@@ -851,8 +860,20 @@ bool isObjectConversionExact(
     ObjectLeafMap dst_leaves;
     flattenObjectLeaves("", dst_obj, to_obj, dst_leaves);
 
-    if (strict && dst_leaves.size() != src_leaves.size())
-        return false;
+    if (strict)
+    {
+        for (const auto & [path, dst_entry] : dst_leaves)
+        {
+            if (src_leaves.contains(path))
+                continue;
+            if (!dst_entry.is_typed_path)
+                return false;
+            auto default_col = dst_entry.type->createColumn();
+            dst_entry.type->insertDefaultInto(*default_col);
+            if (dst_entry.column->compareAt(0, 0, *default_col, 1) != 0)
+                return false;
+        }
+    }
 
     for (const auto & [path, src_entry] : src_leaves)
     {
@@ -864,8 +885,10 @@ bool isObjectConversionExact(
             continue;
         }
 
-        const auto & [src_col, src_type] = src_entry;
-        const auto & [dst_col, dst_type] = it->second;
+        const auto & src_col = src_entry.column;
+        const auto & src_type = src_entry.type;
+        const auto & dst_col = it->second.column;
+        const auto & dst_type = it->second.type;
         auto conv = tryConvertColumnToTypeOrNull(
             *src_col, src_type, dst_type, format_settings, strict, convert_inexact_floats, context);
         if (!conv)

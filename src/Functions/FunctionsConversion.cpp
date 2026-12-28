@@ -7,6 +7,7 @@
 #include <Common/re2.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/Serializations/SerializationObject.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/JSONExtractTree.h>
@@ -3950,6 +3951,7 @@ ColumnPtr convertObjectViaFormatParse(
     parse_settings.reader_format_settings.reset();
 
     const auto & dst_object = assert_cast<const DataTypeObject &>(*result_type);
+    const auto * src_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
     auto has_default_path_type = [](const IDataType & t)
     {
         const auto * obj = typeid_cast<const DataTypeObject *>(&t);
@@ -3957,40 +3959,137 @@ ColumnPtr convertObjectViaFormatParse(
     };
     const bool involves_default_path_type = anyInTypeTree(*arguments[0].type, has_default_path_type)
         || anyInTypeTree(*result_type, has_default_path_type);
-    if (involves_default_path_type)
+
+    auto serialization = arguments[0].type->getDefaultSerialization();
+    const auto * obj_serialization = involves_default_path_type && src_object
+        ? dynamic_cast<const SerializationObject *>(serialization.get())
+        : nullptr;
+    if (obj_serialization)
     {
         auto is_date_time = [](const IDataType & t) { return isDateTimeOrDateTime64(t); };
-        auto is_decimal = [](const IDataType & t) { return isDecimal(t); };
-
-        /// Preserve full Decimal precision (e.g. Decimal(20, 2)) through the JSON text round-trip
-        /// whenever the top-level destination has a `DEFAULT PATH TYPE` or the destination contains
-        /// `Decimal` at any nesting depth, instead of emitting an unquoted JSON number that would be
-        /// parsed via Float64. Keep plain top-level `JSON` without Decimal paths unquoted so `Dynamic`
-        /// infers a number.
-        if (dst_object.hasDefaultPathType() || anyInTypeTree(*result_type, is_decimal))
-            format_settings.json.quote_decimals = true;
-
-        const bool dst_has_datetime = anyInTypeTree(*result_type, is_date_time)
-            || (!dst_object.hasDefaultPathType()
-                && parse_settings.format_settings.try_infer_datetimes
-                && anyInTypeTree(*arguments[0].type, is_date_time));
-        if (dst_has_datetime)
+        auto is_decimal_or_string = [](const IDataType & t) { return isDecimal(t) || isStringOrFixedString(t); };
+        auto is_dynamic_type = [](const IDataType & t)
         {
-            /// Preserve exact UTC instant across time zone changes, DST fall-back hours, and user
-            /// `date_time_output_format` / `date_time_input_format` settings.
-            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::ISO;
+            if (isDynamic(t))
+                return true;
+            const auto * obj = typeid_cast<const DataTypeObject *>(&t);
+            return obj && !obj->hasDefaultPathType();
+        };
+
+        /// Resolve the destination type for a serialized JSON path (including descending into nested
+        /// `DataTypeObject` typed paths) so per-path Decimal quoting and ISO DateTime formatting only
+        /// apply to paths whose target actually needs them, without perturbing sibling `String` or
+        /// untyped `Dynamic` paths.
+        auto resolve_object_path_type = [](auto & self, const DataTypeObject & obj, std::string_view path) -> DataTypePtr
+        {
+            const auto & typed = obj.getTypedPaths();
+            if (auto it = typed.find(String(path)); it != typed.end())
+                return it->second;
+
+            for (size_t pos = path.find('.'); pos != std::string_view::npos; pos = path.find('.', pos + 1))
+            {
+                if (auto it = typed.find(String(path.substr(0, pos))); it != typed.end())
+                {
+                    if (const auto * nested_obj = typeid_cast<const DataTypeObject *>(removeNullable(it->second).get()))
+                        return self(self, *nested_obj, path.substr(pos + 1));
+                    return it->second;
+                }
+            }
+
+            return obj.getDefaultPathType();
+        };
+
+        /// 2x2 prebuilt settings matrix: `[quote_decimals][iso_datetime]`.
+        FormatSettings path_settings[2][2];
+        for (size_t q = 0; q < 2; ++q)
+        {
+            for (size_t iso = 0; iso < 2; ++iso)
+            {
+                path_settings[q][iso] = format_settings;
+                path_settings[q][iso].json.quote_decimals = (q == 1);
+                path_settings[q][iso].date_time_output_format = (iso == 1)
+                    ? FormatSettings::DateTimeOutputFormat::ISO
+                    : FormatSettings::DateTimeOutputFormat::Simple;
+            }
+        }
+
+        const bool try_infer_datetimes = parse_settings.format_settings.try_infer_datetimes;
+        bool any_iso_emitted = false;
+        UnorderedMapWithMemoryTracking<String, const FormatSettings *, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal> path_settings_cache;
+        SerializationObject::PathFormatSettingsSelector selector = [&](std::string_view path) -> const FormatSettings &
+        {
+            if (auto it = path_settings_cache.find(path); it != path_settings_cache.end())
+                return *it->second;
+
+            const DataTypePtr dst_path_type = resolve_object_path_type(resolve_object_path_type, dst_object, path);
+            bool quote_dec = dst_path_type != nullptr && anyInTypeTree(*dst_path_type, is_decimal_or_string);
+            bool use_iso = dst_path_type != nullptr && anyInTypeTree(*dst_path_type, is_date_time);
+            bool dst_has_dynamic = !dst_path_type || anyInTypeTree(*dst_path_type, is_dynamic_type);
+
+            /// If a nested `JSON` source path (e.g. `a JSON(...)`) is serialized in one call while `dst_object`
+            /// declares typed paths beneath it (e.g. `a.b Decimal(...)` or `a.b DateTime(...)`), honor those
+            /// descendant targets as well.
+            for (const auto & [dst_typed_path, dst_typed_type] : dst_object.getTypedPaths())
+            {
+                if (dst_typed_path.size() > path.size()
+                    && dst_typed_path.starts_with(path)
+                    && dst_typed_path[path.size()] == '.')
+                {
+                    quote_dec |= anyInTypeTree(*dst_typed_type, is_decimal_or_string);
+                    use_iso |= anyInTypeTree(*dst_typed_type, is_date_time);
+                    dst_has_dynamic |= anyInTypeTree(*dst_typed_type, is_dynamic_type);
+                }
+            }
+
+            if (!use_iso && dst_has_dynamic && try_infer_datetimes)
+            {
+                const DataTypePtr src_path_type = resolve_object_path_type(resolve_object_path_type, *src_object, path);
+                use_iso = !src_path_type || anyInTypeTree(*src_path_type, is_date_time);
+            }
+
+            any_iso_emitted |= use_iso;
+            const FormatSettings * chosen = &path_settings[quote_dec ? 1 : 0][use_iso ? 1 : 0];
+            path_settings_cache.emplace(String(path), chosen);
+            return *chosen;
+        };
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            obj_serialization->serializeTextJSONWithPathSettings(*arguments[0].column, i, write_buffer, path_settings[0][0], selector);
+            write_helper.finishRow();
+        }
+        if (any_iso_emitted)
             parse_settings.format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
-        }
-        else
-        {
-            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
-        }
     }
-    auto serialization = arguments[0].type->getDefaultSerialization();
-    for (size_t i = 0; i < input_rows_count; ++i)
+    else
     {
-        serialization->serializeTextJSON(*arguments[0].column, i, write_buffer, format_settings);
-        write_helper.finishRow();
+        if (involves_default_path_type)
+        {
+            auto is_date_time = [](const IDataType & t) { return isDateTimeOrDateTime64(t); };
+            auto is_decimal = [](const IDataType & t) { return isDecimal(t); };
+
+            if (dst_object.hasDefaultPathType() || anyInTypeTree(*result_type, is_decimal))
+                format_settings.json.quote_decimals = true;
+
+            const bool dst_has_datetime = anyInTypeTree(*result_type, is_date_time)
+                || (!dst_object.hasDefaultPathType()
+                    && parse_settings.format_settings.try_infer_datetimes
+                    && anyInTypeTree(*arguments[0].type, is_date_time));
+            if (dst_has_datetime)
+            {
+                format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::ISO;
+                parse_settings.format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+            }
+            else
+            {
+                format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+            }
+        }
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            serialization->serializeTextJSON(*arguments[0].column, i, write_buffer, format_settings);
+            write_helper.finishRow();
+        }
     }
     write_helper.finalize();
 

@@ -120,6 +120,14 @@ public:
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
 
+    using PathFormatSettingsSelector = std::function<const FormatSettings &(std::string_view)>;
+    virtual void serializeTextJSONWithPathSettings(
+        const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
+        const PathFormatSettingsSelector & /*path_settings_selector*/) const
+    {
+        serializeTextJSON(column, row_num, ostr, settings);
+    }
+
     virtual void deserializeObject(IColumn & column, std::string_view object, const FormatSettings & settings) const = 0;
 
     static void restoreColumnObject(ColumnObject & column_object, size_t prev_size);
