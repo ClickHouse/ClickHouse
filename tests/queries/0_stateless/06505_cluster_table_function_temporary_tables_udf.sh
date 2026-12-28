@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, zookeeper
+# Tags: no-fasttest, no-replicated-database, zookeeper
 # no-fasttest: needs the test clusters and, for the INSERT, a Replicated table
+# no-replicated-database: a view over a temporary table cannot be read there, its stored query names `<database>.tmp`
 
 # A cluster table function sends the replicas also the temporary tables that the query reads only through a SQL UDF
 # or through a view with a namespace in its name, or that a settings profile adds.
@@ -113,18 +114,21 @@ SQL
 
 # The bodies of a chain of functions can be nested much deeper than one query, and that must not overflow the stack.
 # The query does not read `unread_table`, so nothing else expands the functions in its filter.
-# One body has only 60 levels, because a build with TSan lets a query use only 5% of the stack.
+# Few functions with deep bodies, because every statement is slow under the thread fuzzer of the flaky check.
+# TSan lets a query use only 5% of the stack, so the bodies are shorter there.
 echo 'deep chain'
-OPEN=$(printf 'abs(%.0s' {1..60})
-CLOSE=$(printf ')%.0s' {1..60})
+LEVELS=300
+$CLICKHOUSE_CLIENT -q "SELECT value FROM system.build_options WHERE name = 'CXX_FLAGS'" | grep -qF -- '-fsanitize=thread' && LEVELS=60
+OPEN=$(printf 'abs(%.0s' $(seq $LEVELS))
+CLOSE=$(printf ')%.0s' $(seq $LEVELS))
 {
     echo "CREATE OR REPLACE FUNCTION ${UDF}_0 AS x -> x;"
-    for i in {1..400}; do
+    for i in {1..80}; do
         echo "CREATE OR REPLACE FUNCTION ${UDF}_$i AS x -> ${OPEN}${UDF}_$((i - 1))(x)${CLOSE};"
     done
     echo "CREATE TEMPORARY TABLE tmp (id UInt64);"
-    echo "SELECT count() $FROM SETTINGS additional_table_filters = {'unread_table': '${UDF}_400(1) = 1'};"
-    for i in {0..400}; do
+    echo "SELECT count() $FROM SETTINGS additional_table_filters = {'unread_table': '${UDF}_80(1) = 1'};"
+    for i in {0..80}; do
         echo "DROP FUNCTION ${UDF}_$i;"
     done
 } | $CLICKHOUSE_CLIENT

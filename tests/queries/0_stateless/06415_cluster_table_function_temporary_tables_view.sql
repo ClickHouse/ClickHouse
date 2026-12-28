@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-replicated-database
 -- no-fasttest: needs the test clusters
+-- no-replicated-database: a view over a temporary table cannot be read there, its stored query names `<database>.tmp`
 
 -- A cluster table function sends the replicas the temporary tables the query reads, also those it reads only through
 -- a view (also a parameterized one or one behind an `Alias`), through a source that reads other tables (e.g. `merge`),
