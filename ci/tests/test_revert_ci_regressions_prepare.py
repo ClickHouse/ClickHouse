@@ -59,17 +59,21 @@ def test_a_shallow_checkout_is_deepened_from_the_commit_it_is_at(monkeypatch, tm
     unshallow = [command for command in shell.commands if "--unshallow" in command]
     assert len(unshallow) == 1 and unshallow[0].endswith(f" origin {CHECKED_OUT}")
     # What was merged since the checkout comes with the fetch of the branch,
-    # and every fetch of the branch runs after the pack of the checkout was
-    # marked as a promisor pack: a fetch before the marking is the one that
-    # makes git repack the checkout.
-    assert shell.commands.index(unshallow[0]) not in shell.after_marking
-    branch = f"+refs/heads/{job.BASE_BRANCH}:refs/remotes/origin/{job.BASE_BRANCH}"
-    fetches = [
-        position
+    # and that fetch runs after the pack of the checkout was marked as a
+    # promisor pack: any other fetch before the marking, however it names the
+    # branch, is the one that makes git repack the checkout.
+    before_marking = [
+        command
         for position, command in enumerate(shell.commands)
-        if command.startswith("git fetch ") and branch in command
+        if "git fetch" in command and position not in shell.after_marking
     ]
-    assert fetches and all(position in shell.after_marking for position in fetches)
+    assert before_marking == unshallow
+    branch = f"+refs/heads/{job.BASE_BRANCH}:refs/remotes/origin/{job.BASE_BRANCH}"
+    assert any(
+        command.startswith("git fetch ") and branch in command
+        for position, command in enumerate(shell.commands)
+        if position in shell.after_marking
+    )
 
 
 def test_a_full_checkout_is_not_deepened(monkeypatch, tmp_path):
