@@ -7,8 +7,8 @@
 -- as its own `ExpressionStep` (`Planner::buildQueryPlanIfNeeded`, and
 -- `PlannerExpressionAnalysis::analyzeProjection` which builds the DAG), and that DAG is arbitrary. It
 -- can keep the column count, the column positions and the type names while changing how wide the values
--- are, which a comparison of output headers cannot see. `repeat(a, 100)` over a `String` is exactly that
--- shape: the header stays `String, String` either side of the step, while the bytes the replicas send
+-- are, which a comparison of output headers cannot see. `hex(sipHash128(a))` over a `String` is exactly
+-- that shape: the header stays `String, String` either side of the step, while the bytes the replicas send
 -- grow several times over. Peeling it would instrument the rename below it and cost the query on a
 -- fraction of what it really ships.
 
@@ -35,8 +35,9 @@ SET query_plan_merge_expressions = 0;
 SELECT a, b FROM t_autopr_projection
 FORMAT Null SETTINGS log_comment='05136_autopr_projection_rename';
 
--- The same shape with the projection widening one of the columns a hundredfold.
-SELECT repeat(a, 100) AS a, b FROM t_autopr_projection
+-- The same shape with the projection widening one of the columns. The wide values are hashes, which no
+-- codec can store in less than 16 bytes each.
+SELECT hex(sipHash128(a)) AS a, b FROM t_autopr_projection
 FORMAT Null SETTINGS log_comment='05136_autopr_projection_wide';
 
 -- Both halves again under the plan-based implementation. It reaches the boundary through a
@@ -46,7 +47,7 @@ FORMAT Null SETTINGS log_comment='05136_autopr_projection_wide';
 SELECT a, b FROM t_autopr_projection
 FORMAT Null SETTINGS parallel_replicas_plan_based=1, log_comment='05136_autopr_projection_rename_plan_based';
 
-SELECT repeat(a, 100) AS a, b FROM t_autopr_projection
+SELECT hex(sipHash128(a)) AS a, b FROM t_autopr_projection
 FORMAT Null SETTINGS parallel_replicas_plan_based=1, log_comment='05136_autopr_projection_wide_plan_based';
 
 SET query_plan_merge_expressions = 1;
