@@ -232,7 +232,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
             text_ast = makeASTFunction("toString", value_ast, make_intrusive<ASTLiteral>("UTC"));
         else
             text_ast = makeASTFunction("toString", value_ast);
-        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast));
+        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast, context_));
 
         partition_column_nullable.push_back(schema_column->type->isNullable());
     }

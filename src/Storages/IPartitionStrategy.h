@@ -29,7 +29,7 @@ struct IPartitionStrategy
 
     /// Rebuilt on every call if non-deterministic. A sink calls it once and reuses the result for all its chunks,
     /// so a stateful function keeps its state across the chunks of one INSERT.
-    [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions() const = 0;
+    [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const = 0;
 
     [[nodiscard]] ColumnPtr computePartitionKey(const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const;
 
@@ -53,12 +53,12 @@ struct IPartitionStrategy
     [[nodiscard]] NamesAndTypesList getPartitionColumns() const;
     [[nodiscard]] const KeyDescription & getPartitionKeyDescription() const;
 
-    PartitionExpressionActionsAndColumnName getPartitionExpressionActions(ASTPtr & expression_ast) const;
+    PartitionExpressionActionsAndColumnName getPartitionExpressionActions(ASTPtr & expression_ast, const ContextPtr & context) const;
 
 protected:
     const KeyDescription partition_key_description;
     const Block sample_block;
-    ContextPtr context;
+    const String database;
 
     std::optional<PartitionExpressionActionsAndColumnName> cached_result;
 };
@@ -98,7 +98,7 @@ struct WildcardPartitionStrategy : IPartitionStrategy
 {
     WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 };
@@ -118,7 +118,7 @@ struct HiveStylePartitionStrategy : IPartitionStrategy
         bool partition_columns_in_data_file_,
         const std::string & compression_method_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 

@@ -105,6 +105,7 @@ namespace
     PartitionExpressionActionsAndColumnName getCachedOrBuildActions(
         const std::optional<PartitionExpressionActionsAndColumnName> & cached_result,
         const IPartitionStrategy & partition_strategy,
+        const ContextPtr & context,
         BuildAST && build_ast)
     {
         /// The cache write happens in the cacheDeterministicActions function, which is called from the constructor of the partition strategy.
@@ -113,7 +114,7 @@ namespace
             return *cached_result;
 
         auto expression_ast = build_ast();
-        return partition_strategy.getPartitionExpressionActions(expression_ast);
+        return partition_strategy.getPartitionExpressionActions(expression_ast, context);
     }
 
     void cacheDeterministicActions(
@@ -219,7 +220,7 @@ namespace
 }
 
 IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
-: partition_key_description(partition_key_description_), sample_block(sample_block_), context(context_)
+: partition_key_description(partition_key_description_), sample_block(sample_block_), database(context_->getCurrentDatabase())
 {
 }
 
@@ -234,13 +235,16 @@ const KeyDescription & IPartitionStrategy::getPartitionKeyDescription() const
 }
 
 IPartitionStrategy::PartitionExpressionActionsAndColumnName
-IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
+IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast, const ContextPtr & context) const
 {
-    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), context);
+    auto key_context = Context::createCopy(context);
+    key_context->setCurrentDatabaseUnchecked(database, /* allow_empty */ true);
+
+    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), key_context);
 
     PartitionExpressionActionsAndColumnName result;
     result.actions = std::make_shared<ExpressionActions>(
-        std::move(actions_dag), ExpressionActionsSettings(context), false);
+        std::move(actions_dag), ExpressionActionsSettings(key_context), false);
     result.column_name = expression_ast->getColumnName();
 
     return result;
@@ -311,15 +315,17 @@ WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & part
     auto actions_with_column = getCachedOrBuildActions(
         cached_result,
         *this,
+        context_,
         [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
     cacheDeterministicActions(cached_result, actions_with_column);
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions() const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions(const ContextPtr & context) const
 {
     return getCachedOrBuildActions(
         cached_result,
         *this,
+        context,
         [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
 }
 
@@ -359,6 +365,7 @@ HiveStylePartitionStrategy::HiveStylePartitionStrategy(
     auto actions_with_column = getCachedOrBuildActions(
         cached_result,
         *this,
+        context_,
         [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
     cacheDeterministicActions(cached_result, actions_with_column);
 }
@@ -449,11 +456,12 @@ std::string HiveStylePartitionStrategy::getPathForWrite(
     return path;
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions() const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions(const ContextPtr & context) const
 {
     return getCachedOrBuildActions(
         cached_result,
         *this,
+        context,
         [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
 }
 

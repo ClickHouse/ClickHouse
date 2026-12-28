@@ -8,13 +8,8 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
-#include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Storages/KeyDescription.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -31,7 +26,6 @@
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
 #include <Poco/Logger.h>
-#include <Poco/String.h>
 #include <Disks/DiskType.h>
 
 #include <algorithm>
@@ -91,60 +85,6 @@ bool hasClusterVariant(std::string_view engine_name)
     return std::ranges::find(engines, engine_name) != std::end(engines);
 }
 
-bool isLiteralOrIdentifier(const IAST & ast)
-{
-    if (ast.as<ASTLiteral>() || ast.as<ASTIdentifier>())
-        return true;
-
-    const auto * function = ast.as<ASTFunction>();
-    return function && function->arguments && (function->name == "tuple" || function->name == "array")
-        && std::ranges::all_of(function->arguments->children, [](const auto & child) { return isLiteralOrIdentifier(*child); });
-}
-
-void prepareKeyForAccessCheckImpl(IAST & ast, const ContextPtr & context)
-{
-    for (const auto & child : ast.children)
-        prepareKeyForAccessCheckImpl(*child, context);
-
-    auto * function = ast.as<ASTFunction>();
-    if (!function || !function->arguments)
-        return;
-
-    auto & arguments = function->arguments->children;
-
-    const auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-    if (resolver && !resolver->isDeterministic())
-    {
-        const auto constant_positions = resolver->getArgumentsThatAreAlwaysConstant();
-        for (size_t i = 0; i < arguments.size(); ++i)
-        {
-            const bool must_be_constant = resolver->getName() == "hasColumnInTable" || std::ranges::contains(constant_positions, i);
-            if (must_be_constant && !isLiteralOrIdentifier(*arguments[i]))
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Argument {} of function `{}` in the key of an object storage table must be a literal, got: {}",
-                    i + 1, function->name, arguments[i]->formatForErrorMessage());
-        }
-    }
-
-    const String lowercase_name = Poco::toLower(function->name);
-    if (lowercase_name == "if" && !arguments.empty())
-        arguments[0] = makeASTFunction("materialize", arguments[0]);
-    else if (lowercase_name == "multiif")
-        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
-            arguments[i] = makeASTFunction("materialize", arguments[i]);
-}
-
-ASTPtr prepareKeyForAccessCheck(const ASTPtr & key, const ContextPtr & context)
-{
-    if (!key)
-        return nullptr;
-
-    auto result = key->clone();
-    prepareKeyForAccessCheckImpl(*result, context);
-    return result;
-}
-
 std::shared_ptr<StorageObjectStorage>
 createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObjectStorageConfigurationPtr configuration)
 {
@@ -186,9 +126,8 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     if (args.storage_def->order_by)
         order_by = args.storage_def->order_by->clone();
 
-    ContextMutablePtr context_copy = Context::createCopy(args.getContext());
-    Settings settings_copy = args.getLocalContext()->getSettingsCopy();
-    context_copy->setSettings(settings_copy);
+    auto storage_context = Context::createCopy(context);
+    storage_context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty */ true);
 
     /// The user-query credential restriction is NOT relaxed when loading from existing metadata: a table whose
     /// definition resolves to server-managed credentials (e.g. a named collection later re-bound to
@@ -204,17 +143,6 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     /// `{_partition_id}` tables as wildcard (see `initPartitionStrategy`).
     configuration->is_create_query = args.mode == LoadingStrictnessLevel::CREATE;
 
-    if (!configuration->is_replayed_definition)
-    {
-        auto check_context = Context::createCopy(context);
-        check_context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty */ true);
-
-        configuration->initPartitionStrategy(prepareKeyForAccessCheck(partition_by, check_context), args.columns, check_context);
-
-        if (order_by && configuration->is_create_query && configuration->isDataLakeConfiguration() && !args.columns.empty())
-            KeyDescription::getKeyFromAST(prepareKeyForAccessCheck(order_by, check_context), args.columns, {}, check_context);
-    }
-
 #if CLICKHOUSE_CLOUD
     /// The tables of the system log pipeline must never abort the startup when server-managed credentials are
     /// restricted. The catalog builds the current ones with the server credentials.
@@ -227,7 +155,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         // We only want to perform write actions (e.g. create a container in Azure) when the table is being created,
         // and we want to avoid it when we load the table after a server restart.
         configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
-        context_copy, /// Use global context.
+        storage_context,
         args.table_id,
         args.columns,
         args.constraints,
