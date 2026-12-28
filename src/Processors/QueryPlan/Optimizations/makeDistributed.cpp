@@ -327,6 +327,7 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
     /// A worker rebuilds the read from the table name alone (`ReadFromMergeTree::deserialize`), so the read must be of that
     /// table, and the name must resolve to it in a non-internal context, as in a worker's copy of the global context.
     const auto & data = read->getMergeTreeData();
+    /// NOLINT(storage-live-name): the name a worker resolves; it is checked below that it resolves to this table
     const auto table_id = data.getStorageID();
     bool resolves_to_read = &read->getStorageSnapshot()->storage == static_cast<const IStorage *>(&data);
     if (resolves_to_read)

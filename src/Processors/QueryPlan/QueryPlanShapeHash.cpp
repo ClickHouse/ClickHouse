@@ -525,6 +525,7 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
 void hashStep(const SourceStepWithFilter & source, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
+        /// NOLINT(storage-live-name): for the hash of the plan shape
         hashStorageID(snapshot->storage.getStorageID(), hash);
 
     hashColumns(source.requiredSourceColumns(), nullptr, hash);
@@ -785,11 +786,13 @@ void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
     const auto storage_join = join.getTableJoin().getStorageJoin();
     hash.update(storage_join != nullptr);
     if (storage_join)
+        /// NOLINT(storage-live-name): for the hash of the plan shape
         hashStorageID(storage_join->getStorageID(), hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
 {
+    /// NOLINT(storage-live-name): for the hash of the plan shape
     hashStorageID(checkedRef(read_from_storage.getStorage(), "storage").getStorageID(), hash);
     hashOutputNames(read_from_storage, hash);
 }
