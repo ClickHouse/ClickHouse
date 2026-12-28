@@ -39,15 +39,15 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default = false);
 
-/// A block may have only some of the values of a column. The other rows are set in the `UInt8` column with this name,
-/// and `evaluateMissingDefaults` fills them from the `DEFAULT` of the column.
-String getRowsToFillColumnName(const String & column_name);
-/// Replaces the rows to fill of the column in the block with such columns.
-void setRowsToFill(Block & rows_to_fill, const String & column_name, PaddedPODArray<UInt8> && rows);
+/// A set of rows for each of several columns is a separate block with `UInt8` columns of the same names.
+/// Replaces the rows of the column in such a block. A column without rows is not stored.
+void setRowsOfColumn(Block & rows_of_columns, const String & column_name, PaddedPODArray<UInt8> && rows);
 
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
 /// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
+/// The columns in `rows_to_fill` have only some of the values: the default replaces the others, which are set in the
+/// `UInt8` column of the header with the mapped name.
 /// Return nullptr if no actions required.
 std::optional<ActionsDAG> evaluateMissingDefaults(
     const Block & header,
@@ -56,7 +56,8 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true,
     bool null_as_default = false,
-    const NameToNameMap & nested_sizes_sources = {});
+    const NameToNameMap & nested_sizes_sources = {},
+    const NameToNameMap & rows_to_fill = {});
 
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.

@@ -6,7 +6,6 @@
 #include <Storages/KeyDescription.h>
 #include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/castColumn.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -214,6 +213,7 @@ static const ActionsDAG::Node * tryGetUpdateOfAllRows(const ActionsDAG::Node * n
 /// For every reader, the columns (by names in storage) that an on-fly mutation overwrites in this or in a later step
 /// before anything reads them. The chain is walked backwards: a step overwrites its outputs and reads its inputs,
 /// so a column that is both read and overwritten by one step (`UPDATE col = f(col)`) is needed before that step.
+/// The last element is empty, because nothing is overwritten after the last reader.
 static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeReaders & range_readers)
 {
     UnorderedMapWithMemoryTracking<String, String> names_in_storage;
@@ -227,27 +227,16 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
         return it == names_in_storage.end() ? name : it->second;
     };
 
-    VectorWithMemoryTracking<NameSet> overwritten_columns(range_readers.size());
-    for (size_t i = range_readers.size(); i > 0; --i)
+    auto process_step = [&](const PrewhereExprStep & step, NameSet & columns)
     {
-        auto & columns = overwritten_columns[i - 1];
+        columns.erase(get_name_in_storage(step.filter_column_name));
+        if (!step.actions)
+            return;
 
-        /// The `DEFAULT` expressions evaluated by the next reader may read any column.
-        if (i < range_readers.size() && !range_readers[i].getReader()->mayEvaluateMissingDefaults())
-            columns = overwritten_columns[i];
-
-        const auto * step = range_readers[i - 1].getPrewhereInfo();
-        if (!step)
-            continue;
-
-        columns.erase(get_name_in_storage(step->filter_column_name));
-        if (!step->actions)
-            continue;
-
-        const auto & dag = step->actions->getActionsDAG();
+        const auto & dag = step.actions->getActionsDAG();
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> updates_of_all_rows;
 
-        if (step->is_mutation_step)
+        if (step.is_mutation_step)
         {
             for (const auto * output : dag.getOutputs())
             {
@@ -266,6 +255,25 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
             for (size_t arg = 0; arg < num_read_arguments; ++arg)
                 if (node.children[arg]->type == ActionsDAG::ActionType::INPUT)
                     columns.erase(get_name_in_storage(node.children[arg]->result_name));
+        }
+    };
+
+    VectorWithMemoryTracking<NameSet> overwritten_columns(range_readers.size() + 1);
+    for (size_t i = range_readers.size(); i > 0; --i)
+    {
+        auto & columns = overwritten_columns[i - 1];
+        columns = overwritten_columns[i];
+
+        if (const auto * step = range_readers[i - 1].getPrewhereInfo())
+            process_step(*step, columns);
+
+        /// Before the actions of the step, the `DEFAULT` expressions are evaluated for the columns of its reader, and for
+        /// the NULLs that patches wrote to the columns of the previous readers.
+        for (size_t j = 0; j < i && !columns.empty(); ++j)
+        {
+            auto read_columns = range_readers[j].getReader()->getColumnsReadByDefaults(columns, /*are_columns_read=*/ j + 1 < i);
+            /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`.
+            std::erase_if(columns, [&](const auto & name) { return read_columns.contains(name) || read_columns.contains(Nested::extractTableName(name)); });
         }
     }
 
@@ -629,41 +637,25 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     }
 
     const auto & result_header = range_reader.getReadSampleBlock();
-    PendingPatches pending_patches;
+    PatchedColumns patched_columns;
+    VectorWithMemoryTracking<size_t> missing_positions;
+    Block rows_to_fill;
 
     DataTypes types_before_conversions;
     if (!patch_readers.empty() || !overwritten_columns[reader_index].empty())
         types_before_conversions = merge_tree_reader->getTypesBeforeConversions();
 
-    if (!patch_readers.empty())
-    {
-        /// The columns have the types of the part here. The patches written in the same types must be applied before
-        /// the conversions, because the conversions may depend on the result of the update.
-        auto block = result_header.cloneWithColumns(std::exchange(read_columns, {}));
-        for (size_t i = 0; i < types_before_conversions.size(); ++i)
-            block.getByPosition(i).type = types_before_conversions[i];
-
-        /// The columns are read on this step, so the versions of the same columns read by the previous steps are obsolete,
-        /// and the patches are applied without min version.
-        for (const auto & column : result_header)
-            if (auto name = getDataVersionColumnName(column.name); result.patch_versions_block.has(name))
-                result.patch_versions_block.erase(name);
-
-        pending_patches = getPendingPatches(block, /*min_version=*/ {}, getMaxPatchVersionForStep(range_readers, reader_index));
-        applyPatchesInPlace(block, result.patch_versions_block, result.columns_for_patches, source_data_version, pending_patches);
-        read_columns = block.getColumns();
-    }
-
     /// The values that an on-fly mutation is about to overwrite may be not convertible (e.g. `CAST('x' AS UInt64)` before
     /// `UPDATE v = '100'`), so they are replaced by any values of the new type, unless something reads them before that.
+    /// They need neither patches nor defaults.
     VectorWithMemoryTracking<size_t> overwritten_positions;
-    if (!overwritten_columns[reader_index].empty() && !should_evaluate_missing_defaults)
+    if (!overwritten_columns[reader_index].empty())
     {
         size_t pos = 0;
         for (const auto & column : merge_tree_reader->getColumns())
         {
-            if (!column.type->equals(*types_before_conversions[pos])
-                && overwritten_columns[reader_index].contains(column.getNameInStorage()))
+            if (overwritten_columns[reader_index].contains(column.getNameInStorage())
+                && (!read_columns[pos] || !column.type->equals(*types_before_conversions[pos])))
             {
                 read_columns[pos] = nullptr;
                 overwritten_positions.push_back(pos);
@@ -672,22 +664,64 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         }
     }
 
-    Block rows_to_fill;
-    merge_tree_reader->performRequiredConversions(read_columns, rows_to_fill);
-
-    for (size_t pos : overwritten_positions)
-        read_columns[pos] = result_header.getByPosition(pos).type->createColumnConstWithDefaultValue(result.num_rows)->convertToFullColumnIfConst();
-
-    if (!pending_patches.empty())
+    if (!patch_readers.empty())
     {
+        /// The columns have the types of the part here. All patches are applied before the conversions, because
+        /// an overwritten value may be not convertible.
         auto block = result_header.cloneWithColumns(std::exchange(read_columns, {}));
-        applyPatches(
+        for (size_t i = 0; i < types_before_conversions.size(); ++i)
+            if (block.getByPosition(i).column)
+                block.getByPosition(i).type = types_before_conversions[i];
+
+        /// The columns are read on this step, so the versions of the same columns read by the previous steps are obsolete,
+        /// and the patches are applied without min version.
+        for (const auto & column : result_header)
+            if (auto name = getDataVersionColumnName(column.name); result.patch_versions_block.has(name))
+                result.patch_versions_block.erase(name);
+
+        auto pending_patches = getPendingPatches(
+            block, overwritten_columns[reader_index], /*min_version=*/ {}, getMaxPatchVersionForStep(range_readers, reader_index));
+
+        missing_positions = addMissingColumnsToPatch(block, pending_patches, result.num_rows, rows_to_fill);
+        patched_columns = applyPatches(
             block, result.patch_versions_block, result.columns_for_patches, source_data_version,
             result.num_rows, pending_patches, rows_to_fill);
         read_columns = block.getColumns();
     }
 
-    if (should_evaluate_missing_defaults || !rows_to_fill.empty())
+    /// The columns missing in the part have only the values from patches, which are already in the types of the table.
+    Columns missing_columns(read_columns.size());
+    for (size_t pos : missing_positions)
+        missing_columns[pos] = std::exchange(read_columns[pos], nullptr);
+
+    merge_tree_reader->performRequiredConversions(read_columns, getOverwrittenRows(patched_columns), rows_to_fill);
+
+    for (size_t pos : missing_positions)
+        read_columns[pos] = std::move(missing_columns[pos]);
+
+    for (size_t pos : overwritten_positions)
+        read_columns[pos] = result_header.getByPosition(pos).type->createColumnConstWithDefaultValue(result.num_rows)->convertToFullColumnIfConst();
+
+    if (!patched_columns.empty() || !missing_positions.empty())
+    {
+        auto block = result_header.cloneWithColumns(std::exchange(read_columns, {}));
+        mergePatchedColumns(block, patched_columns, rows_to_fill);
+
+        /// Do not mix the values with the defaults if there is nothing to mix.
+        for (size_t pos : missing_positions)
+        {
+            auto & column = block.getByPosition(pos);
+            const auto * rows = rows_to_fill.findByName(column.name);
+            if (rows && countBytesInFilter(assert_cast<const ColumnUInt8 &>(*rows->column).getData()) == result.num_rows)
+            {
+                rows_to_fill.erase(column.name);
+                column.column = nullptr;
+            }
+        }
+        read_columns = block.getColumns();
+    }
+
+    if (!rows_to_fill.empty() || std::ranges::any_of(read_columns, [](const auto & column) { return !column; }))
         evaluateMissingDefaults(range_reader, result, previous_header, rows_to_fill, read_columns);
 
     /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
@@ -711,15 +745,14 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults() || !rows_to_fill.empty());
 
-    Block additional_columns = rows_to_fill;
+    Block additional_columns;
     if (!previous_header.empty())
-        for (const auto & column : previous_header.cloneWithColumns(result.columns))
-            additional_columns.insert(column);
+        additional_columns = previous_header.cloneWithColumns(result.columns);
 
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, rows_to_fill, columns, result.num_rows);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -826,7 +859,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         /// they could get other values, and the rows would not be sorted by them.
         if (!missing_key_columns.empty())
         {
-            merge_tree_reader->evaluateMissingDefaults(block, missing_key_columns, read_result.num_rows);
+            merge_tree_reader->evaluateMissingDefaults(block, /*rows_to_fill=*/ {}, missing_key_columns, read_result.num_rows);
             for (const auto & column : missing_key_columns)
                 read_result.columns[header.getPositionByName(column.name)] = block.getByName(column.name).column;
         }
@@ -903,7 +936,7 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
 }
 
 PendingPatches MergeTreeReadersChain::getPendingPatches(
-    const Block & block, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const
+    const Block & block, const NameSet & overwritten, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const
 {
     PendingPatches pending_patches;
 
@@ -945,6 +978,9 @@ PendingPatches MergeTreeReadersChain::getPendingPatches(
 
             /// A rename is recorded for the column, not for its subcolumns.
             const String & name_in_storage = subcolumn ? subcolumn->getNameInStorage() : column.name;
+            if (overwritten.contains(name_in_storage))
+                continue;
+
             const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(name_in_storage);
             const String storage_name_in_patch = is_renamed ? alter_conversions->getColumnOldName(name_in_storage) : name_in_storage;
             const String column_name_in_patch
@@ -989,35 +1025,30 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     }
 
     auto block = current_reader.getSampleBlock().cloneWithColumns(std::exchange(result.columns, {}));
-    auto pending_patches = getPendingPatches(block, min_version, max_version);
-
     /// The values that the next steps overwrite may be not convertible to the types of the columns.
-    if (reader_index + 1 != range_readers.size() && !range_readers[reader_index + 1].getReader()->mayEvaluateMissingDefaults())
-        for (auto & columns_to_patch : pending_patches)
-            std::erase_if(columns_to_patch, [&](const auto & column) { return overwritten_columns[reader_index + 1].contains(column.name); });
+    auto pending_patches = getPendingPatches(block, overwritten_columns[reader_index + 1], min_version, max_version);
 
     if (!pending_patches.empty())
     {
         /// Prevent patch rows with versions <= min_version from re-applying stale updates.
         const UInt64 current_data_version = std::max(source_data_version, min_version.value_or(0));
         Block rows_to_fill;
-        applyPatches(
+        auto patched_columns = applyPatches(
             block, result.patch_versions_block, result.columns_for_patches, current_data_version,
             result.num_rows, pending_patches, rows_to_fill);
+        mergePatchedColumns(block, patched_columns, rows_to_fill);
 
         NamesAndTypesList columns_to_fill;
         for (const auto & column : block)
-            if (rows_to_fill.has(getRowsToFillColumnName(column.name)))
+            if (rows_to_fill.has(column.name))
                 columns_to_fill.emplace_back(column.name, column.type);
 
         if (!columns_to_fill.empty())
         {
-            for (const auto & column : block)
-                rows_to_fill.insert(column);
-
-            current_reader.getReader()->evaluateMissingDefaults(rows_to_fill, columns_to_fill, result.num_rows);
+            Block filled_block = block;
+            current_reader.getReader()->evaluateMissingDefaults(filled_block, rows_to_fill, columns_to_fill, result.num_rows);
             for (const auto & column : columns_to_fill)
-                block.getByName(column.name).column = rows_to_fill.getByName(column.name).column;
+                block.getByName(column.name).column = filled_block.getByName(column.name).column;
         }
     }
 
@@ -1071,69 +1102,42 @@ void MergeTreeReadersChain::applyPatchesInPlace(
 
 /// The values of `subcolumn` in `rows`, computed from its column. Returns null if that needs more than the column
 /// (the codes of `product` need the codebook of the part): the subcolumn is not patched then.
-static ColumnPtr tryGetSubcolumnInRows(
-    ColumnWithTypeAndName column, const NameAndTypePair & subcolumn, const DataTypePtr & type, const IColumn::Filter & rows)
+static ColumnPtr tryGetSubcolumnInRows(ColumnWithTypeAndName column, const NameAndTypePair & subcolumn, const IColumn::Filter & rows)
 {
     column.column = column.column->filter(rows, countBytesInFilter(rows));
     auto values = tryGetSubcolumnFromBlock(Block{column}, subcolumn.getTypeInStorage(), subcolumn);
     if (!values)
         return nullptr;
 
-    auto result = IColumn::mutate(castColumn({values, subcolumn.type, subcolumn.name}, type)->convertToFullColumnIfConst());
+    auto result = IColumn::mutate(values->convertToFullColumnIfConst());
     result->expand(rows, /*inverted=*/ false);
     return result;
 }
 
-void MergeTreeReadersChain::applyPatches(
+PatchedColumns MergeTreeReadersChain::applyPatches(
     Block & block, Block & versions_block, const Block & key_columns, UInt64 data_version,
     size_t num_rows, PendingPatches & pending_patches, Block & rows_to_fill) const
 {
-    Names missing_columns;
-    for (const auto & columns_to_patch : pending_patches)
-    {
-        for (const auto & column : columns_to_patch)
-        {
-            auto & current = block.getByName(column.name);
-            if (!current.column)
-            {
-                current.column = current.type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();
-                missing_columns.push_back(column.name);
-                setRowsToFill(rows_to_fill, column.name, IColumn::Filter(num_rows, 1));
-            }
-        }
-    }
+    if (pending_patches.empty())
+        return {};
 
-    /// A row that gets a value from a patch does not have to be filled any more.
-    UnorderedMapWithMemoryTracking<String, ColumnPtr> old_versions;
-    for (const auto & column : block)
-    {
-        if (rows_to_fill.has(getRowsToFillColumnName(column.name)))
-        {
-            addDataVersionForColumn(versions_block, column.name, num_rows, data_version);
-            old_versions.emplace(column.name, versions_block.getByName(getDataVersionColumnName(column.name)).column);
-        }
-    }
+    for (const auto & rows : rows_to_fill)
+        addDataVersionForColumn(versions_block, rows.name, num_rows, data_version);
 
     applyPatchesInPlace(block, versions_block, key_columns, data_version, pending_patches);
 
-    for (const auto & [name, old_versions_column] : old_versions)
+    /// A row that gets a value from a patch does not have to be filled any more.
+    for (const auto & name : rows_to_fill.getNames())
     {
-        const auto & versions = versions_block.getByName(getDataVersionColumnName(name)).column;
-        if (versions == old_versions_column)
-            continue;
-
-        const auto & old_data = assert_cast<const ColumnUInt64 &>(*old_versions_column).getData();
-        const auto & new_data = assert_cast<const ColumnUInt64 &>(*versions).getData();
-        const auto & old_rows = rows_to_fill.getByName(getRowsToFillColumnName(name)).column;
-
+        const auto & versions = assert_cast<const ColumnUInt64 &>(*versions_block.getByName(getDataVersionColumnName(name)).column).getData();
         IColumn::Filter rows(num_rows);
         for (size_t row = 0; row < num_rows; ++row)
-            rows[row] = old_data[row] == new_data[row] && old_rows->getBool(row);
-        setRowsToFill(rows_to_fill, name, std::move(rows));
+            rows[row] = versions[row] == data_version;
+        setRowsOfColumn(rows_to_fill, name, std::move(rows));
     }
 
-    /// The other patches are written before `ALTER MODIFY COLUMN`, in another type, or they lack a subcolumn. They are applied to
-    /// a separate column of the patch, and only the values left there are converted: an overwritten value may be not convertible.
+    /// The other patches are written in another type, or they lack a subcolumn. They are applied to separate columns.
+    PatchedColumns patched_columns;
     Block key_columns_for_patches = key_columns;
     addPatchVirtuals(key_columns_for_patches, block);
 
@@ -1171,12 +1175,12 @@ void MergeTreeReadersChain::applyPatches(
 
         applyPatchesInPlace(patched_block, patched_versions, key_columns_for_patches, data_version, patches_of_block);
 
-        for (const auto & patched : patched_block)
+        for (const auto & source : patched_block)
         {
-            const auto & name = updated_names.at(patched.name);
-            auto & current = block.getByName(name);
+            auto patched = source;
+            const auto & name = updated_names.at(source.name);
             auto & versions = versions_block.getByName(getDataVersionColumnName(name));
-            const auto & new_versions = patched_versions.getByName(getDataVersionColumnName(patched.name));
+            const auto & new_versions = patched_versions.getByName(getDataVersionColumnName(source.name));
 
             const auto & versions_data = assert_cast<const ColumnUInt64 &>(*versions.column).getData();
             const auto & new_versions_data = assert_cast<const ColumnUInt64 &>(*new_versions.column).getData();
@@ -1188,42 +1192,89 @@ void MergeTreeReadersChain::applyPatches(
             if (memoryIsZero(updated_rows.data(), 0, num_rows))
                 continue;
 
-            IColumn::Filter rows_with_values(updated_rows.begin(), updated_rows.end());
-            auto values = name == patched.name
-                ? convertColumnInRows(patched, current.type, rows_with_values)
-                : tryGetSubcolumnInRows(patched, storage_snapshot->getColumn(options, name), current.type, rows_with_values);
+            if (name != source.name)
+            {
+                auto subcolumn = storage_snapshot->getColumn(options, name);
+                patched = {tryGetSubcolumnInRows(source, subcolumn, updated_rows), subcolumn.type, name};
 
-            if (!values)
-                continue;
+                if (!patched.column)
+                    continue;
+            }
 
-            auto result_column = current.type->createColumn();
-            result_column->insertFromEither(
-                *removeSpecialRepresentations(values->convertToFullColumnIfConst()), /*src_true_is_const=*/ false,
-                *removeSpecialRepresentations(current.column->convertToFullColumnIfConst()), /*src_false_is_const=*/ false,
-                rows_with_values);
-            current.column = std::move(result_column);
+            for (auto & previous : patched_columns)
+                if (previous.column.name == name)
+                    for (size_t row = 0; row < num_rows; ++row)
+                        previous.rows[row] = previous.rows[row] && !updated_rows[row];
+
             versions.column = new_versions.column;
-
-            const auto * previous_rows = rows_to_fill.findByName(getRowsToFillColumnName(name));
-            for (size_t row = 0; row < num_rows; ++row)
-                if (updated_rows[row])
-                    updated_rows[row] = !rows_with_values[row];
-                else
-                    updated_rows[row] = previous_rows && previous_rows->column->getBool(row);
-            setRowsToFill(rows_to_fill, name, std::move(updated_rows));
+            patched_columns.emplace_back(std::move(patched), std::move(updated_rows));
         }
     }
 
-    /// Do not mix the values if there is nothing to mix.
-    for (const auto & name : missing_columns)
+    return patched_columns;
+}
+
+VectorWithMemoryTracking<size_t> MergeTreeReadersChain::addMissingColumnsToPatch(
+    Block & block, const PendingPatches & pending_patches, size_t num_rows, Block & rows_to_fill)
+{
+    VectorWithMemoryTracking<size_t> missing_positions;
+    for (const auto & columns_to_patch : pending_patches)
     {
-        auto rows_name = getRowsToFillColumnName(name);
-        const auto * rows = rows_to_fill.findByName(rows_name);
-        if (rows && countBytesInFilter(assert_cast<const ColumnUInt8 &>(*rows->column).getData()) == num_rows)
+        for (const auto & column : columns_to_patch)
         {
-            rows_to_fill.erase(rows_name);
-            block.getByName(name).column = nullptr;
+            const size_t pos = block.getPositionByName(column.name);
+            auto & current = block.getByPosition(pos);
+            if (!current.column)
+            {
+                current.column = current.type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();
+                missing_positions.push_back(pos);
+                setRowsOfColumn(rows_to_fill, column.name, IColumn::Filter(num_rows, 1));
+            }
         }
+    }
+    return missing_positions;
+}
+
+Block MergeTreeReadersChain::getOverwrittenRows(const PatchedColumns & patched_columns)
+{
+    Block overwritten_rows;
+    for (const auto & [column, rows] : patched_columns)
+    {
+        IColumn::Filter overwritten(rows.begin(), rows.end());
+        if (const auto * previous = overwritten_rows.findByName(column.name))
+        {
+            const auto & previous_rows = assert_cast<const ColumnUInt8 &>(*previous->column).getData();
+            for (size_t row = 0; row < overwritten.size(); ++row)
+                overwritten[row] = overwritten[row] || previous_rows[row];
+        }
+        setRowsOfColumn(overwritten_rows, column.name, std::move(overwritten));
+    }
+    return overwritten_rows;
+}
+
+void MergeTreeReadersChain::mergePatchedColumns(Block & block, const PatchedColumns & patched_columns, Block & rows_to_fill)
+{
+    for (const auto & [patched, rows] : patched_columns)
+    {
+        if (memoryIsZero(rows.data(), 0, rows.size()))
+            continue;
+
+        auto & current = block.getByName(patched.name);
+        IColumn::Filter rows_with_values(rows.begin(), rows.end());
+        auto values = convertColumnInRows(patched, current.type, rows_with_values);
+
+        auto result_column = current.type->createColumn();
+        result_column->insertFromEither(
+            *removeSpecialRepresentations(values->convertToFullColumnIfConst()), /*src_true_is_const=*/ false,
+            *removeSpecialRepresentations(current.column->convertToFullColumnIfConst()), /*src_false_is_const=*/ false,
+            rows_with_values);
+        current.column = std::move(result_column);
+
+        const auto * previous = rows_to_fill.findByName(patched.name);
+        IColumn::Filter new_rows_to_fill(rows.size());
+        for (size_t row = 0; row < rows.size(); ++row)
+            new_rows_to_fill[row] = rows[row] ? !rows_with_values[row] : (previous && previous->column->getBool(row));
+        setRowsOfColumn(rows_to_fill, patched.name, std::move(new_rows_to_fill));
     }
 }
 

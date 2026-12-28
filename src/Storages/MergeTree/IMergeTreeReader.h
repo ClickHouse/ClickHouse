@@ -87,17 +87,23 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
-    /// Adds to the block the missing `requested_columns` and fills the missing rows of the others, see `getRowsToFillColumnName`.
-    void evaluateMissingDefaults(Block & block, const NamesAndTypesList & requested_columns, size_t num_rows) const;
+    void evaluateMissingDefaults(Block additional_columns, const Block & rows_to_fill, Columns & res_columns, size_t num_rows) const;
+    /// Adds to the block the missing `requested_columns`, and fills `rows_to_fill` of the others, see `setRowsOfColumn`.
+    void evaluateMissingDefaults(
+        Block & block, const Block & rows_to_fill, const NamesAndTypesList & requested_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
+    /// The columns read by the `DEFAULT` expressions that may be evaluated for the columns of the reader, except `columns_to_skip`.
+    /// If `are_columns_read` is set, the expressions are needed only for NULLs that patches write later.
+    [[nodiscard]] NameSet getColumnsReadByDefaults(const NameSet & columns_to_skip, bool are_columns_read) const;
+
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
+    /// The values in `overwritten_rows` are not needed and may be not convertible, so they are skipped.
     /// The rows with NULLs that have to be replaced by the `DEFAULT` of the column are added to `rows_to_fill`.
-    void performRequiredConversions(Columns & res_columns, Block & rows_to_fill) const;
+    void performRequiredConversions(Columns & res_columns, const Block & overwritten_rows, Block & rows_to_fill) const;
 
     /// The types of the result columns before `performRequiredConversions`.
     [[nodiscard]] DataTypes getTypesBeforeConversions() const;
@@ -185,8 +191,10 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
+    /// See `DB::evaluateMissingDefaults` for `rows_to_fill`.
     /// They are analyzed once for all blocks of the same structure.
-    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
+    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(
+        const Block & input, const NameToNameMap & rows_to_fill, const NamesAndTypesList & requested_columns) const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
     /// Throws if a column of that Nested takes the name of the offsets.

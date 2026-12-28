@@ -23,6 +23,15 @@ using ColumnsToPatch = VectorWithMemoryTracking<ColumnToPatch>;
 /// The patches that are not applied to the block yet: the columns to update for each patch reader.
 using PendingPatches = VectorWithMemoryTracking<ColumnsToPatch>;
 
+/// The values that patches wrote to a column in another type than the block has it, and the rows where they are the latest.
+struct PatchedColumn
+{
+    ColumnWithTypeAndName column;
+    IColumn::Filter rows;
+};
+
+using PatchedColumns = VectorWithMemoryTracking<PatchedColumn>;
+
 /// Cached for the same reason as `getMergeTreeRangeReaderLogger`: a readers chain is built for every
 /// read task, and `getLogger` would take a process-global mutex each time.
 LoggerPtr getMergeTreeReadersChainLogger();
@@ -89,20 +98,32 @@ private:
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
 
-    /// The patches with the data versions in (min_version, max_version] that update the columns of the block.
+    /// The patches with the data versions in (min_version, max_version] that update the columns of the block, except `overwritten`.
     [[nodiscard]] PendingPatches getPendingPatches(
-        const Block & block, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const;
+        const Block & block, const NameSet & overwritten, std::optional<UInt64> min_version, std::optional<UInt64> max_version) const;
 
     /// Applies the pending patches to the columns that the block has in the same type as the patch.
     void applyPatchesInPlace(
         Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version, PendingPatches & pending_patches) const;
 
-    /// Applies all pending patches. A column missing in the part has only the values written by patches after that,
-    /// and a NULL written before `ALTER MODIFY COLUMN` to a type without NULLs is not a value of the column.
-    /// The rows without values are added to `rows_to_fill`, they have to be filled from the `DEFAULT` of the column.
-    void applyPatches(
+    /// Applies all pending patches. The values written in other types than the block has are returned: only the latest value
+    /// of a row may be converted, so `mergePatchedColumns` adds them to the block after the columns of the part are converted.
+    /// The updated rows are removed from `rows_to_fill`, which have to be filled from the `DEFAULT` of the column.
+    [[nodiscard]] PatchedColumns applyPatches(
         Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version,
         size_t num_rows, PendingPatches & pending_patches, Block & rows_to_fill) const;
+
+    /// Adds the columns that patches update and the part does not have. All their rows are added to `rows_to_fill`.
+    /// Returns their positions.
+    static VectorWithMemoryTracking<size_t> addMissingColumnsToPatch(
+        Block & block, const PendingPatches & pending_patches, size_t num_rows, Block & rows_to_fill);
+
+    /// The rows of each column whose values in the block are replaced by `patched_columns`, see `setRowsOfColumn`.
+    static Block getOverwrittenRows(const PatchedColumns & patched_columns);
+
+    /// Converts the values to the types of the block. A NULL written before `ALTER MODIFY COLUMN` to a type without NULLs
+    /// is not a value of the column, so its row is added to `rows_to_fill`.
+    static void mergePatchedColumns(Block & block, const PatchedColumns & patched_columns, Block & rows_to_fill);
 
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
