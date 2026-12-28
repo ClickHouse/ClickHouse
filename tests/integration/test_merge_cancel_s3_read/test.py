@@ -1054,10 +1054,16 @@ ASSIGNEE_SETTINGS = (
 )
 
 
-def count_failed_prefetches(node, level, message=""):
-    """The failed prefetches that nobody read: the destructor of the buffer logs one line for each."""
+def count_failed_prefetches(node, level, message="", query_id=None):
+    """The failed prefetches that nobody read: the destructor of the buffer logs one line for each.
+
+    The line has the query id of the thread that destroys the buffer; `query_id` counts only its lines.
+    """
+    prefix = "" if query_id is None else f"{{{query_id}}} "
     return int(
-        node.count_in_log(f"<{level}> AsynchronousBoundedReadBuffer: Code:.*{message}")
+        node.count_in_log(
+            f"{prefix}<{level}> AsynchronousBoundedReadBuffer: Code:.*{message}"
+        )
     )
 
 
@@ -1078,10 +1084,17 @@ def test_cancelled_prefetch_is_not_logged_as_error(cluster, broken_s3, runner):
         num_parts=1 if runner == "kill" else 2,
         extra_settings=ASSIGNEE_SETTINGS if runner == "drop" else "",
     )
+    destroyer = None if runner == "drop" else table
+
+    def count_destroyed():
+        return count_failed_prefetches(
+            node, "Error", query_id=destroyer
+        ) + count_failed_prefetches(node, "Debug", query_id=destroyer)
+
     request = None
     try:
         errors_before = count_failed_prefetches(node, "Error")
-        debug_before = count_failed_prefetches(node, "Debug")
+        destroyed_before = count_destroyed()
         throttled_before = get_throttled(node)
 
         # Retryable, so the reads retry until they are cancelled.
@@ -1100,6 +1113,7 @@ def test_cancelled_prefetch_is_not_logged_as_error(cluster, broken_s3, runner):
         if runner == "optimize":
             request = node.get_query_request(
                 f"OPTIMIZE TABLE {table} FINAL",
+                query_id=table,
                 settings={"send_logs_level": "error"},
             )
 
@@ -1121,11 +1135,10 @@ def test_cancelled_prefetch_is_not_logged_as_error(cluster, broken_s3, runner):
             _, client_log = request.get_answer_and_error()
             request = None
 
-        # Vacuity guard: a prefetch that nobody read did fail.
+        # Vacuity guard: a prefetch that nobody read did fail, and the expected query destroyed it.
         wait_condition(
-            lambda: count_failed_prefetches(node, "Error")
-            + count_failed_prefetches(node, "Debug"),
-            lambda count: count > errors_before + debug_before,
+            count_destroyed,
+            lambda count: count > destroyed_before,
             max_attempts=300,
             delay=0.2,
         )
@@ -1141,17 +1154,22 @@ def test_cancelled_prefetch_is_not_logged_as_error(cluster, broken_s3, runner):
             request.get_answer_and_error()
 
 
-def test_read_error_before_cancellation_is_logged_as_error(cluster, broken_s3):
-    """An unread prefetch that failed with a read error is an error, also if its merge is cancelled later.
+@pytest.mark.parametrize("runner", ["drop", "kill"])
+def test_read_error_before_cancellation_is_logged_as_error(cluster, broken_s3, runner):
+    """An unread prefetch that failed with a read error is an error, also if its merge or query is cancelled later.
 
-    The merge waits for `a` and never reaches `b`. The read of `b` fails in the first part, and in
-    the second part it retries until `DROP TABLE` cancels the merge.
+    The merge or query waits for `a` and never reaches `b`, whose read fails. In `drop`, the read of
+    `b` in the second part retries until `DROP TABLE` cancels the merge.
     """
     node = cluster.instances["node"]
-    table = "t_failed_prefetch"
+    table = f"t_failed_prefetch_{runner}"
     a_keys, b_keys = create_vertical_merge_table(
-        node, table, num_parts=2, extra_settings=ASSIGNEE_SETTINGS
+        node,
+        table,
+        num_parts=1 if runner == "kill" else 2,
+        extra_settings=ASSIGNEE_SETTINGS if runner == "drop" else "",
     )
+    request = None
     try:
         errors_before = count_failed_prefetches(node, "Error", "upload does not exist")
         debug_before = count_failed_prefetches(node, "Debug")
@@ -1165,7 +1183,15 @@ def test_read_error_before_cancellation_is_logged_as_error(cluster, broken_s3):
         # Not retryable.
         broken_s3.setup_at_object_get(action="no_such_upload", key=b_keys[0])
 
-        node.query(f"SYSTEM START MERGES {table}")
+        # Not `node.query`: the reads of the query do not finish before the cancellation.
+        if runner == "kill":
+            request = node.get_query_request(
+                f"SELECT a, b FROM {table} FORMAT Null",
+                query_id=table,
+                settings={"max_threads": 1},
+            )
+        else:
+            node.query(f"SYSTEM START MERGES {table}")
         assert wait_for(
             node, read_errors_query, lambda v: int(v or 0) > read_errors_before
         ), "the prefetch of `b` did not fail"
@@ -1177,7 +1203,14 @@ def test_read_error_before_cancellation_is_logged_as_error(cluster, broken_s3):
             lambda v: int(v or 0) - attempts >= ATTEMPTS_TO_ACCRUE,
         ), "no read is retrying, so there is nothing to cancel"
 
-        node.query(f"DROP TABLE {table} SYNC")
+        if runner == "kill":
+            node.query(f"KILL QUERY WHERE query_id = '{table}' SYNC")
+            _, client_log = request.get_answer_and_error()
+            request = None
+            # Not the error of `b`: the query did not read that prefetch.
+            assert "QUERY_WAS_CANCELLED" in client_log, client_log
+        else:
+            node.query(f"DROP TABLE {table} SYNC")
 
         wait_condition(
             lambda: count_failed_prefetches(node, "Error", "upload does not exist"),
@@ -1185,13 +1218,16 @@ def test_read_error_before_cancellation_is_logged_as_error(cluster, broken_s3):
             max_attempts=300,
             delay=0.2,
         )
-        # The read of `b` in the second part, which the `DROP` cancelled.
-        wait_condition(
-            lambda: count_failed_prefetches(node, "Debug"),
-            lambda count: count > debug_before,
-            max_attempts=300,
-            delay=0.2,
-        )
+        if runner == "drop":
+            # The read of `b` in the second part, which the `DROP` cancelled.
+            wait_condition(
+                lambda: count_failed_prefetches(node, "Debug"),
+                lambda count: count > debug_before,
+                max_attempts=300,
+                delay=0.2,
+            )
     finally:
         broken_s3.reset()
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        if request is not None:
+            request.get_answer_and_error()
