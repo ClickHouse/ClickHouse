@@ -88,9 +88,6 @@ check() {
     CHECK_WHERES+=("$3")
 }
 
-# The change data feed applies the engine predicate whatever `delta_lake_enable_engine_predicate` says.
-is_cdf() { [[ "$1" == cdf ]]; }
-
 # Runs every check of one (mode, time zone) in one launch; each data query is followed by the
 # cumulative `DeltaLakeScannedFiles`, whose consecutive differences are the per-query file counts.
 run_batch() {
@@ -102,7 +99,7 @@ run_batch() {
         ids+=("$i")
         table="${CHECK_TABLES[$i]}"
         settings=""
-        is_cdf "${table}" && settings=" SETTINGS delta_lake_snapshot_start_version = 0"
+        [[ "${table}" == cdf ]] && settings=" SETTINGS delta_lake_snapshot_start_version = 0"
         batch+="SELECT arraySort(groupArray(toString(${TABLE_COLUMN[$table]}))) FROM deltaLakeLocal('${ROOT}/${table}')
                 WHERE ${CHECK_WHERES[$i]}${settings};
             SELECT sumIf(value, event = 'DeltaLakeScannedFiles') FROM system.events;"
@@ -147,8 +144,6 @@ run_all() {
         printf '%s [%s]: %s\n' "${table}" "${CHECK_TZS[$i]}" "${CHECK_WHERES[$i]}"
         diff -u <(printf '%s\n' "${OFF_ROWS[$i]}") <(printf '%s\n' "${ON_ROWS[$i]}") || true
         printf '%s\n' "${ON_ROWS[$i]}"
-        # The change data feed is pinned by its rows only.
-        is_cdf "${table}" && continue
         if [[ "${OFF_FILES[$i]}" != "${TABLE_FILES[$table]}" ]]; then
             printf 'Unexpected unpruned file count %s for: %s\n' "${OFF_FILES[$i]}" "${CHECK_WHERES[$i]}" >&2
             return 1

@@ -153,7 +153,10 @@ strings [UTC]: s = toFixedString('a', 3)
 2
 cdf [UTC]: d < toDateTime('2026-01-01 12:00:00', 'UTC')
 ['2025-12-31','2026-01-01']
+2
 cdf [UTC]: d > toDateTime('2026-01-01 00:00:00', 'Asia/Tokyo')
 ['2026-01-01','2026-01-02']
+2
 cdf [Pacific/Kiritimati]: d < toDateTime('2026-01-01 12:00:00', 'UTC')
 ['2025-12-31','2026-01-01','2026-01-02']
+3
