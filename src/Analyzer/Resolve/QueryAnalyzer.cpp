@@ -55,7 +55,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
@@ -86,6 +86,7 @@
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -1125,40 +1126,43 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-static void validateWatermarkSettings(
-    const WatermarkSettings & watermark,
+static void validateStreamColumnNamesOfTable(const StorageSnapshotPtr & storage_snapshot)
+{
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : storage_snapshot->metadata->getColumns())
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK or PROCTIME",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
+}
+
+static void validateWatermarkClause(
+    const TimeSettings & time_settings,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
 
-    /// Table should not contain stream columns in schema.
-    for (const auto & table_column : columns)
-        if (isStreamColumnName(table_column.name))
-            throw Exception(ErrorCodes::ILLEGAL_STREAM,
-                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
-                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
-                table_column.name);
-
     /// Watermark target column must exist in table.
-    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
+    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, time_settings.event_time_column);
     if (!column)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", watermark.time_attribute_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", time_settings.event_time_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
 
     if (!isDateOrDate32OrDateTimeOrDateTime64(column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", time_settings.event_time_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
-    auto expression_node = buildQueryTree(watermark.expression, scope.context);
+    auto expression_node = buildQueryTree(time_settings.watermark_expression, scope.context);
     if (hasTableExpressionNode(expression_node))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), time_settings.event_time_column, column->type->getName());
 
     /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
     if (hasTableExpressionNode(expression_node))
@@ -1175,14 +1179,14 @@ static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
-    if (!stream_settings.watermark)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
+    const auto time_attribute_type = tryGetTimeAttributeType(stream_settings, storage_snapshot);
+    if (!time_attribute_type)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK or PROCTIME");
 
     if (!stream_settings.subscribe_for_updates)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
 
-    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
-    PaneGrid::create(*stream_settings.window, *time_attribute.type);
+    PaneGrid::create(*stream_settings.window, *time_attribute_type);
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
@@ -1229,12 +1233,17 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                 const auto & stream_settings = table_expression_modifiers->getStreamSettings();
                 const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-                if (stream_settings->watermark)
+                if (stream_settings->time)
                 {
-                    if (stream_settings->unordered)
-                        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
+                    validateStreamColumnNamesOfTable(storage_snapshot);
 
-                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                    if (isEventTimeStream(*stream_settings))
+                    {
+                        if (stream_settings->unordered)
+                            throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
+
+                        validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
+                    }
                 }
 
                 if (stream_settings->window)
@@ -7512,6 +7521,8 @@ static bool getColumnsFromTableExpression(
 
 /// `ColumnsDescription::get` returns `ALIAS` columns after all physical ones, so censusing `kind`
 /// directly is not in schema order. `All` is in schema order: census it and keep what `kind` admits.
+/// The order comes from the metadata, because `StorageSnapshot::getColumns` excludes `EPHEMERAL` columns,
+/// and without them `All` is not in schema order either.
 static void appendColumnNamesInSchemaOrder(
     const StorageSnapshotPtr & storage_snapshot, GetColumnsOptions::Kind kind, Names & result_columns)
 {
@@ -7519,7 +7530,7 @@ static void appendColumnNamesInSchemaOrder(
     for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(kind).withSubcolumns()))
         admitted.insert(column.name);
 
-    for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
+    for (const auto & column : storage_snapshot->metadata->getColumns().get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
         if (admitted.contains(column.name))
             result_columns.push_back(column.name);
 }
@@ -7821,8 +7832,6 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 /// Added column should not conflict with existing column names
                 /// Virtual columns are resolvable names for this source too, so the new name must avoid them as well
                 NameSet existing_columns;
-                /// `initializeTableExpressionData` registers `EPHEMERAL` names as column
-                /// identifiers, so a synthesized name can collide with one.
                 if (!getColumnsFromTableExpression(
                         left_table_expression, existing_columns, GetColumnsOptions::All, VirtualsKind::All))
                     return nullptr;
@@ -9227,7 +9236,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
 /// Equal expressions hold equal values only if each column reads the same table expression: the same column of
 /// two identical table expressions on the two sides of an outer JOIN holds different values.
-static bool readSameColumnSources(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
+/// `isEqual` also ignores custom type names, so it does not tell the constant `true` (`Bool`) from `1` (`UInt8`).
+static bool holdSameValues(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
 {
     std::vector<std::pair<const IQueryTreeNode *, const IQueryTreeNode *>> nodes{{&lhs, &rhs}};
     while (!nodes.empty())
@@ -9240,6 +9250,12 @@ static bool readSameColumnSources(const IQueryTreeNode & lhs, const IQueryTreeNo
             auto lhs_source = lhs_column->getColumnSourceOrNull();
             if (lhs_source && lhs_source->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS
                 && lhs_source != rhs_node->as<ColumnNode>()->getColumnSourceOrNull())
+                return false;
+        }
+
+        if (const auto * lhs_constant = lhs_node->as<ConstantNode>())
+        {
+            if (!isSameType(*lhs_constant->getResultType(), *rhs_node->getResultType()))
                 return false;
         }
 
@@ -9289,7 +9305,7 @@ Names QueryAnalyzer::disambiguateDuplicateProjectionColumnNames(
             continue;
 
         if (projection_nodes[i]->isEqual(*projection_nodes[it->second])
-            && readSameColumnSources(*projection_nodes[i], *projection_nodes[it->second]))
+            && holdSameValues(*projection_nodes[i], *projection_nodes[it->second]))
             continue;
 
         /// A later `expr AS name` shadowing a same-named column from `*` (e.g. `SELECT *, 'x' AS c`) keeps
