@@ -252,6 +252,20 @@ private:
         bool allow_direct_read = true,
         const RPNBuilderFunctionTreeNode * condition_node = nullptr) const;
 
+    /// Answers a `LIKE` pattern by scanning the dictionary for matching tokens. A map key or value is tokenized on its own,
+    /// so it works like a string. Returns false if the pattern, the tokenizer or the settings do not allow the scan.
+    /// `allow_affix_patterns`: also accept patterns other than '%needle%', see `allow_arbitrary_patterns` of `stringLikeToPatterns`.
+    /// `allow_exact_mode`: read in `Exact` mode if the pattern allows it. Otherwise `direct_read_mode` is used.
+    bool trySearchLikePattern(
+        const String & function_name,
+        const Field & pattern,
+        bool case_insensitive,
+        bool ascii_case_folding,
+        bool allow_affix_patterns,
+        bool allow_exact_mode,
+        TextIndexDirectReadMode direct_read_mode,
+        RPNElement & out) const;
+
     /// `position(haystack, 'needle')`, `countSubstrings(haystack, 'needle')` and their `UTF8` and `CaseInsensitive` variants,
     /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
     bool traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
