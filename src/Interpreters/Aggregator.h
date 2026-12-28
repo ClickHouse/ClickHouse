@@ -228,6 +228,13 @@ public:
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
         [[nodiscard]] bool adaptiveMayThaw() const { return !adaptive_aggregator_disable_thaw; }
 
+        /// With a zero key threshold each new table would freeze immediately. A top-K heap keeps
+        /// its ordering boundary in the current table.
+        [[nodiscard]] bool adaptiveMayRelearn() const
+        {
+            return enable_adaptive_aggregator && adaptive_aggregator_freeze_threshold && !top_k;
+        }
+
         /// Top-K threshold merge (Fagin's Threshold Algorithm), set by the same plan optimization
         /// as `bucket_top_k` (never by users) when the plan proves this aggregation feeds
         /// `ORDER BY <the output of a single aggregate with a declared MergedValueBound> LIMIT n`.
@@ -472,10 +479,11 @@ public:
 
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
+    /// A producer can replace `active_table` before the block and keep its old table for the merge.
     /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
-        AggregatedDataVariants & result,
+        AggregatedDataVariantsPtr & active_table,
         ColumnRawPtrs & key_columns,
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
@@ -486,11 +494,11 @@ public:
     /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
-    /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
-    /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
-    /// (see `spillAdaptiveTable`). Hands its partitions and any pruning bins to the session. The bins include
-    /// the groups of the last table. A producer without bins, such as one still learning in its first table,
-    /// leaves the merge to include its groups in the bounds.
+    /// Finishes a producer. If the aggregation has spilled, writes its completed tables and its active
+    /// table to disk when each write frees enough memory. Hands any remaining completed tables, partitions
+    /// and pruning bins to the session. The bins include the groups of all the producer's tables.
+    /// For a producer without bins, such as one still learning in its first table, the merge includes
+    /// its groups in the bounds.
     /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
     /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
     /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
@@ -498,9 +506,9 @@ public:
     /// assembles the merge.
     void finishAdaptiveProducer(AggregatedDataVariants & local_variants, AdaptiveAggregationProducer & adaptive) const;
 
-    /// Serves a spill request of the memory scheduler for an adaptive producer: writes its staged records to the
-    /// session's spill streams and, if that releases less than `at_least_bytes`, its table as well (see
-    /// `spillAdaptiveTable`). Unlike the writes over the external-aggregation threshold, these skip the floor of
+    /// Serves a spill request of the memory scheduler. Writes staged records first, then completed tables,
+    /// then the active table, stopping once the writes release `at_least_bytes`.
+    /// Unlike the writes over the external-aggregation threshold, these skip the floor of
     /// `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least `min_bytes_to_spill`,
     /// while the floor keeps a query that stays over the threshold from writing on every block. Returns the
     /// released bytes.
@@ -1174,14 +1182,17 @@ private:
         bool all_keys_are_const,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Advances an adaptive producer's phase between blocks, in place of the baseline's conversion: writes
-    /// its staged records to disk when the query is `over_external_threshold`, thaws a frozen table whose
-    /// staged stream repeats, drops the distinct key counter of a thawed producer whose table holds nearly
-    /// all of its keys, and freezes a learning table at its bounds. A learning table counts the block's
-    /// `rows` toward the end of its slicing (see `adaptiveLearningSlices`). Returns false once the producer
-    /// is on the baseline path, whose checks then apply.
+    /// Advances the producer between blocks. Over the external threshold it spills staged records and
+    /// completed tables. A frozen producer can request a fresh table for the next block or thaw if its
+    /// staged stream repeats. A thawed producer drops the distinct key counter once its table holds nearly
+    /// all of its keys. A learning producer counts the block's `rows` toward the end of slicing
+    /// (see `adaptiveLearningSlices`) and freezes its table at its bounds. Returns false once the
+    /// producer is on the baseline path, whose checks then apply.
     bool advanceAdaptiveProducer(
         AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t rows, bool over_external_threshold) const;
+
+    /// Retains the frozen table for spill or merge and starts learning in a fresh table.
+    void startNewAdaptiveTable(AggregatedDataVariantsPtr & table, AdaptiveAggregationProducer & adaptive) const;
 
     /// Whether a learning table reached a bound of the freeze: its key count or the bytes of its hash-table buffer (see
     /// `AggregatedDataVariants::hashTableBufferBytes`).
@@ -1417,7 +1428,7 @@ private:
 
     /// Accounts the producer's batch of misses, which `appendDelayedRecords` staged with `staged`, then clears the
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
-    /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
+    /// and its footprint and sampled hashes to the evidence for relearning and thawing.
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
@@ -1589,6 +1600,9 @@ private:
     void spillAdaptiveTable(
         AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, MemoryTracker * aggregator_tracker) const;
 
+    /// Writes completed local tables using the same partition streams as the active table.
+    size_t spillCompletedTables(AdaptiveAggregationProducer & adaptive) const;
+
     /// Counts the groups written from one table and their uncompressed bytes, including streamed states.
     struct WrittenGroups
     {
@@ -1599,9 +1613,9 @@ private:
     template <typename Method>
     auto spilledGroupRecordFormat() const;
 
-    /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
-    /// `TableGroupsWriter`).
-    WrittenGroups writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const;
+    /// Accounts for a local table's merge work and top-K ranks, then writes its groups to the
+    /// producer's spill streams and counts them.
+    WrittenGroups writeTableGroups(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const;
     template <typename Method>
     class TableGroupsWriter;
 
