@@ -211,6 +211,8 @@ parts 会在逻辑上划分为多个分段，以便在并行读取时分配给�
 
 通过分析查询计划，决定是否使用并行副本以及在何处使用，而不是基于查询树进行分析。因此，发送到远程副本的是计划片段而非 SQL 查询。Experimental。
 
+只有当 [cluster&#95;for&#95;parallel&#95;replicas](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 中的集群配置了 `secret` (且其所有服务器上的值均相同) ，或者副本启用了服务器设置 `process_query_plan_packet` 时，副本才会接受来自其他服务器的计划片段。否则，使用并行副本的查询会失败，并报错 `SUPPORT_IS_DISABLED`。对于 `Distributed` 表，或作用于命名集群的 `cluster` 和 `remote` 表函数，需要配置 `secret` 的是该命名集群。
+
 对分布式 `INSERT SELECT` ([parallel&#95;distributed&#95;insert&#95;select](/zh/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2) 不起作用。这种情况下，整个 `INSERT` 会作为查询发送到每个副本：执行该查询的副本采用基于查询树的实现进行读取，而发起服务器也作为其中一个副本参与执行，因此同样采用该实现。
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}

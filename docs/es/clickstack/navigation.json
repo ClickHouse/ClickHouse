@@ -237,6 +237,7 @@
             "es/clickstack/observability/integration-partners/index",
             "es/clickstack/observability/integration-partners/bindplane",
             "es/clickstack/observability/integration-partners/bitdrift",
+            "es/clickstack/observability/integration-partners/encore",
             "es/clickstack/observability/integration-partners/odigos",
             "es/clickstack/observability/integration-partners/telflo"
           ]

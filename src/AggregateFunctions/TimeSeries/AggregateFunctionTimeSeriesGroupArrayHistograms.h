@@ -231,7 +231,8 @@ private:
         {
             if (num_unique == 0 || candidate.timestamp != samples[num_unique - 1].timestamp)
             {
-                samples[num_unique++] = candidate;
+                samples[num_unique] = candidate;
+                ++num_unique;
                 continue;
             }
 
@@ -290,8 +291,8 @@ public:
         const auto & array_type = typeid_cast<const DataTypeArray &>(*argument_types_[0]);
         const auto & tuple_type = typeid_cast<const DataTypeTuple &>(*array_type.getNestedType());
         if (tuple_type.hasExplicitNames())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements()));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

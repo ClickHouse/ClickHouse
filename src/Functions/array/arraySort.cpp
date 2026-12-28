@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/array/arraySort.h>
 #include <Functions/array/arraySortKeys.h>
@@ -156,7 +157,9 @@ bool trySortRangesByKeys(
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
         values = &nullable->getNestedColumn();
-        null_map = nullable->getNullMapData().data();
+        /// A column without a null map has no NULLs.
+        if (auto nullable_null_map = nullable->tryGetNullMapData())
+            null_map = nullable_null_map->data();
     }
 
     const size_t key_size = getSortKeySize(*values);
@@ -188,10 +191,15 @@ void sortRangesByColumn(
     {
         sortRanges(offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped));
     }
-    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
+    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped); nullable && !nullable->hasNullMap())
+    {
+        /// A column without a null map has no NULLs.
+        sortRangesByColumn<positive>(offsets, nullable->getNestedColumn(), limit_column, permutation);
+    }
+    else if (nullable)
     {
         const IColumn & nested_column = nullable->getNestedColumn();
-        NullMapView null_map = nullable->getNullMapData();
+        NullMapView null_map = *nullable->tryGetNullMapData();
 
         if (checkAndGetColumn<ColumnString>(&nested_column))
             sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map));
@@ -279,6 +287,22 @@ ColumnPtr trySortNumericValues(const ColumnArray & array)
 }
 
 template <bool positive, bool is_partial>
+bool ArraySortImpl<positive, is_partial>::isIdempotent(const ColumnsWithTypeAndName & arguments)
+{
+    if (is_partial || arguments.size() != 1)
+        return false;
+
+    /// The sort is not stable, so the elements that compare equal must be the same value. It is not so for `0.` and `-0.`.
+    const auto * array_type = typeid_cast<const DataTypeArray *>(arguments[0].type.get());
+    if (!array_type)
+        return false;
+
+    const auto & element_type = array_type->getNestedType();
+    return !element_type->lowCardinality() && element_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion()
+        && !hasTypeThatCanContainFloat(element_type);
+}
+
+template <bool positive, bool is_partial>
 ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     const ColumnArray & array,
     ColumnPtr mapped,
@@ -310,9 +334,14 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
+    /// A `Nullable` column without a null map has no NULLs: sort by its nested column.
+    const IColumn * sort_column = mapped.get();
+    if (const auto * nullable = checkAndGetColumn<ColumnNullable>(sort_column); nullable && !nullable->hasNullMap())
+        sort_column = &nullable->getNestedColumn();
+
     ColumnArray::OffsetsView offsets = array.getOffsets();
-    if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
-        sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
+    if (!trySortRangesByKeys(offsets, *sort_column, positive, limit_column, permutation))
+        sortRangesByColumn<positive>(offsets, *sort_column, limit_column, permutation);
 
     return ColumnArray::create(array.getData().permute(permutation, 0), array.getOffsetsPtr());
 }

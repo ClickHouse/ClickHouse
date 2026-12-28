@@ -25,7 +25,7 @@ class OneSchemaReader final : public IExternalSchemaReader
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"dummy", std::make_shared<DataTypeUInt8>()}};
+        return {{"dummy", make_intrusive<DataTypeUInt8>()}};
     }
 };
 

@@ -43,7 +43,6 @@
 #include <fmt/format.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -94,6 +93,12 @@ static Int64 getCurrentSnapshotId(const Poco::JSON::Object::Ptr & metadata_objec
     if (!metadata_object->has(Iceberg::f_current_snapshot_id) || metadata_object->isNull(Iceberg::f_current_snapshot_id))
         return -1;
     return metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
+}
+
+/// The next metadata file keeps the codec of the file it replaces, `base_codec`. `None` means that the base file name carries no codec.
+static CompressionMethod getCodecOfNextMetadataFile(CompressionMethod base_codec, const PersistentTableComponents & persistent_table_components)
+{
+    return base_codec != CompressionMethod::None ? base_codec : persistent_table_components.metadata_compression_method;
 }
 
 /// Cheap pre-check for `compactIcebergManifests`: read just the current manifest list and report whether its entry count exceeds `threshold`.
@@ -312,9 +317,7 @@ CommitOutcome commitCompactedMetadata(
     const StorageID & table_id,
     LoggerPtr log)
 {
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(metadata_object, oss, 4);
-    std::string json_representation = removeEscapedSlashes(oss.str());
+    std::string json_representation = stringifyJSON(metadata_object, 4);
 
     auto hint_path = generator.generateVersionHint();
     LOG_INFO(log, "Committing metadata file: {}", path_resolver.resolve(metadata_info.path));
@@ -420,7 +423,7 @@ static bool writeConsolidatedManifestFile(
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage, ContextPtr context,
     SharedHeader sample_block_,
-    String write_format,
+    const String & write_format,
     CompressionMethod compression_method,
     const DataLakeStorageSettings & data_lake_settings,
     std::shared_ptr<DataLake::ICatalog> catalog,
@@ -549,7 +552,7 @@ static bool writeConsolidatedManifestFile(
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "OPTIMIZE TABLE ... MANIFEST is not supported for Iceberg tables with partition values that cannot be written: "
-            "e.g. of a nested or `binary` source column");
+            "e.g. of a nested source column");
 
     // Create file name generator for new metadata files
     FileNamesGenerator generator(
@@ -689,7 +692,7 @@ void compactIcebergManifests(
         if (attempt > 0)
             LOG_INFO(log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
 
-        const auto [metadata_version, metadata_file_path, _, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+        const auto [metadata_version, metadata_file_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
             object_storage_,
             catalog,
             table_id.getTableName(),
@@ -708,8 +711,6 @@ void compactIcebergManifests(
             persistent_table_components.metadata_cache,
             context_,
             log,
-            /// Read the selected file with the codec that belongs to it.
-            getCompressionMethodFromMetadataFile(metadata_file_path),
             persistent_table_components.table_uuid));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
@@ -744,7 +745,7 @@ void compactIcebergManifests(
                 context_,
                 sample_block_,
                 write_format,
-                persistent_table_components.metadata_compression_method,
+                getCodecOfNextMetadataFile(compression_method, persistent_table_components),
                 data_lake_settings,
                 catalog,
                 table_id))
@@ -795,6 +796,7 @@ RewrittenDataFile rewriteDataFile(
     Int32 current_schema_id,
     Poco::JSON::Array::Ptr current_schema_fields,
     SharedHeader current_header,
+    const IcebergNameMappingPtr & name_mapping,
     FileNamesGenerator & generator,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
@@ -845,8 +847,10 @@ RewrittenDataFile rewriteDataFile(
     FormatSettings read_format_settings = iceberg_format_settings;
     /// The output keeps the source's row order, so it can keep its `sort_order_id`.
     read_format_settings.parquet.preserve_order = true;
-    auto input_format_filter_info
-        = std::make_shared<FormatFilterInfo>(nullptr, context, schema_processor.getColumnMapperById(source_schema_id), nullptr, nullptr);
+    auto column_mapper = schema_processor.getColumnMapperById(source_schema_id);
+    if (column_mapper)
+        column_mapper->setIcebergNameMapping(name_mapping);
+    auto input_format_filter_info = std::make_shared<FormatFilterInfo>(nullptr, context, std::move(column_mapper), nullptr, nullptr);
     input_format_filter_info->need_row_numbers = true;
     auto input_format = FormatFactory::instance().getInput(
         source_format,
@@ -991,7 +995,7 @@ void compactIcebergTable(
             if (attempt > 0)
                 LOG_INFO(log, "Retrying data compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
 
-            const auto [metadata_version, metadata_file_path, _, base_catalog_metadata_location]
+            const auto [metadata_version, metadata_file_path, compression_method, base_catalog_metadata_location]
                 = getLatestMetadataFileAndVersionWithCatalog(
                 object_storage,
                 catalog,
@@ -1011,7 +1015,6 @@ void compactIcebergTable(
                 persistent_table_components.metadata_cache,
                 context,
                 log,
-                getCompressionMethodFromMetadataFile(metadata_file_path),
                 persistent_table_components.table_uuid));
 
             if (metadata_object->getValue<Int32>(Iceberg::f_format_version) != 2)
@@ -1044,6 +1047,9 @@ void compactIcebergTable(
                 IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(current_snapshot)),
                 log);
 
+            const auto partition_specs = Iceberg::tryGetPartitionSpecs(metadata_object);
+            const auto name_mapping = Iceberg::getNameMapping(metadata_object);
+
             /// Totals are recomputed from the live entries: the stored ones may be inexact.
             SnapshotSummaryTotals totals;
             std::vector<std::pair<ManifestFileCacheKey, std::vector<ProcessedManifestFileEntryPtr>>> data_manifests;
@@ -1059,7 +1065,8 @@ void compactIcebergTable(
                     log,
                     manifest_file,
                     current_schema_id,
-                    metadata_object->getValue<Int32>(Iceberg::f_format_version));
+                    metadata_object->getValue<Int32>(Iceberg::f_format_version),
+                    partition_specs);
                 if (manifest_file.content_type == ManifestFileContentType::DELETE)
                 {
                     if (const auto & equality_deletes = files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE);
@@ -1194,7 +1201,7 @@ void compactIcebergTable(
             FileNamesGenerator generator(
                 path_resolver.getTableLocation(),
                 /* use_uuid_in_metadata */ catalog != nullptr,
-                persistent_table_components.metadata_compression_method,
+                getCodecOfNextMetadataFile(compression_method, persistent_table_components),
                 write_format);
             generator.setVersion(metadata_version + 1);
             if (metadata_object->has(Iceberg::f_properties))
@@ -1247,6 +1254,7 @@ void compactIcebergTable(
                         current_schema_id,
                         current_schema->getArray(Iceberg::f_fields),
                         current_header,
+                        name_mapping,
                         generator,
                         persistent_table_components,
                         object_storage,

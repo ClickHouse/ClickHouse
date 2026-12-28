@@ -308,7 +308,8 @@ private:
     static uintptr_t makeFieldList(void * data, uintptr_t capacity_hint)
     {
         SchemaVisitorData * state = static_cast<SchemaVisitorData *>(data);
-        size_t id = state->list_counter++;
+        size_t id = state->list_counter;
+        ++state->list_counter;
 
         auto list = std::make_unique<SchemaVisitorData::Fields>();
         if (capacity_hint > 0)
@@ -556,25 +557,25 @@ DB::NamesAndTypesList SchemaVisitorData::getNamesAndTypesFromList(
         {
             type = DB::DataTypeFactory::instance().get("Bool");
             if (field.nullable)
-                type = std::make_shared<DB::DataTypeNullable>(type);
+                type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
         else if (field.type == DB::TypeIndex::Decimal32)
         {
             type = DB::createDecimal<DB::DataTypeDecimal>(field.precision, field.scale);
             if (field.nullable)
-                type = std::make_shared<DB::DataTypeNullable>(type);
+                type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
         else if (field.type == DB::TypeIndex::DateTime64)
         {
-            type = std::make_shared<DB::DataTypeDateTime64>(6);
+            type = DB::make_intrusive<DB::DataTypeDateTime64>(6);
             if (field.nullable)
-                type = std::make_shared<DB::DataTypeNullable>(type);
+                type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
         else if (DB::isSimpleDataType(field.type))
         {
             type = DB::getSimpleDataTypeFromTypeIndex(field.type);
             if (field.nullable)
-                type = std::make_shared<DB::DataTypeNullable>(type);
+                type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
         else
         {
@@ -597,7 +598,7 @@ DB::NamesAndTypesList SchemaVisitorData::getNamesAndTypesFromList(
             {
                 auto child_names_and_types = getNamesAndTypesFromList(
                     field.child_list_id, field_logical_path, field_physical_path, field_writer_path, ParentKind::Struct, result);
-                type = std::make_shared<DB::DataTypeTuple>(child_names_and_types.getTypes(), child_names_and_types.getNames());
+                type = DB::make_intrusive<DB::DataTypeTuple>(child_names_and_types.getTypes(), child_names_and_types.getNames());
             }
             else if (which.isArray())
             {
@@ -611,7 +612,7 @@ DB::NamesAndTypesList SchemaVisitorData::getNamesAndTypesFromList(
                         child_types.size());
                 }
 
-                type = std::make_shared<DB::DataTypeArray>(child_types.getTypes()[0]);
+                type = DB::make_intrusive<DB::DataTypeArray>(child_types.getTypes()[0]);
             }
             else if (which.isMap())
             {
@@ -625,7 +626,7 @@ DB::NamesAndTypesList SchemaVisitorData::getNamesAndTypesFromList(
                         "Unexpected number of types in array: {}",
                         child_types.size());
                 }
-                type = std::make_shared<DB::DataTypeMap>(child_types[0], child_types[1]);
+                type = DB::make_intrusive<DB::DataTypeMap>(child_types[0], child_types[1]);
             }
             else
             {
@@ -819,7 +820,8 @@ uintptr_t deltaMakeFieldList(void * data, uintptr_t reserve)
         return 0;
     try
     {
-        size_t id = v->counter++;
+        size_t id = v->counter;
+        ++v->counter;
         auto & list = v->lists[id];
         if (reserve > 0)
             list.reserve(reserve);
