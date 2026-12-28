@@ -149,8 +149,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -1783,7 +1781,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         for (const auto & try_result : try_results)
         {
             min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},
@@ -1852,6 +1851,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case
@@ -2836,6 +2840,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
         /// The sharding key.
         .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
@@ -3280,6 +3285,7 @@ void registerStorageRemote(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
         .is_expression_argument_fn = isRemoteExpressionArgument,
     };

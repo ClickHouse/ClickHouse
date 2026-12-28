@@ -4,10 +4,16 @@
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>
 #include <Core/Joins.h>
+#include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/getLeastSupertype.h>
+#include <Functions/indexHint.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
+#include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+
+#include <optional>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -37,6 +43,65 @@ bool outputsPreservedRowsOnce(const JoinStepLogical & join, const QueryPlan::Nod
         default:
             return false;
     }
+}
+
+/// Whether `predicateOperandsToCommonType` rejects the types of a key when the join is built.
+bool hasIncomparableKeys(const JoinStepLogical & join)
+{
+    const auto & join_settings = join.getJoinSettings();
+
+    /// `InequalityJoin` evaluates the equalities as a filter.
+    if (isInequalityJoinPreferred(join.getJoinOperator(), join_settings))
+        return false;
+
+    const auto has_incomparable = [&](const VectorWithMemoryTracking<JoinActionRef> & conditions) -> std::optional<bool>
+    {
+        std::optional<bool> result;
+        for (const auto & condition : conditions)
+        {
+            const auto [op, lhs, rhs] = condition.asBinaryPredicate();
+            if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+                continue;
+            if (!(lhs.fromLeft() && rhs.fromRight()) && !(lhs.fromRight() && rhs.fromLeft()))
+                continue;
+
+            const auto lhs_type = lhs.getType();
+            const auto rhs_type = rhs.getType();
+            if (!join_settings.allow_dynamic_type_in_join_keys && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
+                return true;
+            if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type})
+                && (op == JoinConditionOperator::NullSafeEquals || !JoinCommon::tryGetCommonSubtypeForJoinKeys(lhs_type, rhs_type)))
+                return true;
+            result = false;
+        }
+        return result;
+    };
+
+    /// `indexHint` is dropped when the join is built.
+    auto conditions = join.getJoinOperator().expression;
+    std::erase_if(conditions, [](const JoinActionRef & condition)
+    {
+        const auto * node = condition.getNode();
+        return node->type == ActionsDAG::ActionType::FUNCTION && FunctionIndexHint::tryGet(node->function_base);
+    });
+
+    if (const auto incomparable = has_incomparable(conditions))
+        return *incomparable;
+
+    if (conditions.size() != 1 || !conditions.front().isFunction(JoinConditionOperator::Or))
+        return false;
+
+    /// Each disjunct has keys of its own. If one has none, the join is not executed by keys.
+    for (const auto & disjunct : conditions.front().getArguments())
+    {
+        const auto incomparable = has_incomparable(
+            disjunct.isFunction(JoinConditionOperator::And) ? disjunct.getArguments() : VectorWithMemoryTracking<JoinActionRef>{disjunct});
+        if (!incomparable)
+            return false;
+        if (*incomparable)
+            return true;
+    }
+    return false;
 }
 
 }
@@ -72,6 +137,9 @@ size_t tryRemoveUnusedJoin(QueryPlan::Node * node, QueryPlan::Nodes & /*nodes*/,
     /// against the kind and strictness of the join only when the join is built.
     /// The producers of an exchange wait for the other side to read it.
     if (canProduceTotals(other_node) || isPreparedJoinStorage(*node->children.back()) || readsExchange(other_node))
+        return 0;
+
+    if (hasIncomparableKeys(*join))
         return 0;
 
     /// What the join outputs is computed from the preserved side alone, so an expression over it does the same.

@@ -1857,6 +1857,7 @@ If current value drops below the threshold, the entry is removed from the table.
 The table can be configured with these settings:
 
 - [max_table_num_to_warn](/reference/settings/server-settings/settings/max-table#max_table_num_to_warn)
+- [max_replicated_table_num_to_warn](/reference/settings/server-settings/settings/max-replicated#max_replicated_table_num_to_warn)
 - [max_database_num_to_warn](/reference/settings/server-settings/settings/max-database#max_database_num_to_warn)
 - [max_dictionary_num_to_warn](/reference/settings/server-settings/settings/max-dictionary#max_dictionary_num_to_warn)
 - [max_view_num_to_warn](/reference/settings/server-settings/settings/max-view#max_view_num_to_warn)
