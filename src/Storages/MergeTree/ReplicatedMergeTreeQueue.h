@@ -386,6 +386,9 @@ private:
     /// It will allow to make some progress before failing and remain operational even in extreme cases.
     size_t current_multi_batch_size = 1;
 
+    /// Throws ABORTED if a patch part spans a block number that a lightweight update holds locked, and that lock is gone in Keeper.
+    void checkLightweightUpdateBlockNumbersAreLocked(const MergeTreeData::IMutationsSnapshot::Params & params, const MergeTreeData::DataPartsVector & patch_parts) const;
+
 public:
     ReplicatedMergeTreeQueue(StorageReplicatedMergeTree & storage_, ReplicatedMergeTreeMergeStrategyPicker & merge_strategy_picker_);
     ~ReplicatedMergeTreeQueue() = default;
@@ -529,6 +532,9 @@ public:
     /// Mark finished mutations as done. If the function needs to be called again at some later time
     /// (because some mutations are probably done but we are not sure yet), returns true.
     bool tryFinalizeMutations(zkutil::ZooKeeperPtr zookeeper);
+
+    /// Marks a mutation not newer than `mutation_pointer` as done. Requires `state_mutex`.
+    void markMutationDoneByPointer(const String & znode, MutationStatus & mutation, std::lock_guard<SharedMutex> & state_lock);
 
     /// Checks that part is already in virtual parts
     bool isVirtualPart(const MergeTreeData::DataPartPtr & data_part) const;
