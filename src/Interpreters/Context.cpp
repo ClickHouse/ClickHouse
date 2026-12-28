@@ -4184,6 +4184,20 @@ void Context::clearViewSource()
     view_source.reset();
 }
 
+
+void Context::ignoreCallerFiltersForViewSource()
+{
+    view_source_additional_table_filters = std::make_shared<const Map>();
+}
+
+
+const Map & Context::getAdditionalTableFilters(const IStorage & storage) const
+{
+    if (view_source_additional_table_filters && &storage == view_source.get())
+        return *view_source_additional_table_filters;
+    return getSettingsRef()[Setting::additional_table_filters].value;
+}
+
 bool Context::displaySecretsInShowAndSelect() const
 {
     return shared->server_settings[ServerSetting::display_secrets_in_show_and_select];
@@ -4589,6 +4603,10 @@ void Context::clampToSettingsConstraints(SettingsChanges & changes, SettingSourc
 
 NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
 {
+    std::optional<Map> outer_filters;
+    if (view_source_additional_table_filters)
+        outer_filters = getSettingsRef()[Setting::additional_table_filters].value;
+
     /// Clamping the whole clause as a batch would check every change against the settings as they were
     /// before the clause - so `SETTINGS use_query_cache = 1, use_query_cache = 0` could resolve differently
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
@@ -4620,6 +4638,11 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
                 effective.default_settings.push_back(name);
         effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
+
+    /// A clause can set the filters that the outer query already has.
+    if (const auto & filters = getSettingsRef()[Setting::additional_table_filters].value;
+        outer_filters && (filters != *outer_filters || effective.changes.tryGet("additional_table_filters")))
+        view_source_additional_table_filters = std::make_shared<const Map>(filters);
 
     return effective;
 }

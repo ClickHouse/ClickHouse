@@ -1241,12 +1241,11 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     if (storage->isSyntheticDataSource())
         return;
 
-    const auto & settings = query_context->getSettingsRef();
-
-    auto const & additional_filters = settings[Setting::additional_table_filters].value;
+    const auto & additional_filters = query_context->getAdditionalTableFilters(*storage);
     if (additional_filters.empty())
         return;
 
+    const auto & settings = query_context->getSettingsRef();
     auto const & storage_id = storage->getStorageID();
 
     for (const auto & additional_filter : additional_filters)
