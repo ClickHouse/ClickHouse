@@ -166,7 +166,7 @@ void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregat
                 add(i, conditions[i] != 0 ? values[i] : 0);
             break;
     }
-    bins.countPositiveSumRecords(total);
+    bins.countPositiveSumRecords(total, top_k_having_rank.value_or(0), bucket_top_k_positive_sum_signed);
 }
 
 void Aggregator::accountStagedBatch(
@@ -681,7 +681,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
     if (params.bucket_top_k_ascending && !collects_statistics)
         best_possible_rank = bucket_top_k_min_rank;
     shared.top_k_threshold = std::make_unique<AdaptiveTopKThreshold>(
-        params.bucket_top_k, params.bucket_top_k_ascending, best_possible_rank, shared.top_k_floor);
+        params.bucket_top_k, params.bucket_top_k_ascending, best_possible_rank, shared.top_k_floor, top_k_having_rank);
 
     shared.top_k_null_key.offerBeforeMerge(
         *shared.top_k_threshold, params.bucket_top_k_ascending, /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult);

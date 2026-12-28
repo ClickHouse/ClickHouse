@@ -1653,8 +1653,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
 
     /// A top-K or a `HAVING` filter can remove keys from the output. The statistics need the bytes of
     /// all keys and a sample for a chunk that kept none. Both statistics and top-K use one chunk per unit.
-    /// A group ranked worse than the threshold already has `bucket_top_k` groups ahead of it.
-    /// Without a known floor the threshold admits every rank until the first selection.
+    /// The threshold discards groups that fail `HAVING` or already have `bucket_top_k` groups ahead.
     UntruncatedAggregationKeys untruncated_keys;
     auto * threshold = session.top_k_threshold.get();
     auto chunks = convertOneBucketToChunks(
