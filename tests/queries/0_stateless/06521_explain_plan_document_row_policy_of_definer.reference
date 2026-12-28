@@ -1,0 +1,15 @@
+view_of_definer
+Bob
+as another user or with other roles, and the table has a row policy
+view_of_invoker
+Ann
+"op": "read"
+view_without_policy
+Eve
+"op": "read"
+the reader has no grant: the query, then the document
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+the reader has a grant
+Ann
+Ann

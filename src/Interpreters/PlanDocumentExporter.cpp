@@ -1597,6 +1597,16 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: `RUN PLAN` would not apply the row policies to the table {} in the same way as this query",
                 storage.getStorageID().getNameForLogs());
+
+        /// The same policy can give other rows to another user: it can call a function such as `currentRoles`.
+        const bool is_read_as_this_user = context_of_read->getUserID() == context->getUserID()
+            && context_of_read->getCurrentRoles() == context->getCurrentRoles()
+            && context_of_read->getEnabledRoles() == context->getEnabledRoles();
+        if (!inside_read.empty() && !is_read_as_this_user)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a view reads the table {} as another user or with other roles, and the table has a row policy. "
+                "`RUN PLAN` reads the table as the user who runs it, so it could return other rows",
+                storage.getStorageID().getNameForLogs());
     }
 
     /// `header` has the columns of the read that the plan above it uses.
