@@ -11,6 +11,8 @@ ch1 = cluster.add_instance(
         "configs/config.d/distributed_ddl.xml",
     ],
     with_zookeeper=True,
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    keeper_required_feature_flags=["increment"],
     macros={"replica": "node1"},
     stay_alive=True,
 )
@@ -21,6 +23,8 @@ ch2 = cluster.add_instance(
         "configs/config.d/distributed_ddl.xml",
     ],
     with_zookeeper=True,
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    keeper_required_feature_flags=["increment"],
     macros={"replica": "node2"},
 )
 

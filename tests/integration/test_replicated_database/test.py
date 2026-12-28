@@ -27,6 +27,8 @@ KEEPER_FEATURE_FLAGS = [
     "list_with_stat_and_data",
     "check_stat",
     "filtered_list",
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    "increment",
 ]
 
 main_node = cluster.add_instance(

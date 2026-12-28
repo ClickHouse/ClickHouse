@@ -8,6 +8,8 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node1",
     with_zookeeper=True,
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    keeper_required_feature_flags=["increment"],
     macros={"replica": "r1"},
     main_configs=["config/config.xml", "config/config1.xml", "config/backups.xml"],
     user_configs=["config/users_named_collections.xml"],
@@ -16,6 +18,8 @@ node = cluster.add_instance(
 node2 = cluster.add_instance(
     "node2",
     with_zookeeper=True,
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    keeper_required_feature_flags=["increment"],
     macros={"replica": "r2"},
     main_configs=["config/config.xml", "config/config2.xml", "config/named_collections.xml"],
 )
