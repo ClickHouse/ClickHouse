@@ -6,6 +6,7 @@
 #include <Processors/ISource.h>
 
 #include <memory>
+#include <optional>
 
 
 namespace DB
@@ -48,6 +49,10 @@ public:
     static size_t calculateMaxMergedBlockSize(
         size_t max_block_rows, size_t preferred_block_bytes, size_t input_rows, size_t input_bytes);
 
+    /// Reuses the spill writer's row size estimate for the final merge. Empty input and
+    /// merges with byte sizing disabled keep the configured row limit.
+    [[nodiscard]] size_t calculateMaxMergedBlockSize(size_t max_block_rows, size_t preferred_block_bytes) const;
+
     /// Returns the row limit after applying the optional byte target.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
@@ -60,6 +65,7 @@ private:
     SortQueueVariants queue_variants;
     size_t total_merged_rows = 0;
     size_t total_input_rows = 0;
+    std::optional<size_t> estimated_output_bytes;
 
     SortCursorImpls cursors;
 

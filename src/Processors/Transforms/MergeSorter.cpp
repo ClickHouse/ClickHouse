@@ -36,7 +36,7 @@ class MergeSorter::ColumnWriter
 {
 public:
     ColumnWriter(const Chunks & inputs_, size_t total_rows, size_t max_block_rows);
-    [[nodiscard]] size_t estimateOutputBytes() const;
+    [[nodiscard]] size_t estimateOutputBytes(const Block & header, const SortDescription & description) const;
     void beginBlock(size_t max_rows);
     void appendRange(size_t source, size_t start, size_t length);
     Chunk finishBlock();
@@ -223,29 +223,49 @@ void MergeSorter::ColumnWriter::addDeferredColumn(size_t position, Sources sourc
     prototypes[position] = column.sources.front();
 }
 
-size_t MergeSorter::ColumnWriter::estimateOutputBytes() const
+size_t MergeSorter::ColumnWriter::estimateOutputBytes(const Block & header, const SortDescription & description) const
 {
-    size_t bytes = 0;
-    for (const auto & input : inputs)
-        bytes += input.allocatedBytes();
+    /// The writer can copy indexes, expand only short values in a replicated output, or gather all
+    /// values into a plain column. For example, expanding eight copies of a 512-byte string takes
+    /// 4096 bytes of string data.
+    enum class Expansion : UInt8
+    {
+        None,
+        ShortValues,
+        Full,
+    };
 
-    /// A compact input can expand considerably in a spill block. For example,
-    /// a 512-byte string repeated eight times becomes 4096 bytes of string data.
+    VectorWithMemoryTracking<Expansion> expansion(prototypes.size(), Expansion::None);
     for (const auto & column : deferred_columns)
     {
-        const bool replicated_output = prototypes[column.position]->isReplicated();
-        if (column.indexes.empty() && !replicated_output)
-            continue;
+        if (!column.indexes.empty())
+            expansion[column.position] = Expansion::Full;
+        else if (prototypes[column.position]->isReplicated())
+            expansion[column.position] = Expansion::ShortValues;
+    }
 
-        for (const auto & input : inputs)
+    /// The external merge materializes sort keys even when the spill writer can copy
+    /// their indexes. Count each key once, including keys that also expand on write.
+    for (const auto & key : description)
+        expansion[header.getPositionByName(key.column_name)] = Expansion::Full;
+
+    size_t bytes = 0;
+    for (const auto & input : inputs)
+    {
+        const auto & input_columns = input.getColumns();
+        for (size_t position = 0; position < input_columns.size(); ++position)
         {
-            const auto * source = typeid_cast<const ColumnReplicated *>(input.getColumns()[column.position].get());
-            if (!source || (replicated_output && source->insertsKeepOneCopyOfNestedRows()))
-                continue;
+            const auto & column = input_columns[position];
+            const auto policy = expansion[position];
+            const auto * replicated = policy == Expansion::None ? nullptr : typeid_cast<const ColumnReplicated *>(column.get());
+            const bool expand = replicated && (policy == Expansion::Full || !replicated->insertsKeepOneCopyOfNestedRows());
+            const size_t column_bytes = expand ? replicated->estimateByteSizeOfFull() : column->allocatedBytes();
+            if (common::addOverflow(bytes, column_bytes, bytes))
+                return std::numeric_limits<size_t>::max();
 
-            /// A mixed replicated output still copies short values, but keeps the indexes.
-            bytes -= replicated_output ? source->getNestedColumn()->allocatedBytes() : source->allocatedBytes();
-            if (common::addOverflow(bytes, source->estimateByteSizeOfFull(), bytes))
+            /// A replicated output keeps its indexes even when it copies a short value for each row.
+            if (expand && policy == Expansion::ShortValues
+                && common::addOverflow(bytes, replicated->getIndexesColumn()->allocatedBytes(), bytes))
                 return std::numeric_limits<size_t>::max();
         }
     }
@@ -398,8 +418,10 @@ MergeSorter::MergeSorter(
 
     writer = std::make_unique<ColumnWriter>(chunks, total_input_rows, nextBlockCapacity());
     if (preferred_block_bytes)
-        max_merged_block_size = calculateMaxMergedBlockSize(
-            max_merged_block_size, preferred_block_bytes, total_input_rows, writer->estimateOutputBytes());
+    {
+        estimated_output_bytes = writer->estimateOutputBytes(*header, description);
+        max_merged_block_size = calculateMaxMergedBlockSize(max_merged_block_size, preferred_block_bytes);
+    }
 
     cursors.reserve(chunks.size());
     for (size_t i = 0; i < chunks.size(); ++i)
@@ -477,6 +499,13 @@ bool MergeSorter::prepareSortKeys(const Block & header, const SortDescription & 
     return has_replicated_keys;
 }
 
+
+size_t MergeSorter::calculateMaxMergedBlockSize(size_t max_block_rows, size_t preferred_block_bytes) const
+{
+    if (!estimated_output_bytes)
+        return max_block_rows;
+    return calculateMaxMergedBlockSize(max_block_rows, preferred_block_bytes, total_input_rows, *estimated_output_bytes);
+}
 
 size_t MergeSorter::calculateMaxMergedBlockSize(
     size_t max_block_rows, size_t preferred_block_bytes, size_t input_rows, size_t input_bytes)

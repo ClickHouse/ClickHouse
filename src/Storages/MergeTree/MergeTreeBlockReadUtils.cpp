@@ -230,6 +230,27 @@ bool isSubcolumnMissingFromMarkerType(
         && !getStoredDataType(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
 }
 
+/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or its marker, in a type
+/// that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
+static bool isSubcolumnExtractedFromColumnInPart(const IMergeTreeDataPartInfoForReader & part, const NameAndTypePair & subcolumn)
+{
+    auto name_in_storage = subcolumn.getNameInStorage();
+    auto name_in_part = name_in_storage;
+    auto alter_conversions = part.isProjectionPart() ? nullptr : part.getAlterConversions();
+    if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+        name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+    bool share_nested = (*part.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
+    if (alter_conversions
+        && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name_in_storage, share_nested)))
+        return false;
+
+    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
+        return !column_in_part->type->tryGetSubcolumnType(subcolumn.getSubcolumnName(), part.getSerialization(*column_in_part));
+
+    return isSubcolumnMissingFromMarkerType(part, name_in_part, subcolumn.getSubcolumnName());
+}
+
 /** If some of the requested columns are not in the part,
   * then find out which columns may need to be read further,
   * so that you can calculate the DEFAULT expression for these columns.
@@ -513,6 +534,8 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
+    result.patch_subcolumns_to_extract.resize(patch_parts.size());
+    const bool table_has_part_offset_column = storage_snapshot->metadata->getColumns().has("_part_offset");
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
@@ -532,6 +555,19 @@ void addPatchPartsColumns(
             if (isPatchPartSystemColumn(column_name_in_patch) || !patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
 
+            /// The type of a patch part can lack a subcolumn of the type in storage (the codes of a `Quantized` codec): it is
+            /// computed from the patched column, unless the part extracts it from its own, patched, column.
+            if (column_in_storage.isSubcolumn()
+                && !patch_part_columns.hasColumnOrSubcolumn(
+                    GetColumnsOptions::All, Nested::concatenateName(column_name_in_patch, column_in_storage.getSubcolumnName())))
+            {
+                if (isSubcolumnExtractedFromColumnInPart(data_part_info_for_reader, column_in_storage))
+                    continue;
+                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
+                result.patch_subcolumns_to_extract[i].push_back(column_in_storage);
+                continue;
+            }
+
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
             patch_columns_to_read_set.insert(column_name);
@@ -544,7 +580,13 @@ void addPatchPartsColumns(
 
         auto patch_key_columns = getKeyColumnsRequiredForPatch(patch_parts[i]);
         patch_columns_to_read_set.insert(patch_key_columns.begin(), patch_key_columns.end());
-        required_key_columns.insert(patch_key_columns.begin(), patch_key_columns.end());
+
+        for (const auto & key_column_name : patch_key_columns)
+        {
+            /// The range reader supplies the row offsets when a column of the table hides `_part_offset`.
+            if (patch_parts[i].mode != PatchMode::Merge || key_column_name != "_part_offset" || !table_has_part_offset_column)
+                required_key_columns.insert(key_column_name);
+        }
 
         Names patch_columns_to_read_names(patch_columns_to_read_set.begin(), patch_columns_to_read_set.end());
 
