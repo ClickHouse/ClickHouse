@@ -588,8 +588,8 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     auto map_column_name = column_name.substr(0, pos);
 
     /// Subcolumn names are flat, so the name may belong to a column, a Tuple element or a JSON path, of another
-    /// column or of the Map's own one: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element answers
-    /// `c.j.m` and the JSON path answers `c.j.m.key_k`. Resolve the name as the reader does (also through `EPHEMERAL`
+    /// column or of the Map's own one: inside ``Tuple(j JSON(m Map(..)), `j.m` Map(..))`` the JSON path answers
+    /// `c.j.m` and the element answers `c.j.m.key_k`. Resolve the name as the reader does (also through `EPHEMERAL`
     /// columns, which the analyzer binds) and accept it only if its substreams step from the Map's into a key.
     const auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
     auto read_column = columns.tryGetColumn(options, column_name);
