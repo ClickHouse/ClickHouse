@@ -112,7 +112,6 @@ namespace
             makeShardQuery(shard_selector, std::move(select_list), {}, context), {ColumnNames::Timestamp, ColumnNames::Value}, context);
     }
 
-    SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
     SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
                                     const Node * node,
                                     bool filter_stale_markers,
@@ -148,7 +147,7 @@ namespace
         if (context.distributed)
         {
             auto shard_selector = std::make_shared<ShardSelector>(
-                ShardSelector{String{instant_selector_text}, min_time, max_time, filter_stale_markers, /* select_query = */ nullptr});
+                ShardSelector{String{instant_selector_node->toString(*context.promql_tree)}, min_time, max_time, filter_stale_markers, /* select_query = */ nullptr});
             shard_selector->select_query = fromRangeSelectorOnCluster(*shard_selector, context);
             res.store_method = StoreMethod::TIMESTAMP_AND_VALUE;
             res.select_query = shard_selector->select_query;
