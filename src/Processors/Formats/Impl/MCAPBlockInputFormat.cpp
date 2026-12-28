@@ -299,326 +299,395 @@ void registerInputFormatMCAP(FormatFactory & factory)
 
 ## Description {#description}
 
-The `MCAP` format reads [MCAP](https://mcap.dev) files. MCAP is a container
-file format for timestamped messages. It is used to record the data of robots,
-for example by ROS 2 and by Foxglove.
+[MCAP](https://mcap.dev) is a file format for recordings of robots. ROS 2 and
+Foxglove write it. A recording is a list of *messages*. Each message has a time
+and belongs to a *topic*, which is a named stream such as `/imu/data`. The
+*schema* of the topic describes the fields of its messages.
 
-A message of an MCAP file belongs to a *channel*: a stream of messages with a
-name (the *topic*) and an encoding. A channel can have a *schema*, which
-describes the structure of its messages. The format produces one row per
-message, and every row also has the properties of the channel and of the
-schema of its message.
+The `MCAP` format returns one row per message. The `message` column has the
+decoded fields, so `message.linear_acceleration.z` is a number that you can
+filter, average and plot.
 
-There are three ways to read the messages:
+To list recordings with their topics, message counts and times without reading
+the messages, use the [MCAPMetadata](/reference/formats/MCAPMetadata) format,
+which returns one row per file.
 
-- With the setting `input_format_mcap_topic` the format reads one topic, and
-  the `message` column has the fields of its messages with their own types, see
-  [Messages of one topic](#messages-of-one-topic). It is the fastest way.
-- Without the setting the `message` column has the messages of all the topics
-  as `JSON` objects, see [Messages of all topics](#messages-of-all-topics).
-- The `data` column has the bytes of a message as they are in the file. The
-  `message_encoding` column names their encoding, and the `schema_name`,
-  `schema_encoding` and `schema_data` columns hold the schema that describes
-  them.
+## Quick start {#quick-start}
 
-The [MCAPMetadata](/reference/formats/MCAPMetadata) format reads the metadata
-of a file, such as its channels and the time range of its messages, without
-the messages.
+The examples read `shuttle.mcap`, a recording of a shuttle bus with ROS 2.
 
-<Note>
-Messages inside chunks and outside of chunks are read. A chunk can be
-uncompressed or compressed with `zstd` or `lz4`. Attachments and metadata
-records are skipped.
-</Note>
-
-<Note>
-A truncated file, for example a recording that was interrupted, is an error.
-With the setting `input_format_mcap_allow_truncated_file` the format returns
-the messages before the place where the file ends. The messages of a chunk that
-is not whole are not returned.
-
-A file with a damaged index is an error too. With
-`input_format_allow_seeks = 0` the format reads its messages without the index.
-</Note>
-
-## Columns {#columns}
-
-The `MCAP` format produces the following columns:
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `topic` | `LowCardinality(String)` | Topic of the channel of the message, for example `/camera/image` |
-| `log_time` | `DateTime64(9)` | Time when the message was recorded |
-| `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
-| `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
-| `data` | `String` | Bytes of the message |
-| `message` | `Nullable(JSON)` or `Tuple` | The message decoded by the schema of its channel. `NULL` if the format does not decode its encoding |
-| `message_omitted_paths` | `Array(String)` | Paths of the arrays that the JSON object in `message` does not have because of their size, see [Messages of all topics](#messages-of-all-topics) |
-| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
-| `schema_name` | `LowCardinality(String)` | Name of the schema of the channel, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema |
-| `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
-| `schema_data` | `LowCardinality(String)` | The schema itself in `schema_encoding`, for example the text of a `.msg` file or a binary `FileDescriptorSet` of Protobuf |
-| `channel_id` | `UInt16` | Identifier of the channel in the file |
-| `schema_id` | `UInt16` | Identifier of the schema in the file. `0` if the channel has no schema |
-| `channel_metadata` | `Map(LowCardinality(String), LowCardinality(String))` | Metadata of the channel that the writer added, for example the quality of service profiles of a ROS 2 topic |
-
-An MCAP file stores a time as the number of nanoseconds since an epoch that the
-writer chooses. It is usually the Unix epoch, and the time columns show it as
-such. If the writer used another epoch, for example the start of the robot,
-`toUnixTimestamp64Nano(log_time)` gives the number of nanoseconds back.
-
-The [well-known encodings](https://mcap.dev/spec/registry) of messages and of
-schemas are listed in the MCAP specification. The format decodes these messages:
-
-| `message_encoding` | `schema_encoding` | Messages |
-|--------------------|-------------------|----------|
-| `json` | any | JSON objects |
-| `cdr` | `ros2msg` | ROS 2 messages. The schema is the text of the `.msg` files |
-| `protobuf` | `protobuf` | Protobuf messages. The schema is a binary `FileDescriptorSet` |
-
-A ROS 2 message whose type has a `wstring` field or that is not in the plain CDR
-encoding is not decoded. A message that is damaged is an error. The messages are
-decoded only if a query uses the `message` or the `message_omitted_paths` column.
-
-## Messages of one topic {#messages-of-one-topic}
-
-The setting `input_format_mcap_topic` selects a topic. The format then reads only
-its messages, and the schema inference takes the type of the `message` column
-from the schema of the topic:
+First, find the topics of the file:
 
 ```sql title="Query"
-SELECT log_time, message.header.frame_id, message.linear_acceleration.z
-FROM file('recording.mcap', MCAP)
-ORDER BY log_time
+SELECT topic, schema_name, count() AS messages, min(log_time) AS first, max(log_time) AS last
+FROM file('shuttle.mcap', MCAP)
+WHERE topic LIKE '/imu/%'
+GROUP BY ALL
+ORDER BY topic
 LIMIT 3
-SETTINGS input_format_mcap_topic = '/imu'
 ```
 
-Only the fields that the query uses are decoded. Arrays have all their elements,
-also the bytes of an image or of a point cloud.
+```text title="Response"
+┌─topic────────────┬─schema_name───────────────────┬─messages─┬─────────────────────────first─┬──────────────────────────last─┐
+│ /imu/data        │ sensor_msgs/msg/Imu           │      166 │ 2024-09-03 02:32:03.325968298 │ 2024-09-03 02:32:09.960850232 │
+│ /imu/mag         │ sensor_msgs/msg/MagneticField │      332 │ 2024-09-03 02:32:03.325982098 │ 2024-09-03 02:32:09.988319151 │
+│ /imu/nav_sat_fix │ sensor_msgs/msg/NavSatFix     │       34 │ 2024-09-03 02:32:03.337535502 │ 2024-09-03 02:32:09.899788864 │
+└──────────────────┴───────────────────────────────┴──────────┴───────────────────────────────┴───────────────────────────────┘
+```
 
-| Field | Type |
-|-------|------|
-| A number, a boolean, a string of ROS 2 or of Protobuf, `bytes` of Protobuf | The same type in ClickHouse, such as `Float64`, `Bool` or `String` |
-| `builtin_interfaces/Time` of ROS 2, `google.protobuf.Timestamp` | `DateTime64(9)` |
-| A nested message | `Tuple` with the names of its fields |
-| An array, a `repeated` field | `Array` |
-| A `map` of Protobuf | `Map` |
-| An `enum` of Protobuf | `LowCardinality(String)` with the name of the value |
-| `number`, `boolean`, `string` of a JSON Schema | `Float64`, `Bool`, `String` |
-| `integer` of a JSON Schema | `Int64`, or `UInt64` if its `minimum` is not negative |
-| `object`, `array` of a JSON Schema | `Tuple`, `Array` |
-| A value of a JSON Schema that can have several types or that contains itself | `String` with the text of the JSON value |
-
-A field that a message can leave out is `Nullable`: an `optional` field of
-Protobuf, the fields of a nested Protobuf message, a property of a JSON Schema
-that is not `required` or that can be `null`. The setting
-`schema_inference_make_columns_nullable` changes it. An extension of Protobuf has
-its full name in brackets, such as ``message.`[package.name]` ``. The type does not
-have the groups of Protobuf and a message type inside of itself. If the schema
-does not tell the fields of the messages, for example for a JSON topic without a
-schema, the `message` column has the type `Nullable(JSON)`.
-
-A field of a JSON message is found by its path: `message.cpu.user` is the field
-`user` of the object `cpu`, and it is also a field with the name `cpu.user`. If a
-message has both of them, a query of the path is an error, and a query of the
-whole `message` returns both.
-
-A type in the structure of the table function works in the same way without the
-setting. It can have any fields of the messages with other types, and it can be
-used for several topics. A field that a message does not have gets the default
-value, and a nested message that is not there is `NULL` in a `Nullable(Tuple)`:
+Then select a topic with the setting `input_format_mcap_topic` and look at its
+fields. ClickHouse takes them from the schema in the file:
 
 ```sql title="Query"
-SELECT topic, avg(message.x) AS x, avg(message.y) AS y
-FROM file('recording.mcap', MCAP, 'topic String, message Tuple(x Float64, y Float32)')
-WHERE topic IN ('/imu', '/pose')
+SELECT toTypeName(message)
+FROM file('shuttle.mcap', MCAP)
+LIMIT 1
+SETTINGS input_format_mcap_topic = '/imu/velocity'
+FORMAT TSVRaw
+```
+
+```text title="Response"
+Tuple(
+    header Tuple(
+        stamp DateTime64(9),
+        frame_id String),
+    twist Tuple(
+        linear Tuple(
+            x Float64,
+            y Float64,
+            z Float64),
+        angular Tuple(
+            x Float64,
+            y Float64,
+            z Float64)))
+```
+
+A `Tuple` is a message with named fields. Join the names with dots to read a
+field:
+
+```sql title="Query"
+SELECT log_time, message.twist.linear.x AS speed
+FROM file('shuttle.mcap', MCAP)
+ORDER BY log_time
+LIMIT 3
+SETTINGS input_format_mcap_topic = '/imu/velocity'
+```
+
+```text title="Response"
+┌──────────────────────log_time─┬──────────────speed─┐
+│ 2024-09-03 02:32:03.325936413 │  2.583082914352417 │
+│ 2024-09-03 02:32:03.326181740 │ 2.5830841064453125 │
+│ 2024-09-03 02:32:03.326339431 │ 2.5805611610412598 │
+└───────────────────────────────┴────────────────────┘
+```
+
+## One topic or many topics {#one-topic-or-many-topics}
+
+The setting `input_format_mcap_topic` changes the type of the `message` column.
+Use it whenever a query reads one topic, it is also faster.
+
+|  | With the setting | Without the setting |
+|--|------------------|---------------------|
+| Topics in one query | One | All, filter them with `WHERE topic = ...` |
+| Type of `message` | `Tuple`, each field has its own type | `JSON`, each field has the type `Dynamic`, which is a value of any type |
+| `avg(message.x)` | Works | Needs a conversion: `avg(message.x::Nullable(Float64))` |
+| A nested message as a whole | `message.header` | `message.^header` |
+| A field that does not exist, for example a typo | An error | `NULL` |
+| An array with more than 4096 elements, such as an image or a point cloud | All the elements | `NULL`, and `message_omitted_paths` has its name |
+
+Without the setting one query can compare topics with different fields:
+
+```sql title="Query"
+SELECT
+    topic,
+    count() AS messages,
+    round(avg(message.linear_acceleration.z::Nullable(Float64)), 3) AS acc_z
+FROM file('shuttle.mcap', MCAP)
+WHERE topic IN ('/imu/data', '/imu/mag')
 GROUP BY topic
 ORDER BY topic
 ```
 
 ```text title="Response"
-┌─topic─┬────x─┬─────y─┐
-│ /imu  │ 1.35 │ -13.5 │
-│ /pose │ 14.5 │  7.25 │
-└───────┴──────┴───────┘
+┌─topic─────┬─messages─┬─acc_z─┐
+│ /imu/data │      166 │ 9.777 │
+│ /imu/mag  │      332 │  ᴺᵁᴸᴸ │
+└───────────┴──────────┴───────┘
 ```
 
-Each subquery can have its own topic, for example to join two topics by time.
-Each message of `/pose` gets the last message of `/imu` before it, if it is at
-most 5 milliseconds older:
+<Note>
+Convert to `Nullable(Float64)` and not to `Float64`. The magnetometer has no
+acceleration, and `::Float64` makes `0` from the missing field.
+</Note>
 
-```sql title="Query"
-SELECT
-    pose.log_time,
-    pose.message.z AS z,
-    imu.message.x AS x,
-    age('ms', imu.log_time, pose.log_time) AS lag_ms
-FROM (SELECT _file, log_time, message FROM file('recording.mcap', MCAP) SETTINGS input_format_mcap_topic = '/pose') AS pose
-ASOF JOIN (SELECT _file, log_time, message FROM file('recording.mcap', MCAP) SETTINGS input_format_mcap_topic = '/imu') AS imu
-    ON pose._file = imu._file AND imu.log_time <= pose.log_time
-WHERE lag_ms <= 5
-ORDER BY pose.log_time
-LIMIT 3
-```
+## Examples {#examples}
 
-```text title="Response"
-┌──────────────────────log_time─┬──z─┬───x─┬─lag_ms─┐
-│ 2026-01-01 00:00:00.001000000 │ -1 │   0 │      1 │
-│ 2026-01-01 00:00:00.004000000 │ -1 │ 0.3 │      1 │
-│ 2026-01-01 00:00:00.007000000 │ -1 │ 0.6 │      1 │
-└───────────────────────────────┴────┴─────┴────────┘
-```
+### Load one topic of many recordings into a table {#load-one-topic}
 
-## Messages of all topics {#messages-of-all-topics}
-
-Without the setting `input_format_mcap_topic` the `message` column has the
-messages as `JSON` objects, so one query can read topics with different schemas.
-The fields of a message are paths of the object:
-
-```sql title="Query"
-SELECT topic, log_time, message.x, message.y
-FROM file('recording.mcap', MCAP)
-WHERE topic IN ('/imu', '/pose')
-ORDER BY log_time
-LIMIT 2
-```
-
-```text title="Response"
-┌─topic─┬──────────────────────log_time─┬─message.x─┬─message.y─┐
-│ /imu  │ 2026-01-01 00:00:00.000000000 │ 0         │ 0         │
-│ /pose │ 2026-01-01 00:00:00.001000000 │ 1         │ 0.5       │
-└───────┴───────────────────────────────┴───────────┴───────────┘
-```
-
-A path has the type `Dynamic`, so a function that needs a number needs a
-conversion, such as `message.x::Float64`. A path that the message does not have
-is `NULL`. A nested message as a whole is read with the `^` prefix, such as
-`message.^header`. With the type `String` for the `message` column in the
-structure of the table function, it has the JSON object as text.
-
-- An array with more than `input_format_mcap_max_array_size_in_message`
-  elements is `NULL`, and so is a Protobuf `bytes` field with more bytes.
-  Images and point clouds are such arrays, and they stay in the `data` column.
-  The `message_omitted_paths` column has the paths of these arrays, for
-  example `['data']` for an image. It tells an array that was left out from
-  a field that the message does not have. A path has the names of the fields
-  of the schema, so the same field of all the elements of an array has one
-  path, such as `status.values`.
-- A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
-- A Protobuf `bytes` field is a string in base64, an enum is the name of its
-  value, and a field has the name that it has in the `.proto` file. An
-  extension has its full name in brackets, such as `[package.name]`.
-- JSON messages are taken as they are. A JSON message that is not an object is
-  `NULL`.
-
-## Reading a part of a file {#reading-a-part-of-a-file}
-
-The summary section at the end of a file has the time range and the channels of
-every chunk. The format uses it to read less:
-
-- It does not read the chunks that cannot have messages for the query. A chunk is
-  skipped if its time range does not match the condition on `log_time`, or if the
-  setting `input_format_mcap_topic` and the condition on the columns of a channel
-  (`topic`, `channel_id`, `channel_metadata`, `message_encoding`, `schema_name`,
-  `schema_encoding`, `schema_data`, `schema_id`) reject all its channels.
-- It does not decode the messages that the condition on the other columns
-  rejects. ClickHouse moves such a condition to `PREWHERE`, and then the columns
-  that it does not need are made only for the rows that pass. A condition on a
-  field of a message, such as `message.x > 1`, is checked after the read.
-- If a query needs only the `log_time` column and the columns of a channel, it
-  reads the *message indexes* instead of the chunks, if it is less work. A
-  message index has the time and the channel of every message of a chunk. For a
-  file with large messages, such as images, it is a small part of the file. The
-  checksums of the chunks are not verified then.
-- `SELECT count()` without a condition takes the number of messages from the
-  statistics in the summary section.
-
-For this the input must support seek, and the summary section must have
-statistics, the index of every chunk, and the channels and schemas of all the
-messages. The parts of such a file are read, decompressed and decoded in
-`max_parsing_threads` threads. The rows stay in the order of the file. Another
-file, or a stream, is read from its start to its end in one thread.
-
-A query reads `max_threads` files at the same time. If it reads thousands of
-small files from an object storage, it mostly waits for the storage, so it is
-faster with more threads than CPU cores, for example with `max_threads = 128`.
-The setting `max_threads_min_free_memory_per_thread` can lower this number.
-
-The profile events `MCAPReadChunks`, `MCAPPrunedChunks` and
-`MCAPReadMessageIndexes` count the chunks that were read, that were skipped, and
-whose message index was read instead.
-
-Some writers list every channel of the file in the index of every chunk. Then
-a condition on a channel does not skip chunks, and only a condition on
-`log_time` does.
-
-## Example usage {#example-usage}
-
-Count the messages of each topic:
-
-```sql title="Query"
-SELECT
-    topic,
-    message_encoding,
-    schema_name,
-    count() AS messages,
-    min(log_time) AS first,
-    max(log_time) AS last
-FROM file('recording.mcap', MCAP)
-GROUP BY ALL
-ORDER BY topic
-```
-
-```text title="Response"
-┌─topic─┬─message_encoding─┬─schema_name─────────────┬─messages─┬─────────────────────────first─┬──────────────────────────last─┐
-│ /imu  │ json             │ Imu                     │       10 │ 2026-01-01 00:00:00.000000000 │ 2026-01-01 00:00:00.027000000 │
-│ /log  │ json             │                         │       10 │ 2026-01-01 00:00:00.002000000 │ 2026-01-01 00:00:00.029000000 │
-│ /pose │ cdr              │ geometry_msgs/msg/Point │       10 │ 2026-01-01 00:00:00.001000000 │ 2026-01-01 00:00:00.028000000 │
-└───────┴──────────────────┴─────────────────────────┴──────────┴───────────────────────────────┴───────────────────────────────┘
-```
-
-Store the messages of one topic of many files in a table with a column for each
-field:
+Files without the topic are skipped.
 
 ```sql title="Query"
 CREATE TABLE imu
 ENGINE = MergeTree
 ORDER BY (file, log_time)
-AS SELECT _file AS file, log_time, message.*
-FROM file('recordings/*.mcap', MCAP)
-SETTINGS input_format_mcap_topic = '/imu';
+AS SELECT
+    _file AS file,
+    log_time,
+    message.header.stamp AS measured_at,
+    message.linear_acceleration.z AS acc_z
+FROM file('*.mcap', MCAP)
+SETTINGS input_format_mcap_topic = '/imu/data'
 ```
 
-Store the messages of all the topics:
+### Compare the time of a sensor with the time of the recording {#sensor-delay}
+
+`message.header.stamp` is the time of the measurement, and `log_time` is the
+time when the message was recorded:
 
 ```sql title="Query"
-CREATE TABLE messages
-(
-    topic LowCardinality(String),
-    log_time DateTime64(9),
-    sequence UInt32,
-    data String
-)
-ENGINE = MergeTree
-ORDER BY (topic, log_time);
-
-INSERT INTO messages
-SELECT topic, log_time, sequence, data
-FROM file('recordings/*.mcap', MCAP);
+SELECT topic, round(avg(age('us', message.header.stamp, log_time)) / 1000, 1) AS delay_ms
+FROM file('shuttle.mcap', MCAP)
+WHERE schema_name IN ('sensor_msgs/msg/Imu', 'sensor_msgs/msg/LaserScan')
+GROUP BY topic
+ORDER BY topic
 ```
+
+```text title="Response"
+┌─topic───────────────────────────┬─delay_ms─┐
+│ /imu/data                       │      2.3 │
+│ /lidar/localisation_merged/scan │      5.5 │
+│ /lidar_safety/sick_lms_1xx/scan │     49.7 │
+│ /scan                           │    121.8 │
+└─────────────────────────────────┴──────────┘
+```
+
+### Join two topics by time {#join-topics}
+
+Each subquery has its own topic. A message of `/imu/velocity` gets the last
+message of `/imu/data` before it:
+
+```sql title="Query"
+SELECT
+    velocity.log_time,
+    velocity.message.twist.linear.x AS speed,
+    imu.message.linear_acceleration.x AS acc_x
+FROM (SELECT _file, log_time, message FROM file('shuttle.mcap', MCAP) SETTINGS input_format_mcap_topic = '/imu/velocity') AS velocity
+ASOF JOIN (SELECT _file, log_time, message FROM file('shuttle.mcap', MCAP) SETTINGS input_format_mcap_topic = '/imu/data') AS imu
+    ON velocity._file = imu._file AND imu.log_time <= velocity.log_time
+ORDER BY velocity.log_time
+LIMIT 3
+```
+
+```text title="Response"
+┌──────────────────────log_time─┬──────────────speed─┬──────────────acc_x─┐
+│ 2024-09-03 02:32:03.326181740 │ 2.5830841064453125 │ 0.7439795136451721 │
+│ 2024-09-03 02:32:03.326339431 │ 2.5805611610412598 │ 0.7439795136451721 │
+│ 2024-09-03 02:32:03.337459286 │  2.580568313598633 │ 0.7439795136451721 │
+└───────────────────────────────┴────────────────────┴────────────────────┘
+```
+
+### Save an image to a file {#save-an-image}
+
+The field `data` of a `sensor_msgs/msg/CompressedImage` message is a complete
+JPEG or PNG file, and the `RawBLOB` format writes it as it is:
+
+```sql title="Query"
+SELECT message.data
+FROM file('anymal.mcap', MCAP)
+ORDER BY log_time
+LIMIT 1
+INTO OUTFILE 'front.jpg'
+FORMAT RawBLOB
+SETTINGS input_format_mcap_topic = '/gt_box/hdr_front/image_raw/compressed'
+```
+
+The column `data` is not the image: it is the whole message, with a header
+before the image.
+
+### Read the points of a lidar {#read-lidar-points}
+
+A `sensor_msgs/msg/PointCloud2` message has its points as bytes in the field
+`data`. One point takes `point_step` bytes, and the field `fields` tells where
+each value of a point starts. Here `x`, `y` and `z` are `Float32` at the bytes 0,
+4 and 8:
+
+```sql title="Query"
+SELECT
+    i AS point,
+    i * message.point_step AS start,
+    reinterpretAsFloat32(char(message.data[start + 1], message.data[start + 2], message.data[start + 3], message.data[start + 4])) AS x,
+    reinterpretAsFloat32(char(message.data[start + 5], message.data[start + 6], message.data[start + 7], message.data[start + 8])) AS y,
+    reinterpretAsFloat32(char(message.data[start + 9], message.data[start + 10], message.data[start + 11], message.data[start + 12])) AS z
+FROM file('shuttle.mcap', MCAP)
+ARRAY JOIN range(message.width * message.height) AS i
+ORDER BY log_time, i
+LIMIT 3
+SETTINGS input_format_mcap_topic = '/lidar/velodyne/front/cloud'
+```
+
+```text title="Response"
+┌─point─┬─start─┬─────────x─┬─────────y─┬───────────z─┐
+│     0 │     0 │ 1.0641043 │ 1.9016529 │  -0.5838958 │
+│     1 │    22 │ 1.5755602 │  2.814519 │ 0.056301463 │
+│     2 │    44 │ 1.2064327 │ 2.1542394 │ -0.57002604 │
+└───────┴───────┴───────────┴───────────┴─────────────┘
+```
+
+## Which messages are decoded {#encodings}
+
+| Messages | `message_encoding` | `schema_encoding` |
+|----------|--------------------|-------------------|
+| ROS 2 | `cdr` | `ros2msg` |
+| Protobuf | `protobuf` | `protobuf` |
+| JSON objects | `json` | any |
+
+These messages are not decoded:
+
+- ROS 1, ROS 2 with a schema in the IDL language (`ros2idl`), FlatBuffers,
+  Cap'n Proto, CBOR, MessagePack and any other encoding
+- ROS 2 messages with a `wstring` field
+- ROS 2 messages in another variant of CDR, such as XCDR2
+- JSON messages that are not an object, such as `[1, 2]`
+
+For them `message` is `NULL` in the type `JSON`, and an error if the query needs
+the fields of a `Tuple`. The other columns work as usual, so you can still count
+the messages and filter them by topic and time. The bytes of a message are in
+`data` and its schema is in `schema_data`, so another program can decode them.
+
+Images, videos and other compressed data inside of a message stay as bytes.
+
+## Columns {#columns}
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `topic` | `LowCardinality(String)` | Topic of the message, for example `/camera/image` |
+| `log_time` | `DateTime64(9)` | Time when the message was recorded |
+| `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
+| `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
+| `data` | `String` | Bytes of the message as they are in the file |
+| `message` | `Nullable(JSON)` or `Tuple` | Decoded message, see [One topic or many topics](#one-topic-or-many-topics) |
+| `message_omitted_paths` | `Array(String)` | Names of the large arrays that are `NULL` in the `JSON` of `message`, for example `['data']` for an image |
+| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
+| `schema_name` | `LowCardinality(String)` | Type of the message, for example `sensor_msgs/msg/Image`. Empty if there is no schema |
+| `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
+| `schema_data` | `LowCardinality(String)` | The schema itself, for example the text of a `.msg` file or a binary `FileDescriptorSet` of Protobuf |
+| `channel_id` | `UInt16` | Identifier of the channel in the file. A *channel* is a topic with one encoding and one schema. A file can have several channels with the same topic |
+| `schema_id` | `UInt16` | Identifier of the schema in the file. `0` if there is no schema |
+| `channel_metadata` | `Map(LowCardinality(String), LowCardinality(String))` | Metadata of the channel that the writer added, for example the quality of service profiles of a ROS 2 topic |
+
+The rows have the order of the file, which can differ from the order of the
+time. Use `ORDER BY log_time` if you need it.
+
+The time columns count from the Unix epoch. Some writers count from another
+moment, for example the start of the robot, and the dates are then close to 1970.
+`toUnixTimestamp64Nano(log_time)` gives the number of nanoseconds in the file.
+
+## Types of the fields {#types-of-the-fields}
+
+With `input_format_mcap_topic` the fields have these types:
+
+| Field | Type |
+|-------|------|
+| A number, a boolean, a string, `bytes` of Protobuf | The same type in ClickHouse, such as `Float64`, `Bool` or `String` |
+| `builtin_interfaces/Time` of ROS 2, `google.protobuf.Timestamp` | `DateTime64(9)` |
+| A nested message | `Tuple` with the names of its fields |
+| An array, a `repeated` field | `Array` |
+| A `map` of Protobuf | `Map` |
+| An `enum` of Protobuf | `LowCardinality(String)` with the name of the value |
+
+- A Protobuf field that a message can leave out, such as an `optional` field, is
+  `Nullable`. The setting `schema_inference_make_columns_nullable` changes it.
+- An extension of Protobuf has its full name in brackets, such as
+  ``message.`[package.name]` ``.
+- Protobuf groups and a Protobuf type inside of itself are left out.
+- JSON messages have the type `JSON` also with the setting.
+- A schema with more than 10000 fields in all its nested messages, or with more
+  than 100 messages inside of each other, is an error. Name the fields that you
+  need in the structure of the table function to read such messages.
+
+The `JSON` of `message` has the same fields, with these differences:
+
+- An array or a map with more than 4096 elements is `NULL`, and so is a Protobuf
+  `bytes` field with more bytes.
+- A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
+- A Protobuf `bytes` field is a string in base64.
+
+With the type `String` for `message` in the structure of the table function, the
+column has the JSON object as text. A structure with a `Tuple` reads the fields
+that you name from several topics:
+
+```sql title="Query"
+SELECT topic, max(message.header.stamp) AS last
+FROM file('shuttle.mcap', MCAP, 'topic String, message Tuple(header Tuple(stamp DateTime64(9)))')
+WHERE topic IN ('/imu/data', '/imu/mag')
+GROUP BY topic
+ORDER BY topic
+```
+
+```text title="Response"
+┌─topic─────┬──────────────────────────last─┐
+│ /imu/data │ 2024-09-03 02:32:09.960537831 │
+│ /imu/mag  │ 2024-09-03 02:32:09.985632574 │
+└───────────┴───────────────────────────────┘
+```
+
+Check the names in such a structure: a field that a message does not have is not
+an error, it gets the default value of its type, such as `0`.
+
+## If something looks wrong {#troubleshooting}
+
+| What you see | Reason | What to do |
+|--------------|--------|------------|
+| `Illegal type Dynamic of argument for aggregate function avg` | The query reads `message` as `JSON` | Set `input_format_mcap_topic`, or convert the field with `::Nullable(Float64)` |
+| A field is `NULL` in every row | A typo, a nested message, or a large array | Look at one whole `message`. Read a nested message with `message.^header`. For an array see `message_omitted_paths` |
+| A field of an array of messages is `NULL` | In `JSON` the array needs brackets | `message.fields[].name` |
+| The whole `message` is `NULL` | The format does not decode this encoding | See [Which messages are decoded](#encodings) |
+| `MCAP file has no topic '...'` | The name in the setting is wrong. The first `/` is a part of the name | List the topics as in [Quick start](#quick-start) |
+| The terminal is full of unreadable characters | `SELECT *` prints `data` and the text of the schema for each row | `SELECT * EXCEPT (data, schema_data)`, or name the columns |
+
+## Interrupted and damaged files {#damaged-files}
+
+A truncated file, for example a recording that was interrupted, is an error.
+With the setting `input_format_mcap_allow_truncated_file` the format returns the
+messages before the place where the file ends, without the messages of a chunk
+that is not whole.
+
+A damaged chunk, index or message is an error too. With
+`input_format_allow_seeks = 0` the format reads the messages without the index.
+
+## Reading a part of a file {#reading-a-part-of-a-file}
+
+The messages of a file are usually in *chunks*, which are compressed with `zstd`
+or `lz4`. The summary at the end of the file has the time range and the channels
+of every chunk. The format uses it to read less:
+
+- A chunk is skipped if the condition on `log_time`, on the columns of a channel
+  (such as `topic` and `schema_name`) or the setting `input_format_mcap_topic`
+  rejects all its messages.
+- If a query needs only `log_time` and the columns of a channel, the format reads
+  the *message indexes*, which have the time and the channel of every message,
+  instead of the chunks. For a file with images it is a small part of the file.
+  The checksums of the chunks are not verified then.
+- `SELECT count()` without a condition reads only the summary.
+
+The chunks of one file are read and decoded in `max_parsing_threads` threads.
+A file without the summary, or an input that does not support seek, is read from
+its start to its end in one thread.
+
+A query reads `max_threads` files at the same time. For thousands of small files
+in an object storage a larger number is faster, for example `max_threads = 128`,
+because the threads mostly wait for the storage.
+
+The profile events `MCAPReadChunks`, `MCAPPrunedChunks` and
+`MCAPReadMessageIndexes` count the chunks that were read, that were skipped, and
+whose message index was read instead.
 
 ## Format settings {#format-settings}
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `input_format_mcap_topic` | Read only the messages of this topic, and give the `message` column the type of its schema, see [Messages of one topic](#messages-of-one-topic). An empty string means all the topics. | |
-| `input_format_mcap_max_block_size` | The maximum number of messages (rows) in one block. | `65409` |
-| `input_format_mcap_prefer_block_bytes` | A block is finished once its messages have this many bytes, even if it has fewer than `input_format_mcap_max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. Each row also counts the fixed size of the types of its columns, and the values of its channel in the columns that are not `LowCardinality`. `0` disables the limit. | `16744704` |
+| `input_format_mcap_topic` | Read only the messages of this topic, and give the `message` column the type of its schema. An empty string means all the topics. | |
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
-| `input_format_mcap_filter_push_down` | Use the condition of the query to skip chunks and messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
-| `input_format_mcap_use_message_index` | Read the message indexes of a file instead of its chunks when a query needs only the time and the channel of the messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
-| `input_format_mcap_max_array_size_in_message` | The largest array in a JSON object of the `message` column. A larger array is `NULL`, see [Messages of all topics](#messages-of-all-topics). | `4096` |
 | `input_format_mcap_allow_truncated_file` | Read a truncated file up to the place where it ends. If the setting is disabled, such a file causes an exception. | `0` |
 )DOCS_MD"});
 }
