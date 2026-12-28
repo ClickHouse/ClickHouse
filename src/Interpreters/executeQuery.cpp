@@ -67,7 +67,6 @@
 #include <Common/quoteString.h>
 #include <Parsers/toOneLineQuery.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
@@ -192,7 +191,6 @@ namespace Setting
     extern const SettingsBool enable_json_ast_dialect;
     extern const SettingsBool enable_polyglot_dialect;
     extern const SettingsBool enable_kusto_dialect;
-    extern const SettingsBool enable_prql_dialect;
     extern const SettingsBool enable_trino_dialect;
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool ast_fuzzer_any_query;
@@ -205,7 +203,7 @@ namespace Setting
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsSetOperationMode except_default_mode;
-    extern const SettingsString framing_output_format;
+    extern const SettingsFramingOutputFormat framing_output_format;
     extern const SettingsBool implicit_transaction;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsSetOperationMode intersect_default_mode;
@@ -801,6 +799,8 @@ static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, co
     if (pulling_pipeline)
     {
         io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        /// For the X-ClickHouse-Summary HTTP header.
+        res.rows_before_limit_at_least = io.pipeline.tryGetRowsBeforeLimitAtLeast();
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
@@ -2900,7 +2900,7 @@ static BlockIO executeQueryImpl(
     /// A server-owned query text is also parsed as ClickHouse SQL regardless of the caller's `dialect`.
     /// The stored text is written by the server (a config-defined `predefined_query_handler`, or the
     /// `formatWithSecretsOneLine` output of a `CREATE HANDLER ... AS` statement), so a request that asks for
-    /// `dialect = 'prql'`, `'kusto'`, `'promql'`, `'polyglot'` or `'clickhouse_json'` would otherwise feed it to
+    /// `dialect = 'kusto'`, `'promql'`, `'polyglot'` or `'clickhouse_json'` would otherwise feed it to
     /// the wrong parser and make the handler uninvokable. Only the request-owned construction snippets
     /// (`filter`/`select`/`order`/`page`) stay under the caller's settings; they are parsed elsewhere.
     const bool use_request_dialect = !internal && !parse_server_owned_query_without_limits;
@@ -2941,12 +2941,12 @@ static BlockIO executeQueryImpl(
                 out_ast = parseKQLQuery(
                     kql_pos, end, /*allow_multi_statements=*/false, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
         }
-        else if (settings[Setting::dialect] == Dialect::prql && use_request_dialect)
+        else if (settings[Setting::dialect] == Dialect::prql && use_request_dialect
+            && !isClickHouseJSONSetEscape(
+                begin, end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text))
         {
-            if (!settings[Setting::enable_prql_dialect])
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PRQL is disabled (turn on setting 'enable_prql_dialect')");
-            ParserPRQLQuery parser(max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The PRQL dialect was removed. Use `SET dialect = 'clickhouse'` to switch to ClickHouse SQL, which has pipe operators (`|>`)");
         }
         else if (settings[Setting::dialect] == Dialect::promql && use_request_dialect)
         {
@@ -3385,7 +3385,7 @@ static BlockIO executeQueryImpl(
             const auto client_interface = context->getClientInfo().interface;
 
             if (client_interface == ClientInfo::Interface::HTTP
-                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+                && settings[Setting::framing_output_format] != FramingOutputFormat::None)
             {
                 const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
                 if (query_with_output && query_with_output->out_file)
@@ -5012,8 +5012,8 @@ FramingFormatPtr createFramingFormatIfApplicable(
     if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
         return nullptr;
 
-    const String & framing_name = context->getSettingsRef()[Setting::framing_output_format].value;
-    if (boost::iequals(framing_name, "None"))
+    const FramingOutputFormat framing_format = context->getSettingsRef()[Setting::framing_output_format];
+    if (framing_format == FramingOutputFormat::None)
         return nullptr;
 
     FormatSettings format_settings = output_format_settings ? *output_format_settings : getFormatSettings(context);
@@ -5033,7 +5033,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     }
 
     auto framing = createFramingFormat(
-        framing_name, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
+        framing_format, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
 
     /// A text framing embeds the output bytes as UTF-8 text, so an output format that can produce
     /// non-textual output would corrupt the stream. `EventStream` handles this by base64-encoding
@@ -5102,7 +5102,7 @@ void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQue
         return;
 
     const Settings & settings = context->getSettingsRef();
-    const bool framing_enabled = !boost::iequals(settings[Setting::framing_output_format].value, "None");
+    const bool framing_enabled = settings[Setting::framing_output_format] != FramingOutputFormat::None;
 
     const auto client_logs_level = settings[Setting::send_logs_level];
     if (framing_enabled && client_logs_level != LogsLevel::none)
@@ -5411,7 +5411,7 @@ void executeQuery(
         /// back to a plain HTTP error body.
         const bool unusable_for_framed_exception = output_format && !output_format->getFraming()
             && context->getClientInfo().interface == ClientInfo::Interface::HTTP
-            && !boost::iequals(context->getSettingsRef()[Setting::framing_output_format].value, "None");
+            && context->getSettingsRef()[Setting::framing_output_format] != FramingOutputFormat::None;
 
         if (!output_format || unusable_for_framed_exception)
         {
