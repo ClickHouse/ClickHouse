@@ -167,6 +167,9 @@ struct AlterCommand
     /// For RESET SETTING, MODIFY SETTING name = DEFAULT, or MODIFY COLUMN RESET SETTING
     std::set<String> settings_resets;
 
+    /// For `MODIFY SETTING ... ON LOCAL GROUP` / `RESET SETTING ... ON LOCAL GROUP`
+    bool on_local_group = false;
+
     /// For MODIFY_QUERY
     ASTPtr select = nullptr;
 
@@ -187,7 +190,9 @@ struct AlterCommand
     /// Is this MODIFY COLUMN MODIFY SETTING or MODIFY COLUMN column with settings declaration)
     bool append_column_setting = false;
 
-    static std::optional<AlterCommand> parse(const ASTAlterCommand * command);
+    /// `stored_definition` is set for a command that was accepted earlier, possibly by an older version, and is
+    /// replayed (an entry of the DDL log of a `Replicated` database): its types are read with `getStoredDataType`.
+    static std::optional<AlterCommand> parse(const ASTAlterCommand * command, bool stored_definition = false);
 
     /// `MODIFY SETTING name = DEFAULT` means a reset, but `parse` leaves it in a MODIFY_SETTING command.
     /// Engines key their checks on the command type, so the resets are moved out: the command itself
@@ -272,6 +277,7 @@ public:
 
     /// Indices the commands actually add: `ADD INDEX IF NOT EXISTS` of an existing name adds nothing.
     [[nodiscard]] NameSet getAddedIndexNames(const IndicesDescription & existing) const;
+    [[nodiscard]] NameSet getAddedProjectionNames(const ProjectionsDescription & existing) const;
 
     /// At least one command modify settings or comments.
     [[nodiscard]] bool hasNonReplicatedAlterCommand() const;
@@ -281,6 +287,12 @@ public:
 
     /// All commands modify settings only.
     [[nodiscard]] bool isSettingsAlter() const;
+
+    /// Some command has the `on_local_group` flag set.
+    [[nodiscard]] bool anyOnLocalGroup() const;
+
+    /// Applies the `MODIFY SETTING` and `RESET SETTING` commands to a list of settings changes, in command order.
+    void applySettingsCommands(SettingsChanges & changes) const;
 
     /// All commands modify comments only.
     [[nodiscard]] bool isCommentAlter() const;

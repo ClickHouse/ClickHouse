@@ -1,3 +1,8 @@
+-- Tags: no-shared-merge-tree
+-- Tag no-shared-merge-tree: `parallel_replicas_for_non_replicated_merge_tree = 0` (see below) keeps the read
+-- local only for a table without replication. A `SharedMergeTree` table is read through
+-- `cluster_for_parallel_replicas` instead, and the last query returns one unmerged row per replica.
+
 -- `getCustomKeyFilterForParallelReplica` turns `parallel_replicas_custom_key_range_lower/_upper` into a
 -- `[lower, upper)` filter over the custom key. `parallel_replicas_custom_key_range_upper` is documented in
 -- `src/Core/Settings.cpp` as "Allows the filter type `range` to split the work evenly between replicas based

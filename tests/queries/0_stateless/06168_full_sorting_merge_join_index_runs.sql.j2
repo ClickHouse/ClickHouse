@@ -1,0 +1,39 @@
+-- The full sorting merge join builds its result columns from runs of consecutive rows, of one repeated row and of
+-- rows without a match (defaults). Compare it with the hash join for runs shorter and longer than 8 rows, with a
+-- non-zero `Enum` default, `Nullable`, `LowCardinality`, `Array(LowCardinality)` and `String` columns, groups of
+-- equal keys split between input blocks, and output blocks that cut the runs.
+
+SET query_plan_join_swap_table = 'false';
+
+DROP TABLE IF EXISTS t_fsm_runs_l;
+DROP TABLE IF EXISTS t_fsm_runs_r;
+
+CREATE TABLE t_fsm_runs_l (k UInt64, a String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 16;
+CREATE TABLE t_fsm_runs_r (k UInt64, e Enum8('x' = 5, 'y' = 7), n Nullable(UInt32), lc LowCardinality(String), la Array(LowCardinality(String)), s String)
+    ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 16;
+
+-- On the left every 4th key has 10 rows, the other every 6th key 3 rows, the others one.
+INSERT INTO t_fsm_runs_l SELECT k, concat('a', toString(k)) FROM
+(
+    SELECT number AS k FROM numbers(1000) ARRAY JOIN range(multiIf(number % 4 = 0, 10, number % 6 = 0, 3, 1)) AS rep
+);
+
+-- Keys missing on the right: every 7th, 100-129 and 500-559; keys 1000-1049 are only on the right. On the right every
+-- 9th key has 12 rows, the other every 5th key 4 rows, the others one.
+INSERT INTO t_fsm_runs_r SELECT k, if(k % 3 = 0, 'y', 'x'), if(k % 5 = 0, NULL, toUInt32(k)), toString(k % 13), [toString(k % 13), toString(k % 7)],
+    repeat('s', toUInt32(k % 4)) FROM
+(
+    SELECT number AS k FROM numbers(1050) ARRAY JOIN range(multiIf(number % 9 = 0, 12, number % 5 = 0, 4, 1)) AS rep
+    WHERE number % 7 != 0 AND NOT (number BETWEEN 100 AND 129) AND NOT (number BETWEEN 500 AND 559)
+);
+
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL', 'ANY INNER', 'ANY LEFT', 'ANY RIGHT'] -%}
+{% for block in [65409, 37] -%}
+SELECT '{{ kind }}', {{ block }},
+    (SELECT (count(), sum(cityHash64(toString((l.k, l.a, r.k, r.e, r.n, r.lc, r.la, r.s))))) FROM t_fsm_runs_l AS l {{ kind }} JOIN t_fsm_runs_r AS r ON l.k = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_block_size = {{ block }})
+    = (SELECT (count(), sum(cityHash64(toString((l.k, l.a, r.k, r.e, r.n, r.lc, r.la, r.s))))) FROM t_fsm_runs_l AS l {{ kind }} JOIN t_fsm_runs_r AS r ON l.k = r.k SETTINGS join_algorithm = 'hash');
+{% endfor -%}
+{% endfor -%}
+
+DROP TABLE t_fsm_runs_l;
+DROP TABLE t_fsm_runs_r;

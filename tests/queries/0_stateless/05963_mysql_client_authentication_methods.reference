@@ -1,0 +1,8 @@
+none: connected
+plaintext: connected
+plaintext: authentication failed
+sha256: connected
+sha256: authentication failed
+sha256: authentication failed
+double_sha1: connected
+double_sha1: authentication failed
