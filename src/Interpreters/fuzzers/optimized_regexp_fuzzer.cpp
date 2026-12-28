@@ -37,15 +37,15 @@ namespace
 /// The limit of `OptimizedRegularExpression` (`MAX_SUBPATTERNS`), plus the whole match.
 constexpr size_t MAX_GROUPS = 1024 + 1;
 
-/// With RE2's default limit of 8 MiB a program can have 700 thousand instructions (`\p{L}` alone takes 1.5 thousand), and
-/// compiling it takes many seconds with the instrumentation of the fuzzers.
+/// RE2's default limit of 8 MiB allows a program of 700 thousand instructions, which takes many seconds to compile with
+/// the instrumentation of the fuzzers.
 constexpr int64_t MAX_PROGRAM_MEMORY = 256_KiB;
 
-/// Whether the program of the pattern, in the encoding that `OptimizedRegularExpression` chooses, exceeds the limit.
 bool isProgramTooLarge(const std::string & pattern, re2::RE2::Options options)
 {
     options.set_max_mem(MAX_PROGRAM_MEMORY);
     std::optional<re2::RE2> re2(std::in_place, pattern, options);
+    /// The same fallback as in `OptimizedRegularExpression`.
     if (re2->error_code() == re2::RE2::ErrorBadUTF8)
     {
         options.set_encoding(re2::RE2::Options::EncodingLatin1);
