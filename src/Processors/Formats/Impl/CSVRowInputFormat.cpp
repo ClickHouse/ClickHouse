@@ -60,7 +60,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     bool with_types_,
     const FormatSettings & format_settings_)
     : CSVRowInputFormat(
-        header_, std::make_shared<PeekableReadBuffer>(in_), params_, with_names_, with_types_, format_settings_)
+        std::move(header_), std::make_shared<PeekableReadBuffer>(in_), params_, with_names_, with_types_, format_settings_)
 {
 }
 
@@ -73,7 +73,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     const FormatSettings & format_settings_,
     std::unique_ptr<CSVFormatReader> format_reader_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -96,7 +96,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     bool with_types_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -118,8 +118,8 @@ void CSVRowInputFormat::syncAfterError()
 
 void CSVRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithNamesAndTypes::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void CSVRowInputFormat::resetReadBuffer()
@@ -695,6 +695,7 @@ void registerInputFormatCSV(FormatFactory & factory)
         {
             return std::make_shared<CSVRowInputFormat>(std::make_shared<const Block>(sample), buf, std::move(params), with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(format_name);
     };
 
     registerWithNamesAndTypes("CSV", register_func);
