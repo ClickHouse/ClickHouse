@@ -2,7 +2,8 @@
 # Tags: no-fasttest, zookeeper
 # no-fasttest: needs the test clusters and, for the INSERT, a Replicated table
 
-# A cluster table function sends the replicas also the temporary tables that the query reads only through a SQL UDF.
+# A cluster table function sends the replicas also the temporary tables that the query reads only through a SQL UDF
+# or through a view with a namespace in its name.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -37,6 +38,17 @@ DROP TABLE dst_dist SYNC;
 DROP TABLE dst_local SYNC;
 
 DROP FUNCTION ${UDF}_has_tmp;
+
+-- A view with a namespace in its name, read through another view and in a filter.
+SET enable_table_namespaces = 1;
+DROP VIEW IF EXISTS v_over_path;
+DROP VIEW IF EXISTS \`ns.v\`;
+CREATE VIEW \`ns.v\` AS SELECT id FROM tmp;
+CREATE VIEW v_over_path AS SELECT id FROM ${CLICKHOUSE_DATABASE}.ns.v;
+SELECT sum(n), count() $FROM WHERE n IN (SELECT id FROM v_over_path);
+SELECT sum(n), count() $FROM SETTINGS additional_table_filters = {'_table_function.fileCluster': 'n IN ${CLICKHOUSE_DATABASE}.ns.v'};
+DROP VIEW v_over_path;
+DROP VIEW \`ns.v\`;
 SQL
 
 # The bodies of a chain of functions can be nested much deeper than one query, and that must not overflow the stack.

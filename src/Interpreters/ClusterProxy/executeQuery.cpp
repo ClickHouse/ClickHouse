@@ -525,8 +525,12 @@ private:
 
     void visitTable(const ASTIdentifier & table, ParserLimits limits)
     {
+        /// A path with a namespace, `db.namespace.table`.
         if (table.name_parts.size() > 2)
+        {
+            needs_all_tables = true;
             return;
+        }
         visitStorage(table.name_parts.size() == 2 ? StorageID(table.name_parts[0], table.name_parts[1]) : StorageID("", table.name_parts[0]), limits);
     }
 
