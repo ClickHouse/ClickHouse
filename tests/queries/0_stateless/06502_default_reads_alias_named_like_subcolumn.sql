@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS t_stored;
 DROP TABLE IF EXISTS t_callable;
 DROP TABLE IF EXISTS t_bound_reads;
 DROP TABLE IF EXISTS t_stateful;
+DROP TABLE IF EXISTS t_lazy;
 
 SELECT '-- a wide and a compact part without the columns';
 CREATE TABLE t_old (id UInt64, public UInt64, tup Tuple(p UInt64, s String), arr Array(UInt64), n Nullable(UInt64), m Map(String, UInt64), j JSON)
@@ -263,6 +264,17 @@ SELECT
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_alias FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS alias,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_inside FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS alias_inside;
 
+SELECT '-- a column is not read a second time if its default depends on a non-deterministic ALIAS';
+CREATE TABLE t_lazy (id UInt64, tup Tuple(p UInt64, e UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_lazy SELECT number, (number, number) FROM numbers(1000);
+ALTER TABLE t_lazy ADD COLUMN `tup.p` UInt64 ALIAS rand64(), ADD COLUMN `tup.e` UInt64 EPHEMERAL rand64();
+ALTER TABLE t_lazy ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_copy UInt64 DEFAULT p_quoted,
+    ADD COLUMN e_quoted UInt64 DEFAULT `tup.e`, ADD COLUMN e_copy UInt64 DEFAULT e_quoted;
+SET query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+SET use_top_k_dynamic_filtering = 0; -- the filter reads its column separately
+SELECT countIf(p_quoted = p_copy) FROM (SELECT id, p_quoted, p_copy FROM t_lazy ORDER BY p_copy LIMIT 5);
+SELECT countIf(e_quoted = e_copy) FROM (SELECT id, e_quoted, e_copy FROM t_lazy ORDER BY e_copy LIMIT 5);
+
 DROP TABLE t_old;
 DROP TABLE t_keys;
 DROP TABLE t_horizontal;
@@ -280,3 +292,4 @@ DROP TABLE t_stored;
 DROP TABLE t_callable;
 DROP TABLE t_bound_reads;
 DROP TABLE t_stateful;
+DROP TABLE t_lazy;

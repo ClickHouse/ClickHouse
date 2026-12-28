@@ -1603,7 +1603,11 @@ NameSet getNonDeterministicDefaults(
             return false;
 
         const auto it = defaults.find(column->getNameInStorage());
-        if (it == defaults.end() || !is_filled_from_default_in_some_part(it->first))
+        if (it == defaults.end())
+            return false;
+
+        /// No part holds an `ALIAS` or `EPHEMERAL` column, but it can hold a subcolumn of that name.
+        if (columns.hasPhysical(it->first) && !is_filled_from_default_in_some_part(it->first))
             return false;
 
         if (const auto visited_it = visited.find(it->first); visited_it != visited.end())
