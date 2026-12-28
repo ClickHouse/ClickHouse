@@ -492,7 +492,7 @@ struct AdaptiveAggregationProducer
             /// represents records already written to disk in this window.
             VectorWithMemoryTracking<Int64> partition_baseline;
             std::optional<size_t> previous_hot_partition;
-            bool confirming_repeats = false;
+            std::optional<KeySample> previous_sample;
         };
 
         std::unique_ptr<BypassWindow> bypass_window;

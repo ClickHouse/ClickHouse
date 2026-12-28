@@ -11,8 +11,8 @@ SET max_threads = 1, max_block_size = 8192, enable_parallel_replicas = 0, compil
 SELECT count(), sum(site), sum(region), min(c), max(c)
 FROM
 (
-    SELECT toUInt16(intDiv(number, 131072) % 3) AS site, toUInt32(number % 1024) AS region, count() AS c
-    FROM numbers(401408)
+    SELECT toUInt16(intDiv(number, 262144) % 3) AS site, toUInt32(number % 1024) AS region, count() AS c
+    FROM numbers(3 * 262144 + 8192)
     GROUP BY site, region
 )
 SETTINGS adaptive_aggregator_freeze_threshold = 2048, log_comment = '06426 packed';
@@ -30,9 +30,24 @@ FROM
 )
 SETTINGS log_comment = '06426 states';
 
+-- A run of key zero followed by nine blocks of distinct keys gives about fivefold reduction at bypass.
+-- The next two windows repeat disjoint sets of 8192 keys, so the last block should still bypass the table.
+SELECT count(), sum(s)
+FROM
+(
+    WITH 32 * 8192 AS run_end, run_end + 9 * 8192 AS bypass_start
+    SELECT toUInt32(multiIf(
+        number < run_end, 0,
+        number < bypass_start, number,
+        number < bypass_start + 65536, 1 + number % 8192,
+        8193 + number % 8192)) AS k, sum(number) AS s
+    FROM numbers(bypass_start + 2 * 65536 + 8192) GROUP BY k
+)
+SETTINGS log_comment = '06426 disjoint';
+
 -- The top group comes from a completed table.
-SELECT toUInt32(if(number < 262144, 0, number)) AS k, count() AS c
-FROM numbers(352256)
+SELECT toUInt32(if(number < 524288, 0, number)) AS k, count() AS c
+FROM numbers(524288 + 10 * 8192)
 GROUP BY k ORDER BY c DESC LIMIT 1
 SETTINGS query_plan_aggregation_bucket_top_k = 1, log_comment = '06426 top';
 
@@ -80,18 +95,18 @@ SET adaptive_aggregator_freeze_threshold = 2048, adaptive_aggregator_disable_tha
 SELECT count(), sum(c)
 FROM
 (
-    SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c
-    FROM numbers(335872) GROUP BY k ORDER BY k LIMIT 4096
+    SELECT if(number < 524287, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c
+    FROM numbers(598016) GROUP BY k ORDER BY k LIMIT 4096
 )
 SETTINGS enable_group_by_top_k_optimization = 1, query_plan_max_limit_for_top_k_optimization = 4096,
     exact_rows_before_limit = 0;
 
 SELECT count(), sum(c)
-FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
+FROM (SELECT if(number < 524287, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(598016) GROUP BY k)
 SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '06426 zero';
 
 SELECT count(), sum(c)
-FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
+FROM (SELECT if(number < 524287, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(598016) GROUP BY k)
 SETTINGS log_comment = '06426 plain';
 
 SYSTEM FLUSH LOGS query_log;

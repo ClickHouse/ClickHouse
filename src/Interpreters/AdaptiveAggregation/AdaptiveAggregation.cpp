@@ -37,8 +37,10 @@ namespace ErrorCodes
 namespace
 {
 
-/// A useful local table leaves less than one key or staged record per four input rows.
-constexpr size_t min_reduction_factor = 4;
+/// A low hit rate tells the producer little about whether the missed keys repeat. To skip confirmation,
+/// it requires a larger reduction in merge work over the table's lifetime.
+constexpr size_t immediate_relearn_reduction_factor = 8;
+constexpr size_t window_reduction_factor = 4;
 
 /// A partition that receives at least a quarter of the records can hold up the parallel merge.
 constexpr size_t hot_partition_share_inverse = 4;
@@ -177,8 +179,9 @@ void Aggregator::accountStagedBatch(
     ///   since equal keys in different producers would also occupy separate ordinary tables. A
     ///   stream of five `UInt64` arguments at global repeat 10 can therefore remain profitable when
     ///   its local streams repeat little.
-    /// - Thawing samples the entire frozen phase. Relearning after bypass samples only the current
-    ///   window. Both use the same routing hashes matching `hash & 0xFF == 0` and count each key once.
+    /// - Thawing uses one sample for the entire frozen phase. After bypass, the thread compares
+    ///   samples from consecutive windows to see whether the same keys keep repeating.
+    ///   Both use the same routing hashes matching `hash & 0xFF == 0` and count each key once.
     ///   For a growing set aggregate, a bounded sketch also counts distinct argument tuples of these
     ///   keys, including the key in their hash because equal arguments in different groups occupy
     ///   separate states.
@@ -266,7 +269,7 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
 /// staged record for every four input rows in the current window.
 bool AdaptiveAggregationProducer::FrozenState::stagingIsExpensive() const
 {
-    return windowRecords() * min_reduction_factor >= rows - rows_before_window;
+    return windowRecords() * window_reduction_factor >= rows - rows_before_window;
 }
 
 /// Called at the end of each block while probing the frozen table, after all misses have been staged.
@@ -291,7 +294,8 @@ AdaptiveAggregationProducer::FrozenState::Action AdaptiveAggregationProducer::Fr
 
     /// The merge visits each retained key and each staged record. Include the misses in the
     /// last window because every change of keys costs another window to detect.
-    const bool was_effective = (table.sizeWithoutOverflowRow() + staged_records) * min_reduction_factor < learning_rows + rows;
+    const size_t merge_records = table.sizeWithoutOverflowRow() + staged_records;
+    const bool was_effective = merge_records * immediate_relearn_reduction_factor < learning_rows + rows;
     return was_effective && stagingIsExpensive() ? Action::Relearn : Action::Bypass;
 }
 
@@ -364,15 +368,30 @@ bool AdaptiveAggregationProducer::FrozenState::BypassWindow::finish(
 
     chassert(physical_records >= window_records);
     const bool hot = staging_is_expensive && largest * hot_partition_share_inverse >= physical_records;
-    const bool repeated = staging_is_expensive && !hot && estimatedKeys(sampled_hashes) <= window_records / min_reduction_factor;
-    if ((hot && previous_hot_partition == largest_partition) || (repeated && confirming_repeats))
+    if (hot && previous_hot_partition == largest_partition)
         return true;
+
+    const bool repeated = staging_is_expensive && !hot
+        && estimatedKeys(sampled_hashes) <= window_records / window_reduction_factor;
+    if (repeated && previous_sample)
+    {
+        /// Two windows can repeat entirely different keys. At least half the keys in the larger
+        /// sample must occur in both. For samples of 30 and 40 keys, the union can have at most 50.
+        /// Two empty samples qualify because a small set of frequent keys can escape sampling.
+        const auto [smaller, larger] = std::minmax({previous_sample->size(), sampled_hashes.size()});
+        previous_sample->merge(sampled_hashes);
+        if (previous_sample->size() <= smaller + larger / 2)
+            return true;
+    }
 
     /// Give combining a chance to absorb the repeats before committing to a new table.
     const bool full_window = window_records >= full_window_records;
     previous_hot_partition = hot && full_window ? std::optional{largest_partition} : std::nullopt;
-    confirming_repeats = repeated && full_window;
-    if ((previous_hot_partition || confirming_repeats) && partition_tails)
+    if (repeated && full_window)
+        previous_sample = sampled_hashes;
+    else
+        previous_sample.reset();
+    if ((previous_hot_partition || previous_sample) && partition_tails)
         partition_tails->retryCombining();
 
     sampled_hashes = {};
