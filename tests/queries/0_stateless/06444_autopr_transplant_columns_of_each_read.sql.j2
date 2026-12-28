@@ -28,8 +28,9 @@ SET query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = '
 -- The first execution of each group collects statistics, the others reach the decision. Each analysis chooses the
 -- column again, so the two analyses of an execution choose different columns in about half of the executions.
 
--- `left(s, 2)`, not `substring(s, 1, 2)`: the statistics key identifies a constant by its value, so it would take the
--- literal `1` for the random condition when that folds to 1, and no execution could use the statistics of another.
+-- `left(s, 2)`, not `substring(s, 1, 2)`: the statistics key replaces a constant by the expression that the query folded
+-- to the same value, and when the random condition folds to 1, the literal `1` would be replaced by it. The key would then
+-- include the random string and differ in every execution, so no execution could use the statistics of another.
 
 -- The filter is on the read: the conditions of the two reads differ when the columns do, and the plan is declined.
 {% for i in range(2) -%}
