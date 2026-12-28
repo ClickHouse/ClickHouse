@@ -282,6 +282,8 @@ protected:
     std::pair<size_t, size_t>
     estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t column_position, size_t first_column_position);
     MarkInCompressedFile getStartOfNextStripeMark(size_t row_index, size_t column_position);
+    /// The first mark after the stripe of `mark`, or `marks_count`. Needs loaded marks.
+    size_t findNextStripe(size_t mark);
 };
 
 /// Class for reading a single column from file that contains multiple columns
@@ -340,11 +342,10 @@ public:
     std::optional<size_t> getLeftOffset(size_t mark) override { return getLeftOffsetOneColumn(mark, first_column_position); }
     std::pair<size_t, size_t> estimateMarkRangeBytes(const MarkRanges & mark_ranges) override;
     void seekToMark(size_t row_index) override { seekToMarkAndColumn(row_index, first_column_position); }
-    void adjustRange(size_t first_column_position_, size_t last_column_position_);
 
 private:
-    size_t first_column_position;
-    size_t last_column_position;
+    const size_t first_column_position;
+    const size_t last_column_position;
 };
 
 }
