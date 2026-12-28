@@ -84,7 +84,7 @@ CachedOnDiskReadBufferFromFile::ReadInfo::ReadInfo(
     ThrottlerPtr local_throttler_)
     : cache_key(cache_key_)
     , source_file_path(source_file_path_)
-    , implementation_buffer_creator(impl_creator_)
+    , implementation_buffer_creator(std::move(impl_creator_))
     , use_external_buffer(use_external_buffer_)
     , cache_settings(cache_settings_)
     , local_fs_buffer_size(local_fs_buffer_size_)
@@ -138,7 +138,7 @@ CachedOnDiskReadBufferFromFile::CachedOnDiskReadBufferFromFile(
     , info(
         cache_key_,
         source_file_path_,
-        implementation_buffer_creator_,
+        std::move(implementation_buffer_creator_),
         use_external_buffer_,
         cache_settings_,
         local_fs_buffer_size_,
@@ -271,7 +271,9 @@ bool CachedOnDiskReadBufferFromFile::nextFileSegmentsBatch()
             create_settings,
             info.cache_settings.segments_batch_size,
             origin,
-            info.cache_settings.boundary_alignment);
+            info.cache_settings.boundary_alignment,
+            /*split_into_cells=*/false,
+            info.read_bounds);
         info.file_segments->setIOSchedulingSettings(info.io_scheduling);
     }
 
@@ -494,10 +496,19 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::CachedReadBufferCreateBufferMicroseconds);
 
+    /// The source may be another cache, whose segments must stay within the same bounds. A reused reader gets the bounds
+    /// of the current read.
+    auto set_read_bounds = [&](ReadBufferFromFileBase & reader)
+    {
+        if (info.read_bounds)
+            reader.setReadBounds(info.read_bounds->left, info.read_bounds->right + 1);
+    };
+
     auto create_remote_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         auto impl = info.implementation_buffer_creator();
         impl->setIOSchedulingSettings(info.io_scheduling);
+        set_read_bounds(*impl);
         if (impl->supportsRightBoundedReads())
             return impl;
         return std::make_unique<BoundedReadBuffer>(std::move(impl));
@@ -533,6 +544,7 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
             else
             {
                 chassert(remote_fs_segment_reader->getFileOffsetOfBufferEnd() == file_segment.getCurrentWriteOffset());
+                set_read_bounds(*remote_fs_segment_reader);
             }
 
             return remote_fs_segment_reader;
@@ -540,7 +552,10 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
         case ReadType::REMOTE_FS_READ_BYPASS_CACHE:
         {
             if (info.remote_file_reader && offset == info.remote_file_reader->getFileOffsetOfBufferEnd())
+            {
+                set_read_bounds(*info.remote_file_reader);
                 return info.remote_file_reader;
+            }
 
             /// Result buffer is owned only by current buffer -- not shareable like in the case above.
             /// We cannot directly check info.remote_file_reader because of a possible race with background downloader.
@@ -548,6 +563,7 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
             if (reader && offset == reader->getFileOffsetOfBufferEnd())
             {
                 info.remote_file_reader = reader;
+                set_read_bounds(*reader);
             }
             else
             {
@@ -1302,7 +1318,7 @@ bool CachedOnDiskReadBufferFromFile::writeCache(
     catch (ErrnoException & e)
     {
         int code = e.getErrno();
-        if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
+        if (isNoSpaceLeftOnDevice(code))
         {
             LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
             chassert(file_segment.state() == FileSegment::State::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
@@ -1717,6 +1733,10 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
             }
         }
 
+        /// Only cache hits count for the efficiency window.
+        if (state.read_type == ReadType::CACHED)
+            file_segment.markRead(offset, size);
+
         if (do_download && download_current_segment_succeeded)
             chassert(file_segment.getCurrentWriteOffset() >= offset + size);
 
@@ -1849,9 +1869,17 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
     size_t range_begin,
     const std::function<bool(size_t)> & progress_callback) const
 {
+    /// The cache does not accept empty ranges or ranges past the end of the file.
+    if (n == 0)
+        return 0;
+
     /// Use the mutex-protected getter, not the lazily initialized file_size member:
     /// readBigAt may run concurrently with the sequential read path.
     const size_t object_size = const_cast<CachedOnDiskReadBufferFromFile &>(*this).getFileSize();
+
+    if (range_begin >= object_size)
+        return 0;
+    n = std::min(n, object_size - range_begin);
 
     ReadInfo current_info(
         info.cache_key, info.source_file_path, info.implementation_buffer_creator,
@@ -1889,7 +1917,8 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
             object_size,
             create_settings,
             /* batch_size */0,
-            origin);
+            origin,
+            info.cache_settings.boundary_alignment);
         current_info.file_segments->setIOSchedulingSettings(current_info.io_scheduling);
     }
 
@@ -2146,6 +2175,12 @@ void CachedOnDiskReadBufferFromFile::setReadUntilEnd()
     setReadUntilPosition(getFileSize());
 }
 
+void CachedOnDiskReadBufferFromFile::setReadBounds(size_t left, size_t right)
+{
+    if (left < right)
+        info.read_bounds.emplace(left, right - 1);
+}
+
 void CachedOnDiskReadBufferFromFile::setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling)
 {
     if (state && state->buf)
@@ -2250,6 +2285,27 @@ bool CachedOnDiskReadBufferFromFile::isContentCached(size_t offset, size_t size)
     /// and the range covered by this segment currently.
     const auto right_boundary = std::min(info.file_segments->back().range().right, info.read_until_position - 1);
     return isRangeContainedInSegments(offset, std::min(offset + size - 1, right_boundary), info.file_segments);
+}
+
+bool CachedOnDiskReadBufferFromFile::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    if (size == 0)
+        return true;
+    if (!cache->isInitialized())
+        return false;
+    /// `get` returns a DETACHED segment for a hole and for a range larger than `bypass_cache_threshold`.
+    auto holder = cache->get(info.cache_key, offset, size, /* file_segments_limit */0, origin.user_id);
+    for (const auto & file_segment : *holder)
+    {
+        const auto segment_state = file_segment->state();
+        if (segment_state == FileSegment::State::DOWNLOADED)
+            continue;
+        /// A passive read uses only DOWNLOADED segments (see `createReadFromFileSegmentState`).
+        if (info.cache_settings.read_if_exists_otherwise_bypass || segment_state == FileSegment::State::DETACHED
+            || file_segment->getCurrentWriteOffset() < std::min(file_segment->range().right + 1, offset + size))
+            return false;
+    }
+    return true;
 }
 
 }

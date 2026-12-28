@@ -77,8 +77,7 @@ AccessRightsElements getMoveDestinationAccess(const SettingsChanges & changes, M
     /// Unfiltered on purpose: a move has no single destination path to match a filter against.
     /// For `after_processing`, the URL of the table is not known here either.
     /// For S3, the move writes keys built from `after_processing_move_prefix` and the source keys, and uses only
-    /// the bucket of the URI, not its key. For Azure, the `azureBlobStorage` function matches source filters against
-    /// the blob path (`StorageAzureConfiguration::getRawURI` returns `blob_path.path`).
+    /// the bucket of the URI, not its key.
     const auto source = getAccessSource(table_kind);
     AccessRightsElements res;
     res.emplace_back(AccessType::WRITE, AccessTypeObjects::toStringSource(source));
@@ -98,9 +97,9 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 }
 
 void checkObjectStorageQueueS3MoveDestinationHost(
-    [[maybe_unused]] const String & move_uri,
-    [[maybe_unused]] const RemoteHostFilter & filter,
-    [[maybe_unused]] bool reject_user_info)
+    const String & move_uri,
+    const RemoteHostFilter & filter,
+    bool reject_user_info)
 {
 #if USE_AWS_S3
     if (!move_uri.empty())
@@ -112,13 +111,15 @@ void checkObjectStorageQueueS3MoveDestinationHost(
             /* validate_bucket_name */ true,
             reject_user_info)
             .checkRemoteHostFilter(filter);
+#else
+    UNUSED(move_uri, filter, reject_user_info);
 #endif
 }
 
 void checkObjectStorageQueueAzureMoveDestinationHost(
-    [[maybe_unused]] const String & move_connection_string,
-    [[maybe_unused]] const String & move_container,
-    [[maybe_unused]] const RemoteHostFilter & filter)
+    const String & move_connection_string,
+    const String & move_container,
+    const RemoteHostFilter & filter)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!move_connection_string.empty())
@@ -127,6 +128,8 @@ void checkObjectStorageQueueAzureMoveDestinationHost(
         AzureBlobStorage::processURL(move_connection_string, move_container, connection_params.endpoint, connection_params.auth_method);
         filter.checkURL(parseURI(connection_params.getConnectionURLWithoutQuery()));
     }
+#else
+    UNUSED(move_connection_string, move_container, filter);
 #endif
 }
 

@@ -20,6 +20,8 @@ public:
         /// Rows with equal sort keys form a group. Each input chunk holds at most `group_limit` rows of a
         /// group. The merge keeps the first `group_limit` rows of each group, taking equal keys in chunk order.
         LimitGroupRows,
+        /// after limit rows, keep the rows with the key of the last of them
+        WithTies,
     };
 
     /// A block sized by a byte target keeps at least this many rows unless the row limit is smaller, because
@@ -45,9 +47,15 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
+    /// Totals of the inputs after sparse columns and replicated sort columns are materialized.
+    [[nodiscard]] size_t getInputRows() const { return input_rows; }
+    [[nodiscard]] size_t getInputBytes() const { return input_bytes; }
+
 private:
     Chunks chunks;
     size_t max_merged_block_size;
+    size_t input_rows = 0;
+    size_t input_bytes = 0;
     UInt64 limit;
     const Mode mode;
     const size_t group_limit;
@@ -65,6 +73,23 @@ private:
     size_t last_key_row = 0;
     /// Rows of the last group consumed so far, counted with a group limit above one.
     size_t last_key_rows = 0;
+
+    /// A column that has the same fixed-size type in every input chunk; `mergeBatchImpl` writes its values in place.
+    struct FixedSizeColumn
+    {
+        size_t position = 0;
+        size_t value_size = 0;
+        /// Data of the column in every input chunk, in the order of `cursors`.
+        VectorWithMemoryTracking<const char *> chunk_data;
+    };
+
+    VectorWithMemoryTracking<FixedSizeColumn> fixed_size_columns;
+    /// Positions of the remaining columns.
+    VectorWithMemoryTracking<size_t> other_columns;
+    /// Output data of `fixed_size_columns` in the current call of `mergeBatchImpl`.
+    VectorWithMemoryTracking<char *> fixed_size_output;
+
+    void initFixedSizeColumns();
 
     template <Mode merge_mode, typename TSortingQueue>
     Chunk mergeBatchImpl(TSortingQueue & queue);

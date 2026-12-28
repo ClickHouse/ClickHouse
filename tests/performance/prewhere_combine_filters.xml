@@ -6,8 +6,8 @@
         <use_query_condition_cache>0</use_query_condition_cache>
     </settings>
 
-    <create_query>CREATE TABLE prewhere_combine_filters (a UInt8, b UInt8, c UInt8, d UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
-    <create_query>CREATE TABLE prewhere_combine_filters_string (a UInt8, b UInt8, c UInt8, d Date, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE prewhere_combine_filters (a UInt8 CODEC(LZ4), b UInt8 CODEC(LZ4), c UInt8 CODEC(LZ4), d UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE prewhere_combine_filters_string (a UInt8 CODEC(LZ4), b UInt8 CODEC(LZ4), c UInt8 CODEC(LZ4), d Date, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
 
     <fill_query>INSERT INTO prewhere_combine_filters SELECT intHash32(number) % 100, intHash32(number + 1) % 100, intHash32(number + 2) % 100, number FROM numbers_mt(10000000)</fill_query>
     <fill_query>OPTIMIZE TABLE prewhere_combine_filters FINAL</fill_query>

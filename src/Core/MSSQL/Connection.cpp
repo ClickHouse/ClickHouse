@@ -3,6 +3,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -536,11 +537,12 @@ void Connection::connectTo(const String & host, UInt16 port, const Stopwatch & w
     socket.setSendTimeout(parameters.connect_timeout);
 
     socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
+    socket_in_with_timeout = assert_cast<ReadBufferFromPocoSocket *>(socket_in.get());
     socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
 
     /// The whole login has to fit into what is left of the timeout of the connection, also if the server
     /// keeps sending something: a timeout of the socket alone limits only the silence.
-    socket_in->setHandshakeTimeout(std::max<size_t>(1, static_cast<size_t>(get_remaining_time().totalMilliseconds())));
+    socket_in_with_timeout->setHandshakeTimeout(std::max<size_t>(1, static_cast<size_t>(get_remaining_time().totalMilliseconds())));
 
     in = std::make_unique<MessageReadBuffer>(*this);
     out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
@@ -580,7 +582,7 @@ void Connection::connectTo(const String & host, UInt16 port, const Stopwatch & w
 
     if (!routing)
     {
-        socket_in->clearHandshakeTimeout();
+        socket_in_with_timeout->clearHandshakeTimeout();
         socket.setReceiveTimeout(parameters.read_write_timeout);
         socket.setSendTimeout(parameters.read_write_timeout);
         LOG_TRACE(log, "Connected to SQL Server at {}:{}, {}, packet size {}",
@@ -612,6 +614,7 @@ void Connection::disconnect()
         socket_out->cancel();
         socket_out.reset();
     }
+    socket_in_with_timeout = nullptr;
     socket_in.reset();
 
 #if USE_SSL
@@ -676,6 +679,23 @@ void Connection::cancel()
             /// The socket is not connected anymore: there is nothing to interrupt.
         }
     }
+}
+
+void Connection::attachForFuzzing(std::unique_ptr<ReadBuffer> server_in, std::unique_ptr<WriteBuffer> server_out)
+{
+    disconnect();
+    socket_in = std::move(server_in);
+    socket_out = std::move(server_out);
+    in = std::make_unique<MessageReadBuffer>(*this);
+    out = std::make_unique<MessageWriteBuffer>(*this, packet_size);
+    state = State::Idle;
+}
+
+void Connection::receiveLoginForFuzzing()
+{
+    checkState(State::Idle, "receive the answer to a login");
+    receivePreLogin();
+    receiveLoginResponse();
 }
 
 bool Connection::isUsable()
@@ -1459,7 +1479,8 @@ ColumnsInfo Connection::describe(const String & query, MutableColumns * first_re
 
     /// A timeout of the socket limits only the silence of the server, and here nobody can interrupt
     /// a server that keeps sending something: limit the whole exchange.
-    socket_in->setHandshakeTimeout(static_cast<size_t>(parameters.read_write_timeout.totalMilliseconds()));
+    if (socket_in_with_timeout)
+        socket_in_with_timeout->setHandshakeTimeout(static_cast<size_t>(parameters.read_write_timeout.totalMilliseconds()));
 
     ColumnsInfo res;
     size_t num_result_sets = 0;
@@ -1506,12 +1527,13 @@ ColumnsInfo Connection::describe(const String & query, MutableColumns * first_re
     catch (...)
     {
         /// After an error that the server reported, the connection is ready for the next request.
-        if (state == State::Idle)
-            socket_in->clearHandshakeTimeout();
+        if (state == State::Idle && socket_in_with_timeout)
+            socket_in_with_timeout->clearHandshakeTimeout();
         throw;
     }
 
-    socket_in->clearHandshakeTimeout();
+    if (socket_in_with_timeout)
+        socket_in_with_timeout->clearHandshakeTimeout();
     return res;
 }
 

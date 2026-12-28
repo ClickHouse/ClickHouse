@@ -95,6 +95,22 @@ static size_t countObjectsNotIn(const StoredObjects & objects, const StoredObjec
     return count;
 }
 
+/// Insert into `failed_object_paths` the paths of the `objects` which are not in `successful_objects`.
+static void insertObjectsNotIn(
+    const StoredObjects & objects,
+    const StoredObjects & successful_objects,
+    UnorderedSetWithMemoryTracking<String> & failed_object_paths)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> successful_paths;
+    successful_paths.reserve(successful_objects.size());
+    for (const auto & object : successful_objects)
+        successful_paths.insert(object.remote_path);
+
+    for (const auto & object : objects)
+        if (!successful_paths.contains(object.remote_path))
+            failed_object_paths.insert(object.remote_path);
+}
+
 ObjectStorageQueuePostProcessor::ObjectStorageQueuePostProcessor(
     ContextPtr context_,
     ObjectStorageType type_,
@@ -106,7 +122,7 @@ ObjectStorageQueuePostProcessor::ObjectStorageQueuePostProcessor(
     : WithContext(context_)
     , type(type_)
     , object_storage(object_storage_)
-    , engine_name(engine_name_)
+    , engine_name(std::move(engine_name_))
     , storage_id(storage_id_)
     , table_metadata(table_metadata_)
     , settings(std::move(settings_))
@@ -119,17 +135,21 @@ void ObjectStorageQueuePostProcessor::process(
 {
     StoredObjects successful_objects;
 
-    SCOPE_EXIT({
-        UnorderedSetWithMemoryTracking<std::string_view> successful_paths;
-        successful_paths.reserve(successful_objects.size());
-        for (const auto & object : successful_objects)
-            successful_paths.insert(object.remote_path);
+    try
+    {
+        applyAfterProcessingAction(objects, successful_objects);
+    }
+    catch (...)
+    {
+        insertObjectsNotIn(objects, successful_objects, failed_object_paths);
+        throw;
+    }
 
-        for (const auto & object : objects)
-            if (!successful_paths.contains(object.remote_path))
-                failed_object_paths.insert(object.remote_path);
-    });
+    insertObjectsNotIn(objects, successful_objects, failed_object_paths);
+}
 
+void ObjectStorageQueuePostProcessor::applyAfterProcessingAction(const StoredObjects & objects, StoredObjects & successful_objects) const
+{
     const ObjectStorageQueueAction after_processing_action = table_metadata.after_processing.load();
     if (after_processing_action == ObjectStorageQueueAction::DELETE)
     {
@@ -225,7 +245,6 @@ void ObjectStorageQueuePostProcessor::process(
             "Unsupported after_processing action {}",
             ObjectStorageQueueTableMetadata::actionToString(after_processing_action));
     }
-
 }
 
 void ObjectStorageQueuePostProcessor::countFailedObjects(size_t count) const
@@ -320,7 +339,7 @@ static AzureBlobStorage::ConnectionParams getAzureConnectionParams(
 #endif
 
 void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
-    [[maybe_unused]] const String & move_connection_string, [[maybe_unused]] const String & move_container)
+    const String & move_connection_string, const String & move_container)
 {
 #if USE_AZURE_BLOB_STORAGE
     AzureBlobStorage::ConnectionParams params;
@@ -333,6 +352,8 @@ void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
             "Moving processed blobs to another Azure container requires explicit credentials in "
             "`after_processing_move_connection_string`: a connection string or a SAS token. "
             "It may not use the server's own identity.");
+#else
+    UNUSED(move_connection_string, move_container);
 #endif
 }
 
@@ -449,7 +470,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
             auto s3_settings = std::make_unique<S3Settings>();
             auto contextPtr = getContext();
             s3_settings->loadFromConfig(
-                contextPtr->getConfigRef(),
+                contextPtr->getConfigRefSlow(),
                 /* config_prefix */ "s3",
                 contextPtr->getSettingsRef()
             );

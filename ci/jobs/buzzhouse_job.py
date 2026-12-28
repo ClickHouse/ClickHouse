@@ -10,7 +10,10 @@ from ci.praktika.utils import Utils
 
 
 def generate_buzz_config(
-    workspace_path: Path, log_path: str, time_to_run: int | None = None
+    workspace_path: Path,
+    log_path: str,
+    time_to_run: int | None = None,
+    allow_health_check: bool = False,
 ):
     """`time_to_run` is in minutes, by default 30, or 60 for feature/improvement/performance PRs."""
     if time_to_run is None:
@@ -242,7 +245,7 @@ def generate_buzz_config(
         "test_with_fill": random.randint(1, 10) == 1,
         "compare_success_results": False,  # This can give false positives, so disable it
         "allow_infinite_tables": random.randint(1, 10) == 1,
-        "allow_health_check": False,  # I have to test this first
+        "allow_health_check": allow_health_check,
         "allow_nasty_identifiers": random.randint(1, 8) == 1,
         "enable_compatibility_settings": random.randint(1, 4) == 1,
         "enable_memory_settings": random.randint(1, 4) == 1,
@@ -286,7 +289,6 @@ def generate_buzz_config(
             "add_minmax_index_for_temporal_columns",
             "allow_coalescing_columns_in_partition_or_order_key",
             "allow_commit_order_projection",
-            "allow_experimental_text_index_phrase_search",
             "allow_nullable_key",
             "allow_suspicious_indices",
             "allow_tuple_element_aggregation",
@@ -294,6 +296,7 @@ def generate_buzz_config(
             "dynamic_serialization_version",
             "enable_block_number_column",
             "enable_block_offset_column",
+            "enable_text_index_phrase_search",
             "index_granularity",
             "index_granularity_bytes",
             "map_buckets_strategy",
