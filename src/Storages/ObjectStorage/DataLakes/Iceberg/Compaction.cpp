@@ -1213,9 +1213,20 @@ void compactIcebergTable(
 
             VectorWithMemoryTracking<IcebergPathFromMetadata> affected_manifest_paths;
             for (const auto & [manifest_file, data_files] : data_manifests)
-                if (std::any_of(data_files.begin(), data_files.end(),
+            {
+                if (std::none_of(data_files.begin(), data_files.end(),
                         [&](const auto & data_file) { return sources.contains(data_file->parsed_entry->file_path_key.serialize()); }))
-                    affected_manifest_paths.push_back(manifest_file.manifest_file_path);
+                    continue;
+                if (std::any_of(data_files.begin(), data_files.end(),
+                        [](const auto & data_file)
+                        { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "Compaction would require rewriting manifest '{}', but it has a schema without `schema-id` that is not a schema "
+                        "of the table metadata, so it cannot be rewritten. The table is left unchanged.",
+                        manifest_file.manifest_file_path.serialize());
+                affected_manifest_paths.push_back(manifest_file.manifest_file_path);
+            }
             checkManifestsHaveNoKeyMetadata(affected_manifest_paths, path_resolver, object_storage, context, log);
 
             SetWithMemoryTracking<RewriteKey> planned_reuse_keys;
@@ -1357,6 +1368,9 @@ void compactIcebergTable(
             const auto truncate_over_long_source_ids = Iceberg::getSourceIdsOfTruncateOverLong(metadata_object, current_schema);
             for (const auto & [manifest_file, data_files] : data_manifests)
             {
+                /// Only the snapshot that deleted the files has to list them.
+                if (data_files.empty())
+                    continue;
                 const bool affected = std::any_of(data_files.begin(), data_files.end(),
                     [&](const auto & data_file) { return sources.contains(data_file->parsed_entry->file_path_key.serialize()); });
                 if (!affected)

@@ -42,6 +42,19 @@ current_snapshot() {
         WHERE database = currentDatabase() AND table = '$2' AND snapshot_id = ${current}"
 }
 
+# Prints whether the current snapshot has manifests without live files, and how many of them earlier snapshots added.
+manifests_without_live_files() {
+    local current manifest_list
+    current=$(metadata_field "$1" current-snapshot-id)
+    manifest_list=$(${CH} --query "
+        SELECT JSONExtractString(arrayFirst(s -> JSONExtractInt(s, 'snapshot-id') = ${current}, JSONExtractArrayRaw(json, 'snapshots')), 'manifest-list')
+        FROM file('$(latest_metadata "$1")', JSONAsString)")
+    ${CH} --query "
+        SELECT count() > 0, countIf(added_snapshot_id != ${current})
+        FROM file('$1/metadata/$(basename "${manifest_list}")', Avro)
+        WHERE added_files_count + existing_files_count = 0"
+}
+
 echo '--- partitioned table'
 T1="${BASE}/t1"
 ${CH} --query "CREATE TABLE t1 (x Int64, p Int64) ENGINE = IcebergLocal('${T1}/', 'Parquet') PARTITION BY p"
@@ -80,6 +93,8 @@ ${CH} --query "ALTER TABLE t1 DELETE WHERE x = 2"
 ${OPTIMIZE} --query "OPTIMIZE TABLE t1" 2>&1
 ${CH} --query "SELECT arraySort(groupArray(x)) FROM t1"
 live_files t1
+# A manifest with only `DELETED` entries is listed by the snapshot that deleted the files, not by the later ones.
+manifests_without_live_files "${T1}"
 
 echo '--- after OPTIMIZE ... MANIFEST'
 T2="${BASE}/t2"
