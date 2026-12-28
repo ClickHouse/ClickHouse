@@ -525,7 +525,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -543,6 +543,17 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -2926,7 +2937,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
+                deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
     }
 }
 
@@ -3793,7 +3804,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             /// Mutate visible parts only (similar to mutation with transaction)
             /// NOTE Do not mutate parts in an active transaction.
             /// Mutation without transaction should wait for the transaction to commit or rollback.
-            if (!part->version->isVisible(Tx::MaxCommittedCSN, Tx::EmptyTID))
+            if (!part->version->isVisibleByLatestSnapshot())
             {
                 LOG_DEBUG(log, "Cannot mutate part {} because it's not visible (outdated, being created or removed "
                           "in an active transaction) to mutation {}.",
@@ -3983,7 +3994,7 @@ std::pair<UInt32, Int64> StorageMergeTree::getMaxLevelMutationInBetween(const Pa
     UInt32 level = 0;
     Int64 mutation = 0;
 
-    for (auto it = begin++; it != end; ++it)
+    for (auto it = begin; it != end; ++it)
     {
         if (it == data_parts_by_info.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "left and right parts in the wrong order, left part {}, right part {}. It's a bug", left.name, right.name);
