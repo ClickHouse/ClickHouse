@@ -72,6 +72,9 @@ public:
         thread.join();
     }
 
+    /// Ends the pause that a read of `/stall` starts.
+    void resume() { stalled = false; }
+
 private:
     void run()
     {
@@ -129,7 +132,11 @@ private:
                 body = toWire(static_cast<int32_t>(LARGE)) + std::string(LARGE, 'v') + std::string(68 /* stat */, '\0');
             }
             else if (op == Coordination::OpNum::Get)
+            {
+                while (request.contains("/stall") && stalled && !stop)
+                    std::this_thread::sleep_for(1ms);
                 error = Coordination::Error::ZNONODE;
+            }
             send(toWire(static_cast<int32_t>(16 + body.size())) + toWire(xid) + toWire(Poco::Int64{1})
                 + toWire(static_cast<int32_t>(error)) + body);
         }
@@ -189,6 +196,7 @@ private:
     const AuthReply auth_reply;
     Poco::Net::StreamSocket socket;
     std::atomic<bool> stop{false};
+    std::atomic<bool> stalled{true};
     std::thread thread;
 };
 
@@ -296,6 +304,50 @@ TEST(ZooKeeperClient, AuthConnectionClosedIsConnectionLoss)
         EXPECT_EQ(e.code, Coordination::Error::ZCONNECTIONLOSS);
         EXPECT_TRUE(e.message().contains("Cannot authenticate")) << e.message();
     }
+}
+
+/// `~EphemeralNodeHolder` removes its node if the session is not expired. If the session is already closing, Keeper can apply
+/// the removal after a new session has created the node again.
+TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
+{
+    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
+    listener.setReceiveBufferSize(SERVER_BUFFER_SIZE);
+    FakeKeeper keeper(listener);
+
+    zkutil::ShuffleHost host;
+    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
+    zkutil::ZooKeeperArgs args;
+    args.connection_timeout_ms = TIMEOUT_MS;
+    args.operation_timeout_ms = TIMEOUT_MS;
+    Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
+
+    /// The send thread is stuck in `create` and the queue is full, so finalization waits for a place for Close.
+    zookeeper.get("/stall", [](const auto &) {}, {});
+    zookeeper.create("/x", std::string(LARGE, 'c'), false, false, {}, [](const auto &) {});
+    for (size_t i = 0; i < 1024; ++i)
+        zookeeper.get("/x", [](const auto &) {}, {});
+
+    std::thread finalizer([&] { zookeeper.finalize("test"); });
+    SCOPE_EXIT({
+        keeper.resume();
+        finalizer.join();
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_MS / 2);
+    while (!zookeeper.isExpired() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    ASSERT_TRUE(zookeeper.isExpired());
+
+    try
+    {
+        zookeeper.remove("/x", -1, [](const auto &) {});
+        FAIL() << "The session accepted a request during finalization";
+    }
+    catch (const Coordination::Exception & e)
+    {
+        EXPECT_EQ(e.code, Coordination::Error::ZSESSIONEXPIRED);
+    }
+    EXPECT_LT(std::chrono::steady_clock::now(), deadline) << "The request waited for a place in the queue";
 }
 
 /// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
