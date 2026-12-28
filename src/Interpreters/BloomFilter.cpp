@@ -13,6 +13,9 @@
 #include <libdivide.h>
 #include <base/sanitizer_defs.h>
 
+#include <algorithm>
+#include <array>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -239,6 +242,44 @@ bool BloomFilter::findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed
 {
     size_t pos = fastMod(hashWithSeedCityHash(hash, hash_seed));
     return bool(filter[pos / word_bits] & (1ULL << (pos % word_bits)));
+}
+
+bool BloomFilter::findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, std::span<const UInt64> hash_seeds) const
+{
+    /// Whether a bit is set is unpredictable, so the loop for many hashes has no branch on it: it checks one seed for all hashes
+    /// of a block, then the next seed for the remaining ones. For a few hashes it is cheaper to stop at the first bit not set.
+    static constexpr size_t block_size = 64;
+    static constexpr size_t min_hashes_for_blocks = 32;
+
+    if (hashes_to_find.size() < min_hashes_for_blocks)
+        return std::ranges::any_of(hashes_to_find, [&](UInt64 hash)
+        {
+            return std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); });
+        });
+
+    std::array<UInt64, block_size> remaining; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    for (size_t offset = 0; offset < hashes_to_find.size(); offset += block_size)
+    {
+        size_t num_remaining = std::min(block_size, hashes_to_find.size() - offset);
+        const UInt64 * candidates = hashes_to_find.data() + offset;
+        for (const UInt64 hash_seed : hash_seeds)
+        {
+            size_t num_found = 0;
+            for (size_t i = 0; i < num_remaining; ++i)
+            {
+                const UInt64 hash = candidates[i];
+                remaining[num_found] = hash;
+                num_found += findHashWithSeed(hash, hash_seed);
+            }
+            num_remaining = num_found;
+            candidates = remaining.data();
+            if (num_remaining == 0)
+                break;
+        }
+        if (num_remaining != 0)
+            return true;
+    }
+    return false;
 }
 
 DataTypePtr BloomFilter::getPrimitiveType(const DataTypePtr & data_type)

@@ -8,6 +8,7 @@
 #include <libdivide-config.h>
 #include <libdivide.h>
 
+#include <span>
 #include <vector>
 
 
@@ -66,6 +67,8 @@ public:
 
     void addHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed);
     [[nodiscard]] bool findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed) const;
+    /// Whether `findHashWithSeed` holds with every one of the seeds for at least one of the hashes.
+    [[nodiscard]] bool findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, std::span<const UInt64> hash_seeds) const;
 
     /// Checks if this contains everything from another bloom filter.
     /// Bloom filters must have equal size and seed.
