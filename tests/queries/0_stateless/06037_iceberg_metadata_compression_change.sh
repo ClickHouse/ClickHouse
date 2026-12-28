@@ -113,12 +113,18 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE
 # The Cloud build routes `OPTIMIZE TABLE` through a background path, which keeps the position delete file.
 IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
 
+# The delete files of the current snapshot. The replaced ones stay on storage for the earlier snapshots.
 count_delete_files()
 {
     if [[ "${IS_CLOUD}" = "1" ]]; then
         echo 0
     else
-        find "${TABLE_PATH}data" -name '*-deletes.parquet' | wc -l
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT JSONExtractString(snapshot, 'summary', 'total-delete-files')
+            FROM file('${TABLE_PATH}metadata/v5.gz.metadata.json', JSONAsString, 'json String', 'gzip')
+            ARRAY JOIN JSONExtractArrayRaw(json, 'snapshots') AS snapshot
+            WHERE JSONExtractInt(snapshot, 'snapshot-id') = JSONExtractInt(json, 'current-snapshot-id')
+        "
     fi
 }
 
