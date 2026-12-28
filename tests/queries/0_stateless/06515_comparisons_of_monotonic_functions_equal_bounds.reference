@@ -1,0 +1,14 @@
+-- the filter as it is written
+12
+10
+4
+5
+4
+6
+-- the same rows pass while a comparison of the function may be dropped
+12
+10
+4
+5
+4
+6

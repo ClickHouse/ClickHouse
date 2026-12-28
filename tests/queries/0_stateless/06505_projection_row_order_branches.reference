@@ -1,0 +1,8 @@
+auto: optimized row order
+[(0,0,''),(0,21,''),(0,42,''),(0,63,''),(0,84,''),(0,7,'x'),(0,28,'x'),(0,49,'x'),(0,70,'x'),(0,91,'x'),(0,14,'xx'),(0,35,'xx')]
+specialized: insertion row order
+[(0,0,''),(0,7,'x'),(0,14,'xx'),(0,21,''),(0,28,'x'),(0,35,'xx'),(0,42,''),(0,49,'x'),(0,56,'xx'),(0,63,''),(0,70,'x'),(0,77,'xx')]
+auto: same data as the base table
+1
+specialized: same data as the base table
+1
