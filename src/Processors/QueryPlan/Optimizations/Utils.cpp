@@ -13,10 +13,12 @@
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BroadcastReceiveStep.h>
+#include <Processors/QueryPlan/BroadcastSendStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherReceiveStep.h>
+#include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -28,6 +30,7 @@
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
+#include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
@@ -148,6 +151,13 @@ bool readsExchange(const QueryPlan::Node & root)
             stack.push_back(child);
     }
     return false;
+}
+
+bool isExchangeEndpointStep(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ShuffleSendStep *>(&step) || typeid_cast<const GatherSendStep *>(&step)
+        || typeid_cast<const BroadcastSendStep *>(&step) || typeid_cast<const ShuffleReceiveStep *>(&step)
+        || typeid_cast<const GatherReceiveStep *>(&step) || typeid_cast<const BroadcastReceiveStep *>(&step);
 }
 
 static bool isNotReadySetColumn(const ActionsDAG::Node & node)

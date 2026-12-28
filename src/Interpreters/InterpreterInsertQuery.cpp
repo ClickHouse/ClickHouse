@@ -62,6 +62,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -229,8 +230,13 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
         table_function_ptr->setPartitionBy(query.partition_by);
 
-        return table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
+        auto storage = table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
                                            /* cached_columns */ {}, /* use_global_context */ false, /* is_insert_query */true);
+        /// The `structure` argument may declare codecs.
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
+        StorageFactory::instance().checkColumnCodecsAreApplied(
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+        return storage;
     }
 
     if (query.table_id)
@@ -1693,7 +1699,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
         auto pools = shard.pool->getShuffledPools(settings);
         chassert(pools.size() == 1);
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             pools.at(0).pool,
             query_str,
