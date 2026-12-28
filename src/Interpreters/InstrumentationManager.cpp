@@ -508,7 +508,7 @@ TraceLogElement InstrumentationManager::createTraceLogElement(const Instrumented
     return element;
 }
 
-void InstrumentationManager::sleep([[maybe_unused]] XRayEntryType entry_type, const InstrumentedPointInfo & instrumented_point)
+void InstrumentationManager::sleep(XRayEntryType entry_type, const InstrumentedPointInfo & instrumented_point)
 {
     using namespace std::chrono;
 
