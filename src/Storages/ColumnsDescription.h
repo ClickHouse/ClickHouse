@@ -186,6 +186,9 @@ public:
     NamesAndTypesList getEphemeral() const;
     NamesAndTypesList getAllPhysical() const; /// ordinary + materialized.
     NamesAndTypesList getAll() const; /// ordinary + materialized + aliases + ephemeral
+    /// A copy with the `EPHEMERAL` columns made ordinary. A `StorageSnapshot` does not resolve `EPHEMERAL` columns, so an
+    /// expression evaluated on insert (`DEFAULT`, `MATERIALIZED`), which can read them, is analyzed over a `StorageDummy` of these.
+    ColumnsDescription withEphemeralColumnsAsOrdinary() const;
     /// Returns .size0/.null/...
     NamesAndTypesList getSubcolumns(const String & name_in_storage) const;
     /// Returns column_name.*
@@ -411,9 +414,17 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// arrayJoin function.
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
+/// With `reject_always_failing_defaults`, `validateColumnsDefaultsAndGetSampleBlock` also rejects the defaults that fail
+/// every time they are computed.
 /// share_nested_offsets = false: the table keeps `n.*` arrays independent, so `n` does not resolve.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool share_nested_offsets = true);
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool share_nested_offsets = true);
+Block validateColumnsDefaultsAndGetSampleBlock(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    const NameSet & insert_time_default_columns = {},
+    bool reject_always_failing_defaults = false,
+    bool share_nested_offsets = true);
 
 /// Whether a PREWHERE contract (`IStorage::supportedPrewhereColumns`, a set of top-level names)
 /// admits `column_name`: directly, or - when `include_subcolumns` is set
