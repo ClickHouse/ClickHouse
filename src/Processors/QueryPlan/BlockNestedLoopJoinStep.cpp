@@ -1,5 +1,6 @@
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <IO/Operators.h>
@@ -142,11 +143,13 @@ void BlockNestedLoopJoinStep::addUnmatchedBuildRowsStage(
         Processors new_processors;
         for (size_t i = 0; i < num_streams; ++i)
         {
-            connect(*probe_ports[i], *next_input++);
+            connect(*probe_ports[i], *next_input);
+            ++next_input;
 
             auto unmatched = std::make_shared<BlockNestedLoopUnmatchedBuildRowsTransform>(
                 output_header, data, max_block_size, max_block_bytes, i, num_streams);
-            connect(unmatched->getPort(), *next_input++);
+            connect(unmatched->getPort(), *next_input);
+            ++next_input;
             new_processors.push_back(std::move(unmatched));
         }
         new_processors.push_back(std::move(delayed));
@@ -238,7 +241,9 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
             size_t stream_index = 0;
             build_pipeline->addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, stream_index++);
+                const size_t current_stream_index = stream_index;
+                ++stream_index;
+                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, current_stream_index);
             });
         }
 
@@ -314,11 +319,17 @@ void BlockNestedLoopJoinStep::describeActions(FormatSettings & settings) const
         /// The condition is computed inside the operator, so its column name is not in the plan's
         /// pretty-name map; render the sub-DAG the way an `Expression` step's outputs are rendered.
         PrettySetNameMap subquery_set_names;
+        PrettyNodeCache cache;
+        auto check = makeCancellationCheck("EXPLAIN");
+        CancellationBudget budget(check);
         settings.out << QueryPlanFormat::formatNodePretty(
             predicate.actions->getActionsDAG().getOutputs().front(),
             settings.pretty_names,
             settings.runtime_filter_names,
-            subquery_set_names);
+            subquery_set_names,
+            cache,
+            budget,
+            QueryPlanFormat::MAX_PRETTY_EXPRESSION_LENGTH);
     }
     else
     {

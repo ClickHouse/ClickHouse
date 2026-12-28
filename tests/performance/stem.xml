@@ -1,0 +1,25 @@
+<test>
+    <!-- Words follow the Zipf law as in natural text, `stem_words_unique` has no repeated words. -->
+    <create_query>CREATE TABLE stem_words (word String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE stem_words_unique (word String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE stem_texts (text String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE stem_index (text String, INDEX idx text TYPE text(tokenizer = splitByNonAlpha, postprocessor = stem(text, 'en'))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>
+        INSERT INTO stem_words
+        WITH toUInt32(exp(cityHash64(number) / 18446744073709551616 * log(15000))) AS id
+        SELECT concat(arrayStringConcat(arrayMap(i -> char(97 + cityHash64(id, i) % 26), range(1 + id % 7))), ['', '', '', 's', 'ing', 'ed', 'ation', 'ly'][id % 8 + 1])
+        FROM numbers(5000000)
+    </fill_query>
+    <fill_query>INSERT INTO stem_words_unique SELECT concat(char(97 + number % 26), lower(hex(number)), ['', 's', 'ing', 'ed'][number % 4 + 1]) FROM numbers(3000000)</fill_query>
+    <fill_query>INSERT INTO stem_texts SELECT arrayStringConcat(groupArray(word), ' ') FROM (SELECT word, rowNumberInAllBlocks() AS n FROM stem_words) GROUP BY intDiv(n, 50)</fill_query>
+
+    <query>SELECT stem(word, 'en') FROM stem_words FORMAT Null SETTINGS max_threads = 1</query>
+    <query>SELECT stem(word, 'en') FROM stem_words_unique FORMAT Null SETTINGS max_threads = 1</query>
+    <query>INSERT INTO stem_index SELECT text FROM stem_texts</query>
+
+    <drop_query>DROP TABLE IF EXISTS stem_words</drop_query>
+    <drop_query>DROP TABLE IF EXISTS stem_words_unique</drop_query>
+    <drop_query>DROP TABLE IF EXISTS stem_texts</drop_query>
+    <drop_query>DROP TABLE IF EXISTS stem_index</drop_query>
+</test>

@@ -93,6 +93,12 @@ namespace
     {
         for (const auto & child : node.children)
         {
+            if (const auto * function = child->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+            {
+                validateSQLFunctionRecursiveness(*child, function_to_create);
+                continue;
+            }
+
             auto function_name_opt = tryGetFunctionName(child);
             if (function_name_opt && function_name_opt.value() == function_to_create
                 && !isFunctionComposition(child->as<ASTFunction &>()))
@@ -168,6 +174,11 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
     }
 
     return ptr;
+}
+
+bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function)
+{
+    return !function.isOperator();
 }
 
 UserDefinedSQLFunctionFactory & UserDefinedSQLFunctionFactory::instance()
@@ -352,6 +363,14 @@ ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) 
 bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
 {
     return getContext()->getUserDefinedSQLObjectsStorage().has(function_name) && !isBuiltInFunctionName(function_name);
+}
+
+bool UserDefinedSQLFunctionFactory::canHaveName(const String & function_name, const ContextPtr & query_context) const
+{
+    /// WebAssembly and driver-based functions are in the storage too, and `CREATE OR REPLACE FUNCTION` can replace them.
+    return !isBuiltInFunctionName(function_name)
+        && (getContext()->getUserDefinedSQLObjectsStorage().has(function_name)
+            || !UserDefinedExecutableFunctionFactory::instance().has(function_name, query_context)); /// NOLINT(readability-static-accessed-through-instance)
 }
 
 VectorWithMemoryTracking<String> UserDefinedSQLFunctionFactory::getAllRegisteredNames() const
