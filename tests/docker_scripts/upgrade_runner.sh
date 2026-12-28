@@ -233,9 +233,12 @@ mkdir tmp_stress_output
 # 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
 # Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
 # behind it would run only on the upgraded server, after their initiators are gone.
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
-    && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
-    || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
+run_capturing_output /tmp/stress_script.log \
+    stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200
+stress_script_exit_code=$?
+set -e
+append_script_result_row /test_output/test_results.tsv "$stress_script_exit_code" \
+    /tmp/stress_script.log
 
 # The full server stacktrace dumps must survive the removal of the phase
 # output folder below.
