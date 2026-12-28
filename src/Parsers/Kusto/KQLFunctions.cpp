@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 
@@ -98,26 +99,24 @@ ASTPtr toDateTime(const ASTPtr & argument)
 /// `defaultAggregateName` and `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
-    /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
-    /// `take`, `top` and the other places that need one, and a repeat of a small tree costs nothing.
-    size_t moment_size = 0;
-    bool moment_is_constant = true;
-    std::function<void(const IAST &)> inspect = [&](const IAST & node)
-    {
-        ++moment_size;
-        if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() != "kql_day")
-            moment_is_constant = false;
-        for (const auto & child : node.children)
-            inspect(*child);
-    };
-    inspect(*moment);
-    const bool inline_moment = moment_is_constant && moment_size <= 500 && name != "toStartOfDay";
-
     if (name == "toStartOfDay")
     {
         ASTPtr start = makeASTFunction(name, moment);
         return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
     }
+    /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
+    /// `take`, `top` and the other places that need one, and a repeat of a small tree costs nothing. The walk
+    /// stops at the size limit, which also bounds its depth: a long sum is a deep tree.
+    size_t moment_size = 0;
+    std::function<bool(const IAST &)> is_small_constant = [&](const IAST & node)
+    {
+        if (++moment_size > 500)
+            return false;
+        if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() != "kql_day")
+            return false;
+        return std::ranges::all_of(node.children, [&](const ASTPtr & child) { return is_small_constant(*child); });
+    };
+    const bool inline_moment = is_small_constant(*moment);
     const auto x = [&]
     {
         return inline_moment ? moment->clone() : ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name));
