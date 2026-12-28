@@ -58,7 +58,7 @@ UInt64 estimateNeededDiskSpace(
         if (part_max_ttl && part_max_ttl <= current_time)
         {
             const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
-            const time_t drop_ttl = getPartDropTTL(*metadata_snapshot, part->ttl_infos);
+            const time_t drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL());
             if (drop_ttl && drop_ttl <= current_time)
                 continue;
         }
