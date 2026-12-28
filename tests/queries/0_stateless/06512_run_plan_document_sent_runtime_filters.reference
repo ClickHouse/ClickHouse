@@ -1,0 +1,68 @@
+-- the server chooses
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (x_joined)
+                        Expression
+                          JoinLogical
+                            Expression
+                              ShuffleExchange (x_sales)
+                                Filter
+                                  ReadFromMergeTree (default.rf_sales)
+                            BuildRuntimeFilter (Build runtime join filter on __table2.item_id)
+                              Expression (Change column names to column identifiers)
+                                ShuffleExchange (x_items)
+                                  Expression
+                                    ReadFromMergeTree (default.rf_items)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+20000	199990000
+-- in the read of `sales`
+20000	199990000
+-- above the exchange of `sales`
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (x_joined)
+                        Expression
+                          JoinLogical
+                            Filter
+                              Expression
+                                ShuffleExchange (x_sales)
+                                  Filter
+                                    ReadFromMergeTree (default.rf_sales)
+                            BuildRuntimeFilter (Build runtime join filter on __table2.item_id)
+                              Expression (Change column names to column identifiers)
+                                ShuffleExchange (x_items)
+                                  Expression
+                                    ReadFromMergeTree (default.rf_items)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+20000	199990000
+-- a filter that is sent has its own tasks
+06512_auto	23
+06512_exchange	24
+06512_read	24
+-- places that are not possible

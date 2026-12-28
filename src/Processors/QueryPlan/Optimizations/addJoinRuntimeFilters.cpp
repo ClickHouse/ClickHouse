@@ -186,6 +186,8 @@ private:
             if (auto * build_step = typeid_cast<BuildRuntimeFilterStep *>(build->step.get()))
             {
                 filter_keys.insert(build_step->getFilterKey());
+                if (stated && places.only_below_exchanges)
+                    build_step->setMustBeSent();
             }
             else if (!typeid_cast<const ExpressionStep *>(build->step.get()))
                 break;

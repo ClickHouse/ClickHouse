@@ -52,6 +52,11 @@ public:
     void setEstimatedBuildRows(std::optional<UInt64> estimated_build_rows_) { estimated_build_rows = estimated_build_rows_; }
     [[nodiscard]] std::optional<UInt64> getEstimatedBuildRows() const { return estimated_build_rows; }
 
+    /// The filter must come to the tasks that apply it. Without this it is sent only when the row estimates say that it
+    /// is useful.
+    void setMustBeSent() { must_be_sent = true; }
+    [[nodiscard]] bool mustBeSent() const { return must_be_sent; }
+
     /// Make the built filter record its key values/range (see track_key_range). Called by plan
     /// optimizations whose pruning consumes them, e.g. markSealGatedReading.
     void enableKeyRangeTracking() { build_options.track_key_range = true; }
@@ -105,6 +110,9 @@ private:
     /// Row estimate stamped before the plan is cut; consumed only by the initiator when sizing the
     /// exact phase. Not serialized.
     std::optional<UInt64> estimated_build_rows;
+
+    /// Used only by the initiator when it cuts the plan. Not serialized.
+    bool must_be_sent = false;
 };
 
 }
