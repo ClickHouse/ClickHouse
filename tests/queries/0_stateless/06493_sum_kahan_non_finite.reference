@@ -1,0 +1,56 @@
+no key
+inf	inf
+inf	inf
+-inf	-inf
+inf	inf
+no key, the rows are added in groups of 4, and the last one alone
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+Nullable, -If, and both: infinity in a row that is added, then in a row that is skipped
+inf	inf
+inf	inf	inf	inf	inf	inf
+63	63	56	56	42	42
+infinity in the first of two blocks
+inf	inf	inf	inf
+finite values, only an intermediate sum overflows
+0	0
+0	0	0	0	0	0
+GROUP BY UInt8 and UInt64
+0	166833	166833
+1	166167	166167
+2	inf	inf
+0	166833	166833
+1	166167	166167
+2	inf	inf
+GROUP BY, finite values, only the compensated value overflows
+0	1.99584030953472e292	1.99584030953472e292
+1	0	0
+window
+0	inf	inf
+1	inf	inf
+2	3	3
+3	5	5
+merge of states
+inf
+inf
+inf
+the correction of the largest Float64 overflows
+1.7976931348623157e308	1.7976931348623157e308
+1.7976931348623155e308	1.7976931348623155e308
+FFFFFFFFFFFFEF7F0000000000000000
+1.7976931348623155e308
+states that older versions wrote for an infinite sum: the compensation is nan or inf
+inf	inf
+inf	inf
+nan
+nan	nan
+nan	nan
+nan	nan
+nan
+finite
+1
