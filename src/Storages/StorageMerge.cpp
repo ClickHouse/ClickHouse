@@ -67,6 +67,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -2054,18 +2055,14 @@ void replaceMissingColumnsWithDefaults(
         /// A filter keeps the bare default, which the child folds to prune what it reads. Its subtrees may be shared.
         for (auto * filter : {&query_node->getWhere(), &query_node->getPrewhere()})
         {
-            if (!*filter)
+            /// `rand` or `arrayJoin` in a filter may be computed again for the rest of the query unless every expression over it
+            /// has the same name there, so such a filter gets the default used outside of filters.
+            if (!*filter || containsFunctionVolatileInScopeOfQuery(*filter))
                 continue;
             *filter = (*filter)->clone();
             replaceMissingColumnsWithDefaults(*filter, table_expression, defaults, context, /*wrap=*/false);
         }
     }
-
-    /// A function that is not deterministic within the query (`arrayJoin`, `rand`) is computed once for a filter and the
-    /// rest of the query only if both name it alike, so its arguments get the default used outside of filters.
-    if (const auto * function = node->as<FunctionNode>();
-        function && function->isOrdinaryCall() && !function->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
-        wrap = true;
 
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)

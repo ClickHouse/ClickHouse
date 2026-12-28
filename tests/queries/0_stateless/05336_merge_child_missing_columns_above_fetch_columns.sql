@@ -92,6 +92,18 @@ SELECT 'arrayjoin', arrayJoin([a, a + 1]) AS x FROM merge(currentDatabase(), '^t
 SELECT 'arrayjoin', count(arrayJoin([a, a + 1])) FROM merge(currentDatabase(), '^t_(a|dist_b)$') WHERE arrayJoin([a, a + 1]) = 1;
 SELECT 'arrayjoin', count(arrayJoin([a, a + 1])) FROM merge(currentDatabase(), '^t_(dist_a|b)$') WHERE arrayJoin([a, a + 1]) = 1;
 
+-- They also share a call whose lambda is not deterministic, even if only an expression over that call reads a missing column.
+CREATE TABLE t_e (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_e SELECT number + 1 FROM numbers(1000);
+CREATE TABLE t_dist_e AS t_e ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_e);
+SELECT 'lambda', countIf(v != [0]), count() > 0 FROM (SELECT arrayMap(x -> rand(x) % 2 + a, [id]) AS v FROM merge(currentDatabase(), '^t_(a|dist_e)$') WHERE v = [0]);
+SELECT 'lambda', countIf(v != [0]), count() > 0 FROM (SELECT arrayMap(x -> rand(x) % 2 + a, [id]) AS v FROM merge(currentDatabase(), '^t_(dist_a|e)$') WHERE v = [0]);
+SELECT 'lambda', countIf(v != 0), count() > 0 FROM (SELECT if(a = 0, arrayMap(x -> rand(x) % 2, [id])[1], 1) AS v FROM merge(currentDatabase(), '^t_(a|dist_e)$') WHERE v = 0);
+SELECT 'lambda', countIf(v != 0), count() > 0 FROM (SELECT if(a = 0, arrayMap(x -> rand(x) % 2, [id])[1], 1) AS v FROM merge(currentDatabase(), '^t_(dist_a|e)$') WHERE v = 0);
+-- Such a filter still prunes the child that lacks the column.
+SELECT 'prune', count(), min(id) FROM merge(currentDatabase(), '^t_(a|dist_e)$') WHERE a = 5 AND rand() >= 0 SETTINGS max_rows_to_read = 1;
+SELECT 'prune', count(), min(id) FROM merge(currentDatabase(), '^t_(dist_a|e)$') WHERE a = 5 AND rand() >= 0 SETTINGS max_rows_to_read = 1;
+
 -- Grouping and `LIMIT BY` keys over missing columns.
 SELECT 'group', a + 1 AS y, count() FROM merge(currentDatabase(), '^t_(a|dist_b)$') GROUP BY y ORDER BY y;
 SELECT 'group', a + 1 AS y, count() FROM merge(currentDatabase(), '^t_(dist_a|b)$') GROUP BY y ORDER BY y;
@@ -166,6 +178,8 @@ DROP TABLE t_dist_s;
 DROP TABLE t_dist_r;
 DROP TABLE t_s;
 DROP TABLE t_r;
+DROP TABLE t_dist_e;
+DROP TABLE t_e;
 DROP TABLE t_dist_b;
 DROP TABLE t_dist_a;
 DROP TABLE t_b;

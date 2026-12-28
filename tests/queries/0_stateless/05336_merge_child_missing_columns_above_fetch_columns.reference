@@ -107,6 +107,12 @@ arrayjoin	1
 arrayjoin	1
 arrayjoin	2
 arrayjoin	2
+lambda	0	1
+lambda	0	1
+lambda	0	1
+lambda	0	1
+prune	1	1
+prune	1	1
 group	1	2
 group	6	1
 group	1	2

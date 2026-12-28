@@ -37,6 +37,10 @@ struct JoinTreeQueryPlan
 bool canAnswerWholeTableAggregateFromMetadata(
     const QueryTreeNodePtr & table_expression, const ContextPtr & context, bool needs_stored_values);
 
+/// Whether `node` contains, also in a lambda or a subquery, a function whose value may differ between two evaluations within
+/// one query (`rand`, `arrayJoin`).
+bool containsFunctionVolatileInScopeOfQuery(const QueryTreeNodePtr & node);
+
 /// Throw if a subquery of `node` with parallel replicas enabled uses a different implementation
 /// (query-based or plan-based) than the query (`query_context`).
 void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & node, const ContextPtr & query_context);
