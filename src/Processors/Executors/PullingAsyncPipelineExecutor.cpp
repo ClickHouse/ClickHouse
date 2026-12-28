@@ -11,6 +11,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
 #include <Common/FailPoint.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <base/sleep.h>
 
 namespace DB
@@ -24,7 +25,8 @@ namespace FailPoints
 namespace
 {
 
-constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
+/// Unused when `fiu_do_on` is a stub, i.e. without `libfiu` (as in the Windows build).
+[[maybe_unused]] constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
     = "pulling_async_pipeline_executor_delay_first_pull_";
 
 }
@@ -32,6 +34,7 @@ constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_quer
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
 struct PullingAsyncPipelineExecutor::Data
@@ -76,7 +79,9 @@ PullingAsyncPipelineExecutor::~PullingAsyncPipelineExecutor()
     }
     catch (...)
     {
-        tryLogCurrentException("PullingAsyncPipelineExecutor");
+        /// Client-initiated cancellation is not a server error.
+        if (getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            tryLogCurrentException("PullingAsyncPipelineExecutor");
     }
 }
 
@@ -234,7 +239,10 @@ void PullingAsyncPipelineExecutor::cancel()
 
     /// Join thread here to wait for possible exception.
     if (data->thread.joinable())
+    {
+        CPULeaseParkGuard park;
         data->thread.join();
+    }
 
     /// Rethrow exception to not swallow it in destructor.
     data->rethrowExceptionIfHas();

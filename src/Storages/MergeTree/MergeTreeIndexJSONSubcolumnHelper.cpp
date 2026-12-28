@@ -2,15 +2,14 @@
 #include <Storages/MergeTree/RPNBuilder.h>
 
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypeEnum.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
-#include <Functions/IFunction.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/convertFieldToType.h>
 
 namespace DB
 {
@@ -202,67 +201,69 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
-/// The null map of a type-specific subcolumn (`json.a.:`Int64`.null`) reads `1` where the type is absent.
-/// For an array element it is an `Array(UInt8)` that reads `[]` instead.
-static bool isTypeSpecificNullMapSubcolumn(std::string_view column_name, const IDataType & type)
+static ColumnPtr createDefaultColumn(const DataTypePtr & type)
 {
-    return column_name.contains(".:`") && column_name.ends_with("`.null") && WhichDataType(type).isUInt8();
+    auto column = type->createColumn();
+    type->insertDefaultInto(*column);
+    return column;
 }
 
-/// The null map of an element inside a type-specific subcolumn (`json.a.:`Tuple(b Nullable(Int64))`.b.null`) reads
-/// `1` or `0` where the type is absent, depending on `allow_nullable_tuple_in_extracted_subcolumns`.
-static bool isNestedNullMapSubcolumn(std::string_view column_name)
+/// What a subcolumn of a type that cannot be NULL reads where the JSON path is missing, or nullptr if that is unknown.
+static ColumnPtr createMissingSubcolumn(const String & column_name, const DataTypePtr & type)
 {
-    return column_name.contains(".:`") && column_name.ends_with(".null") && !column_name.ends_with("`.null");
+    static constexpr std::string_view null_map_suffix = "`.null";
+
+    const auto hint_pos = column_name.find(".:`");
+    if (!isUInt8(type) || hint_pos == String::npos || !column_name.ends_with(".null"))
+        return createDefaultColumn(type);
+
+    /// The null map of the hinted type itself (`json.a.:`Int64`.null`) reads 1. A name nested deeper can be a null map,
+    /// which reads 1, or a path of a nested `JSON`, which reads 0.
+    if (column_name.find('`', hint_pos + 3) + null_map_suffix.size() != column_name.size())
+        return nullptr;
+
+    return ColumnUInt8::create(1, static_cast<UInt8>(1));
 }
 
-Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
+ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
 {
-    const auto & key_expression_type = key_node.getDAGNode()->result_type;
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
 
-    if (isTypeSpecificNullMapSubcolumn(key_node.getColumnName(), *key_expression_type))
-        return Field(UInt64(1));
-
-    auto function = key_node.toFunctionNodeOrNull();
-    if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
-        && function->getArgumentsSize() == 2 && function->getArgumentAt(1).isConstant())
+    if (auto function = key_node.toFunctionNodeOrNull())
     {
-        /// A source that reads NULL keeps the default of the result type, a cast of a Nullable NULL throws.
-        const auto & source_type = function->getArgumentAt(0).getDAGNode()->result_type;
-        if (!canContainNull(*source_type))
+        const auto function_name = function->getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function->getArgumentsSize() == 2)
         {
-            const bool source_is_null_map = isTypeSpecificNullMapSubcolumn(function->getArgumentAt(0).getColumnName(), *source_type);
-            auto source_column = source_is_null_map ? source_type->createColumnConst(1, Field(UInt64(1)))
-                                                    : source_type->createColumnConstWithDefaultValue(1);
-
-            auto type_argument = function->getArgumentAt(1).getConstantColumn();
-            type_argument.column = type_argument.column->cloneResized(1);
-            ColumnsWithTypeAndName arguments{
-                {source_column->convertToFullColumnIfConst(), source_type, ""},
-                type_argument};
-
-            try
+            /// A typed subcolumn that cannot be NULL, e.g. `json.a.:Array(T)`, reads the default of its type.
+            const auto source_type = function->getArgumentAt(0).getDAGNode()->getWithoutAlias()->result_type;
+            const auto target = function->getArgumentAt(1);
+            if (!canContainNull(*source_type))
             {
-                return (*function->getFunctionBase()->execute(arguments, key_expression_type, 1, /*dry_run=*/false))[0];
-            }
-            catch (const Exception &) /// NOLINT(bugprone-empty-catch)
-            {
-                /// The query throws on such a row as well, keep the previous behavior.
+                auto source_column = createMissingSubcolumn(function->getArgumentAt(0).getColumnName(), source_type);
+                if (!source_column || !target.isConstant())
+                    return nullptr;
+
+                ColumnsWithTypeAndName arguments{{source_column, source_type, ""}, target.getConstantColumn()};
+                try
+                {
+                    return function->getDAGNode()->function_base->execute(arguments, key_type, 1, /*dry_run=*/ false)
+                        ->convertToFullColumnIfConst();
+                }
+                catch (const Exception &)
+                {
+                    /// The value is unknown when the `CAST` throws on that default.
+                    return nullptr;
+                }
             }
         }
     }
 
-    return key_expression_type->getDefault();
-}
+    /// Otherwise the key is the subcolumn, or a `CAST` of a subcolumn that reads NULL: NULL where the key type can hold it,
+    /// else the default of the key type, or 1 for a null map.
+    if (canContainNull(*key_type))
+        return key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
 
-bool readsNestedNullMap(const RPNBuilderTreeNode & key_node)
-{
-    if (isNestedNullMapSubcolumn(key_node.getColumnName()))
-        return true;
-
-    auto function = key_node.toFunctionNodeOrNull();
-    return function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
-        && function->getArgumentsSize() == 2 && isNestedNullMapSubcolumn(function->getArgumentAt(0).getColumnName());
+    return createMissingSubcolumn(key_node.getColumnName(), key_type);
 }
 
 bool isJSONPathFilterSafe(
@@ -270,57 +271,38 @@ bool isJSONPathFilterSafe(
     const Field & value_field,
     const DataTypePtr & value_type)
 {
-    /// What a missing nested null map reads depends on a setting, so no granule can be skipped.
-    if (readsNestedNullMap(key_node))
+    const auto missing_path_column = createMissingJSONPathColumn(key_node);
+    if (!missing_path_column)
         return false;
 
-    /// A missing path that reads NULL is always safe to skip.
-    const auto missing_value = getMissingJSONPathValue(key_node);
-    if (missing_value.isNull())
+    /// A comparison with NULL does not hold.
+    if (missing_path_column->isNullAt(0))
         return true;
 
-    const auto & key_expression_type = key_node.getDAGNode()->result_type;
-
-    /// Otherwise a missing path produces `missing_value`.
-    /// If comparing to it, we cannot safely skip the granule.
-    /// An `Enum` constant keeps its labels in its own type and the comparison uses the label rather
-    /// than the underlying number, so it has to be converted with that type.
-    DataTypePtr unwrapped_value_type;
-    const IDataTypeEnum * enum_source = nullptr;
-    if (value_type)
-    {
-        unwrapped_value_type = removeLowCardinalityAndNullable(value_type);
-
-        /// A `Variant` or `Dynamic` constant hides its active alternative, so an `Enum` cannot be ruled out.
-        const WhichDataType which_value(unwrapped_value_type);
-        if (which_value.isVariant() || which_value.isDynamic())
-            return false;
-
-        enum_source = dynamic_cast<const IDataTypeEnum *>(unwrapped_value_type.get());
-
-        /// Only the outermost type reaches the conversion below: `convertFieldToType` recurses into the
-        /// elements of a composite without theirs, so a nested `Enum` label, or an alternative that may
-        /// hold one, is absent from the converted value.
-        /// The outermost type is not in question here: an `Enum` there is the `enum_source`, and a
-        /// `Variant` or `Dynamic` there was ruled out above. Only what is below it is lost.
-        bool nested_source_type_lost = false;
-        const size_t num_children = unwrapped_value_type->getNumberOfChildren();
-        for (size_t i = 0; i < num_children && !nested_source_type_lost; ++i)
-        {
-            nested_source_type_lost = anyInTypeTree(*unwrapped_value_type->getChild(i), [](const IDataType & nested)
-            {
-                const WhichDataType which_nested(nested);
-                return which_nested.isEnum() || which_nested.isVariant() || which_nested.isDynamic();
-            });
-        }
-        if (nested_source_type_lost)
-            return false;
-    }
-    auto converted = convertFieldToType(value_field, *key_expression_type, enum_source);
-    if (converted == missing_value)
+    if (!value_type)
         return false;
 
-    return true;
+    /// A `Variant` or `Dynamic` constant reaches index analysis as a bare `Field` that no longer names
+    /// the alternative it came from, so its value cannot be put back into that type to be compared.
+    const auto unwrapped_value_type = removeLowCardinalityAndNullable(value_type);
+    const bool alternative_not_recoverable = anyInTypeTree(*unwrapped_value_type, [](const IDataType & type)
+    {
+        const WhichDataType which(type);
+        return which.isVariant() || which.isDynamic();
+    });
+    if (alternative_not_recoverable)
+        return false;
+
+    /// The granule may be skipped only when the comparison does not hold on what a missing path reads.
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
+    ColumnsWithTypeAndName arguments{
+        {missing_path_column, key_type, "key"},
+        {value_type->createColumnConst(1, value_field), value_type, "value"}};
+
+    auto equals = FunctionFactory::instance().get("equals", key_node.getContext())->build(arguments);
+    auto result = equals->execute(arguments, equals->getResultType(), 1, /*dry_run=*/false);
+
+    return !result->getBool(0);
 }
 
 }

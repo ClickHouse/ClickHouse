@@ -22,6 +22,7 @@
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/CompressionMethod.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
@@ -152,13 +153,22 @@ String normalizeIcebergTransformFunctionName(const String & function_name);
 CompressionMethod getCompressionMethodFromMetadataFile(const String & path);
 
 /// The metadata file of the table, checked with validateTableMetadata and IcebergSchemaProcessor::checkTableSchemas.
+/// It is decoded with the codec of `metadata_file_path`, which an external writer may change between versions.
 Poco::JSON::Object::Ptr getMetadataJSONObject(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid);
+
+/// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
     const std::optional<String> & table_uuid);
 
 String readMetadataJSONString(
@@ -166,8 +176,7 @@ String readMetadataJSONString(
     ObjectStoragePtr object_storage,
     bool use_metadata_cache,
     const ContextPtr & local_context,
-    LoggerPtr log,
-    CompressionMethod compression_method);
+    LoggerPtr log);
 
 Poco::JSON::Object::Ptr parseMetadataJSONString(const String & metadata_json_str, const String & metadata_file_path);
 
@@ -177,15 +186,20 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
+/// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
-Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id);
+/// Iceberg `binary` reads as `String` like `string` but is an Avro `bytes`.
+Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary = false);
+/// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
+bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,
@@ -197,8 +211,14 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
 /// Returns the compression method.
 CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr metadata_object, const ContextPtr & context);
 
+/// The default partition spec, an object with `spec-id` and `fields`. Throws ICEBERG_SPECIFICATION_VIOLATION if it can't be resolved.
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata);
+
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);
+
+/// Version in a metadata file name: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name);
 
 /// Parses the version out of a metadata file name: `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 /// Any other name gets version -1, so the metadata file written after it gets version 0.
@@ -207,6 +227,7 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path);
 /// `ignore_metadata_pointer_overrides` distrusts the version a configured pointer names
 /// (`iceberg_metadata_file_path`, `version-hint.text`) and resolves by listing; the scheme that name
 /// is spelled in still counts, and a listing these callers cannot order unambiguously is refused.
+/// `check_access` gets the metadata directory before it is listed and each file before it is probed or read, not the returned one.
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ObjectStoragePtr & object_storage,
     const String & table_path,
@@ -217,7 +238,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata = true,
-    bool ignore_metadata_pointer_overrides = false);
+    bool ignore_metadata_pointer_overrides = false,
+    const std::function<void(const String & path)> & check_access = {});
 
 struct CatalogMetadataFilePath
 {
@@ -240,7 +262,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides = true);
+    bool ignore_metadata_pointer_overrides = true,
+    const std::function<void(const String & path)> & check_access = {});
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object);
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::JSON::Object::Ptr & metadata_object);
@@ -264,6 +287,9 @@ FileCategory inspectFileCategory(const String & relative_path);
 
 /// The fields of the table's default sort order; null if it has none.
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object);
+
+/// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform.
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
 
 /// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
@@ -302,10 +328,25 @@ DB::Row normalizePartitionKeyValue(
     const IcebergSchemaProcessor & schema_processor,
     Int32 schema_id);
 
-using PartitionColumnValues = std::vector<std::pair<String, DB::Field>>;
+using PartitionColumnValues = std::vector<IdentityPartitionColumn>;
 
 PartitionColumnValues getIdentityPartitionColumnValues(
     const ProcessedManifestFileEntry & manifest_file_entry, const IcebergSchemaProcessor & schema_processor);
+
+/// The id of the source field of `column` in the schema `schema_id`, if the schema has the field.
+/// The dot-joined name does not tell it: another field of the schema can have the same one.
+std::optional<Int32> tryGetIdentityPartitionSourceId(
+    const IdentityPartitionColumn & column, const IcebergSchemaProcessor & schema_processor, Int32 schema_id);
+
+/// A struct with a non-NULL identity partition value in one of its fields is not NULL in the rows of the data file, even
+/// if the file does not store the struct. Its other fields then have their own `initial-default`, as the fields that
+/// a struct stored in the file lacks do: `column_mapper`, the mapper of the file, gets the default of such a struct,
+/// made of the defaults of its fields (NULL for a field without one), unless the struct has a default of its own.
+void addDefaultsOfStructsWithIdentityPartitionValues(
+    ColumnMapper & column_mapper,
+    const PartitionColumnValues & identity_partition_columns,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id);
 }
 
 #endif

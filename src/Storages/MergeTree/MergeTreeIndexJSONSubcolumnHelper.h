@@ -81,22 +81,14 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const JSONIndexArgumentTypes & json_argument_types,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
 
-/// The value the key expression reads where the JSON path is missing: the default of its type, which is
-/// NULL for a type that can contain NULL. A `CAST` unwrapped by `tryMatchNodeToJSONIndex` reads the cast
-/// of the subcolumn's default instead, e.g. '[]' for `CAST(json.a.:Array(Int64), 'String')`.
-Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node);
+/// A one-row column with what a key expression matched by `tryMatchNodeToJSONIndex` reads where the JSON path
+/// is missing, or nullptr if that is unknown. It may be NULL. A type default is the one a cast of a NULL `Dynamic`
+/// produces (an `Enum` reads its first member, not 0).
+ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node);
 
-/// Whether the key expression reads a null map nested inside a type-specific subcolumn, directly or under a `CAST`.
-bool readsNestedNullMap(const RPNBuilderTreeNode & key_node);
-
-/// Check if a JSON path filter is safe to use for index skipping.
-/// When a JSON path is absent in a granule, the expression evaluates to `getMissingJSONPathValue`, which is:
-///   - NULL (always safe — comparisons with NULL are false)
-///   - otherwise safe only if the comparison value differs from it
-///
-/// @param key_node             the key expression
-/// @param value_field          the constant value being compared against
-/// @param value_type           the declared type of that constant, i.e. what it is converted FROM
+/// Whether a `JSONAllPaths` index may skip a granule that lacks the path, for an `equals` comparison of
+/// a JSON subcolumn with a constant: only if the comparison does not hold on what a missing path reads.
+/// The caller has already established that the function is `equals`.
 bool isJSONPathFilterSafe(
     const RPNBuilderTreeNode & key_node,
     const Field & value_field,
