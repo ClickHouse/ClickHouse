@@ -852,14 +852,20 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (!exp_elem.parse(pos, limit_length, expected))
                 return false;
 
+            /// `OFFSET k` before this `LIMIT` is the query-level offset (`DISTINCT ON (x) ... OFFSET k LIMIT n`),
+            /// and a second one would replace it.
             if (s_comma.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 limit_offset = limit_length;
                 if (!exp_elem.parse(pos, limit_length, expected))
                     return false;
             }
             else if (s_offset.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 if (!exp_elem.parse(pos, limit_offset, expected))
                     return false;
             }
@@ -2234,6 +2240,8 @@ SELECT year, month, day, count(*) FROM t GROUP BY year, month, day WITH CUBE;
 
 If the `WITH TOTALS` modifier is specified, another row will be calculated. This row will have key columns containing default values (zeros or empty lines), and columns of aggregate functions with the values calculated across all the rows (the "total" values).
 
+With [group_by_use_nulls](/reference/settings/session-settings/group-by#group_by_use_nulls) `= 1`, the real `GROUP BY` key columns whose types can be wrapped in [Nullable](/reference/data-types/nullable) are converted to `Nullable` and are reported as `NULL` (instead of their default value) in the totals row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the totals row. This requires [group_by_use_nulls_with_totals](/reference/settings/session-settings/group-by#group_by_use_nulls_with_totals), which is enabled by default.
+
 This extra row is only produced in `JSON*`, `TabSeparated*`, and `Pretty*` formats, separately from the other rows:
 
 - In `XML` and `JSON*` formats, this row is output as a separate 'totals' field.
@@ -3140,10 +3148,6 @@ It returns the same result as `ORDER BY rand()`, but works in O(n) time instead 
 
 `SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
 
-<Note>
-This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
-</Note>
-
 ## Implementation details {#implementation-details}
 
 The random choices are made just in time: no random values are generated or stored for the rows in advance. Without `LIMIT`, every row is sent to a random one of `max_threads` streams, every stream is shuffled in parallel with the Fisher-Yates algorithm (in parts that fit in the CPU cache), and the streams are concatenated. With `LIMIT n`, every stream keeps a uniformly random sample of `n` rows by reservoir sampling, which skips the rows that cannot get into the sample without looking at them, and the samples are merged: the number of rows taken from every stream is drawn as sampling without replacement from the numbers of rows of the streams. In a distributed query, the remote servers shuffle their data and attach sorted random keys to the rows, and the initiator merges the shuffled streams by the keys, which takes O(1) memory.
@@ -3155,8 +3159,6 @@ Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does 
 ## Examples {#examples}
 
 ```sql
-SET allow_experimental_shuffle_query = 1;
-
 SELECT number FROM numbers(5) SHUFFLE;
 ```
 
