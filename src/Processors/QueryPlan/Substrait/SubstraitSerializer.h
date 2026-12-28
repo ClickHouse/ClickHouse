@@ -26,6 +26,7 @@ struct SubstraitBlockingStep
 
 using SubstraitBlockingSteps = VectorWithMemoryTracking<SubstraitBlockingStep>;
 
+/// The plan is for a backend to run, so a step with a limit on rows or bytes is blocking, because only ClickHouse checks the limits.
 std::expected<substrait::Plan, SubstraitBlockingSteps>
 convertQueryPlanToSubstrait(const QueryPlan::Node & root, size_t max_expression_nodes);
 

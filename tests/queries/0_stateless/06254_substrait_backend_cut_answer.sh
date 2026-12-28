@@ -41,9 +41,12 @@ $CLICKHOUSE_CLIENT --query "
     INSERT INTO t VALUES (0, 0);
 "
 
+# The test profile sets limits, and a step with a limit is not offloaded.
+WITHOUT_LIMITS=(--max_rows_to_read 0 --max_bytes_to_read 0 --max_bytes_to_read_leaf 0 --max_rows_to_group_by 0)
+
 for answer in whole shorter_than_content_length chunked_without_last_chunk without_length
 do
     echo "$answer"
-    $CLICKHOUSE_CLIENT --substrait_backend_url "http://127.0.0.1:$PORT/$answer" --query "SELECT k, sum(v) AS s FROM t GROUP BY k" 2>&1 \
+    $CLICKHOUSE_CLIENT "${WITHOUT_LIMITS[@]}" --substrait_backend_url "http://127.0.0.1:$PORT/$answer" --query "SELECT k, sum(v) AS s FROM t GROUP BY k" 2>&1 \
         | grep -o -m1 -P '^1\t2$|Unexpected EOF|The backend must send its answer with'
 done

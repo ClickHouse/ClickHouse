@@ -1,6 +1,9 @@
 -- Tags: no-fasttest
 -- no-fasttest: Substrait is not built in fast test
 
+-- The test profile sets limits, and a step with a limit is not offloaded.
+SET max_rows_to_read = 0, max_bytes_to_read = 0, max_bytes_to_read_leaf = 0, max_rows_to_group_by = 0;
+
 DROP TABLE IF EXISTS t_substrait_offload_parquet;
 CREATE TABLE t_substrait_offload_parquet (k Int64, v Int64) ENGINE = File(Parquet);
 INSERT INTO t_substrait_offload_parquet VALUES (1, 1);

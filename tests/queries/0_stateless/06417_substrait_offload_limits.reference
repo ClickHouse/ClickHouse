@@ -1,0 +1,14 @@
+Without limits the whole query is offloaded
+0	0	1
+0	1
+0	1
+max_rows_to_group_by keeps the aggregation, and the sorting above it
+1	1	1
+max_rows_to_sort keeps the sorting
+0	1	1
+max_rows_in_distinct keeps the DISTINCT
+1	1
+max_rows_in_join keeps the join
+1	1
+max_rows_to_read keeps the read, so nothing is offloaded
+1	0
