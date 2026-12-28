@@ -30,8 +30,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageSnapshot.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
-#include <boost/range/algorithm/sort.hpp>
-
+#include <algorithm>
 #include <map>
 
 
