@@ -43,7 +43,7 @@ TEST(NetworkCompressionSettings, OnlyTheDialectOverrideForAnUntouchedSession)
 {
     /// Nothing to carry over from the session, but the `dialect` override is unconditional: the server
     /// picks the parser from the authenticated user's effective `dialect`, which a profile may default
-    /// to Kusto or PRQL even though the session never touched it.
+    /// to Kusto or PromQL even though the session never touched it.
     const Settings settings;
 
     const Settings result = networkCompressionSettings(settings);

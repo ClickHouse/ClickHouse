@@ -2188,9 +2188,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjectionForBlock(
     if (squashed_chunk)
     {
         auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+        ++ctx->projection_block_num;
         auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
             *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-            global_ctx->compression_codec, ++ctx->projection_block_num,
+            global_ctx->compression_codec, ctx->projection_block_num,
             /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
         tmp_part->finalize();
@@ -2236,9 +2237,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
         if (squashed_chunk)
         {
             auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+            ++ctx->projection_block_num;
             auto temp_part = MergeTreeDataWriter::writeTempProjectionPart(
                 *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-                global_ctx->compression_codec, ++ctx->projection_block_num,
+                global_ctx->compression_codec, ctx->projection_block_num,
                 /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
             temp_part->finalize();
@@ -3361,7 +3363,9 @@ bool MergeTask::MergeTextIndexStage::prepare() const
     if (global_ctx->temporary_text_index_storage)
         global_ctx->temporary_text_index_storage->commitTransaction();
 
-    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(global_ctx->context->getReadSettings());
+    auto read_settings = global_ctx->context->getReadSettings();
+    setMergeCachePolicy(read_settings, *global_ctx->data_settings);
+    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(std::move(read_settings));
 
     /// Whether the index was built for the resulting part: always if the indexes are rebuilt,
     /// and for a gathered column of a vertical merge that dropped most rows (see `createPipelineForReadingOneColumn`).
