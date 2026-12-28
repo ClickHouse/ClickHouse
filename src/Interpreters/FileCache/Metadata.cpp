@@ -551,7 +551,8 @@ bool CacheMetadata::Iterator::nextBatch(const OnFileSegmentFunc & func)
 
         if (next_bucket == metadata_buckets.size())
             return false;
-        keys = metadata_buckets[next_bucket++].getAccessibleKeys(user_id);
+        keys = metadata_buckets[next_bucket].getAccessibleKeys(user_id);
+        ++next_bucket;
         next_key = 0;
     }
 
