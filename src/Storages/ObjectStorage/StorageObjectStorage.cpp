@@ -720,18 +720,23 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     hive_partitioning_sample_path_resolved = true;
 }
 
+void StorageObjectStorage::checkHiveFormat() const
+{
+    if (format_unresolved && configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Table {0} uses the `hive` partition strategy, which needs an explicit format, but its format is `auto`. "
+            "Set `format` in its named collection and run DETACH TABLE {0} and ATTACH TABLE {0}, or create the table again with a format",
+            getStorageID().getFullTableName());
+}
+
 void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
 {
     configuration->checkHeaders(context, *object_storage);
     if (!format_unresolved)
         return;
 
-    if (configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Table {0} uses the `hive` partition strategy, which needs an explicit format, but its format is `auto`. "
-            "Set `format` in its named collection and run DETACH TABLE {0} and ATTACH TABLE {0}, or create the table again with a format",
-            getStorageID().getFullTableName());
+    checkHiveFormat();
 
     /// Throws the reason if the format still cannot be detected.
     std::string sample_path;
@@ -1319,6 +1324,8 @@ void StorageObjectStorage::truncate(
             "Truncate is not supported for partitioned table '{}'",
             getStorageID().getNameForLogs());
     }
+
+    checkHiveFormat();
 
     /// The credentials of the client follow the session that truncates, as for `write`.
     if (!is_table_function)

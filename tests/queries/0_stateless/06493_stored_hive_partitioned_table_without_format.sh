@@ -3,8 +3,8 @@
 # Tag no-fasttest: S3 and AzureBlobStorage are not in the fast test build
 # Tag no-replicated-database: named collections created by SQL are not replicated, so the other replicas cannot create the tables
 
-# A stored S3 or AzureBlobStorage table with the `hive` partition strategy loads when its format is `auto`, and its reads
-# and writes ask for an explicit format. A definition the user writes still fails at once.
+# A stored S3 or AzureBlobStorage table with the `hive` partition strategy loads when its format is `auto`, and its reads,
+# writes and `TRUNCATE` ask for an explicit format. A definition the user writes still fails at once.
 
 # A stored table that loads with the format unresolved logs a warning.
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=error
@@ -47,7 +47,7 @@ ${client} --query "
     SELECT 't_azure', * FROM t_azure ORDER BY ALL;
 "
 
-echo "-- The format is auto: the tables load, their reads and writes make no request"
+echo "-- The format is auto: the tables load, their reads, writes and TRUNCATE make no request"
 ${client} --query "
     ALTER NAMED COLLECTION ${nc_s3} SET format = 'auto';
     ALTER NAMED COLLECTION ${nc_az} SET format = 'auto', connection_string = '${az_down}';
@@ -59,6 +59,7 @@ for table in t_implicit t_explicit t_azure; do
     expect_error "SELECT * FROM ${table}" "needs an explicit format"
     expect_error "SELECT count() FROM ${table}" "needs an explicit format"
     expect_error "INSERT INTO ${table} VALUES (3, 30)" "needs an explicit format"
+    expect_error "TRUNCATE TABLE ${table}" "needs an explicit format"
 done
 
 echo "-- A definition the user writes is refused"
