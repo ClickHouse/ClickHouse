@@ -6,16 +6,15 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+extern const int LOGICAL_ERROR;
 }
 
-PeekableReadBuffer::PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_ /*= 0*/) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `stack_memory` is scratch space, written before read
-        : BufferWithOwnMemory(start_size_), sub_buf(&sub_buf_)
+PeekableReadBuffer::PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_ /*= 0*/)
+    : BufferWithOwnMemory(start_size_)
+    , sub_buf(&sub_buf_)
 {
-    padded &= sub_buf->isPadded();
     /// Read from sub-buffer
-    Buffer & sub_working = sub_buf->buffer();
-    BufferBase::set(sub_working.begin(), sub_working.size(), sub_buf->offset());
+    setWorkingBuffer(sub_buf->buffer(), sub_buf->offset());
 
     checkStateCorrect();
 }
@@ -38,7 +37,7 @@ bool PeekableReadBuffer::peekNext()
 
             /// Both checkpoint and pos are at the end of sub-buffer. Just load next part of data.
             bool res = sub_buf->next();
-            BufferBase::set(sub_buf->buffer().begin(), sub_buf->buffer().size(), sub_buf->offset());
+            setWorkingBuffer(sub_buf->buffer(), sub_buf->offset());
             if (checkpoint)
                 checkpoint.emplace(pos);
 
@@ -60,23 +59,22 @@ bool PeekableReadBuffer::peekNext()
     /// Save unread data from sub-buffer to own memory
     memcpy(memory_data + peeked_size, sub_buf->position(), bytes_to_copy);
 
-    /// If useSubbufferOnly() is false, then checkpoint is in own memory and it was updated in resizeOwnMemoryIfNecessary
-    /// Otherwise, checkpoint now at the beginning of own memory
-    if (checkpoint && useSubbufferOnly())
+    /// If checkpoint is in sub-buffer and its byte is copied to own memory, move checkpoint to own memory
+    if (checkpoint && !checkpoint_in_own_memory && *checkpoint < sub_buf->position() + bytes_to_copy)
     {
-        checkpoint.emplace(memory_data);
+        checkpoint.emplace(memory_data + peeked_size + (*checkpoint - sub_buf->position()));
         checkpoint_in_own_memory = true;
     }
 
     if (currentlyReadFromOwnMemory())
     {
         /// Update buffer size
-        BufferBase::set(memory_data, peeked_size + bytes_to_copy, offset());
+        setOwnMemoryBuffer(peeked_size + bytes_to_copy, offset());
     }
     else
     {
         /// Switch to reading from own memory
-        size_t pos_offset = peeked_size + this->offset();
+        size_t pos_offset = peeked_size + (pos - sub_buf->position());
         if (useSubbufferOnly())
         {
             if (checkpoint)
@@ -84,7 +82,7 @@ bool PeekableReadBuffer::peekNext()
             else
                 pos_offset = 0;
         }
-        BufferBase::set(memory_data, peeked_size + bytes_to_copy, pos_offset);
+        setOwnMemoryBuffer(peeked_size + bytes_to_copy, pos_offset);
     }
 
     peeked_size += bytes_to_copy;
@@ -110,6 +108,8 @@ void PeekableReadBuffer::rollbackToCheckpoint(bool drop)
         {
             /// Both checkpoint and position are in the same buffer.
             pos = *checkpoint;
+            if (!currentlyReadFromOwnMemory() && pos > working_buffer.end())
+                pos = working_buffer.end();
         }
         else
         {
@@ -118,7 +118,7 @@ void PeekableReadBuffer::rollbackToCheckpoint(bool drop)
 
             char * memory_data = getMemoryData();
             /// Switch to reading from own memory.
-            BufferBase::set(memory_data, peeked_size, *checkpoint - memory_data);
+            setOwnMemoryBuffer(peeked_size, *checkpoint - memory_data);
         }
     }
     else
@@ -128,6 +128,8 @@ void PeekableReadBuffer::rollbackToCheckpoint(bool drop)
         {
             /// Both checkpoint and position are in the same buffer.
             pos = *checkpoint + offset_from_checkpoint;
+            if (!currentlyReadFromOwnMemory() && pos > working_buffer.end())
+                pos = working_buffer.end();
         }
         else
         {
@@ -139,14 +141,15 @@ void PeekableReadBuffer::rollbackToCheckpoint(bool drop)
             {
                 /// Recursive checkpoint is in sub buffer with current position.
                 /// Just move position to the recursive checkpoint
-                pos = buffer().begin() + (offset_from_checkpoint - offset_from_checkpoint_in_own_memory);
+                pos = sub_buf->position() + (offset_from_checkpoint - offset_from_checkpoint_in_own_memory);
+                pos = std::min(pos, working_buffer.end());
             }
             else
             {
                 /// Recursive checkpoint is in own memory and position is not.
                 /// Switch to reading from own memory.
                 char * memory_data = getMemoryData();
-                BufferBase::set(memory_data, peeked_size, *checkpoint - memory_data + offset_from_checkpoint);
+                setOwnMemoryBuffer(peeked_size, *checkpoint - memory_data + offset_from_checkpoint);
             }
         }
     }
@@ -191,8 +194,7 @@ bool PeekableReadBuffer::nextImpl()
     }
 
     /// Switch to reading from sub_buf (or just update it if already switched)
-    Buffer & sub_working = sub_buf->buffer();
-    BufferBase::set(sub_working.begin(), sub_working.size(), sub_buf->offset());
+    setWorkingBuffer(sub_buf->buffer(), sub_buf->offset());
     nextimpl_working_buffer_offset = sub_buf->offset();
 
     if (checkpoint_at_end)
@@ -268,7 +270,7 @@ void PeekableReadBuffer::resizeOwnMemoryIfNecessary(size_t bytes_to_append)
         if (need_update_checkpoint)
             checkpoint.emplace(memory.data() + offset);
         if (need_update_pos)
-            BufferBase::set(memory.data(), peeked_size, pos - stack_memory);
+            setOwnMemoryBuffer(peeked_size, pos - stack_memory);
     }
     else if (memory.size() < new_size)
     {
@@ -294,7 +296,7 @@ void PeekableReadBuffer::resizeOwnMemoryIfNecessary(size_t bytes_to_append)
                 checkpoint.emplace(memory.data() + offset);
             if (need_update_pos)
             {
-                BufferBase::set(memory.data(), peeked_size, pos_offset);
+                setOwnMemoryBuffer(peeked_size, pos_offset);
             }
         }
     }
@@ -308,7 +310,7 @@ void PeekableReadBuffer::makeContinuousMemoryFromCheckpointToPos()
     checkStateCorrect();
 
     if (!checkpointInOwnMemory() || currentlyReadFromOwnMemory())
-        return;     /// it's already continuous
+        return; /// it's already continuous
 
     size_t bytes_to_append = pos - sub_buf->position();
     resizeOwnMemoryIfNecessary(bytes_to_append);
@@ -316,7 +318,15 @@ void PeekableReadBuffer::makeContinuousMemoryFromCheckpointToPos()
     memcpy(memory_data + peeked_size, sub_buf->position(), bytes_to_append);
     sub_buf->position() = pos;
     peeked_size += bytes_to_append;
-    BufferBase::set(memory_data, peeked_size, peeked_size);
+    setOwnMemoryBuffer(peeked_size, peeked_size);
+}
+
+void PeekableReadBuffer::setOwnMemoryBuffer(size_t size, size_t offset)
+{
+    if (use_stack_memory)
+        BufferBase::set(stack_memory, size, offset);
+    else
+        BufferBase::setPaddedStorage(memory, 0, size, offset);
 }
 
 PeekableReadBuffer::~PeekableReadBuffer()
@@ -347,7 +357,22 @@ size_t PeekableReadBuffer::offsetFromCheckpoint() const
     }
 
     /// Checkpoint is in own memory, position is in sub buffer.
-    return offset() + offsetFromCheckpointInOwnMemory();
+    return (pos - sub_buf->position()) + offsetFromCheckpointInOwnMemory();
+}
+
+bool PeekableReadBuffer::poll(size_t timeout_microseconds)
+{
+    if (hasPendingData())
+    {
+        return true;
+    }
+
+    if (!currentlyReadFromOwnMemory() && !checkpoint)
+    {
+        sub_buf->position() = pos;
+    }
+
+    return sub_buf->poll(timeout_microseconds);
 }
 
 }

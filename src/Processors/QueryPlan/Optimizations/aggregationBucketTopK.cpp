@@ -1,4 +1,7 @@
+#include <algorithm>
+
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -6,16 +9,13 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 
 namespace DB::QueryPlanOptimizations
 {
 
 namespace
 {
-
-/// The per-bucket selection scans every cell anyway; past this many candidate rows per bucket
-/// the saved materialization no longer pays for the selection scan.
-constexpr size_t max_bucket_top_k = 65536;
 
 /// Traces an output column of a pass-through expression to the input column it forwards:
 /// aliases are unwrapped, anything computed disqualifies.
@@ -50,16 +50,56 @@ bool isThresholdTopKValueType(MergedValueBound bound, const DataTypePtr & type)
         || which.isDecimal() || which.isEnum();
 }
 
+bool isNarrowIntegerType(const DataTypePtr & type)
+{
+    const WhichDataType which(type);
+    return (which.isNativeInt() || which.isNativeUInt()) && type->getSizeOfValueInMemory() <= 4;
 }
 
-size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &)
+/// The positive-sum rank of `function` (see `Aggregator::Params::bucket_top_k_positive_sum`): a `sum` of an integer of up
+/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, where an argument can be `Nullable`. A row of
+/// such an integer adds at most 2^32 to the sum, which keeps the bins of the rows below their counters' limit. A NULL
+/// result, of a group whose values are all NULL, ranks last only with `NULLS LAST` (`nulls_last`).
+Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunction & function, bool nulls_last)
+{
+    using PositiveSum = Aggregator::Params::BucketTopKPositiveSum;
+    const auto & arguments = function.getArgumentTypes();
+    if (std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type) && !type->isNullable(); }))
+        return PositiveSum::None;
+    if (function.getResultType()->isNullable() && !nulls_last)
+        return PositiveSum::None;
+
+    const String name = function.getName();
+    const bool count_if = name == "countIf";
+    if (name != "sum" && !count_if && name != "sumIf")
+        return PositiveSum::None;
+    /// The `Null` combinator of a `Nullable` argument wraps the function, and the `If` combinator the `sum` or `count`.
+    auto nested = function.getNestedFunction();
+    if (nested && nested->getName() == name)
+        nested = nested->getNestedFunction();
+    if (name == "sum")
+        return arguments.size() == 1 && !nested && isNarrowIntegerType(removeNullable(arguments.front())) ? PositiveSum::Sum
+                                                                                                           : PositiveSum::None;
+    if (!nested || nested->getNestedFunction() || nested->getName() != (count_if ? "count" : "sum")
+        || arguments.size() != (count_if ? 1 : 2) || !WhichDataType(removeNullable(arguments.back())).isUInt8())
+        return PositiveSum::None;
+    if (count_if)
+        return PositiveSum::CountIf;
+    return isNarrowIntegerType(removeNullable(arguments.front())) ? PositiveSum::SumIf : PositiveSum::None;
+}
+
+}
+
+size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & /*settings*/)
 {
     /// The shape: Limit over Sorting (with a pushed-down limit, by one plain column) over zero
     /// or more pass-through expressions over a final aggregation, and the sort column is one of
     /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the lone-`count()` output. `HAVING`, `WITH TOTALS`, `LIMIT BY` and windows sit between
-    /// the aggregation and the sorting as their own steps and break the adjacency.
+    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, of a `max` descending or `min` ascending,
+    /// or of a `sum`, `countIf` or `sumIf` descending. `HAVING`,
+    /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
+    /// own steps and break the adjacency.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit || parent_node->children.size() != 1)
         return 0;
@@ -77,7 +117,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         return 0;
 
     const size_t n = sorting->getLimit();
-    if (n == 0 || n > max_bucket_top_k)
+    if (n == 0 || n > Aggregator::Params::max_bucket_top_k)
         return 0;
 
     const auto & description = sorting->getSortDescription();
@@ -110,18 +150,21 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         return 0;
 
     const auto & params = aggregating->getParams();
-    if (!aggregating->isFinal() || aggregating->isGroupingSets() || params.overflow_row || params.keys_size == 0)
+    /// An in-order aggregation has no two-level conversion to run the selection in.
+    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || params.overflow_row
+        || params.keys_size == 0)
         return 0;
 
-    /// The selection reads the count straight from the aggregate state and handles no
-    /// null-key cell, so nullable and low-cardinality keys stay on the ordinary conversion.
+    /// `Nullable` keys take both optimizations. A method of several keys stores the NULL flags in its keys.
+    /// The method of one key keeps the NULL key in a slot of its own, which both optimizations rank like a
+    /// cell (see `Aggregator::convertOneBucketToChunkTopKImpl` and
+    /// `Aggregator::mergeAndConvertOneBucketToChunkThresholdTopKImpl`). `LowCardinality` keys get the
+    /// selection only: the threshold merge below does not serve them.
     const auto & header = node->step->getOutputHeader();
+    bool has_low_cardinality_key = false;
     for (const auto & key : params.keys)
-    {
-        const auto & type = header->getByName(key).type;
-        if (type->isNullable() || type->isLowCardinalityNullable() || typeid_cast<const DataTypeLowCardinality *>(type.get()))
-            return 0;
-    }
+        if (typeid_cast<const DataTypeLowCardinality *>(header->getByName(key).type.get()))
+            has_low_cardinality_key = true;
 
     for (size_t i = 0; i < params.aggregates.size(); ++i)
     {
@@ -136,7 +179,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         /// collection).
         /// The in-order aggregation never runs the threshold merge (see `AggregatingStep::applyOrder`,
         /// which also drops it when the order is applied after this pass).
-        if (!description.front().collator && !aggregating->inOrder())
+        if (!description.front().collator && !aggregating->inOrder() && !has_low_cardinality_key)
         {
             const auto bound = aggregate.function->getMergedValueBound();
             /// The `Subadditive` bound serves only the descending order. It is one-sided (see
@@ -163,13 +206,69 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             }
         }
 
-        /// Any lone `count`: `count()`, and `count(x)` in both of its forms (the plain one for a
-        /// non-nullable argument, `AggregateFunctionCountNotNullUnary` for a nullable one). All three
-        /// keep the count in the leading `UInt64` of `AggregateFunctionCountData`, which is what the
-        /// conversion-stage selection reads (`Aggregator::convertOneBucketToChunkTopK`), so the
-        /// argument makes no difference to it. No parameters: a parametric `count` is another function.
-        if (aggregate.function->getName() != "count" || !aggregate.parameters.empty())
+        /// The conversion-stage selection ranks by a count it reads without converting the group: any
+        /// lone `count` - `count()`, and `count(x)` in both of its forms (the plain one for a non-nullable
+        /// argument, `AggregateFunctionCountNotNullUnary` for a nullable one) - or the exact distinct
+        /// count `uniqExact` finalizes from its set, also as `uniqExactIf` over the rows its condition
+        /// admits (the analyzer makes it of `uniqExact(if(...))`). No parameters: a parametric `count` is
+        /// another function. The adaptive aggregation also bounds these counts by the rows of a group to
+        /// skip groups (see `AdaptiveTopKPruning`), which an approximate `uniq` estimate could exceed,
+        /// and so could a combinator that takes several values from a row, like `-Array`.
+        const auto & function = *aggregate.function;
+        const String name = function.getName();
+        const bool lone_count = name == "count" && aggregate.parameters.empty();
+        const bool distinct_count = (name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
+            && WhichDataType(function.getResultType()).isUInt64();
+        if (!lone_count && !distinct_count)
+        {
+            /// Ranked by the order-preserving key of its value (see `Aggregator::Params::bucket_top_k_extremum`). Floating
+            /// point is excluded: the order of NaN depends on the direction.
+            /// A `Nullable` argument is wrapped in the `Null` combinator, and its NULL result ranks last only with `NULLS LAST`.
+            if ((name == "max" && !ascending) || (name == "min" && ascending))
+            {
+                const auto & arguments = function.getArgumentTypes();
+                const auto nested = function.getNestedFunction();
+                const bool plain = arguments.size() == 1 && !canContainNull(*arguments.front()) && !nested;
+                const bool nullable = arguments.size() == 1 && arguments.front()->isNullable() && nested
+                    && nested->getName() == name && !nested->getNestedFunction() && function.getResultType()->isNullable()
+                    && description.front().nulls_direction == description.front().direction;
+                if (aggregate.parameters.empty() && (plain || nullable)
+                    && isRowSelectionOrderingType(removeNullable(function.getResultType())->getTypeId())
+                    && !description.front().collator)
+                {
+                    aggregating->enableBucketTopK(
+                        n,
+                        /*ascending=*/false,
+                        i,
+                        name == "max" ? Aggregator::Params::BucketTopKExtremum::Max : Aggregator::Params::BucketTopKExtremum::Min);
+                    return 0;
+                }
+            }
+
+            /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too.
+            if (!ascending && aggregate.parameters.empty() && !description.front().collator)
+            {
+                const auto & sort_column = description.front();
+                const bool nulls_last = sort_column.nulls_direction == sort_column.direction;
+                if (const auto positive_sum = positiveSumRankOf(function, nulls_last);
+                    positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)
+                {
+                    aggregating->enableBucketTopK(n, /*ascending=*/false, i, Aggregator::Params::BucketTopKExtremum::None, positive_sum);
+                    /// A bucket converted without the threshold of the adaptive merge is selected by the result.
+                    aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
+                    return 0;
+                }
+            }
+
+            /// Any other rank with an ordered result is selected by that result, compared like the sort without its
+            /// collation.
+            const auto & sort_column = description.front();
+            if (sort_column.collator || !function.getResultType()->isComparable())
+                return 0;
+
+            aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
             return 0;
+        }
 
         /// The conversion-stage selection by the count (`bucket_top_k`) is enabled alongside the
         /// threshold merge; at run time they are mutually exclusive per bucket. For the lone count
@@ -178,6 +277,9 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         /// skips merging the losers' other states - and when it declines (e.g. the groups are
         /// split across the per-thread tables), the bucket is merged as usual and the selection
         /// still trims its conversion.
+        ///
+        /// `AggregatingStep::serialize` does not write the selection. A task of a distributed plan, a shard or a replica
+        /// optimizes the plan that it receives, and so derives the selection itself, like the threshold merge above.
         aggregating->enableBucketTopK(n, ascending, i);
         return 0;
     }
