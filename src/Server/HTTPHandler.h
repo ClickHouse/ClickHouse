@@ -109,8 +109,7 @@ protected:
 
     /// A DEFINER or NONE query does not run as the authenticated user.
     [[nodiscard]] bool runsWithSQLSecurity() const { return sql_security_type && *sql_security_type != SQLSecurityType::INVOKER; }
-    /// A stored query that runs with SQL SECURITY or as the `user` of a configuration rule has rights the request did not
-    /// authenticate for: a request can only bind parameters and choose the format.
+    /// The stored query has rights the request did not authenticate for: the request can only bind parameters and choose the format.
     [[nodiscard]] bool restrictsRequestInput() const
     {
         return runsWithSQLSecurity() || (has_server_owned_query && connection_config.credentials.has_value());
