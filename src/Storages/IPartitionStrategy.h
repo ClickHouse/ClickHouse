@@ -19,6 +19,7 @@ struct IPartitionStrategy
 {
     struct PartitionExpressionActionsAndColumnName
     {
+        ContextPtr context;
         ExpressionActionsPtr actions;
         std::string column_name;
     };

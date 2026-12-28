@@ -243,6 +243,7 @@ IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast, const
     auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), key_context);
 
     PartitionExpressionActionsAndColumnName result;
+    result.context = key_context;
     result.actions = std::make_shared<ExpressionActions>(
         std::move(actions_dag), ExpressionActionsSettings(key_context), false);
     result.column_name = expression_ast->getColumnName();
