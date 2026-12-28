@@ -2836,7 +2836,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             String last_error = e.message();
             while (true)
             {
-                if (++tries_after_connection_loss > max_tries_after_connection_loss)
+                ++tries_after_connection_loss;
+                if (tries_after_connection_loss > max_tries_after_connection_loss)
                     throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
                         "Unknown status of a transaction in Keeper, it may be committed or not: {}", last_error);
 
