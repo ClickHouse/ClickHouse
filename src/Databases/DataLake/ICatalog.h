@@ -103,6 +103,10 @@ public:
     void setTableUUID(const std::string & uuid_) { table_uuid = uuid_; }
     [[nodiscard]] std::optional<std::string> getTableUUID() const { return table_uuid; }
     void setTableFormat(DataLakeTableFormat format) { table_format = format; }
+    /// The Delta table has the `catalogManaged` (or `catalogOwned-preview`) table feature:
+    /// its latest commits are known only to the catalog.
+    void setDeltaCatalogManaged(bool value) { is_delta_catalog_managed = value; }
+    [[nodiscard]] bool isDeltaCatalogManaged() const { return is_delta_catalog_managed; }
     [[nodiscard]] DataLakeTableFormat getTableFormat() const { return table_format; }
 
     [[nodiscard]] bool requiresLocation() const { return with_location; }
@@ -157,6 +161,7 @@ private:
 
     std::string reason_why_table_is_not_readable;
     std::optional<std::string> table_uuid;
+    bool is_delta_catalog_managed = false;
 
     bool is_default_readable_table = true;
     DataLakeTableFormat table_format = DataLakeTableFormat::UNKNOWN;
@@ -217,6 +222,32 @@ struct CatalogSettings
 
     [[nodiscard]] DB::SettingsChanges allChanged() const;
 };
+
+/// A commit of a catalog-managed Delta table (`catalogManaged` table feature) that the catalog
+/// has ratified but that may not be published to `_delta_log/{version}.json` yet. The commit
+/// file lives at `_delta_log/_staged_commits/{file_name}`.
+struct DeltaCatalogCommit
+{
+    UInt64 version = 0;
+    std::string file_name;
+    UInt64 file_size = 0;
+    /// Milliseconds since the Unix epoch.
+    Int64 file_modification_timestamp = 0;
+};
+
+/// What a catalog knows about the latest state of a catalog-managed Delta table.
+/// A reader must pass `commits` to delta-kernel as the log tail and bound the snapshot by
+/// `max_catalog_version`, otherwise it may miss the latest commits.
+struct DeltaCatalogCommits
+{
+    /// The highest version ratified by the catalog.
+    UInt64 max_catalog_version = 0;
+    /// Unpublished commits, in ascending version order and contiguous.
+    std::vector<DeltaCatalogCommit> commits;
+};
+
+/// Fetches the current `DeltaCatalogCommits` of one table. Called on every snapshot refresh.
+using DeltaCatalogCommitsProvider = std::function<DeltaCatalogCommits()>;
 
 /// Base class for catalog implementation.
 /// Used for communication with the catalog.
@@ -363,6 +394,14 @@ public:
     virtual CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & /*storage_id*/)
     {
         return std::nullopt;
+    }
+
+    /// For a catalog-managed Delta table (see `TableMetadata::isDeltaCatalogManaged`), returns a provider of the
+    /// catalog's latest commits. Returns `nullptr` if the catalog does not manage commits of the table.
+    virtual DeltaCatalogCommitsProvider getDeltaCatalogCommitsProvider(
+        const std::string & /*namespace_name*/, const std::string & /*table_name*/, const TableMetadata & /*table_metadata*/) const
+    {
+        return nullptr;
     }
 
     /// Result of `prepareSettingsChanges`: the new catalog state built off to the side,

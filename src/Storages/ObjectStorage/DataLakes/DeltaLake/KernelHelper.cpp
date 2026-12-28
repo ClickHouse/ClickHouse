@@ -19,6 +19,8 @@
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <base/defines.h>
 
 #include <IO/S3/Client.h>
@@ -31,6 +33,12 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <Poco/URI.h>
+
+namespace ProfileEvents
+{
+    extern const Event DeltaLakeCatalogCommitsRequests;
+    extern const Event DeltaLakeCatalogCommitsRequestMicroseconds;
+}
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -831,7 +839,25 @@ DeltaLake::KernelHelperPtr getKernelHelper(
     auto helper = createKernelHelper(configuration, object_storage);
     if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
         helper->readThroughObjectStorage(object_storage);
+    if (configuration->delta_catalog_commits_provider)
+        helper->setCatalogCommitsProvider(configuration->delta_catalog_commits_provider);
     return helper;
+}
+
+}
+
+namespace DeltaLake
+{
+
+std::optional<DataLake::DeltaCatalogCommits> IKernelHelper::getCatalogCommits() const
+{
+    if (!catalog_commits_provider)
+        return std::nullopt;
+    ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequests);
+    Stopwatch watch;
+    auto commits = catalog_commits_provider();
+    ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequestMicroseconds, watch.elapsedMicroseconds());
+    return commits;
 }
 
 }

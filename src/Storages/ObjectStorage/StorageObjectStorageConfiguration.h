@@ -441,6 +441,10 @@ public:
         return 0;
     }
 
+    /// Set by a data lake catalog for a catalog-managed Delta table (`catalogManaged` table feature):
+    /// fetches the commits that the catalog ratified but has not published to `_delta_log` yet.
+    DataLake::DeltaCatalogCommitsProvider delta_catalog_commits_provider;
+
     String format = "auto";
     String compression_method = "auto";
     String structure = "auto";

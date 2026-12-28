@@ -515,7 +515,8 @@ NativeTableSnapshot::NativeTableSnapshot(
         throw DB::Exception(
             DB::ErrorCodes::NOT_IMPLEMENTED,
             "The Delta Lake table in `{}` is managed by a catalog: its latest commits are known only to the catalog, "
-            "and reading of such tables is not supported",
+            "so it can be read only through a data lake catalog that manages it: "
+            "use a `DataLakeCatalog` database with `catalog_type = 'unity'`",
             segment->log_path);
     schema = parseTableSchema(protocol, metadata);
 

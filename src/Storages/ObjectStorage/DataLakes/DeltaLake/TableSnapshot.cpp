@@ -1251,6 +1251,54 @@ std::shared_ptr<TableSnapshot::KernelSnapshotState> TableSnapshot::getKernelSnap
     return kernel_snapshot_state;
 }
 
+
+namespace
+{
+
+/// The location of a staged commit of a catalog-managed table: `{table location}/_delta_log/_staged_commits/{file name}`.
+std::string getStagedCommitLocation(std::string_view table_location, std::string_view file_name)
+{
+    std::string location(table_location);
+    if (!location.ends_with('/'))
+        location += '/';
+    location += "_delta_log/_staged_commits/";
+    location += file_name;
+    return location;
+}
+
+}
+
+template <typename SnapshotBuilder>
+SnapshotBuilder withCatalogCommits(
+    SnapshotBuilder snapshot_builder, std::string_view table_location, const DataLake::DeltaCatalogCommits & catalog_commits)
+{
+    if (!catalog_commits.commits.empty())
+    {
+        /// The kernel borrows the strings only for the duration of `snapshot_builder_with_log_tail`.
+        std::vector<std::string> locations;
+        std::vector<::FfiLogPath> log_tail;
+        locations.reserve(catalog_commits.commits.size());
+        log_tail.reserve(catalog_commits.commits.size());
+        for (const auto & commit : catalog_commits.commits)
+        {
+            locations.push_back(getStagedCommitLocation(table_location, commit.file_name));
+            log_tail.push_back(::FfiLogPath{
+                KernelUtils::toDeltaString(locations.back()),
+                commit.file_modification_timestamp,
+                commit.file_size});
+        }
+
+        /// `snapshot_builder_with_log_tail` consumes the builder even on error.
+        snapshot_builder = SnapshotBuilder(KernelUtils::unwrapResult(
+            ::snapshot_builder_with_log_tail(
+                snapshot_builder.release(), ::FfiSlice<::FfiLogPath>{log_tail.data(), log_tail.size()}),
+            "snapshot_builder_with_log_tail"));
+    }
+
+    return SnapshotBuilder(
+        ::snapshot_builder_with_max_catalog_version(snapshot_builder.release(), catalog_commits.max_catalog_version));
+}
+
 TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_)
 {
     fiu_do_on(DB::FailPoints::delta_kernel_force_stale_token_error,
@@ -1272,6 +1320,12 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     /// `snapshot_builder_with_version` takes the builder and returns it.
     if (snapshot_version_.has_value())
         snapshot_builder = ::snapshot_builder_with_version(snapshot_builder.release(), snapshot_version_.value());
+
+    /// A catalog-managed table: its latest commits may be known only to the catalog. Pass them to the
+    /// kernel as the log tail and bound the snapshot by the catalog's latest version, as the Delta
+    /// protocol requires for the `catalogManaged` table feature.
+    if (auto catalog_commits = helper_.getCatalogCommits())
+        snapshot_builder = withCatalogCommits(std::move(snapshot_builder), helper_.getTableLocation(), *catalog_commits);
     /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
     /// from double-freeing on success. The destructor still frees on early exception paths.
     snapshot = KernelUtils::unwrapResult(

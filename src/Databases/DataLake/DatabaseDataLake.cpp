@@ -1557,7 +1557,12 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     const auto storage_type = table_engine_args.storage_type;
     const bool static_credentials_applied = table_engine_args.static_credentials_applied;
 
-    const auto columns = ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
+    /// The latest schema of a catalog-managed Delta table can be in a commit that the catalog has ratified but
+    /// whose columns it has not updated, such as a column mapping rename. A table that is read takes its schema
+    /// from the Delta snapshot, which replays those commits; a listing keeps the catalog's columns.
+    const auto columns = table_metadata.isDeltaCatalogManaged() && !lightweight
+        ? ColumnsDescription{}
+        : ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
 
     const bool catalog_manages_provider_chain = catalogManagesProviderChain(*catalog);
 
@@ -1655,6 +1660,10 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     /// with_table_structure = false: because there will be
     /// no table structure in table definition AST.
     StorageObjectStorageConfiguration::initialize(*configuration, args, context_copy, /* with_table_structure */false);
+
+    /// A catalog-managed Delta table must be read with the commits that only the catalog knows about.
+    configuration->delta_catalog_commits_provider
+        = catalog->getDeltaCatalogCommitsProvider(namespace_name, table_name, table_metadata);
 
 #if USE_HDFS
     if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))
