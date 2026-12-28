@@ -2242,6 +2242,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     std::unordered_map<const QueryNode *, const QueryPlan::Node *> query_node_to_plan_step_mapping;
     std::set<std::string> used_row_policies;
     UsefulSets useful_sets;
+    bool has_additional_filter = false;
 
     if (table_node || table_function_node)
     {
@@ -2263,6 +2264,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         {
             parseAdditionalFilterAstIfNeeded(
                 storage, table_expression->getOriginalAlias(), table_expression_query_info, query_context);
+            has_additional_filter = table_expression_query_info.additional_filter_ast != nullptr;
 
             /// `pushOrderByIntoView` depends on `additional_filter_ast` being parsed
             /// above, so it must run inside the same `!only_analyze` branch — otherwise
@@ -3731,6 +3733,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         .stage = till_stage,
         .used_row_policies = std::move(used_row_policies),
         .useful_sets = std::move(useful_sets),
+        .has_additional_filter = has_additional_filter,
         .query_node_to_plan_step_mapping = std::move(query_node_to_plan_step_mapping),
         .source_constants = std::move(source_constants),
         .shard_collapse_duplicate_keys = std::move(shard_collapse_duplicate_keys),
@@ -3930,8 +3933,8 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         planner_context);
 
     /// A prepared storage replaces the right-side plan, and with it the `FilterStep` applying the
-    /// table's row policy, so such a table is joined as a stream. A `Join` table is a prebuilt
-    /// hash table read as is, so it cannot be filtered at all.
+    /// table's row policy or `additional_table_filters`, so such a table is joined as a stream.
+    /// A `Join` table is a prebuilt hash table read as is, so a row policy on it is refused.
     bool right_table_has_row_policy = !right_join_tree_query_plan.used_row_policies.empty();
 
     PreparedJoinStorage prepared_join = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), planner_context);
@@ -3941,6 +3944,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
             prepared_join.storage_join->getStorageID().getNameForLogs());
 
     bool allow_storage_join = !right_table_has_row_policy
+        && !right_join_tree_query_plan.has_additional_filter
         && right_join_tree_query_plan.stage == QueryProcessingStage::FetchColumns
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)
