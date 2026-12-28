@@ -36,6 +36,7 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorSum.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -371,6 +372,8 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ContextPtr & context,
     const Block & key_virtual_columns)
 {
+    /// The projection parts are computed in the time zone of merges.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
