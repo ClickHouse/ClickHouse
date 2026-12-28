@@ -172,6 +172,7 @@ public:
         VectorSimilarityIndexCache * vector_similarity_index_cache,
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
+        const QueryStatusPtr & query_status,
         LoggerPtr log,
         /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
         /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
@@ -417,6 +418,7 @@ public:
         MarkCache * mark_cache = nullptr;
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
+        QueryStatusPtr query_status;
     };
 
     /// References into the caller's per-part state.
