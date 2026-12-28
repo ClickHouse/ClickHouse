@@ -137,6 +137,7 @@ private:
         const parq::SchemaElement * element = nullptr;
         std::optional<size_t> output_idx; // index in output_columns
         size_t matches = 0; // how many requested columns match the element
+        bool is_requested_column = false; // the element is a requested column itself, not a part of one
 
         /// Set if `name` and `parquet_name` are borrowed from the parent, which takes them back
         /// truncated to these sizes in `takeBackPath`.
@@ -210,6 +211,7 @@ private:
             res.element = nullptr;
             res.output_idx.reset();
             res.matches = 0;
+            res.is_requested_column = false;
             return res;
         }
 
@@ -366,8 +368,10 @@ private:
     /// have field ids and none of them is its id.
     [[nodiscard]] bool isAbsentFromFile(const String & path) const;
     /// The `initial-default` of the column or subcolumn `path` of the field `field` of the ColumnMapper as a value of `type`,
-    /// if the field is absent.
-    [[nodiscard]] std::optional<Field> getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const;
+    /// if the field is absent. `field` is a field of a struct (not a column that can have the same dot-joined name) if
+    /// `is_struct_field`, else a column name or the field that has a subcolumn path.
+    [[nodiscard]] std::optional<Field>
+    getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type, bool is_struct_field) const;
     /// Whether the map key, map value or list element (`name` is `key`, `value` or `element`) of the map or list `node` is
     /// absent from the file: `element` is the field in its place. It does not depend on what is requested.
     [[nodiscard]] std::optional<AbsentField> getAbsentField(
