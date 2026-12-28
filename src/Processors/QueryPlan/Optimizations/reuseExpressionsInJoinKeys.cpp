@@ -108,7 +108,7 @@ public:
             if (!dag || dag->hasArrayJoin() || dag->hasStatefulFunctions())
                 break;
             /// The columns that the DAG does not read go after its outputs, so a new output would not be the last column.
-            if (dag->getInputs().size() != node->step->getInputHeaders().front()->columns())
+            if (dag->getOutputs().size() != node->step->getOutputHeader()->columns() + (filter && filter->removesFilterColumn()))
                 break;
 
             ChainStep step{node, dag, filter, {}};
