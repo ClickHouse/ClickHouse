@@ -101,10 +101,15 @@ SET dialect = 'kusto';
 
 t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
 print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
+SET to_start_of_interval_preserves_argument_type = 0;
+t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
+print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
+SET to_start_of_interval_preserves_argument_type = 1;
 -- the next period is past the range of the argument type
-t_kql_start_end_of_last_date | project endofmonth(d); -- { serverError ILLEGAL_DIVISION }
-t_kql_start_end_of_last_datetime | project endofmonth(dt); -- { serverError ILLEGAL_DIVISION }
-t_kql_start_end_of_last_datetime | project endofyear(dt); -- { serverError ILLEGAL_DIVISION }
+t_kql_start_end_of_last_date | project endofmonth(d);
+t_kql_start_end_of_last_datetime | project endofmonth(dt), endofyear(dt);
+-- the period is past the range of `Date`
+print endofmonth(datetime(2200-01-13)); -- { serverError ILLEGAL_DIVISION }
 -- constant period expressions stay constant for range bounds
 range d from todatetime(startofmonth(datetime(2024-01-13))) to datetime(2024-01-03) step 1d | count;
 range n from 1 to 3 step 1 | take getmonth(startofmonth(datetime(2024-01-13)));

@@ -77,9 +77,8 @@ ASTPtr asteriskExcept(const std::vector<String> & names)
 ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
 {
     /// A constant argument is repeated in the tree instead of going through the lambda, giving
-    /// `if(isNull(m), NULL, toDateTime64(toStartOfInterval(plus(plus(plus(m, toIntervalDay(dateDiff('day',
-    /// toDate32(m), date))), ...), ...), ...), 7))`, where `date` is `toDate32(toStartOfMonth(m))`, optionally
-    /// plus an interval. Follow that path to the `toStartOfMonth(m)`.
+    /// `if(isNull(m), NULL, if(..., ..., toDateTime64(toDate32(toStartOfMonth(m)), 7, ...)))`. Follow that path
+    /// to the `toStartOfMonth(m)`.
     const auto step = [](const IAST * node, const char * name, size_t index) -> const IAST *
     {
         const auto * function = node ? node->as<ASTFunction>() : nullptr;
@@ -90,15 +89,8 @@ ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
     if (const auto * outer = expression->as<ASTFunction>(); outer && outer->name == "if")
     {
         const IAST * node = step(expression.get(), "if", 2);
+        node = step(node, "if", 2);
         node = step(node, "toDateTime64", 0);
-        node = step(node, "toStartOfInterval", 0);
-        node = step(node, "plus", 0);
-        node = step(node, "plus", 0);
-        node = step(node, "plus", 1);
-        node = step(node, "toIntervalDay", 0);
-        node = step(node, "dateDiff", 2);
-        if (const auto * next = step(node, "plus", 0))
-            node = next;
         node = step(node, "toDate32", 0);
         const auto * start = node ? node->as<ASTFunction>() : nullptr;
         if (start && start->name.starts_with("toStartOf") && start->arguments && !start->arguments->children.empty())

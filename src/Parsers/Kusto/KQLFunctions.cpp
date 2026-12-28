@@ -89,13 +89,13 @@ ASTPtr toDateTime(const ASTPtr & argument)
 }
 
 /// The start of the period containing `moment`, or of the one after it. `toStartOfWeek`, `toStartOfMonth`
-/// and `toStartOfYear` return a `Date`, so the period is stepped as a date, and `moment` is moved by whole
-/// days onto it and truncated to the day: this keeps the time zone of the argument, also one carried inside
-/// a `Dynamic` or `Variant` value, and keeps a `Date` a `Date`. A time of day missing on that day in a DST
-/// gap falls back to the day before, so it is moved one more day. A day outside the range of the argument
-/// type wraps around, so then it divides by zero: unlike `throwIf`, that still folds for constant
-/// arguments. The lambda keeps `moment` in the tree once, however deeply calls are nested; its parameter is
-/// named after the function for `defaultAggregateName` and `defaultGroupKeyName`.
+/// and `toStartOfYear` return a `Date`, so the period is stepped as a date and widened in the time zone of
+/// the argument. That zone is a constant except inside a `Dynamic` or `Variant` value: there `moment` is
+/// moved by whole days onto the date and truncated to the day, which is several times slower. A time of day
+/// missing on that day in a DST gap falls back to the day before, so it is moved one more day. A result out
+/// of range divides by zero: unlike `throwIf`, that still folds for constant arguments. The lambda keeps
+/// `moment` in the tree once, however deeply calls are nested; its parameter is named after the function for
+/// `defaultAggregateName` and `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
     /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
@@ -138,20 +138,30 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", shifted()), date());
         return ASTPtr(makeASTFunction("plus", shifted(), makeASTFunction("toIntervalDay", in_gap)));
     };
+    const auto checked = [&](const ASTPtr & value, const ASTPtr & failed)
+    {
+        return makeASTFunction(
+            "plus",
+            value,
+            makeASTFunction(
+                "toIntervalDay", makeASTFunction("minus", makeASTFunction("intDiv", litI(1), makeASTFunction("not", failed)), litI(1))));
+    };
+    const auto not_after = [&] { return makeASTFunction("lessOrEquals", date(), makeASTFunction("toDate32", x())); };
     ASTPtr out_of_range = makeASTFunction("notEquals", makeASTFunction("toDate32", day()), date());
     if (next_period)
-        out_of_range = makeASTFunction("or", out_of_range, makeASTFunction("lessOrEquals", date(), makeASTFunction("toDate32", x())));
-    ASTPtr checked = makeASTFunction(
-        "plus",
-        day(),
-        makeASTFunction(
-            "toIntervalDay", makeASTFunction("minus", makeASTFunction("intDiv", litI(1), makeASTFunction("not", out_of_range)), litI(1))));
+        out_of_range = makeASTFunction("or", out_of_range, not_after());
+    ASTPtr moved = makeASTFunction(
+        "toDateTime64",
+        makeASTFunction("toStartOfInterval", checked(day(), out_of_range), makeASTFunction("toIntervalDay", litI(1))),
+        lit(static_cast<UInt64>(7)));
+    ASTPtr epoch = makeASTFunction("toDateTime64", litI(0), lit(static_cast<UInt64>(7)), litS("UTC"));
+    ASTPtr time_zone = makeASTFunction(
+        "timeZoneOf", makeASTFunction("ifNull", makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7))), epoch));
+    ASTPtr widened = makeASTFunction(
+        "toDateTime64", next_period ? ASTPtr(checked(date(), not_after())) : date(), lit(static_cast<UInt64>(7)), time_zone);
+    ASTPtr has_inner_type = makeASTFunction("match", makeASTFunction("toTypeName", x()), litS("Dynamic|Variant"));
     ASTPtr body = makeASTFunction(
-        "if",
-        makeASTFunction("isNull", x()),
-        lit(Field()),
-        makeASTFunction(
-            "toDateTime64", makeASTFunction("toStartOfInterval", checked, makeASTFunction("toIntervalDay", litI(1))), lit(static_cast<UInt64>(7))));
+        "if", makeASTFunction("isNull", x()), lit(Field()), makeASTFunction("if", has_inner_type, moved, widened));
     if (inline_moment)
         return body;
     ASTPtr map = makeASTFunction(
