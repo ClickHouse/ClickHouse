@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <algorithm>
 #include <bit>
 
@@ -192,6 +194,7 @@ TEST(MergeSorter, CompositeKeysAndDescendingOrder)
     EXPECT_EQ(readPayloads(sorter, 2), (std::vector<UInt64>{200, 100, 201, 101}));
 }
 
+#if USE_ICU
 TEST(MergeSorter, CollationKeepsFirstRepresentation)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
@@ -214,6 +217,7 @@ TEST(MergeSorter, CollationKeepsFirstRepresentation)
     EXPECT_EQ(keys, (std::vector<String>{"a", "b", "C"}));
     EXPECT_EQ(payloads, (std::vector<UInt64>{100, 201, 101}));
 }
+#endif
 
 TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 {
