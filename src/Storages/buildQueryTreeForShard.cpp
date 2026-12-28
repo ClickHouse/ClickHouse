@@ -413,7 +413,7 @@ private:
             {
                 StorageID remote_storage_id = StorageID{distributed_storage->getRemoteDatabaseName(),
                     distributed_storage->getRemoteTableName()};
-                resolved_remote_storage_id = getContext()->resolveStorageID(remote_storage_id);
+                resolved_remote_storage_id = getContext()->resolveStorageName(remote_storage_id);
             }
 
             const auto & distributed_storage_columns = table_node_typed.getStorageSnapshot()->metadata->getColumns();

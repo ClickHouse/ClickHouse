@@ -12,8 +12,12 @@ SELECT * FROM %T FINAL
 SELECT arr.size0 FROM %T
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 SELECT * FROM loop(%T) LIMIT 1
-    SHOW TABLES ON {db}.{source}: While executing Loop. (ACCESS_DENIED)
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 EXPLAIN SELECT * FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM loop(%T)
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+CREATE VIEW v_%T AS SELECT * FROM loop(%T)
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 INSERT INTO %T VALUES (1, [1])
     INSERT ON {db}.{source}. (ACCESS_DENIED)
@@ -30,6 +34,54 @@ SELECT * FROM %T PREWHERE x
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 SELECT * FROM default_lazy.%T PREWHERE x
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- Buffer behind a Merge
+SELECT * FROM merge(currentDatabase(), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge(currentDatabase(), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge(REGEXP('^default$'), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge_%T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- Distributed with a shard on this server
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1, skip_unavailable_shards = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1, skip_unavailable_shards = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T ORDER BY x SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T WHERE x IN (SELECT x FROM %T) SETTINGS prefer_localhost_replica = 1, distributed_product_mode = 'local'
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
 -- Merge
 SELECT * FROM %T
     SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
@@ -44,8 +96,12 @@ SELECT * FROM %T FINAL
 SELECT arr.size0 FROM %T
     SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
 SELECT * FROM loop(%T) LIMIT 1
-    SHOW DATABASES ON {db}.*: While executing Loop. (ACCESS_DENIED)
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
 EXPLAIN SELECT * FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM loop(%T)
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+CREATE VIEW v_%T AS SELECT * FROM loop(%T)
     SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
 INSERT INTO %T VALUES (1, [1])
     SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
@@ -59,11 +115,34 @@ DESCRIBE TABLE %T
     x	UInt8					 arr	Array(UInt8)					
 -- A view that runs as a user with a right on the source
 1	[1] 
+1	[1] 
+1	[1] 
+-- The read is denied on the matched table itself
+SELECT ON default.{table}. (ACCESS_DENIED) 
+-- Tables that the user can read
+1	[1] 
+1	[1] 1	[1] 
 -- A user with a right on the sources
 buffer_hid_mt: 1 
 buffer_hid_mem: 1 
 buffer_hid_log: 1 
 buffer_hid_absent: 0 
 buffer_nodb_mt: 0 
+merge_buffer_hid_mt: 1 
+dist_hid_mt: 1
+dist_type_hid_mt: (INCOMPATIBLE_COLUMNS)
+merge_buffer_hid_mem: 1 
+dist_hid_mem: 1
+dist_type_hid_mem: (INCOMPATIBLE_COLUMNS)
+merge_buffer_hid_log: 1 
+dist_hid_log: 1
+dist_type_hid_log: (INCOMPATIBLE_COLUMNS)
+merge_buffer_hid_absent: 0 
+dist_hid_absent: (UNKNOWN_TABLE)
+dist_type_hid_absent: (UNKNOWN_TABLE)
+merge_buffer_nodb_mt: 0 
+dist_nodb_mt: (UNKNOWN_DATABASE)
+dist_type_nodb_mt: (UNKNOWN_DATABASE)
+1	[1] 1	[1] 
 merge_hid: 3 
 merge_nodb: Code: 81. Database {db} does not exist. (UNKNOWN_DATABASE) 

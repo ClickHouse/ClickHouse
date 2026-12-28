@@ -180,7 +180,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
         auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
             table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
         StoragePtr table;
-        if (!table_name.empty())
+        if (!table_name.empty() && current_context->getAccess()->isTableVisible(database_name, table_name))
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
 
         /// An existing parameterized view the user cannot see (`SHOW COLUMNS` not granted) must also fall

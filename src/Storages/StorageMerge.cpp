@@ -3200,6 +3200,35 @@ DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterato
     return database->getTablesIterator(local_context, table_name_match);
 }
 
+void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) const
+{
+    checkStackSize();
+    database_name_or_regexp.checkAccessToDatabase(query_context);
+
+    const auto rights = query_context->getAccess()->getAccessRightsWithImplicit();
+    traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
+    {
+        if (!table->readsFromOtherTables() && !table->isView())
+            return false;
+
+        const auto id = table->getStorageID();
+        bool is_readable = rights->isGranted(AccessType::SELECT, id.database_name, id.table_name);
+        if (!is_readable)
+        {
+            const auto metadata = table->getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+            is_readable = std::ranges::any_of(metadata->getColumns(), [&](const auto & column)
+                { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
+        }
+        /// The read is denied on such a table itself, and its sources are not told.
+        if (!is_readable)
+            return false;
+
+        table->checkAccessToReadSources(query_context);
+        /// Always continue to the next table.
+        return false;
+    });
+}
+
 void StorageMerge::DatabaseNameOrRegexp::checkAccessToDatabase(const ContextPtr & context) const
 {
     if (!database_is_regexp)

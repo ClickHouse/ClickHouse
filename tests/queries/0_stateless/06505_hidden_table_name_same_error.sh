@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, shard
+# Tags: no-fasttest, no-ordinary-database, shard, zookeeper
 #       no-fasttest: the functions over a TimeSeries table need the PromQL parser.
+#       no-ordinary-database: KeeperMap.
 
 # A user without any right on a name gets the same answer whether the table (or the database) exists or not.
 # https://github.com/ClickHouse/ClickHouse/issues/137026, https://github.com/ClickHouse/ClickHouse/issues/135488
@@ -12,6 +13,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 own="${CLICKHOUSE_DATABASE}"
 hid="${CLICKHOUSE_DATABASE}_hid"
 absent_db="${CLICKHOUSE_DATABASE}_nodb"
+remote_db="${CLICKHOUSE_DATABASE}_remote"
+lake_db="${CLICKHOUSE_DATABASE}_lake"
+replicated_db="${CLICKHOUSE_DATABASE}_replicated"
 u="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_none="u_none_$u"
 u_show="u_show_$u"
@@ -19,34 +23,54 @@ u_full="u_full_$u"
 u_drop_view="u_drop_view_$u"
 u_drop_dictionary="u_drop_dictionary_$u"
 u_show_dictionaries="u_show_dictionaries_$u"
-all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_dictionaries"
+u_alter_delete="u_alter_delete_$u"
+u_alter_update="u_alter_update_$u"
+u_no_cluster="u_no_cluster_$u"
+all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_dictionaries, $u_alter_delete, $u_alter_update, $u_no_cluster"
 
 function cleanup()
 {
     ${CLICKHOUSE_CLIENT} -mq "
         DROP DATABASE IF EXISTS $hid;
+        DROP DATABASE IF EXISTS $remote_db;
+        DROP DATABASE IF EXISTS $lake_db;
+        DROP DATABASE IF EXISTS $replicated_db;
         DROP USER IF EXISTS $all_users;
     "
 }
 cleanup
 trap cleanup EXIT
 
-${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -mq "
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none -mq "
+    CREATE DATABASE $replicated_db ENGINE = Replicated('/test/$CLICKHOUSE_DATABASE/06505', 's1', 'r1');
+    CREATE TABLE $replicated_db.repl_mt (x UInt8) ENGINE = MergeTree ORDER BY x;
+    CREATE VIEW $replicated_db.repl_view AS SELECT 1 AS x;
+    CREATE DICTIONARY $replicated_db.repl_dict (x UInt64, v UInt8) PRIMARY KEY x SOURCE(NULL()) LIFETIME(0) LAYOUT(FLAT());
+"
+
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_iceberg 1 -mq "
     CREATE DATABASE $hid;
     CREATE TABLE $hid.hid_mt (x UInt8, s String) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE $hid.hid_mem (x UInt8) ENGINE = Memory;
     CREATE TABLE $hid.hid_set (x UInt8) ENGINE = Set;
     CREATE TABLE $hid.hid_join (x UInt8, v UInt8) ENGINE = Join(ANY, LEFT, x);
     CREATE TABLE $hid.hid_ts ENGINE = TimeSeries;
+    CREATE TABLE $hid.hid_km (x UInt8, s UInt8) ENGINE = KeeperMap('/$CLICKHOUSE_DATABASE/06505') PRIMARY KEY x;
     CREATE VIEW $hid.hid_view AS SELECT 1 AS x;
     CREATE VIEW $hid.hid_param AS SELECT {p:UInt8} AS x;
     CREATE DICTIONARY $hid.hid_dict (x UInt64, v UInt8) PRIMARY KEY x SOURCE(CLICKHOUSE(TABLE 'hid_mem' DB '$hid')) LIFETIME(0) LAYOUT(FLAT());
 
+    -- Nothing listens on the port, so a lookup in these databases fails.
+    CREATE DATABASE $remote_db ENGINE = Remote('127.0.0.1:1', 'db', 'default', '');
+    ATTACH DATABASE $lake_db ENGINE = DataLakeCatalog('http://127.0.0.1:1/v1') SETTINGS catalog_type = 'rest', warehouse = 'w', auth_header = 'Authorization: Bearer a';
+
     CREATE TABLE $own.sink (x UInt8) ENGINE = Memory;
+    CREATE TABLE $own.own_join (x UInt8, v UInt8) ENGINE = Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1;
 
     CREATE USER $all_users IDENTIFIED WITH no_password;
     GRANT ALL ON $own.* TO $all_users;
-    GRANT CREATE TEMPORARY TABLE, TABLE ENGINE, REMOTE ON *.* TO $all_users;
+    GRANT CREATE TEMPORARY TABLE, TABLE ENGINE, REMOTE, CLUSTER ON *.* TO $all_users;
+    REVOKE CLUSTER ON *.* FROM $u_no_cluster, $u_drop_dictionary;
     GRANT SHOW TABLES ON $hid.* TO $u_show;
     GRANT SHOW TABLES ON $absent_db.* TO $u_show;
     GRANT ALL ON $hid.* TO $u_full;
@@ -54,13 +78,17 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -mq "
     GRANT DROP VIEW ON $hid.* TO $u_drop_view;
     GRANT DROP DICTIONARY ON $hid.* TO $u_drop_dictionary;
     GRANT DROP DICTIONARY ON $absent_db.* TO $u_drop_dictionary;
+    GRANT DROP DICTIONARY ON $replicated_db.* TO $u_drop_dictionary;
     GRANT SHOW DICTIONARIES ON $hid.* TO $u_show_dictionaries;
+    GRANT ALTER DELETE ON $hid.* TO $u_alter_delete;
+    GRANT ALTER UPDATE ON $hid.* TO $u_alter_update;
 "
 
 separator="~~~ the end of an answer ~~~"
 
-# The current database of the requests.
+# The current database and more settings of the requests.
 current_database="$own"
+settings=""
 
 # answers USER TEMPLATE NAME...
 # Runs the statement for each 'database table' name and prints the answers, one per line. %D and %T of the template are the
@@ -75,7 +103,7 @@ function answers()
         read -r db table <<< "$name"
         query=${template//%D/$db}
         query=${query//%T/$table}
-        args+=(${args:+--next} -sS "${CLICKHOUSE_URL/database=$own/database=$current_database}&user=$user&allow_experimental_time_series_table=1" --data-binary "$query" -w "\n$separator\n")
+        args+=(${args:+--next} -sS "${CLICKHOUSE_URL/database=$own/database=$current_database}&user=$user&allow_experimental_time_series_table=1&enable_lightweight_update=1$settings" --data-binary "$query" -w "\n$separator\n")
     done
     ${CLICKHOUSE_CURL} "${args[@]}" 2>&1 | while IFS= read -r line
     do
@@ -194,6 +222,17 @@ same "$u_none" "INSERT INTO %D.%T SELECT 1"
 same "$u_none" "INSERT INTO $own.sink SELECT x FROM %D.%T"
 same "$u_none" "DELETE FROM %D.%T WHERE 1" hid_mt hid_mem hid_view
 
+echo "-- Alter and update"
+for on_cluster in "" " ON CLUSTER test_shard_localhost"
+do
+    same "$u_none" "ALTER TABLE %D.%T$on_cluster UPDATE _row_exists = 0 WHERE 1" hid_mt hid_mem hid_km
+    same "$u_none" "UPDATE %D.%T$on_cluster SET _row_exists = 0 WHERE 1" hid_mt hid_mem hid_km
+    same "$u_none" "ALTER TABLE %D.%T$on_cluster UPDATE s = '' WHERE x" hid_mt hid_mem hid_km
+    same "$u_none" "ALTER TABLE %D.%T$on_cluster DELETE WHERE 1" hid_mt hid_view hid_km
+    same "$u_none" "ALTER TABLE %D.%T$on_cluster ADD COLUMN z UInt8 DEFAULT x" hid_mt hid_mem hid_dict
+    same "$u_none" "ALTER TABLE %D.%T$on_cluster MODIFY QUERY SELECT 1" hid_mt hid_view
+done
+
 echo "-- Describe"
 # shellcheck disable=SC2086
 same "$u_none" "DESCRIBE TABLE %D.%T" $tables
@@ -245,6 +284,50 @@ same "$u_none" "$ttl dictGet(%D.%T, 'v', x)" hid_dict hid_mt
 same "$u_none" "CREATE TABLE $own.dist (x UInt8) ENGINE = Distributed('test_shard_localhost', '$own', 'sink', x IN %D.%T)" hid_mt hid_set
 same "$u_none" "CREATE TABLE $own.dist (x UInt8) ENGINE = Distributed('test_shard_localhost', '$own', 'sink', x IN (SELECT x FROM %D.%T))" hid_mt hid_set
 
+echo "-- The engine that decides which settings of CREATE TABLE belong to it"
+settings="&default_table_engine=Memory"
+same "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS max_compress_block_size = 'abc'" hid_mt hid_mem hid_view
+same "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS max_compress_block_size = 65536" hid_mt hid_mem hid_view
+settings=""
+echo "$(code "$(answers "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS join_use_nulls = 1" "$own own_join")"): a table that the user can see"
+${CLICKHOUSE_CLIENT} -q "SELECT engine_full FROM system.tables WHERE database = '$own' AND name = 'c'"
+
+echo "-- A database on a server that does not answer"
+for template in \
+    "SELECT * FROM %D.%T" \
+    "DESCRIBE %D.%T(p = 1)" \
+    "EXPLAIN SYNTAX SELECT * FROM %D.%T(p = 1)" \
+    "ALTER TABLE %D.%T DELETE WHERE 1" \
+    "UPDATE %D.%T SET x = 1 WHERE 1" \
+    "CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536" \
+    "CREATE TABLE $own.c2 AS %D.%T SETTINGS max_compress_block_size = 65536"
+do
+    distinct=$(answers "$u_none" "$template" "$remote_db some_table" "$lake_db some_table" "$absent_db some_table" | sort -u)
+    [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+done
+
+for settings in "" "&ignore_on_cluster_for_replicated_database=1"
+do
+    echo "-- ON CLUSTER and a Replicated database $settings"
+    for user in "$u_none" "$u_no_cluster"
+    do
+        for template in "DROP TABLE %D.%T" "DROP VIEW %D.%T" "DETACH TABLE %D.%T" "TRUNCATE TABLE %D.%T" "TRUNCATE TABLE IF EXISTS %D.%T" "RENAME TABLE %D.%T TO %D.renamed"
+        do
+            template+=" ON CLUSTER test_shard_localhost"
+            distinct=$(answers "$user" "$template" "$replicated_db repl_mt" "$replicated_db repl_view" "$replicated_db absent_table" "$absent_db repl_mt" | sort -u)
+            [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+        done
+    done
+    # A right on dictionaries does not make a table visible.
+    template="TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost"
+    distinct=$(answers "$u_drop_dictionary" "$template" "$replicated_db repl_mt" "$replicated_db absent_table" | sort -u)
+    [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+done
+settings+="&distributed_ddl_output_mode=none"
+echo "$(code "$(answers "$u_drop_dictionary" "DROP DICTIONARY %D.%T ON CLUSTER test_shard_localhost" "$replicated_db repl_dict")"): a dictionary that the user can drop"
+${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '$replicated_db' ORDER BY name"
+settings=""
+
 echo "-- A user who can see the names is told that they do not exist"
 for user in "$u_show" "$u_full"
 do
@@ -253,11 +336,24 @@ do
     codes "$user" "SELECT count() FROM (SELECT * FROM loop(%D.%T) LIMIT 1) WHERE 0"
     codes "$user" "INSERT INTO %D.%T SELECT 1, '' WHERE 0"
     codes "$user" "DELETE FROM %D.%T WHERE 0"
+    codes "$user" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0"
+    codes "$user" "ALTER TABLE %D.%T ON CLUSTER test_shard_localhost MODIFY QUERY SELECT 1 AS x FORMAT Null" hid_view
     codes "$user" "DESCRIBE TABLE %D.%T FORMAT Null"
     codes "$user" "SYSTEM START MERGES %D.%T"
     codes "$user" "TRUNCATE TABLE %D.%T"
     codes "$user" "TRUNCATE TABLE IF EXISTS %D.%T"
     codes "$user" "SHOW TABLES FROM %D LIKE 'nothing'"
+done
+
+echo "-- A right to delete or to update"
+for user in "$u_alter_delete" "$u_alter_update"
+do
+    for table in hid_mt hid_mem
+    do
+        codes "$user" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0" $table
+        codes "$user" "UPDATE %D.%T SET _row_exists = 0 WHERE 0" $table
+        codes "$user" "ALTER TABLE %D.%T DELETE WHERE 0" $table
+    done
 done
 
 echo "-- A right on dictionaries does not make a table visible"

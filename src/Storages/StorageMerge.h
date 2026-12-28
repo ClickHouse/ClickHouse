@@ -60,7 +60,7 @@ public:
     bool readsFromOtherTables() const override { return true; }
     bool supportsTruncate() const override { return false; }
 
-    void checkAccessToReadSources(const ContextPtr & query_context) const override { database_name_or_regexp.checkAccessToDatabase(query_context); }
+    void checkAccessToReadSources(const ContextPtr & query_context) const override;
     void checkInsertIsAllowed(ContextPtr query_context) const override { database_name_or_regexp.checkAccessToDatabase(query_context); }
 
     /// The check is delayed to the read method. It checks the support of the tables used.

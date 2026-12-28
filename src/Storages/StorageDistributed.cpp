@@ -925,6 +925,9 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
 
             auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
             if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+            {
+                /// The error tells the type of the column.
+                local_context->getAccess()->checkAnyAccessToTable(remote_table_id.database_name, remote_table_id.table_name);
                 throw Exception(
                     ErrorCodes::INCOMPATIBLE_COLUMNS,
                     "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
@@ -940,6 +943,7 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
                     getStorageID().getNameForLogs(),
                     remote_column.type->getName(),
                     declared_column->type->getName());
+            }
         }
     }
 }

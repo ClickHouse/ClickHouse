@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-replicated-database, shard
 #       no-replicated-database: `DETACH DATABASE` / `ATTACH DATABASE` of an `Atomic` database with the `lazy_load_tables` setting.
 
-# A user reads their own `Merge` or `Buffer` table over a name on which they have no right.
+# A user reads their own `Merge`, `Buffer` or `Distributed` table over a name on which they have no right.
 # The answer is the same whether the source exists or not, and whatever its engine is.
 # https://github.com/ClickHouse/ClickHouse/issues/137026
 
@@ -16,6 +16,7 @@ hid="${CLICKHOUSE_DATABASE}_hid"
 absent_db="${CLICKHOUSE_DATABASE}_nodb"
 u_none="u_none_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_full="u_full_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
@@ -28,7 +29,7 @@ function cleanup()
         DROP VIEW IF EXISTS $own.mv_nodb_mt;
         DROP DATABASE IF EXISTS $lazy;
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, $u_full;
+        DROP USER IF EXISTS $u_none, $u_full, $u_show;
     "
 }
 cleanup
@@ -37,7 +38,7 @@ trap cleanup EXIT
 columns="(x UInt8, arr Array(UInt8))"
 
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full, $u_show IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE DATABASE $lazy ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
@@ -63,12 +64,20 @@ do
         CREATE TABLE $own.buffer_$name $columns $engine;
         CREATE TABLE $lazy.buffer_$name $columns $engine;
         CREATE TABLE $own.alias_$name ENGINE = Alias($own, buffer_$name);
+        CREATE TABLE $own.merge_buffer_$name $columns ENGINE = Merge('$own', '^buffer_$name\$');
+        CREATE TABLE $own.dist_$name $columns ENGINE = Distributed(test_shard_localhost, $db, $table);
+        CREATE TABLE $own.dist_type_$name (x String, arr Array(UInt8)) ENGINE = Distributed(test_shard_localhost, $db, $table);
+        CREATE TABLE $own.dist_two_$name $columns ENGINE = Distributed(test_cluster_two_shards_localhost, $db, $table);
+        GRANT SHOW TABLES ON $own.buffer_$name TO $u_show;
+        GRANT SELECT ON $own.merge_buffer_$name TO $u_show;
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
     " 2>&1
 done
 
 ${CLICKHOUSE_CLIENT} -mq "
     CREATE VIEW $own.definer_view DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.buffer_hid_mt;
+    CREATE VIEW $own.definer_view_merge DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.merge_buffer_hid_mt;
+    CREATE VIEW $own.definer_view_dist DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.dist_hid_mt;
     GRANT ALL ON $own.* TO $u_none, $u_full;
     GRANT ALL ON $lazy.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
@@ -81,7 +90,7 @@ ${CLICKHOUSE_CLIENT} -mq "
 function run()
 {
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$1" -d "$2" \
-        | sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv)_[a-z_]+/{table}/g" \
+        | sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv|dist)_[a-z_]+/{table}/g" \
         | tr '\n' ' '
 }
 
@@ -110,6 +119,8 @@ echo "-- Buffer"
         "SELECT arr.size0 FROM %T" \
         "SELECT * FROM loop(%T) LIMIT 1" \
         "EXPLAIN SELECT * FROM %T" \
+        "EXPLAIN SELECT * FROM loop(%T)" \
+        "CREATE VIEW v_%T AS SELECT * FROM loop(%T)" \
         "INSERT INTO %T VALUES (1, [1])"
     do
         same "$template" buffer_ $buffers
@@ -122,6 +133,27 @@ echo "-- Buffer"
     same "SELECT * FROM %T PREWHERE x" alias_ $buffers
     same "SELECT * FROM %T PREWHERE x" mv_ $buffers
     same "SELECT * FROM ${CLICKHOUSE_DATABASE}_lazy.%T PREWHERE x" buffer_ $buffers
+
+    echo "-- Buffer behind a Merge"
+    for source in "merge(currentDatabase(), '^%T\$')" "merge(REGEXP('^${CLICKHOUSE_DATABASE}\$'), '^%T\$')" "merge_%T"
+    do
+        for template in "SELECT * FROM $source" "SELECT * FROM $source PREWHERE x" "SELECT * FROM $source SAMPLE 1 / 2" "SELECT * FROM $source FINAL" "EXPLAIN SELECT * FROM $source"
+        do
+            same "$template" buffer_ $buffers
+        done
+    done
+
+    echo "-- Distributed with a shard on this server"
+    for template in \
+        "SELECT * FROM %T SETTINGS prefer_localhost_replica = 1" \
+        "SELECT * FROM %T SETTINGS prefer_localhost_replica = 1, skip_unavailable_shards = 1" \
+        "EXPLAIN SELECT * FROM %T SETTINGS prefer_localhost_replica = 1"
+    do
+        same "$template" dist_ $buffers
+        same "$template" dist_two_ $buffers
+    done
+    same "SELECT x FROM %T ORDER BY x SETTINGS prefer_localhost_replica = 1" dist_type_ $buffers
+    same "SELECT x FROM %T WHERE x IN (SELECT x FROM %T) SETTINGS prefer_localhost_replica = 1, distributed_product_mode = 'local'" dist_two_ $buffers
 }
 
 echo "-- Merge"
@@ -134,6 +166,8 @@ for template in \
     "SELECT arr.size0 FROM %T" \
     "SELECT * FROM loop(%T) LIMIT 1" \
     "EXPLAIN SELECT * FROM %T" \
+    "EXPLAIN SELECT * FROM loop(%T)" \
+    "CREATE VIEW v_%T AS SELECT * FROM loop(%T)" \
     "INSERT INTO %T VALUES (1, [1])" \
     "INSERT INTO %T SELECT x, arr FROM plain SETTINGS distributed_foreground_insert = 1" \
     "SELECT name, type, data_compressed_bytes FROM system.columns WHERE database = currentDatabase() AND table = '%T'" \
@@ -144,7 +178,23 @@ do
 done
 
 echo "-- A view that runs as a user with a right on the source"
-run "$u_none" "SELECT * FROM definer_view"
+for view in definer_view definer_view_merge definer_view_dist
+do
+    run "$u_none" "SELECT * FROM $view SETTINGS prefer_localhost_replica = 1"
+    echo
+done
+
+echo "-- The read is denied on the matched table itself"
+for name in $buffers
+do
+    run "$u_show" "SELECT x FROM merge_buffer_$name"
+    echo
+done | uniq
+
+echo "-- Tables that the user can read"
+run "$u_none" "SELECT * FROM merge(currentDatabase(), '^plain\$') PREWHERE x"
+echo
+run "$u_none" "SELECT * FROM loop(plain) LIMIT 2"
 echo
 
 echo "-- A user with a right on the sources"
@@ -152,5 +202,13 @@ for name in $buffers
 do
     echo "buffer_$name: $(run "$u_full" "SELECT count() FROM buffer_$name")"
 done
+for name in $buffers
+do
+    echo "merge_buffer_$name: $(run "$u_full" "SELECT count() FROM merge_buffer_$name")"
+    echo "dist_$name: $(run "$u_full" "SELECT count() FROM dist_$name SETTINGS prefer_localhost_replica = 1" | grep -o -E '^[0-9]+|\([A-Z_]+\)')"
+    echo "dist_type_$name: $(run "$u_full" "SELECT x FROM dist_type_$name ORDER BY x SETTINGS prefer_localhost_replica = 1" | grep -o -E '^[0-9]+|\([A-Z_]+\)')"
+done
+run "$u_full" "SELECT * FROM loop(buffer_hid_mt) LIMIT 2"
+echo
 echo "merge_hid: $(run "$u_full" "SELECT count() FROM merge_hid")"
 echo "merge_nodb: $(run "$u_full" "SELECT count() FROM merge_nodb")"

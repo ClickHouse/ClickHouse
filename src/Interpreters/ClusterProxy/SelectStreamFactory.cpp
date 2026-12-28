@@ -195,7 +195,8 @@ void SelectStreamFactory::createForShard(
         }
         else
         {
-            auto resolved_id = context->resolveStorageID(main_table);
+            /// Before the lookup, so that the answer for a name that the user has no right on does not depend on what is found.
+            auto resolved_id = context->resolveStorageIDCheckingAccess(main_table, Context::ResolveAll, AccessType::SELECT);
             main_table_storage = DatabaseCatalog::instance().tryGetTable(resolved_id, context);
         }
 
