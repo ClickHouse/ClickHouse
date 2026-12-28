@@ -10,25 +10,25 @@ set -e
 file="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 trap 'rm -f "$file"' EXIT
 
-# One row group with three pages. Only the last page is genuinely all `NULL`.
+# One row group with four pages. Only the last page is genuinely all `NULL`.
 $CLICKHOUSE_LOCAL -q "
-    SELECT arrayJoin([1., nan, 3., 4., 5., 6., NULL, NULL, NULL]) AS x
+    SELECT arrayJoin([1., nan, 3., 1., nan, NULL, 4., 5., 6., NULL, NULL, NULL]) AS x
     SETTINGS output_format_parquet_write_page_index = 1,
              output_format_parquet_data_page_row_limit = 3, output_format_parquet_batch_size = 3
     FORMAT Parquet" > "$file"
 
-# Reproduce pola-rs/polars#29867 by changing only the first entry of `null_pages`.
-# Thrift compact encoding of `ColumnIndex` starts with three booleans (false, false, true)
-# followed by the list header for three binary `min_values`. Leave `null_counts` at [0, 0, 3].
+# Reproduce pola-rs/polars#29867 by changing the first two entries of `null_pages`.
+# Thrift compact encoding of `ColumnIndex` starts with four booleans (false, false, false, true)
+# followed by the list header for four binary `min_values`. Leave `null_counts` at [0, 1, 0, 3].
 python3 - "$file" <<'PY'
 import pathlib
 import sys
 
 path = pathlib.Path(sys.argv[1])
 data = path.read_bytes()
-prefix = bytes.fromhex("19 31 02 02 01 19 38")
+prefix = bytes.fromhex("19 41 02 02 02 01 19 48")
 assert data.count(prefix) == 1
-path.write_bytes(data.replace(prefix, bytes.fromhex("19 31 01 02 01 19 38")))
+path.write_bytes(data.replace(prefix, bytes.fromhex("19 41 01 01 02 01 19 48")))
 PY
 
 # Only the all-`NULL` page should be pruned for the first query, and both valid pages for equality.
