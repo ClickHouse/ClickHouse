@@ -107,8 +107,14 @@ protected:
         sql_security_query_requires_mutating_method = query_requires_mutating_method_;
     }
 
-    /// A DEFINER or NONE query does not run as the authenticated user: a request can only bind parameters and choose the format.
+    /// A DEFINER or NONE query does not run as the authenticated user.
     [[nodiscard]] bool runsWithSQLSecurity() const { return sql_security_type && *sql_security_type != SQLSecurityType::INVOKER; }
+    /// A stored query that runs with SQL SECURITY or as the `user` of a configuration rule has rights the request did not
+    /// authenticate for: a request can only bind parameters and choose the format.
+    [[nodiscard]] bool restrictsRequestInput() const
+    {
+        return runsWithSQLSecurity() || (has_server_owned_query && connection_config.credentials.has_value());
+    }
     [[noreturn]] void rejectRequestInput(const String & input) const;
 
     /// The query text belongs to the server rather than to the HTTP request. Its parsing limits must therefore
