@@ -79,14 +79,6 @@ bool isCodecCombinator(const String & name)
     return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
 }
 
-bool isCall(const ASTFunction & function)
-{
-    if (!canBeUserDefinedSQLFunctionCall(function) || function.isLambdaFunction() || isASTLambdaFunction(function))
-        return false;
-    const auto kind = function.getKind();
-    return kind == ASTFunction::Kind::ORDINARY_FUNCTION || kind == ASTFunction::Kind::WINDOW_FUNCTION;
-}
-
 }
 
 UserDefinedSQLFunctionVisitor::Slot UserDefinedSQLFunctionVisitor::getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
@@ -190,7 +182,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
     if (slot != Slot::Call)
         return has_replacement;
 
-    if (const auto * function = ast->template as<ASTFunction>(); function && isCall(*function))
+    if (const auto * function = ast->template as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
         auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget);
@@ -1035,7 +1027,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && isCall(*inner_function) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && canBeUserDefinedSQLFunctionCall(*inner_function) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.

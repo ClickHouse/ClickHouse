@@ -65,7 +65,8 @@ private:
 
 ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
 
-/// A node written with operator syntax is never a call of a SQL user-defined function, even if one has its name.
+/// A node written with operator syntax, a lambda, and a name such as a table function or an engine are never a call of
+/// a SQL user-defined function, even if one has its name.
 bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function);
 
 }

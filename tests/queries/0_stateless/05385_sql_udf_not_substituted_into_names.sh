@@ -9,8 +9,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # SQL UDFs are server-global, so the names carry the test database.
 F="udf_f_05385_${CLICKHOUSE_DATABASE}"
 G="udf_g_05385_${CLICKHOUSE_DATABASE}"
-H="udf_h_05385_${CLICKHOUSE_DATABASE}"
-P="udf_p_05385_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -m -q "
 CREATE FUNCTION $F AS (x) -> 2;
@@ -44,22 +42,37 @@ SELECT name, default_expression, type FROM system.columns WHERE database = curre
 SELECT compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't_ok' AND name = 'z';
 SELECT type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_ok';
 
--- \`lambda\` cannot carry the test database in its name, so its parameters do: with the fix this UDF changes nothing
--- for concurrent queries. The lambda in the body of \`$H\` is not replaced either.
-CREATE FUNCTION $H AS (x) -> arrayMap(y -> y + x, [1]);
-CREATE OR REPLACE FUNCTION lambda AS (${P}_a, ${P}_b) -> ${P}_b;
-CREATE TABLE t_lambda
-(
-    s UInt8 DEFAULT 5 < SOME([6]),
-    w Array(UInt8) DEFAULT arrayMap(lambda(tuple(x), x + 1), [1]),
-    a Array(UInt8) DEFAULT arrayMap(x -> x + 1, [1]),
-    b Array(UInt8) DEFAULT $H(1)
-)
-ENGINE = MergeTree ORDER BY tuple();
-SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_lambda' ORDER BY position;
-
 DROP FUNCTION $F;
 DROP FUNCTION $G;
-DROP FUNCTION $H;
-DROP FUNCTION IF EXISTS lambda;
+"
+
+# UDFs with the names of existing objects would affect concurrent tests on the server.
+$CLICKHOUSE_LOCAL --multiquery "
+CREATE FUNCTION MergeTree AS (x) -> x;
+CREATE FUNCTION ZSTD AS (x) -> x;
+CREATE FUNCTION minmax AS (x) -> x;
+CREATE FUNCTION tdigest AS (x) -> x;
+CREATE FUNCTION uniqUpToIf AS (x) -> x;
+CREATE FUNCTION numbers AS (x) -> x;
+CREATE FUNCTION lambda AS (a, b) -> arrayJoin([b]);
+CREATE FUNCTION h AS (x) -> x < SOME([6]);
+
+CREATE TABLE t
+(
+    c UInt8 CODEC(ZSTD(3)) STATISTICS(tdigest),
+    a AggregateFunction(uniqUpToIf(10), UInt8, UInt8),
+    s UInt8 DEFAULT 5 < SOME([6]),
+    w Array(UInt8) DEFAULT arrayMap(lambda(tuple(x), x + 1), [1]),
+    b UInt8 DEFAULT h(5),
+    INDEX i c TYPE minmax
+)
+ENGINE = MergeTree ORDER BY tuple();
+SELECT name, default_expression FROM system.columns WHERE table = 't' AND default_expression != '' ORDER BY position;
+
+INSERT INTO t (c) VALUES (5), (7);
+CREATE ROW POLICY p ON t USING c < SOME([6]) TO ALL;
+SELECT c FROM t;
+
+CREATE TABLE t_tf AS numbers(3);
+SELECT count() FROM t_tf;
 "
