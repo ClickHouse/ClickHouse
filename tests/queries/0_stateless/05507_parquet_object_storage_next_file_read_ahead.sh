@@ -50,6 +50,8 @@ done
 # In wide/, the unread column pad keeps the column data too far from the offset index to be read with it.
 for i in 0 1 2 3; do
     add "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/plain/${i}.parquet', format = Parquet) SELECT number + ${i} * $ROWS AS x FROM numbers($ROWS) SETTINGS $PLAIN"
+    add "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/pages/${i}.parquet', format = Parquet) SELECT number + ${i} * $ROWS AS x, number % 4096 AS y FROM numbers($ROWS)
+        SETTINGS $PLAIN, output_format_parquet_data_page_size = 16384, output_format_parquet_batch_size = 1024"
     add "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/wide/${i}.parquet', format = Parquet) SELECT number + ${i} * 8000 AS c0, c0 AS c1, c0 AS c2, c0 AS c3, c0 AS c4, c0 AS c5, repeat('p', 10) AS pad FROM numbers(8000) SETTINGS $PLAIN"
     add "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/spans/${i}.parquet', format = Parquet) SELECT number + ${i} * 7000 AS c0, toUInt32(number) AS p0, c0 AS c1, toUInt32(number) AS p1, c0 AS c2, toUInt32(number) AS p2, c0 AS c3 FROM numbers(7000) SETTINGS $PLAIN"
     add "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/handback/${i}.parquet', format = Parquet) SELECT number + ${i} * 15000 AS x, toUInt16(number) AS pad, x AS z FROM numbers(15000) SETTINGS $PLAIN"
@@ -72,11 +74,13 @@ run
 
 # The settings that decide whether the reads go to object storage in the background are pinned: one stream, a decoder
 # thread pool, the threadpool read method, no page cache and no columns cache (they serve data without reading it).
+# The default footer read would keep much of these small files in memory, so it is reduced to the end of the footer.
 SETTINGS="max_threads = 1, max_parsing_threads = 4, max_download_threads = 4, input_format_parquet_enable_row_group_prefetch = 1,
     remote_filesystem_read_method = 'threadpool', remote_filesystem_read_prefetch = 1, max_read_buffer_size = 1048576,
     max_read_buffer_size_remote_fs = 1048576, remote_read_min_bytes_for_seek = 65536,
     input_format_parquet_memory_low_watermark = 0, input_format_parquet_memory_high_watermark = 4294967296,
-    use_page_cache_for_object_storage = 0, use_columns_cache = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0"
+    use_page_cache_for_object_storage = 0, use_columns_cache = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0,
+    input_format_parquet_footer_read_size = 8"
 QUERY="SELECT count(), sum(x), sum(sleepEachRow(0.000008))"
 
 read_files()
@@ -132,7 +136,18 @@ read_files w_columns_cache "s3(s3_conn, filename = '${DIR}/good/*.parquet')" "us
 # In far/, the unread column pad keeps the 40 KB chunks of the later row groups far from that of the first, which is read ahead.
 read_files x_far_row_groups "s3(s3_conn, filename = '${DIR}/far/*.parquet', structure = 'x UInt64')" "use_parquet_metadata_cache = 0,"
 # The sources of a read share the readers created ahead, so a source may read a file that another one read ahead.
-read_files y_two_streams "s3(s3_conn, filename = '${DIR}/{good,plain}/*.parquet', structure = 'x UInt64')" "max_threads = 2,"
+# With the default footer read, which keeps the end of a file in memory.
+read_files y_two_streams "s3(s3_conn, filename = '${DIR}/{good,plain}/*.parquet', structure = 'x UInt64')" "max_threads = 2, input_format_parquet_footer_read_size = 0,"
+# A chunk of many pages is read ahead in one request, not only the pages of the first rows. The footer read keeps the page index in memory.
+# With the small buffer, the files are not read whole.
+PAGES="use_parquet_metadata_cache = 0, input_format_parquet_footer_read_size = 8192, input_format_parquet_max_block_size = 2048, max_read_buffer_size_remote_fs = 65536,"
+read_files z1_pages "s3(s3_conn, filename = '${DIR}/pages/*.parquet', structure = 'x UInt64')" "$PAGES"
+read_files z2_pages_control "s3(s3_conn, filename = '${DIR}/pages/*.parquet', structure = 'x UInt64')" "$PAGES remote_filesystem_read_prefetch = 0,"
+# The third file is read ahead for the condition on x. While it is read, the condition on y moves first, and no row of every second page of x is needed.
+add "SELECT count(), sum(x), sum(sleepEachRow(0.001)) FROM s3(s3_conn, filename = '${DIR}/pages/*.parquet', structure = 'x UInt64, y UInt64') PREWHERE x % 10 < 9 AND y < 40
+    SETTINGS $SETTINGS, $PAGES input_format_parquet_max_block_size = 4096, input_format_parquet_prefer_block_bytes = 0, input_format_parquet_filter_push_down = 0,
+        input_format_parquet_page_filter_push_down = 0, parquet_adaptive_prewhere_step_order = 1, allow_reorder_prewhere_conditions = 1,
+        log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_z3_pages_reordered_prewhere'"
 run
 
 # The error of the fourth file is reported with its name, as when it is not read ahead.
@@ -188,6 +203,16 @@ add "
     SELECT sumIf(ProfileEvents['ParquetPrefetcherReadBytes'], log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_t_row_groups_refused')
         - sumIf(ProfileEvents['ParquetPrefetcherReadBytes'], log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_u_row_groups_refused_control') < 100000
     $LOG
+    SETTINGS enable_parallel_replicas = 0"
+
+add "
+    SELECT sumIf(ProfileEvents['ParquetPrefetcherReadRandomRead'], log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_z1_pages')
+        - sumIf(ProfileEvents['ParquetPrefetcherReadRandomRead'], log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_z2_pages_control')
+    $LOG
+    SETTINGS enable_parallel_replicas = 0"
+add "
+    SELECT ProfileEvents['ParquetPrewhereConditionsReordered'] > 0
+    $LOG AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_z3_pages_reordered_prewhere'
     SETTINGS enable_parallel_replicas = 0"
 
 add "DROP TABLE t_local"

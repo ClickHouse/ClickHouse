@@ -1367,6 +1367,14 @@ void ReadManager::readAheadFirstRowGroup()
     VectorWithMemoryTracking<PrefetchHandle *> prefetches;
     for (const Task & task : tasks)
         addColumnDataPrefetches(task, prefetches);
+    /// The tasks need only the pages of the first row subgroup. Without the others, the rest of a chunk would take another request.
+    for (size_t column_idx = 0; column_idx < counted.size(); ++column_idx)
+    {
+        ColumnChunk & column = row_group.columns[column_idx];
+        if (counted[column_idx])
+            for (size_t i = column.data_pages_prefetch_idx; i < column.data_pages.size(); ++i)
+                prefetches.push_back(&column.data_pages[i].prefetch);
+    }
 
     MemoryUsageDiff diff(ReadStage::ColumnData);
     std::optional<size_t> charged;

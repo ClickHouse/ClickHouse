@@ -315,6 +315,9 @@ public:
 
     explicit operator bool() const { return request != nullptr; }
 
+    /// Whether the memory was recorded in a MemoryUsageDiff, so the handle must be dropped with reset(diff).
+    [[nodiscard]] bool hasMemoryUsage() const { return static_cast<bool>(memory); }
+
     void reset(MemoryUsageDiff * diff);
 
 private:

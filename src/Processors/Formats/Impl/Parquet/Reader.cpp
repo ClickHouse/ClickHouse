@@ -4264,7 +4264,7 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             out.push_back(&page.prefetch); // this subgroup needs this page
         else if (page.end_row_idx > subgroup_end)
             break; // page continues in next row subgroup
-        else
+        else if (!page.prefetch.hasMemoryUsage()) // otherwise it was read ahead, and is freed when the column's decoding passes it
             page.prefetch = {}; // no subgroup needs this page
         ++column.data_pages_prefetch_idx;
     }
