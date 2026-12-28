@@ -166,6 +166,8 @@ private:
     SortDescription right_sort_description;
     SortDescription left_merge_description;
     SortDescription right_merge_description;
+    /// `right_sort_description` by the positions of `right_sample_block`.
+    PositionalSortDescription right_sort_positions;
     Block right_sample_block;
     Block right_table_keys;
     /// Columns from right side of join, both key and additional

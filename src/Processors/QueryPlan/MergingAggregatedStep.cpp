@@ -162,7 +162,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
             transform_params,
-            group_by_sort_description,
+            bindSortDescription(group_by_sort_description, pipeline.getHeader()),
             max_block_size,
             memory_bound_merging_max_block_bytes);
 
@@ -171,8 +171,9 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         /// Do merge of aggregated data in parallel.
         pipeline.resize(max_threads);
 
-        const auto & required_sort_description
-            = should_produce_results_in_order_of_bucket_number ? group_by_sort_description : SortDescription{};
+        const auto required_sort_description = should_produce_results_in_order_of_bucket_number
+            ? bindSortDescription(group_by_sort_description, transform_params->getHeader())
+            : PositionalSortDescription{};
 
         pipeline.addSimpleTransform(
             [&](const SharedHeader &) { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description); });

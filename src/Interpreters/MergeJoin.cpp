@@ -339,7 +339,7 @@ class MergeJoinCursor
 {
 public:
     MergeJoinCursor(const Block & block, const SortDescription & desc_)
-        : impl(block, desc_)
+        : impl(block, bindSortDescription(desc_, block))
     {
         for (auto *& column : impl.sort_columns)
         {
@@ -728,6 +728,7 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
 
     makeSortAndMerge(key_names_left, left_sort_description, left_merge_description);
     makeSortAndMerge(key_names_right, right_sort_description, right_merge_description);
+    right_sort_positions = bindSortDescription(right_sort_description, right_sample_block);
 
     LOG_DEBUG(log, "Joining keys: left [{}], right [{}]", fmt::join(key_names_left, ", "), fmt::join(key_names_right, ", "));
 
@@ -790,7 +791,7 @@ void MergeJoin::mergeInMemoryRightBlocks()
     /// TODO: there should be no split keys by blocks for RIGHT|FULL JOIN
     builder.addTransform(std::make_shared<MergeSortingTransform>(
         builder.getSharedHeader(),
-        right_sort_description,
+        bindSortDescription(right_sort_description, builder.getHeader()),
         max_rows_in_right_block,
         /*max_block_bytes=*/0,
         /*limit_=*/0,
@@ -1838,7 +1839,7 @@ std::shared_ptr<Block> MergeJoin::loadRightBlock(size_t pos) const
 void MergeJoin::initRightTableWriter()
 {
     disk_writer = std::make_unique<SortedBlocksWriter>(size_limits, table_join->getTempDataOnDisk(),
-                    right_sample_block, right_sort_description, max_rows_in_right_block, max_files_to_merge);
+                    right_sample_block, right_sort_positions, max_rows_in_right_block, max_files_to_merge);
     /// `spillRightBlocksToDisk` switches to the writer before the first block arrives.
     if (!right_blocks.empty())
         disk_writer->addBlocks(right_blocks);
