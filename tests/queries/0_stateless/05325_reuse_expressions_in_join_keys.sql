@@ -489,6 +489,13 @@ SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.
     SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
     allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
     short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0; -- { serverError CANNOT_PARSE_TEXT }
+SELECT lg.id, rg.id FROM lg JOIN rg ON toUInt64(lg.s) = rg.id WHERE toUInt64(lg.s) > 0 AND lg.ok
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, query_plan_merge_filters = 1,
+    query_plan_merge_expressions = 1, short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 1; -- { serverError CANNOT_PARSE_TEXT }
+SELECT lg.id, rg.id FROM lg JOIN rg ON intDiv(5, lg.ok) = rg.id WHERE intDiv(5, lg.ok) > 0 AND lg.ok
+    SETTINGS enable_analyzer = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, move_all_conditions_to_prewhere = 1,
+    allow_reorder_prewhere_conditions = 0, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 1; -- { serverError ILLEGAL_DIVISION }
 
 SELECT '37. reused: `and` evaluates a column before the expression that is not its first argument, also in the written order';
 SELECT countIf(explain ILIKE '%FUNCTION toUInt64(%') FROM (EXPLAIN actions = 1, compact = 0

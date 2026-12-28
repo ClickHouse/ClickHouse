@@ -370,10 +370,8 @@ void separateSharedConditions(
     const ExpressionActionsSettings & settings)
 {
     /// Otherwise the first argument of `and` runs on every row.
-    const bool can_first_be_lazy = settings.short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE
-        || (settings.short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::ENABLE
-            && settings.short_circuit_function_evaluation_reorder_arguments);
-    if (!can_first_be_lazy
+    if (settings.short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::ENABLE
+        || !settings.short_circuit_function_evaluation_reorder_arguments
         || std::ranges::none_of(groups, [](const auto & group) { return group.needs_filtered_input && group.nodes.size() > 1; }))
         return;
 

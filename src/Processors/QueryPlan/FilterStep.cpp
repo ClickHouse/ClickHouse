@@ -461,9 +461,10 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
     }
 
     /// The left most column that is not split yet and that `and` evaluates before the first non-trivial atom. A column after the atom
-    /// is evaluated before it too if the atom is lazy, which the first argument is not, unless the arguments can be reordered.
-    const bool is_atom_lazy = mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE || mode.reorder
-        || (mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE && isTrivialSubtree(atoms.front()));
+    /// is evaluated before it too if the atom is lazy. The first argument is not lazy, unless the arguments can be reordered,
+    /// which `and` does only in the `enable` mode.
+    const bool is_atom_lazy = isTrivialSubtree(atoms.front()) ? mode.short_circuit != ShortCircuitFunctionEvaluation::DISABLE
+                                                              : mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE && mode.reorder;
     const auto columns_end = is_atom_lazy ? atoms.end() : std::ranges::find_if_not(atoms, isTrivialSubtree);
     const auto unsplit_column = std::find_if(atoms.begin(), columns_end, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
     const auto * leading_column = unsplit_column == columns_end ? nullptr : *unsplit_column;
