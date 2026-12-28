@@ -149,6 +149,7 @@ public:
 
     // For system.kafka_consumers
     Stat getStat() const;
+    void addNumMessagesSkipped(UInt64 num) { num_messages_skipped += num; }
 
     bool isInUse() const { return in_use; }
     UInt64 getLastUsedUsec() const { return last_used_usec; }
@@ -229,6 +230,7 @@ private:
 
     std::atomic<UInt64> last_poll_timestamp = 0;
     std::atomic<UInt64> num_messages_read = 0;
+    std::atomic<UInt64> num_messages_skipped = 0;
     std::atomic<UInt64> last_commit_timestamp = 0;
     std::atomic<UInt64> num_commits = 0;
     std::atomic<UInt64> last_rebalance_timestamp = 0;
