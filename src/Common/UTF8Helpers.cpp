@@ -265,10 +265,11 @@ private:
         UInt8 properties = 0;
     };
 
-    ALWAYS_INLINE CodePoint decode(size_t pos) const
+    [[nodiscard]] ALWAYS_INLINE CodePoint decode(size_t pos) const
     {
         CodePoint result{.begin = pos};
         int32_t length = 0;
+        /// NOLINTNEXTLINE(bugprone-inc-dec-in-conditions)
         U8_NEXT(data + pos, length, static_cast<int32_t>(std::min<size_t>(size - pos, 4)), result.code_point);
         result.end = pos + length;
         if (result.code_point >= 0)

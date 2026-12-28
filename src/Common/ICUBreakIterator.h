@@ -28,7 +28,7 @@ public:
     Int32 following(size_t pos) { return ubrk_following(iterator, static_cast<Int32>(pos)); }
 
     /// The status of the rule of the last boundary, e.g. whether a word is a number or letters.
-    Int32 ruleStatus() const { return ubrk_getRuleStatus(iterator); }
+    [[nodiscard]] Int32 ruleStatus() const { return ubrk_getRuleStatus(iterator); }
 
 private:
     explicit ICUBreakIterator(UBreakIterator * iterator_) : iterator(iterator_) {}

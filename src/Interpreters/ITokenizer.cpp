@@ -33,10 +33,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
-#if USE_ICU
-    extern const int LOGICAL_ERROR;
-    extern const int TOO_LARGE_STRING_SIZE;
-#endif
 }
 
 String ITokenizer::formatTokenForLogs(std::string_view token) const

@@ -357,8 +357,8 @@ public:
 
         UTF8::forEachCharacter(text.text, [&](std::string_view bytes, size_t columns)
         {
-            const size_t first_length = std::min<size_t>(UTF8::seqLength(static_cast<UInt8>(bytes[0])), bytes.size());
-            auto code_point = UTF8::convertUTF8ToCodePoint(bytes.data(), first_length);
+            const std::string_view first = bytes.substr(0, UTF8::seqLength(static_cast<UInt8>(bytes[0])));
+            auto code_point = UTF8::convertUTF8ToCodePoint(first.data(), first.size());
             if (!code_point)
                 return;
 
@@ -375,7 +375,7 @@ public:
                 auto & cell = cells[row * width + column];
                 cell = Cell{.character = *code_point, .bold = bold};
                 previous = &cell;
-                append_to_previous(bytes.substr(first_length));
+                append_to_previous(bytes.substr(first.size()));
                 for (Int64 i = 1; i < character_width; ++i)
                     cells[row * width + column + i] = Cell{.continuation = true};
             }
