@@ -3622,10 +3622,10 @@ def test_rabbitmq_alter_backoff(rabbitmq_cluster, db, unique):
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_empty_queue_backoff_start_ms = 10,
                      rabbitmq_empty_queue_backoff_end_ms = 2000,
-                     rabbitmq_empty_queue_backoff_step_ms = 2000;
+                     rabbitmq_empty_queue_backoff_step_ms = 1990;
         """
     )
     rescheduled = rf"StorageRabbitMQ \({db}\.rabbitmq\).*Rescheduling background streaming process in"
-    instance.wait_for_log_line(f"{rescheduled} 2010$")
+    instance.wait_for_log_line(f"{rescheduled} 2000$")
     instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_empty_queue_backoff_end_ms = 10")
     instance.wait_for_log_line(f"{rescheduled} 10$")
