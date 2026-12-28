@@ -735,6 +735,7 @@ static std::unordered_map<std::string_view, IdentitySubstitutions> collectIdenti
     return by_column;
 }
 
+#if USE_AVRO
 /// The type that the schema of the lake gives to an identity value, nullptr if the schema does not have the field.
 static DataTypePtr getIdentityPartitionLakeType(const Iceberg::IdentityPartitionColumn & column, const NamesAndTypesList & lake_columns)
 {
@@ -761,6 +762,7 @@ static DataTypePtr getIdentityPartitionLakeType(const Iceberg::IdentityPartition
     }
     return inside_nullable ? makeNullableSafe(type) : type;
 }
+#endif
 
 /// A value taken as another type without a conversion would be wrong: a `Date` is a day count, which as a `String`
 /// would be that number instead of the date.
@@ -769,20 +771,20 @@ static const ActionsDAG::Node & addIdentityPartitionConstant(
     const String & name,
     const IdentitySubstitution & substitution,
     const DataTypePtr & target_type,
-    const std::optional<FormatSettings> & format_settings,
-    const ContextPtr & context)
+    const RequestedTypeCastSettings & cast_settings)
 {
     const Field & value = *substitution.value;
     if (!substitution.lake_type || substitution.lake_type->equals(*target_type))
         return dag.addColumn(target_type->createColumnConst(0, value), target_type, name);
 
     /// The same rule as for a NULL that the reader finds in the file. Without the setting, the cast below throws.
-    if (value.isNull() && !canContainNull(*target_type)
-        && (format_settings ? format_settings->null_as_default : getFormatSettings(context).null_as_default))
+    if (value.isNull() && !canContainNull(*target_type) && cast_settings.null_as_default)
         return dag.addColumn(target_type->createColumnConstWithDefaultValue(0), target_type, name);
 
-    const auto & constant = dag.addColumn(substitution.lake_type->createColumnConst(0, value), substitution.lake_type, name);
-    return dag.addCast(constant, target_type, name, context);
+    ColumnWithTypeAndName converted{
+        substitution.lake_type->createColumnConst(1, value)->convertToFullColumnIfConst(), substitution.lake_type, name};
+    castColumnToRequestedType(converted, target_type, cast_settings);
+    return dag.addColumn(ColumnConst::create(converted.column->convertToFullColumnIfConst(), 0), target_type, name);
 }
 
 /// Rebuild `node` with the element at `path` replaced by the value of `substitution`; `path` must be addressable.
@@ -791,11 +793,10 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
     const ActionsDAG::Node & node,
     const Names & path,
     const IdentitySubstitution & substitution,
-    const std::optional<FormatSettings> & format_settings,
-    const ContextPtr & context)
+    const RequestedTypeCastSettings & cast_settings)
 {
     if (path.empty())
-        return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, format_settings, context);
+        return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, cast_settings);
 
     const auto & tuple_type = assert_cast<const DataTypeTuple &>(*node.result_type);
     const size_t position = tuple_type.getPositionByName(path.front());
@@ -812,7 +813,7 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
             = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
         const auto & element = dag.addFunction(tuple_element_builder, {&node, &element_name_constant}, {});
         elements.push_back(
-            i == position ? &addIdentityElementReplacement(dag, element, deeper, substitution, format_settings, context) : &element);
+            i == position ? &addIdentityElementReplacement(dag, element, deeper, substitution, cast_settings) : &element);
     }
 
     /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
@@ -922,19 +923,33 @@ static bool matchesNamesInAnyCase(const String & format_name, const FormatSettin
     return format == "parquet" && !has_column_mapper && format_settings.parquet.case_insensitive_column_matching;
 }
 
+/// The settings with which the reader of the format converts a column to the requested type. They refer to `format_settings`.
+static RequestedTypeCastSettings getCastSettingsOfReader(
+    const String & format_name, const FormatSettings & format_settings, bool match_names_in_any_case)
+{
+    const bool check_range = format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Saturate;
+    return {
+        .null_as_default = format_settings.null_as_default,
+        .case_insensitive = match_names_in_any_case,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .check_date_range = check_range,
+        .check_timestamp_range = check_range && Poco::toLower(format_name) == "orc",
+        .format_settings = &format_settings};
+}
+
 /// Gives the columns the names and types of `output_header`. The types are converted by the rules of the format reader.
 class ConvertToRequestedColumnsTransform final : public ISimpleTransform
 {
 public:
     ConvertToRequestedColumnsTransform(
-        SharedHeader input_header, SharedHeader output_header, const FormatSettings & format_settings_, bool match_names_in_any_case)
+        SharedHeader input_header,
+        SharedHeader output_header,
+        const String & format_name,
+        const FormatSettings & format_settings_,
+        bool match_names_in_any_case)
         : ISimpleTransform(std::move(input_header), std::move(output_header), false)
         , format_settings(format_settings_)
-        , cast_settings{
-              .null_as_default = format_settings.null_as_default,
-              .case_insensitive = match_names_in_any_case,
-              .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
-              .format_settings = &format_settings}
+        , cast_settings(getCastSettingsOfReader(format_name, format_settings, match_names_in_any_case))
     {
     }
 
@@ -968,8 +983,7 @@ static ActionsDAG substituteIdentityPartitionColumns(
     const ActionsDAG & dag,
     const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
     const DataTypes & lake_types,
-    const std::optional<FormatSettings> & format_settings,
-    const ContextPtr & context)
+    const RequestedTypeCastSettings & cast_settings)
 {
     const auto required = dag.getRequiredColumns();
     auto find_required = [&](const String & name) -> const DataTypePtr *
@@ -988,13 +1002,13 @@ static ActionsDAG substituteIdentityPartitionColumns(
         const bool reads_column = std::ranges::any_of(sites, [](const auto & site) { return !site.path->empty(); });
         const ActionsDAG::Node * node = reads_column
             ? &substitution.addInput(String(column_name), type)
-            : &addIdentityPartitionConstant(substitution, String(column_name), sites.front(), type, format_settings, context);
+            : &addIdentityPartitionConstant(substitution, String(column_name), sites.front(), type, cast_settings);
 
         if (reads_column)
         {
             read_columns.emplace(column_name);
             for (const auto & site : sites)
-                node = &addIdentityElementReplacement(substitution, *node, *site.path, site, format_settings, context);
+                node = &addIdentityElementReplacement(substitution, *node, *site.path, site, cast_settings);
         }
         substitution.getOutputs().push_back(&substitution.materializeNode(*node));
     }
@@ -1141,8 +1155,7 @@ static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
     const Block & header,
     const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
     const DataTypes & lake_types,
-    const std::optional<FormatSettings> & format_settings,
-    const ContextPtr & context)
+    const RequestedTypeCastSettings & cast_settings)
 {
     auto find_in_header = [&](const String & name) -> const DataTypePtr *
     { return header.has(name) ? &header.getByName(name).type : nullptr; };
@@ -1164,7 +1177,7 @@ static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
         }
 
         for (const auto & site : it->second)
-            node = &addIdentityElementReplacement(dag, *node, *site.path, site, format_settings, context);
+            node = &addIdentityElementReplacement(dag, *node, *site.path, site, cast_settings);
         outputs.push_back(&dag.materializeNode(*node));
     }
     return dag;
@@ -3051,6 +3064,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         }
 #endif
 
+        /// Used only for the columns of a data lake that are converted outside the reader.
+        FormatSettings file_format_settings;
+        if (schema_changed || !identity_partition_columns.empty())
+            file_format_settings = format_settings ? *format_settings : getFormatSettings(context_);
+        const bool match_names_in_any_case
+            = matchesNamesInAnyCase(format_name, file_format_settings, /*has_column_mapper=*/ !reads_file_under_own_names);
+        const auto cast_settings = getCastSettingsOfReader(format_name, file_format_settings, match_names_in_any_case);
+
         bool top_k_filter_allowed = is_top_k_filter_allowed(object_info);
         /// The threshold has the type the query sorts by, so it cannot be compared with a column read under another type.
         if (top_k_filter_allowed && schema_changed)
@@ -3121,7 +3142,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 {
                     auto substituted = std::make_shared<FilterDAGInfo>();
                     substituted->actions = substituteIdentityPartitionColumns(
-                        row_level_filter->actions, identity_partition_columns, identity_partition_lake_types, format_settings, context_);
+                        row_level_filter->actions, identity_partition_columns, identity_partition_lake_types, cast_settings);
                     substituted->column_name = row_level_filter->column_name;
                     substituted->do_remove_column = row_level_filter->do_remove_column;
                     row_level_filter = std::move(substituted);
@@ -3131,7 +3152,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 {
                     auto substituted = std::make_shared<PrewhereInfo>();
                     substituted->prewhere_actions = substituteIdentityPartitionColumns(
-                        prewhere_info->prewhere_actions, identity_partition_columns, identity_partition_lake_types, format_settings, context_);
+                        prewhere_info->prewhere_actions, identity_partition_columns, identity_partition_lake_types, cast_settings);
                     substituted->prewhere_column_name = prewhere_info->prewhere_column_name;
                     substituted->remove_prewhere_column = prewhere_info->remove_prewhere_column;
                     substituted->need_filter = prewhere_info->need_filter;
@@ -3618,7 +3639,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (!identity_partition_columns.empty())
         {
             if (auto dag = buildIdentityPartitionColumnsDag(
-                    builder.getHeader(), identity_partition_columns, identity_partition_lake_types, format_settings, context_))
+                    builder.getHeader(), identity_partition_columns, identity_partition_lake_types, cast_settings))
             {
                 auto actions = std::make_shared<ExpressionActions>(std::move(*dag));
                 builder.addSimpleTransform([&](const SharedHeader & header)
@@ -3757,10 +3778,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// default, and the fallback filters below may need it.
         if (schema_changed)
         {
-            const auto file_format = object_info->getFileFormat().value_or(configuration->format);
-            const auto file_format_settings = format_settings ? *format_settings : getFormatSettings(context_);
-            const bool match_names_in_any_case
-                = matchesNamesInAnyCase(file_format, file_format_settings, /*has_column_mapper=*/ !reads_file_under_own_names);
             NamesAndTypesList columns_with_synthesized;
             NameSet seen_names;
             bool has_synthesized_columns = false;
@@ -3811,7 +3828,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     && (tryGetColumnOrSubcolumnType(requested_header, name_in_storage)
                         || tryGetColumnOrSubcolumnType(initial_header, name_in_storage)))
                     continue;
-                if (!emitted && !allowsMissingColumns(file_format, file_format_settings))
+                if (!emitted && !allowsMissingColumns(format_name, file_format_settings))
                     throw Exception(
                         ErrorCodes::THERE_IS_NO_COLUMN, "Column '{}' is not presented in input data.", name_in_storage);
                 columns_with_synthesized.emplace_back(name_in_storage, wanted_column.getTypeInStorage());
@@ -3843,6 +3860,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     return std::make_shared<ConvertToRequestedColumnsTransform>(
                         header,
                         std::make_shared<const Block>(requested_header),
+                        format_name,
                         file_format_settings,
                         match_names_in_any_case);
                 });

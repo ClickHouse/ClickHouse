@@ -122,6 +122,24 @@ SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d Strin
 -- The settings of the reader hold for such a file too: numbers outside the enum are kept, and a column that no schema has is an error.
 SELECT arraySort(groupArray(toInt8(p))) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Enum8(\'five\' = 5)') SETTINGS input_format_null_as_default = 1, check_conversion_from_numbers_to_enum = 0;
 SELECT zzz FROM icebergLocal('${ICE}28/', 'Parquet', 'zzz UInt64') SETTINGS input_format_parquet_allow_missing_columns = 0; -- { serverError THERE_IS_NO_COLUMN }
+SELECT '-- iceberg: a date outside the range of the declared type is an error before and after a schema change';
+CREATE TABLE ice29 (d Date32, arr Array(Nullable(Date32))) ENGINE = IcebergLocal('${ICE}29/', 'Parquet');
+INSERT INTO ice29 VALUES ('2200-01-01', ['2024-01-02', NULL, '2200-01-01']);
+SELECT d FROM icebergLocal('${ICE}29/', 'Parquet', 'd Date'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT d FROM icebergLocal('${ICE}29/', 'Parquet', 'd DateTime(\'UTC\')') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arr FROM icebergLocal('${ICE}29/', 'Parquet', 'arr Array(Nullable(Date))'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT d, arr FROM icebergLocal('${ICE}29/', 'Parquet', 'd Date, arr Array(Nullable(Date))') SETTINGS date_time_overflow_behavior = 'saturate';
+ALTER TABLE ice29 ADD COLUMN extra Nullable(String);
+SELECT d FROM icebergLocal('${ICE}29/', 'Parquet', 'd Date'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT d FROM icebergLocal('${ICE}29/', 'Parquet', 'd DateTime(\'UTC\')') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arr FROM icebergLocal('${ICE}29/', 'Parquet', 'arr Array(Nullable(Date))'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT d, arr FROM icebergLocal('${ICE}29/', 'Parquet', 'd Date, arr Array(Nullable(Date))') SETTINGS date_time_overflow_behavior = 'saturate';
+SELECT '-- iceberg: the same for a partition value, which this filter takes from the manifest';
+CREATE TABLE ice30 (d Date32, s String) ENGINE = IcebergLocal('${ICE}30/', 'Parquet') PARTITION BY d;
+INSERT INTO ice30 VALUES ('2200-01-01', 'a');
+SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date, s String') PREWHERE d = '2149-06-06' SETTINGS parallel_replicas_for_cluster_engines = 0; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date, s String') PREWHERE d = '2149-06-06' SETTINGS date_time_overflow_behavior = 'saturate', parallel_replicas_for_cluster_engines = 0;
+SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date32, s String') PREWHERE d = '2200-01-01' SETTINGS parallel_replicas_for_cluster_engines = 0;
 SQL
 
 # Withholding manifest pruning is invisible in the values, so the only oracle for keeping it is the
@@ -254,4 +272,4 @@ SELECT id, address.geo.code, address.geo FROM ${DECLARED} WHERE id IN (4, 5, 7) 
 SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 "
-rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28"
+rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30"

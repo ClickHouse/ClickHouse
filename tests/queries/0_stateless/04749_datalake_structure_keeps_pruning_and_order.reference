@@ -28,6 +28,12 @@
 ['n']
 [(0,[0,1]),(5,[5]),(7,[7])]
 [5,5,7]
+-- iceberg: a date outside the range of the declared type is an error before and after a schema change
+2149-06-06	['2024-01-02',NULL,'2149-06-06']
+2149-06-06	['2024-01-02',NULL,'2149-06-06']
+-- iceberg: the same for a partition value, which this filter takes from the manifest
+a
+a
 -- iceberg: a declaration differing only in nullability still prunes manifest entries
 1
 -- iceberg: a declaration differing only in low cardinality still prunes manifest entries

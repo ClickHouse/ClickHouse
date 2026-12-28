@@ -9,6 +9,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -70,6 +71,27 @@ ColumnPtr castRowsNotInNullMap(
     return converted->index(*indexes, 0);
 }
 
+/// The date or time type to convert `from` to with a range check, nullptr if the conversion to `to` needs none.
+DataTypePtr getRangeCheckedType(const DataTypePtr & from, const DataTypePtr & to, const RequestedTypeCastSettings & settings)
+{
+    if (!settings.check_date_range && !settings.check_timestamp_range)
+        return nullptr;
+
+    const WhichDataType source(removeNullable(from));
+    DataTypePtr target_type = removeNullable(removeLowCardinality(to));
+    const WhichDataType target(target_type);
+    if (settings.check_date_range && source.isDate32() && (target.isDate() || target.isDateTime() || target.isDateTime64()))
+        return target_type;
+    if (settings.check_timestamp_range && source.isDateTime64())
+    {
+        if (target.isDateTime64())
+            return target_type;
+        if (target.isDate() || target.isDateTime())
+            return make_intrusive<DataTypeDateTime64>(9, assert_cast<const DataTypeDateTime64 &>(*removeNullable(from)));
+    }
+    return nullptr;
+}
+
 /// Prepares `from` for the cast to `to`: the value of a NULL row is never converted, the row gets the default of `to`.
 ColumnWithTypeAndName prepareForCast(
     ColumnWithTypeAndName from,
@@ -80,6 +102,14 @@ ColumnWithTypeAndName prepareForCast(
 {
     if (from.type->equals(*to))
         return from;
+
+    if (const auto checked_type = getRangeCheckedType(from.type, to, settings))
+    {
+        const DataTypePtr type = from.type->isNullable() ? makeNullable(checked_type) : checked_type;
+        from = {castColumn(from, type, InternalCastSettings{.throw_on_date_time_overflow = true}), type, from.name};
+        if (type->equals(*to))
+            return from;
+    }
 
     const bool to_can_be_null = isNullableOrLowCardinalityNullable(to);
     /// `Dynamic` and `Variant` hold NULL themselves, and `CAST` needs the dictionary to give them the `LowCardinality(T)` type.
