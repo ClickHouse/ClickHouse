@@ -163,6 +163,10 @@ public:
     [[nodiscard]] std::optional<double> getEstimatedCost() const { return estimated_cost; }
     [[nodiscard]] std::optional<double> getEstimatedSelectivity() const { return estimated_selectivity; }
     [[nodiscard]] bool hasImpreciseEstimate() const { return imprecise_estimate; }
+    [[nodiscard]] bool estimateAssumesUniqueKey() const { return estimate_assumes_unique_key; }
+    /// Whether an input table of this join, or of a join flattened into it, has no column statistics.
+    [[nodiscard]] bool isEstimatedWithoutStatistics() const { return estimated_without_statistics; }
+    void setEstimatedWithoutStatistics(bool value) { estimated_without_statistics = value; }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     [[nodiscard]] std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
 
@@ -172,7 +176,8 @@ public:
         bool imprecise_estimate_ = false,
         std::optional<double> estimated_cost_ = {},
         std::optional<double> estimated_selectivity_ = {},
-        UInt64 cluster_id_ = 0)
+        UInt64 cluster_id_ = 0,
+        bool estimate_assumes_unique_key_ = false)
     {
         optimized = true;
         result_rows_estimation = estimated_rows_;
@@ -181,6 +186,7 @@ public:
         estimated_cost = estimated_cost_;
         estimated_selectivity = estimated_selectivity_;
         cluster_id = cluster_id_;
+        estimate_assumes_unique_key = estimate_assumes_unique_key_;
     }
 
     [[nodiscard]] UInt64 getClusterId() const { return cluster_id; }
@@ -284,7 +290,7 @@ protected:
         /// The DAG outputs that go away, as positions in `getOutputs()`, sorted:
         /// the unneeded ones, except an existing dummy column.
         /// A dropped output is also erased from `actions_after_join`, the nodes computed on the joined block,
-        /// so that the list does not point to a node removed from the DAG.
+        /// unless an output that stays is the same node, so that the list does not point to a node removed from the DAG.
         /// The dummy column, when one is added, is appended after the outputs that remain.
         VectorWithMemoryTracking<size_t> dropped_output_positions;
         /// Nodes that have to survive pruning besides the kept outputs: the join conditions, and one
@@ -345,6 +351,8 @@ protected:
     /// True when the row count estimation used by join reordering was derived from the primary index
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
+    bool estimate_assumes_unique_key = false;
+    bool estimated_without_statistics = false;
     UInt64 right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 

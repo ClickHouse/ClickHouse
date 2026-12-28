@@ -1,0 +1,26 @@
+<test>
+    <!-- The query condition cache on a `Memory` table. The rows matching `url LIKE '%google%'` are in runs of
+         256 rows spread over the table, so only a few rows of each block can match, and the cache lets a
+         repeated query read only the granules that may have matches. `title` is empty in a few runs of 2048
+         rows, so the cache skips only a small part of each block for `title != ''`. The perf harness disables
+         the cache, so every query enables it. -->
+    <create_query>
+        CREATE TABLE mem_qcc (url String, title String)
+        ENGINE = Memory SETTINGS compress = 1
+    </create_query>
+
+    <fill_query>
+        INSERT INTO mem_qcc
+        SELECT
+            concat('https://www.', if(intHash64(intDiv(number, 256)) % 50 = 0, 'google', 'example'), '.com/', toString(intHash64(number)), '/', repeat(toString(number % 1000), 20)),
+            if(intHash64(intDiv(number, 2048) + 1) % 20 = 0, '', concat('Title ', toString(number), ' ', repeat(toString(number % 997), 25)))
+        FROM numbers_mt(20000000)
+        SETTINGS max_insert_threads = 8
+    </fill_query>
+
+    <query tag='PREWHERE'>SELECT count() FROM mem_qcc WHERE url LIKE '%google%' SETTINGS use_query_condition_cache = 1</query>
+    <query tag='WHERE'>SELECT count() FROM mem_qcc WHERE url LIKE '%google%' SETTINGS use_query_condition_cache = 1, optimize_move_to_prewhere = 0</query>
+    <query tag='most rows may match'>SELECT max(title) FROM mem_qcc WHERE title != '' SETTINGS use_query_condition_cache = 1 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS mem_qcc</drop_query>
+</test>
