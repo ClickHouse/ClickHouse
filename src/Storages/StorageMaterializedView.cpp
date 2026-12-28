@@ -267,6 +267,16 @@ namespace
         table_expr.stream_settings = stream_settings;
         table_expr.children.push_back(stream_settings);
     }
+
+    /// Whether a copy of `table` made from its CREATE query has its own rows, apart from the rows of `table`.
+    bool copyHasItsOwnRows(StoragePtr table)
+    {
+        table = unwrapStorageProxy(table);
+        /// A copy of a materialized view without TO gets its own inner table.
+        if (const auto * view = dynamic_cast<const StorageMaterializedView *>(table.get()); view && view->hasInnerTable())
+            table = unwrapStorageProxy(view->tryGetTargetTable());
+        return !table || !(table->isExternalDatabase() || table->readsFromOtherTables() || table->isView());
+    }
 }
 
 StorageMaterializedView::StorageMaterializedView(
@@ -543,6 +553,22 @@ StorageMaterializedView::StorageMaterializedView(
             target_table_id = DatabaseCatalog::instance().getTable({db_name, inner_name}, getContext())->getStorageID();
         else
             target_table_id = StorageID(db_name, inner_name);
+    }
+
+    /// Only a new definition is checked: not a view from a backup, which would fail the whole restore,
+    /// and not the copy that a refresh makes of a target that is a view (a context with a parent table).
+    if (!fixed_uuid && is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable())
+    {
+        if (auto target = tryGetTargetTable(); target && !copyHasItsOwnRows(target))
+        {
+            /// The view is not registered yet, so nothing else would drop the inner table created above.
+            StorageMaterializedView::dropInnerTableIfAny(/*sync=*/ false, local_context);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Refreshable materialized view without APPEND cannot store its result in a table with the engine {}: "
+                "its rows are kept in another table or in an external database, so each refresh would add rows "
+                "instead of replacing them. Use APPEND, or a table engine that stores its own data, for example MergeTree",
+                unwrapStorageProxy(target)->getName());
+        }
     }
 }
 
