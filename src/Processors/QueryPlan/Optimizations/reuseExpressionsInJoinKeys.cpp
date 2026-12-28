@@ -11,6 +11,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -375,7 +376,9 @@ private:
             for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
             {
                 excluded.insert(skipAliases(atom));
-                if (atoms_run_as_own_filters)
+                /// `FilterStep` keeps a condition with a function like `rand` in one filter with the columns that guard it.
+                if (atoms_run_as_own_filters
+                    && allReachableNodes({atom}, [](const Node * node) { return allNodeFunctions(*node, isInsensitiveToEvaluationCount); }))
                     stack.push_back(atom);
             }
         }

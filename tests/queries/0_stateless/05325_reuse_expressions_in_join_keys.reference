@@ -173,3 +173,6 @@
 1	9
 2	9
 3	9
+40. not reused: a condition with a non-deterministic function stays in one filter with the column that guards it
+2	5
+3	7

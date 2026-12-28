@@ -531,6 +531,11 @@ JOIN rg ON toHour(toDateTime(0, 'Asia/Tokyo') + lg.id) = rg.id ORDER BY lg.id
     SETTINGS enable_analyzer = 1, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
     optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 
+SELECT '40. not reused: a condition with a non-deterministic function stays in one filter with the column that guards it';
+SELECT lg.id, rg.id FROM (SELECT * FROM lg WHERE ok AND rand(toUInt64(s)) % 2 < 2) AS lg JOIN rg ON toUInt64(lg.s) = rg.id ORDER BY lg.id
+    SETTINGS enable_analyzer = 1, query_plan_merge_filters = 1, query_plan_merge_expressions = 1,
+    optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, short_circuit_function_evaluation = 'enable';
+
 DROP TABLE l;
 DROP TABLE r;
 DROP TABLE lg;
