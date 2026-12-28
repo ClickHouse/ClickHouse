@@ -4,11 +4,14 @@
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <base/EnumReflection.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>
+#include <array>
+#include <type_traits>
 #include <fmt/ranges.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -32,6 +35,59 @@ constexpr size_t max_plan_document_nodes = 1000;
 
 using JSONObjectPtr = Poco::JSON::Object::Ptr;
 
+template <typename Enum>
+using EnumNames = std::array<std::pair<Enum, const char *>, magic_enum::enum_count<Enum>()>;
+
+constexpr EnumNames<PlanDocument::NodeKind> namesOfValues(PlanDocument::NodeKind)
+{
+    using enum PlanDocument::NodeKind;
+    return {{{Read, "read"}, {Filter, "filter"}, {Project, "project"}, {Join, "join"}, {Aggregate, "aggregate"}, {Sort, "sort"},
+        {Limit, "limit"}, {LimitBy, "limit_by"}, {ArrayJoin, "array_join"}, {Distinct, "distinct"}, {Window, "window"},
+        {Fill, "fill"}, {Union, "union"}, {Intersect, "intersect"}, {Except, "except"}, {Exchange, "exchange"}}};
+}
+
+constexpr EnumNames<PlanDocument::ReadMode> namesOfValues(PlanDocument::ReadMode)
+{
+    using enum PlanDocument::ReadMode;
+    return {{{Single, "single"}, {Parallel, "parallel"}, {Replicated, "replicated"}}};
+}
+
+constexpr EnumNames<PlanDocument::Phase> namesOfValues(PlanDocument::Phase)
+{
+    using enum PlanDocument::Phase;
+    return {{{Single, "single"}, {Partial, "partial"}, {Final, "final"}}};
+}
+
+constexpr EnumNames<PlanDocument::ExchangeKind> namesOfValues(PlanDocument::ExchangeKind)
+{
+    using enum PlanDocument::ExchangeKind;
+    return {{{Gather, "gather"}, {Shuffle, "shuffle"}, {Broadcast, "broadcast"}, {Scatter, "scatter"}}};
+}
+
+template <typename Enum>
+constexpr const char * nameOf(Enum value)
+{
+    for (const auto & [enum_value, name] : namesOfValues(value))
+        if (enum_value == value)
+            return name;
+    return nullptr;
+}
+
+/// The arrays above have a place for each value. A place that is not filled gives a value without a name.
+template <typename Enum>
+constexpr bool allValuesHaveNames()
+{
+    for (const auto value : magic_enum::enum_values<Enum>())
+        if (nameOf(value) == nullptr)
+            return false;
+    return true;
+}
+
+static_assert(allValuesHaveNames<PlanDocument::NodeKind>());
+static_assert(allValuesHaveNames<PlanDocument::ReadMode>());
+static_assert(allValuesHaveNames<PlanDocument::Phase>());
+static_assert(allValuesHaveNames<PlanDocument::ExchangeKind>());
+
 /// Reads the fields of one JSON object and remembers which of them were read, so that a field which the
 /// document format does not have for this object is an error and not a silently ignored text.
 class FieldReader
@@ -43,96 +99,38 @@ public:
     {
     }
 
-    [[nodiscard]] bool has(const String & name) const { return object->has(name); }
-
-    String getString(const String & name)
+    template <typename T>
+    void required(const char * name, T & value)
     {
-        const auto value = get(name);
-        if (!value.isString())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be a string", name, what);
-        return value.extract<String>();
+        read(name, value);
     }
 
-    String getStringOr(const String & name, const String & default_value)
+    template <typename T>
+    void optional(const char * name, T & value, const std::type_identity_t<T> & default_value = {})
     {
-        return has(name) ? getString(name) : default_value;
+        if (object->has(name))
+            read(name, value);
+        else
+            value = default_value;
     }
 
-    bool getBoolOr(const String & name, bool default_value)
+    String getString(const char * name)
     {
-        if (!has(name))
-            return default_value;
-        const auto value = get(name);
-        if (!value.isBoolean())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be `true` or `false`", name, what);
-        return value.extract<bool>();
+        String value;
+        read(name, value);
+        return value;
     }
 
-    UInt64 getUInt64(const String & name)
+    UInt64 getUInt64(const char * name)
     {
-        const auto value = get(name);
-        /// The parser gives an unsigned number only for a value that `Int64` cannot hold.
-        if (!value.isInteger() || (value.isSigned() && value.convert<Int64>() < 0))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be a non-negative integer", name, what);
-        return value.convert<UInt64>();
+        UInt64 value = 0;
+        read(name, value);
+        return value;
     }
 
-    Names getStrings(const String & name)
+    Poco::JSON::Array::Ptr getArray(const char * name)
     {
-        used.insert(name);
-        if (!object->isArray(name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be an array of strings", name, what);
-
-        const auto array = object->getArray(name);
-        Names result;
-        for (size_t i = 0; i < array->size(); ++i)
-        {
-            const auto element = array->get(static_cast<unsigned>(i));
-            if (!element.isString())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be an array of strings", name, what);
-            result.push_back(element.extract<String>());
-        }
-        return result;
-    }
-
-    Names getStringsOrEmpty(const String & name)
-    {
-        return has(name) ? getStrings(name) : Names{};
-    }
-
-    VectorWithMemoryTracking<Names> getListsOfStringsOrEmpty(const String & name)
-    {
-        VectorWithMemoryTracking<Names> result;
-        if (!has(name))
-            return result;
-
-        const auto lists = getArray(name);
-        for (size_t list_position = 0; list_position < lists->size(); ++list_position)
-        {
-            const auto list = lists->getArray(static_cast<unsigned>(list_position));
-            if (!list)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the field '{}' of {} must be an array of arrays of strings", name, what);
-
-            auto & strings = result.emplace_back();
-            for (size_t i = 0; i < list->size(); ++i)
-            {
-                const auto element = list->get(static_cast<unsigned>(i));
-                if (!element.isString())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Plan document: the field '{}' of {} must be an array of arrays of strings", name, what);
-                strings.push_back(element.extract<String>());
-            }
-        }
-        return result;
-    }
-
-    Poco::JSON::Array::Ptr getArray(const String & name)
-    {
-        used.insert(name);
-        if (!object->isArray(name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be an array", name, what);
-        return object->getArray(name);
+        return getArray(name, "an array");
     }
 
     void checkNoOtherFields() const
@@ -143,7 +141,96 @@ public:
     }
 
 private:
-    Poco::Dynamic::Var get(const String & name)
+    void read(const char * name, String & value)
+    {
+        const auto json_value = get(name);
+        if (!json_value.isString())
+            throwWrongType(name, "a string");
+        value = json_value.extract<String>();
+    }
+
+    void read(const char * name, bool & value)
+    {
+        const auto json_value = get(name);
+        if (!json_value.isBoolean())
+            throwWrongType(name, "`true` or `false`");
+        value = json_value.extract<bool>();
+    }
+
+    void read(const char * name, UInt64 & value)
+    {
+        const auto json_value = get(name);
+        /// The parser gives an unsigned number only for a value that `Int64` cannot hold.
+        if (!json_value.isInteger() || (json_value.isSigned() && json_value.convert<Int64>() < 0))
+            throwWrongType(name, "a non-negative integer");
+        value = json_value.convert<UInt64>();
+    }
+
+    void read(const char * name, std::optional<UInt64> & value)
+    {
+        read(name, value.emplace());
+    }
+
+    void read(const char * name, Names & value)
+    {
+        const char * type = "an array of strings";
+        value = toStrings(*getArray(name, type), name, type);
+    }
+
+    void read(const char * name, VectorWithMemoryTracking<Names> & value)
+    {
+        const char * type = "an array of arrays of strings";
+        const auto lists = getArray(name, "an array");
+        for (size_t i = 0; i < lists->size(); ++i)
+        {
+            const auto list = lists->getArray(static_cast<unsigned>(i));
+            if (!list)
+                throwWrongType(name, type);
+            value.push_back(toStrings(*list, name, type));
+        }
+    }
+
+    template <typename Enum>
+    requires std::is_enum_v<Enum>
+    void read(const char * name, Enum & value)
+    {
+        const auto text = getString(name);
+        Names known;
+        for (const auto & [enum_value, enum_name] : namesOfValues(Enum{}))
+        {
+            if (text == enum_name)
+            {
+                value = enum_value;
+                return;
+            }
+            known.push_back(enum_name);
+        }
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: unknown value '{}' of the field '{}' of {}, expected one of: {}",
+            text, name, what, fmt::join(known, ", "));
+    }
+
+    Names toStrings(const Poco::JSON::Array & array, const char * name, const char * type) const
+    {
+        Names result;
+        for (size_t i = 0; i < array.size(); ++i)
+        {
+            const auto element = array.get(static_cast<unsigned>(i));
+            if (!element.isString())
+                throwWrongType(name, type);
+            result.push_back(element.extract<String>());
+        }
+        return result;
+    }
+
+    Poco::JSON::Array::Ptr getArray(const char * name, const char * type)
+    {
+        used.insert(name);
+        if (!object->isArray(name))
+            throwWrongType(name, type);
+        return object->getArray(name);
+    }
+
+    Poco::Dynamic::Var get(const char * name)
     {
         used.insert(name);
         if (!object->has(name))
@@ -151,31 +238,180 @@ private:
         return object->get(name);
     }
 
+    [[noreturn]] void throwWrongType(const char * name, const char * type) const
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be {}", name, what, type);
+    }
+
     JSONObjectPtr object;
     String what;
     UnorderedSetWithMemoryTracking<String> used;
 };
 
-template <typename Enum>
-Enum parseEnum(
-    const String & value, const VectorWithMemoryTracking<std::pair<String, Enum>> & names, const String & field, const String & what)
+/// Writes the fields of one JSON object. An optional field with its default value is not written.
+class FieldWriter
 {
-    String known;
-    for (const auto & [name, enum_value] : names)
+public:
+    explicit FieldWriter(WriteBuffer & out_)
+        : out(out_)
     {
-        if (name == value)
-            return enum_value;
-        known += (known.empty() ? "" : ", ") + name;
+        /// The texts of the expressions stay as they are written in SQL.
+        format_settings.json.escape_forward_slashes = false;
     }
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: unknown value '{}' of the field '{}' of {}, expected one of: {}",
-        value, field, what, known);
+
+    template <typename T>
+    void required(const char * name, const T & value)
+    {
+        writeString(is_first_field ? "{" : ", ", out);
+        is_first_field = false;
+        write(String(name));
+        writeString(": ", out);
+        write(value);
+    }
+
+    template <typename T>
+    void optional(const char * name, const T & value, const std::type_identity_t<T> & default_value = {})
+    {
+        if (value != default_value)
+            required(name, value);
+    }
+
+private:
+    void write(const String & value) { writeJSONString(value, out, format_settings); }
+    void write(bool value) { writeString(value ? "true" : "false", out); }
+    void write(UInt64 value) { writeIntText(value, out); }
+    void write(const std::optional<UInt64> & value) { write(value.value()); }
+
+    template <typename Enum>
+    requires std::is_enum_v<Enum>
+    void write(Enum value)
+    {
+        write(String(nameOf(value)));
+    }
+
+    void write(const Names & values) { writeList(values); }
+    void write(const VectorWithMemoryTracking<Names> & values) { writeList(values); }
+
+    void writeList(const auto & values)
+    {
+        writeChar('[', out);
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (i != 0)
+                writeString(", ", out);
+            write(values[i]);
+        }
+        writeChar(']', out);
+    }
+
+    WriteBuffer & out;
+    FormatSettings format_settings;
+    bool is_first_field = true;
+};
+
+/// The fields of a node, except its id, its kind and the ids of other nodes. `Fields` is `FieldReader`, which fills the
+/// node, or `FieldWriter`.
+template <typename Fields, typename Node>
+void visitFieldsOfKind(Fields & fields, Node & node)
+{
+    using NodeKind = PlanDocument::NodeKind;
+
+    switch (node.kind)
+    {
+        case NodeKind::Read:
+            fields.required("table", node.table);
+            fields.required("columns", node.columns);
+            fields.optional("filter", node.condition);
+            fields.optional("mode", node.read_mode);
+            fields.optional("final", node.is_final);
+            fields.optional("sample", node.sample);
+            fields.optional("sample_offset", node.sample_offset);
+            break;
+        case NodeKind::Filter:
+            fields.required("condition", node.condition);
+            fields.optional("columns", node.columns);
+            break;
+        case NodeKind::Project:
+            fields.required("columns", node.columns);
+            break;
+        case NodeKind::Join:
+            fields.optional("kind", node.join_kind, "inner");
+            fields.optional("strictness", node.join_strictness, "all");
+            fields.optional("algorithm", node.join_algorithm);
+            /// A cross join returns each pair of rows, so it has no condition.
+            if (node.join_kind != "cross")
+                fields.required("on", node.condition);
+            fields.optional("columns", node.columns);
+            break;
+        case NodeKind::Aggregate:
+            fields.optional("phase", node.phase);
+            /// A final node takes its other fields from its partial node.
+            if (node.phase == PlanDocument::Phase::Final)
+                break;
+            fields.optional("keys", node.keys);
+            fields.optional("aggregates", node.aggregates);
+            fields.optional("grouping", node.grouping);
+            fields.optional("grouping_sets", node.grouping_sets);
+            fields.optional("use_nulls", node.use_nulls);
+            break;
+        case NodeKind::Sort:
+            fields.optional("phase", node.phase);
+            if (node.phase == PlanDocument::Phase::Final)
+                break;
+            fields.required("by", node.sort_by);
+            fields.optional("limit", node.limit);
+            fields.optional("offset", node.offset);
+            fields.optional("partition_by", node.keys);
+            break;
+        case NodeKind::Limit:
+            fields.optional("limit", node.limit);
+            fields.optional("offset", node.offset);
+            fields.optional("with_ties", node.sort_by);
+            break;
+        case NodeKind::LimitBy:
+            fields.required("by", node.keys);
+            fields.required("limit", node.limit);
+            fields.optional("offset", node.offset);
+            break;
+        case NodeKind::ArrayJoin:
+            fields.required("columns", node.columns);
+            fields.optional("left", node.is_left);
+            break;
+        case NodeKind::Distinct:
+            fields.optional("phase", node.phase);
+            break;
+        case NodeKind::Window:
+            fields.optional("partition_by", node.keys);
+            fields.optional("order_by", node.sort_by);
+            fields.optional("frame", node.frame);
+            fields.required("functions", node.aggregates);
+            break;
+        case NodeKind::Fill:
+            fields.required("by", node.sort_by);
+            break;
+        case NodeKind::Union:
+            break;
+        case NodeKind::Intersect:
+        case NodeKind::Except:
+            fields.optional("distinct", node.is_distinct);
+            break;
+        case NodeKind::Exchange:
+            fields.required("kind", node.exchange_kind);
+            fields.optional("keys", node.keys);
+            fields.optional("sorted_by", node.sort_by);
+            break;
+    }
 }
 
-PlanDocument::Phase parsePhase(FieldReader & reader, const String & what)
+bool hasTwoInputs(PlanDocument::NodeKind kind)
 {
-    return parseEnum<PlanDocument::Phase>(reader.getStringOr("phase", "single"),
-        {{"single", PlanDocument::Phase::Single}, {"partial", PlanDocument::Phase::Partial}, {"final", PlanDocument::Phase::Final}},
-        "phase", what);
+    using enum PlanDocument::NodeKind;
+    return kind == Join || kind == Intersect || kind == Except;
+}
+
+bool hasListOfInputs(PlanDocument::NodeKind kind)
+{
+    return hasTwoInputs(kind) || kind == PlanDocument::NodeKind::Union;
 }
 
 /// The ids of the nodes that a node names. They are resolved after all nodes are read.
@@ -185,138 +421,37 @@ struct NodeReferences
     Names sets;
 };
 
-/// The fields of a node that are not ids of other nodes.
+/// Reads a node. The ids of other nodes go to `references`.
 PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeReferences & references)
 {
     using NodeKind = PlanDocument::NodeKind;
 
     PlanDocument::Node node;
-    node.id = reader.getString("id");
-    node.kind = parseEnum<NodeKind>(reader.getString("op"),
-        {{"read", NodeKind::Read}, {"filter", NodeKind::Filter}, {"project", NodeKind::Project}, {"join", NodeKind::Join},
-         {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"limit_by", NodeKind::LimitBy},
-         {"array_join", NodeKind::ArrayJoin}, {"distinct", NodeKind::Distinct}, {"window", NodeKind::Window},
-         {"fill", NodeKind::Fill}, {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect}, {"except", NodeKind::Except},
-         {"exchange", NodeKind::Exchange}},
-        "op", what);
+    reader.required("id", node.id);
+    reader.required("op", node.kind);
 
-    const bool has_two_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
-    if (has_two_inputs || node.kind == NodeKind::Union)
-        references.inputs = reader.getStrings("inputs");
+    if (hasListOfInputs(node.kind))
+        reader.required("inputs", references.inputs);
     else if (node.kind != NodeKind::Read)
         references.inputs = {reader.getString("input")};
 
     if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter || node.kind == NodeKind::Project)
     {
-        references.sets = reader.getStringsOrEmpty("sets");
-        node.scalars = reader.getStringsOrEmpty("scalars");
+        reader.optional("sets", references.sets);
+        reader.optional("scalars", node.scalars);
     }
 
-    switch (node.kind)
-    {
-        case NodeKind::Read:
-            node.table = reader.getString("table");
-            node.columns = reader.getStrings("columns");
-            node.condition = reader.getStringOr("filter", "");
-            node.read_mode = parseEnum<PlanDocument::ReadMode>(reader.getStringOr("mode", "single"),
-                {{"single", PlanDocument::ReadMode::Single}, {"parallel", PlanDocument::ReadMode::Parallel},
-                 {"replicated", PlanDocument::ReadMode::Replicated}},
-                "mode", what);
-            node.is_final = reader.getBoolOr("final", false);
-            node.sample = reader.getStringOr("sample", "");
-            node.sample_offset = reader.getStringOr("sample_offset", "");
-            if (node.sample.empty() && !node.sample_offset.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: {} has `sample_offset` but no `sample`", what);
-            break;
-        case NodeKind::Filter:
-            node.condition = reader.getString("condition");
-            node.columns = reader.getStringsOrEmpty("columns");
-            break;
-        case NodeKind::Project:
-            node.columns = reader.getStrings("columns");
-            break;
-        case NodeKind::Join:
-            node.join_kind = reader.getStringOr("kind", "inner");
-            node.join_strictness = reader.getStringOr("strictness", "all");
-            node.join_algorithm = reader.getStringOr("algorithm", "");
-            /// A cross join returns each pair of rows, so it has no condition.
-            node.condition = node.join_kind == "cross" ? "" : reader.getString("on");
-            node.columns = reader.getStringsOrEmpty("columns");
-            break;
-        case NodeKind::Aggregate:
-            node.phase = parsePhase(reader, what);
-            if (node.phase == PlanDocument::Phase::Final)
-                break;
-            node.keys = reader.getStringsOrEmpty("keys");
-            node.aggregates = reader.getStringsOrEmpty("aggregates");
-            node.grouping = reader.getStringOr("grouping", "");
-            node.grouping_sets = reader.getListsOfStringsOrEmpty("grouping_sets");
-            node.use_nulls = reader.getBoolOr("use_nulls", false);
-            break;
-        case NodeKind::Sort:
-            node.phase = parsePhase(reader, what);
-            if (node.phase == PlanDocument::Phase::Final)
-                break;
-            node.sort_by = reader.getStrings("by");
-            if (reader.has("limit"))
-                node.limit = reader.getUInt64("limit");
-            if (reader.has("offset"))
-                node.offset = reader.getUInt64("offset");
-            node.keys = reader.getStringsOrEmpty("partition_by");
-            break;
-        case NodeKind::Limit:
-            if (reader.has("limit"))
-                node.limit = reader.getUInt64("limit");
-            if (reader.has("offset"))
-                node.offset = reader.getUInt64("offset");
-            node.sort_by = reader.getStringsOrEmpty("with_ties");
-            break;
-        case NodeKind::LimitBy:
-            node.keys = reader.getStrings("by");
-            node.limit = reader.getUInt64("limit");
-            if (reader.has("offset"))
-                node.offset = reader.getUInt64("offset");
-            break;
-        case NodeKind::ArrayJoin:
-            node.columns = reader.getStrings("columns");
-            node.is_left = reader.getBoolOr("left", false);
-            break;
-        case NodeKind::Distinct:
-            node.phase = parsePhase(reader, what);
-            if (node.phase == PlanDocument::Phase::Final)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: {} has the phase 'final'. A `distinct` node without a phase removes all equal rows", what);
-            break;
-        case NodeKind::Window:
-            node.keys = reader.getStringsOrEmpty("partition_by");
-            node.sort_by = reader.getStringsOrEmpty("order_by");
-            node.frame = reader.getStringOr("frame", "");
-            node.aggregates = reader.getStrings("functions");
-            break;
-        case NodeKind::Fill:
-            node.sort_by = reader.getStrings("by");
-            break;
-        case NodeKind::Union:
-            break;
-        case NodeKind::Intersect:
-        case NodeKind::Except:
-            node.is_distinct = reader.getBoolOr("distinct", false);
-            break;
-        case NodeKind::Exchange:
-            node.exchange_kind = parseEnum<PlanDocument::ExchangeKind>(reader.getString("kind"),
-                {{"gather", PlanDocument::ExchangeKind::Gather}, {"shuffle", PlanDocument::ExchangeKind::Shuffle},
-                 {"broadcast", PlanDocument::ExchangeKind::Broadcast}, {"scatter", PlanDocument::ExchangeKind::Scatter}},
-                "kind", what);
-            node.keys = reader.getStringsOrEmpty("keys");
-            node.sort_by = reader.getStringsOrEmpty("sorted_by");
-            break;
-    }
+    visitFieldsOfKind(reader, node);
+
+    if (node.sample.empty() && !node.sample_offset.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: {} has `sample_offset` but no `sample`", what);
+    if (node.kind == NodeKind::Distinct && node.phase == PlanDocument::Phase::Final)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: {} has the phase 'final'. A `distinct` node without a phase removes all equal rows", what);
 
     reader.checkNoOtherFields();
     return node;
 }
-
-const char * nodeKindName(PlanDocument::NodeKind kind);
 
 /// The planner lists the keys of `GROUPING SETS` in the order of their first use in the sets. The node must give its
 /// keys in that order, because the keys of the node and the keys of the plan are matched by position.
@@ -351,10 +486,9 @@ void checkNodeFields(const PlanDocument::Node & node)
 
     /// Such a node takes its other fields from its `partial` node.
     const bool is_final = node.phase == PlanDocument::Phase::Final;
-    const bool has_two_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
-    if (has_two_inputs && node.inputs.size() != 2)
+    if (hasTwoInputs(node.kind) && node.inputs.size() != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the {} node '{}' must have two inputs, it has {}",
-            nodeKindName(node.kind), node.id, node.inputs.size());
+            nameOf(node.kind), node.id, node.inputs.size());
     if (node.kind == NodeKind::Union && node.inputs.size() < 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the union node '{}' must have two inputs or more, it has {}",
             node.id, node.inputs.size());
@@ -387,7 +521,7 @@ void checkNodeFields(const PlanDocument::Node & node)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the array_join node '{}' has no columns", node.id);
     if ((node.kind == NodeKind::Sort || node.kind == NodeKind::Fill) && !is_final && node.sort_by.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the {} node '{}' has no sort elements",
-            nodeKindName(node.kind), node.id);
+            nameOf(node.kind), node.id);
     /// A sort with `partition_by` gives several sorted streams, and a limit counts the rows of all of them.
     if (node.kind == NodeKind::Sort && !node.keys.empty() && (node.limit || node.phase != PlanDocument::Phase::Single))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -529,129 +663,6 @@ void checkTree(const PlanDocument & document, const ScalarsOfNodes & scalars_of_
                 "Plan document: the node '{}' is in a cycle, or only the nodes of a cycle use it", document.nodes[i].id);
 }
 
-}
-
-namespace
-{
-
-class NodeWriter
-{
-public:
-    explicit NodeWriter(WriteBuffer & out_)
-        : out(out_)
-    {
-        /// The texts of the expressions stay as they are written in SQL.
-        format_settings.json.escape_forward_slashes = false;
-    }
-
-    void field(const char * name, const String & value)
-    {
-        fieldName(name);
-        writeJSONString(value, out, format_settings);
-    }
-
-    void field(const char * name, UInt64 value)
-    {
-        fieldName(name);
-        writeIntText(value, out);
-    }
-
-    /// A field that is `true`. A field that is `false` is not written.
-    void flag(const char * name)
-    {
-        fieldName(name);
-        writeString("true", out);
-    }
-
-    void field(const char * name, const Names & values)
-    {
-        fieldName(name);
-        writeChar('[', out);
-        for (size_t i = 0; i < values.size(); ++i)
-        {
-            if (i != 0)
-                writeString(", ", out);
-            writeJSONString(values[i], out, format_settings);
-        }
-        writeChar(']', out);
-    }
-
-    void field(const char * name, const VectorWithMemoryTracking<Names> & lists)
-    {
-        fieldName(name);
-        writeChar('[', out);
-        for (size_t list_position = 0; list_position < lists.size(); ++list_position)
-        {
-            writeString(list_position == 0 ? "[" : ", [", out);
-            for (size_t i = 0; i < lists[list_position].size(); ++i)
-            {
-                if (i != 0)
-                    writeString(", ", out);
-                writeJSONString(lists[list_position][i], out, format_settings);
-            }
-            writeChar(']', out);
-        }
-        writeChar(']', out);
-    }
-
-private:
-    void fieldName(const char * name)
-    {
-        writeString(is_first_field ? "{" : ", ", out);
-        is_first_field = false;
-        writeJSONString(name, out, format_settings);
-        writeString(": ", out);
-    }
-
-    WriteBuffer & out;
-    FormatSettings format_settings;
-    bool is_first_field = true;
-};
-
-const char * nodeKindName(PlanDocument::NodeKind kind)
-{
-    switch (kind)
-    {
-        case PlanDocument::NodeKind::Read: return "read";
-        case PlanDocument::NodeKind::Filter: return "filter";
-        case PlanDocument::NodeKind::Project: return "project";
-        case PlanDocument::NodeKind::Join: return "join";
-        case PlanDocument::NodeKind::Aggregate: return "aggregate";
-        case PlanDocument::NodeKind::Sort: return "sort";
-        case PlanDocument::NodeKind::Limit: return "limit";
-        case PlanDocument::NodeKind::LimitBy: return "limit_by";
-        case PlanDocument::NodeKind::ArrayJoin: return "array_join";
-        case PlanDocument::NodeKind::Distinct: return "distinct";
-        case PlanDocument::NodeKind::Window: return "window";
-        case PlanDocument::NodeKind::Fill: return "fill";
-        case PlanDocument::NodeKind::Union: return "union";
-        case PlanDocument::NodeKind::Intersect: return "intersect";
-        case PlanDocument::NodeKind::Except: return "except";
-        case PlanDocument::NodeKind::Exchange: return "exchange";
-    }
-    UNREACHABLE();
-}
-
-void writePhase(NodeWriter & writer, PlanDocument::Phase phase)
-{
-    if (phase == PlanDocument::Phase::Partial)
-        writer.field("phase", String("partial"));
-    else if (phase == PlanDocument::Phase::Final)
-        writer.field("phase", String("final"));
-}
-
-const char * exchangeKindName(PlanDocument::ExchangeKind kind)
-{
-    switch (kind)
-    {
-        case PlanDocument::ExchangeKind::Gather: return "gather";
-        case PlanDocument::ExchangeKind::Shuffle: return "shuffle";
-        case PlanDocument::ExchangeKind::Broadcast: return "broadcast";
-        case PlanDocument::ExchangeKind::Scatter: return "scatter";
-    }
-    UNREACHABLE();
-}
-
 Names idsOf(const PlanDocument & document, const VectorWithMemoryTracking<size_t> & positions)
 {
     Names ids;
@@ -662,134 +673,19 @@ Names idsOf(const PlanDocument & document, const VectorWithMemoryTracking<size_t
 
 void writeNode(const PlanDocument & document, const PlanDocument::Node & node, WriteBuffer & out)
 {
-    using NodeKind = PlanDocument::NodeKind;
+    FieldWriter writer(out);
+    writer.required("id", node.id);
+    writer.required("op", node.kind);
 
-    NodeWriter writer(out);
-    writer.field("id", node.id);
-    writer.field("op", String(nodeKindName(node.kind)));
+    if (hasListOfInputs(node.kind))
+        writer.required("inputs", idsOf(document, node.inputs));
+    else if (node.kind != PlanDocument::NodeKind::Read)
+        writer.required("input", document.nodes[node.inputs.at(0)].id);
 
-    const bool has_list_of_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Union
-        || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
-    if (has_list_of_inputs)
-        writer.field("inputs", idsOf(document, node.inputs));
-    else if (node.kind != NodeKind::Read)
-        writer.field("input", document.nodes[node.inputs.at(0)].id);
+    visitFieldsOfKind(writer, node);
 
-    switch (node.kind)
-    {
-        case NodeKind::Read:
-            writer.field("table", node.table);
-            writer.field("columns", node.columns);
-            if (!node.condition.empty())
-                writer.field("filter", node.condition);
-            if (node.read_mode == PlanDocument::ReadMode::Parallel)
-                writer.field("mode", String("parallel"));
-            else if (node.read_mode == PlanDocument::ReadMode::Replicated)
-                writer.field("mode", String("replicated"));
-            if (node.is_final)
-                writer.flag("final");
-            if (!node.sample.empty())
-                writer.field("sample", node.sample);
-            if (!node.sample_offset.empty())
-                writer.field("sample_offset", node.sample_offset);
-            break;
-        case NodeKind::Filter:
-            writer.field("condition", node.condition);
-            if (!node.columns.empty())
-                writer.field("columns", node.columns);
-            break;
-        case NodeKind::Project:
-            writer.field("columns", node.columns);
-            break;
-        case NodeKind::Join:
-            if (node.join_kind != "inner")
-                writer.field("kind", node.join_kind);
-            if (node.join_strictness != "all")
-                writer.field("strictness", node.join_strictness);
-            if (!node.join_algorithm.empty())
-                writer.field("algorithm", node.join_algorithm);
-            if (node.join_kind != "cross")
-                writer.field("on", node.condition);
-            if (!node.columns.empty())
-                writer.field("columns", node.columns);
-            break;
-        case NodeKind::Aggregate:
-            writePhase(writer, node.phase);
-            if (!node.keys.empty())
-                writer.field("keys", node.keys);
-            if (!node.aggregates.empty())
-                writer.field("aggregates", node.aggregates);
-            if (!node.grouping.empty())
-                writer.field("grouping", node.grouping);
-            if (!node.grouping_sets.empty())
-                writer.field("grouping_sets", node.grouping_sets);
-            if (node.use_nulls)
-                writer.flag("use_nulls");
-            break;
-        case NodeKind::Sort:
-            writePhase(writer, node.phase);
-            if (!node.sort_by.empty())
-                writer.field("by", node.sort_by);
-            if (node.limit)
-                writer.field("limit", *node.limit);
-            if (node.offset != 0)
-                writer.field("offset", node.offset);
-            if (!node.keys.empty())
-                writer.field("partition_by", node.keys);
-            break;
-        case NodeKind::Limit:
-            if (node.limit)
-                writer.field("limit", *node.limit);
-            if (node.offset != 0)
-                writer.field("offset", node.offset);
-            if (!node.sort_by.empty())
-                writer.field("with_ties", node.sort_by);
-            break;
-        case NodeKind::LimitBy:
-            writer.field("by", node.keys);
-            writer.field("limit", node.limit.value_or(0));
-            if (node.offset != 0)
-                writer.field("offset", node.offset);
-            break;
-        case NodeKind::ArrayJoin:
-            writer.field("columns", node.columns);
-            if (node.is_left)
-                writer.flag("left");
-            break;
-        case NodeKind::Distinct:
-            writePhase(writer, node.phase);
-            break;
-        case NodeKind::Window:
-            if (!node.keys.empty())
-                writer.field("partition_by", node.keys);
-            if (!node.sort_by.empty())
-                writer.field("order_by", node.sort_by);
-            if (!node.frame.empty())
-                writer.field("frame", node.frame);
-            writer.field("functions", node.aggregates);
-            break;
-        case NodeKind::Fill:
-            writer.field("by", node.sort_by);
-            break;
-        case NodeKind::Union:
-            break;
-        case NodeKind::Intersect:
-        case NodeKind::Except:
-            if (node.is_distinct)
-                writer.flag("distinct");
-            break;
-        case NodeKind::Exchange:
-            writer.field("kind", String(exchangeKindName(node.exchange_kind)));
-            if (!node.keys.empty())
-                writer.field("keys", node.keys);
-            if (!node.sort_by.empty())
-                writer.field("sorted_by", node.sort_by);
-            break;
-    }
-    if (!node.sets.empty())
-        writer.field("sets", idsOf(document, node.sets));
-    if (!node.scalars.empty())
-        writer.field("scalars", node.scalars);
+    writer.optional("sets", idsOf(document, node.sets));
+    writer.optional("scalars", node.scalars);
     writeChar('}', out);
 }
 

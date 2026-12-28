@@ -1979,28 +1979,29 @@ private:
         return exportColumns(join.getActionsDAG(), *join.getOutputHeader(), std::move(joined));
     }
 
-    /// The call of an aggregate function over the columns of the input, with the name of its result.
-    String aggregateText(const AggregateDescription & aggregate, const Relation & input)
+    /// The call of an aggregate or window function over the columns of the input, with the name of its result.
+    String functionText(
+        const String & function_name, const Names & arguments, const Array & parameters, const String & result_name, const Relation & input)
     {
         const NameSet available(input.columns.begin(), input.columns.end());
 
-        auto function = makeASTFunction(aggregate.function->getName());
-        for (const auto & argument : aggregate.argument_names)
+        auto function = makeASTFunction(function_name);
+        for (const auto & argument : arguments)
         {
             const auto & name = names.get(argument);
             if (!available.contains(name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "The argument '{}' of an aggregate function is not a column of its input", argument);
+                    "The argument '{}' of the function '{}' is not a column of its input", argument, function_name);
             function->arguments->children.push_back(make_intrusive<ASTIdentifier>(name));
         }
 
-        if (!aggregate.parameters.empty())
+        if (!parameters.empty())
         {
-            function->parameters = parametersToAST(aggregate.parameters, context);
+            function->parameters = parametersToAST(parameters, context);
             function->children.push_back(function->parameters);
         }
 
-        return fmt::format("{} AS {}", formatExpression(function), identifierText(names.get(aggregate.column_name)));
+        return fmt::format("{} AS {}", formatExpression(function), identifierText(names.get(result_name)));
     }
 
     Relation exportAggregating(const AggregatingStep & aggregating, Relation input)
@@ -2031,7 +2032,8 @@ private:
         Names aggregates;
         for (const auto & aggregate : params.aggregates)
         {
-            aggregates.push_back(aggregateText(aggregate, input));
+            aggregates.push_back(functionText(
+                aggregate.function->getName(), aggregate.argument_names, aggregate.parameters, aggregate.column_name, input));
             result_columns.push_back(names.get(aggregate.column_name));
         }
 
@@ -2058,10 +2060,7 @@ private:
     /// The node of `relation`, or the node below the exchanges when it is an exchange.
     [[nodiscard]] const Node & operatorBelowExchanges(const Relation & relation) const
     {
-        size_t index = relation.node;
-        while (document.nodes[index].kind == NodeKind::Exchange)
-            index = document.nodes[index].inputs.front();
-        return document.nodes[index];
+        return document.nodes[positionBelowExchanges(relation.node)];
     }
 
     /// The `final` node takes its fields from the `partial` node below `input`, with only exchanges between them.
@@ -2188,29 +2187,6 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
-    /// The call of a window function without `OVER`: the `window` node has the window of all its functions.
-    String windowFunctionText(const WindowFunctionDescription & window_function, const Relation & input)
-    {
-        const NameSet available(input.columns.begin(), input.columns.end());
-
-        auto function = makeASTFunction(window_function.getFunctionName());
-        for (const auto & argument : window_function.argument_names)
-        {
-            const auto & name = names.get(argument);
-            if (!available.contains(name))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The argument '{}' of a window function is not a column of its input", argument);
-            function->arguments->children.push_back(make_intrusive<ASTIdentifier>(name));
-        }
-
-        if (!window_function.function_parameters.empty())
-        {
-            function->parameters = parametersToAST(window_function.function_parameters, context);
-            function->children.push_back(function->parameters);
-        }
-
-        return fmt::format("{} AS {}", formatExpression(function), identifierText(names.get(window_function.column_name)));
-    }
-
     Relation exportWindow(const WindowStep & window, Relation input)
     {
         const auto & description = window.getWindowDescription();
@@ -2233,7 +2209,9 @@ private:
         Names result_columns = input.columns;
         for (const auto & window_function : window.getWindowFunctions())
         {
-            functions.push_back(windowFunctionText(window_function, input));
+            functions.push_back(functionText(
+                window_function.getFunctionName(), window_function.argument_names, window_function.function_parameters,
+                window_function.column_name, input));
             result_columns.push_back(names.get(window_function.column_name));
         }
 

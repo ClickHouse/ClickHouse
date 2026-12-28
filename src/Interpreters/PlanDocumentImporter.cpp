@@ -752,12 +752,17 @@ private:
         return plan;
     }
 
+    [[nodiscard]] size_t positionBelowExchanges(size_t index) const
+    {
+        while (document.nodes[index].kind == NodeKind::Exchange)
+            index = document.nodes[index].inputs.front();
+        return index;
+    }
+
     /// The rows between a `partial` aggregate node and its `final` node have the names that the planner gives to the keys.
     [[nodiscard]] String nameBelowFinalAggregate(size_t exchange_index, const String & key) const
     {
-        size_t index = exchange_index;
-        while (document.nodes[index].kind == NodeKind::Exchange)
-            index = document.nodes[index].inputs.front();
+        const size_t index = positionBelowExchanges(exchange_index);
 
         const auto rest = rest_of_aggregation.find(index);
         if (rest == rest_of_aggregation.end())
@@ -1066,9 +1071,7 @@ private:
     [[nodiscard]] size_t findPartialNode(size_t final_index) const
     {
         const auto & final_node = document.nodes[final_index];
-        size_t index = final_node.inputs.front();
-        while (document.nodes[index].kind == NodeKind::Exchange)
-            index = document.nodes[index].inputs.front();
+        const size_t index = positionBelowExchanges(final_node.inputs.front());
 
         const auto & partial_node = document.nodes[index];
         if (partial_node.kind != final_node.kind || partial_node.phase != Phase::Partial)
