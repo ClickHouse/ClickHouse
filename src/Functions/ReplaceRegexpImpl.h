@@ -88,6 +88,13 @@ struct ReplaceRegexpImpl
         return regexp_options;
     }
 
+    static void checkPatternSize(std::string_view needle)
+    {
+        if (needle.size() > OptimizedRegularExpression::max_pattern_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is too large: {} bytes, the maximum is {} bytes",
+                needle.size(), OptimizedRegularExpression::max_pattern_size);
+    }
+
     /// The replacement string references must not contain non-existing capturing groups.
     static void checkSubstitutions(std::string_view replacement, int num_captures, CancellationBudget & budget)
     {
@@ -102,6 +109,7 @@ struct ReplaceRegexpImpl
                     if (substitution_num >= num_captures)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Substitution '\\{}' in replacement argument is invalid, regexp has only {} capturing groups", substitution_num, num_captures - 1);
                 }
+                ++i; /// The escaped character, as in `createInstructions`.
             }
         }
     }
@@ -146,13 +154,16 @@ struct ReplaceRegexpImpl
 
     /// `budget` is mandatory: this helper scans the whole replacement, and `analyze` the whole needle.
     static bool canFallbackToStringReplacement(
-        const String & needle, const String & replacement, const re2::RE2 & searcher, int num_captures,
-        CancellationBudget & budget)
+        const String & needle, const String & replacement, const re2::RE2 & searcher, CancellationBudget & budget)
     {
         if (searcher.NumberOfCapturingGroups())
             return false;
 
-        checkSubstitutions(replacement, num_captures, budget);
+        /// String replacement pastes `replacement` verbatim, so it cannot apply `\0` or `\` escapes.
+        budget.charge(replacement.size());
+        if (replacement.contains('\\'))
+            return false;
+
         /// The needle's length is independent of the replacement charged above.
         budget.charge(needle.size());
         RegexpAnalysisResult result = OptimizedRegularExpression::analyze(needle);
@@ -261,13 +272,13 @@ struct ReplaceRegexpImpl
 
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
-    /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    /// `capture_starts`/`capture_ends` are scratch arrays of at least `RegexpJITMatcher::num_captures` elements.
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
         ColumnString::Chars & res_data,
         ColumnString::Offset & res_offset,
-        const RegexpJITMatcher & matcher,
+        RegexpJITSearcher & jit_searcher,
         const uint8_t ** capture_starts,
         const uint8_t ** capture_ends,
         const Instructions & instructions,
@@ -283,7 +294,7 @@ struct ReplaceRegexpImpl
         {
             bool can_finish_current_string = false;
 
-            if (callJITFunction(matcher.func, begin, end, begin + match_pos, capture_starts, capture_ends) == 1)
+            if (jit_searcher.search(begin, end, begin + match_pos, capture_starts, capture_ends))
             {
                 const size_t match_start = capture_starts[0] - begin;
                 const size_t match_end = capture_ends[0] - begin;
@@ -360,9 +371,63 @@ struct ReplaceRegexpImpl
         }
     }
 
+    /// A row's result is never longer than the row: the group lies within the match.
+    static void vectorFirstSingleGroupJIT(
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::Chars & res_data,
+        ColumnString::Offsets & res_offsets,
+        size_t input_rows_count,
+        RegexpJITSearcher & jit_searcher,
+        int group,
+        const uint8_t ** capture_starts,
+        const uint8_t ** capture_ends,
+        CancellationBudget & budget)
+    {
+        res_data.resize(haystack_data.size());
+        UInt8 * const res_begin = res_data.data();
+        UInt8 * out = res_begin;
+        const auto * const haystack_begin = reinterpret_cast<const uint8_t *>(haystack_data.data());
+
+        size_t prev_offset = 0;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            const uint8_t * row_begin = haystack_begin + prev_offset;
+            const uint8_t * row_end = haystack_begin + haystack_offsets[i];
+            prev_offset = haystack_offsets[i];
+
+            if (jit_searcher.search(row_begin, row_end, row_begin, capture_starts, capture_ends))
+            {
+                memcpySmallAllowReadWriteOverflow15(out, row_begin, capture_starts[0] - row_begin);
+                out += capture_starts[0] - row_begin;
+
+                /// A group that did not participate in the match is substituted by an empty string.
+                if (capture_starts[group] != nullptr && capture_ends[group] != nullptr)
+                {
+                    chassert(capture_starts[0] <= capture_starts[group] && capture_ends[group] <= capture_ends[0]);
+                    memcpySmallAllowReadWriteOverflow15(out, capture_starts[group], capture_ends[group] - capture_starts[group]);
+                    out += capture_ends[group] - capture_starts[group];
+                }
+
+                memcpySmallAllowReadWriteOverflow15(out, capture_ends[0], row_end - capture_ends[0]);
+                out += row_end - capture_ends[0];
+            }
+            else
+            {
+                memcpySmallAllowReadWriteOverflow15(out, row_begin, row_end - row_begin);
+                out += row_end - row_begin;
+            }
+
+            res_offsets[i] = out - res_begin;
+            budget.charge(row_end - row_begin);
+        }
+
+        res_data.resize(out - res_begin);
+    }
+
     static void vectorConstantConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         const String & replacement,
         ColumnString::Chars & res_data,
@@ -375,8 +440,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -386,6 +451,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -394,7 +460,7 @@ struct ReplaceRegexpImpl
 
         /// Try to use non-regexp string replacement. This shortcut is implemented only for const-needles + const-replacement as
         /// pattern analysis incurs some cost too.
-        if (canFallbackToStringReplacement(needle, replacement, searcher, num_captures, budget))
+        if (canFallbackToStringReplacement(needle, replacement, searcher, budget))
         {
             auto convert_trait = [](ReplaceRegexpTraits first_or_all)
             {
@@ -418,11 +484,23 @@ struct ReplaceRegexpImpl
         /// Allocated once per call (not per row); reused by `processStringJIT` for every row.
         VectorWithMemoryTracking<const uint8_t *> capture_starts;
         VectorWithMemoryTracking<const uint8_t *> capture_ends;
+        RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
         if (matcher)
         {
             const size_t n = std::max<size_t>(matcher.num_captures, num_captures);
             capture_starts.resize(n);
             capture_ends.resize(n);
+        }
+
+        if constexpr (replace == ReplaceRegexpTraits::First)
+        {
+            if (matcher && instructions.size() == 1 && instructions[0].substitution_num >= 0)
+            {
+                vectorFirstSingleGroupJIT(
+                    haystack_data, haystack_offsets, res_data, res_offsets, input_rows_count, jit_searcher,
+                    instructions[0].substitution_num, capture_starts.data(), capture_ends.data(), budget);
+                return;
+            }
         }
 
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -435,7 +513,7 @@ struct ReplaceRegexpImpl
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
             if (matcher)
-                processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
+                processStringJIT(hs_data, hs_length, res_data, res_offset, jit_searcher, capture_starts.data(), capture_ends.data(), instructions, budget);
             else
                 processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
@@ -443,10 +521,10 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const String & replacement,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -489,6 +567,7 @@ struct ReplaceRegexpImpl
             /// Matcher and instruction list are rebuilt per row, and scale with the pattern.
             budget.charge(needle.size());
 
+            checkPatternSize(needle);
             re2::RE2 searcher(needle, regexp_options);
             if (!searcher.ok())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -502,11 +581,11 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorConstantVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -518,8 +597,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -529,6 +608,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -557,12 +637,12 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -610,6 +690,7 @@ struct ReplaceRegexpImpl
             /// Per-row matcher construction, its cost scales with the pattern rather than the haystack.
             budget.charge(needle.size());
 
+            checkPatternSize(needle);
             re2::RE2 searcher(needle, regexp_options);
             if (!searcher.ok())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -623,7 +704,7 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorFixedConstantConstant(
-        const ColumnString::Chars & haystack_data,
+        ColumnString::CharsView haystack_data,
         size_t n,
         const String & needle,
         const String & replacement,
@@ -654,6 +735,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
