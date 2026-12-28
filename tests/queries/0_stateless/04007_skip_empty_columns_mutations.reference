@@ -102,3 +102,20 @@ Compact	p
 case56_partition
 0	10	55
 0
+case57_pk_columns_in_part
+Compact	b
+case57_pk_columns_after_mutation
+Compact	_part_granule_offset
+Compact	_part_offset
+Compact	b
+[(0,0),(0,0),(0,0),(0,0),(0,0)]
+10	45	0	0
+0
+case57_partition_columns_in_part
+(0,0)	Compact	b
+case57_partition_columns_after_mutation
+(0,0)	Compact	_part_granule_offset
+(0,0)	Compact	_part_offset
+(0,0)	Compact	b
+10	45	0	0
+0

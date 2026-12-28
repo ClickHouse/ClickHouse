@@ -1298,9 +1298,6 @@ static void splitAndModifyMutationCommands(
             if (mutated_columns.contains(column_name))
                 continue;
 
-            if (column_name == "_part_offset")
-                continue;
-
             auto data_type = metadata_snapshot->getColumns().getColumn(
                 GetColumnsOptions::AllPhysical,
                 column_name).type;
