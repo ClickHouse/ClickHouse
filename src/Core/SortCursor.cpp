@@ -1,4 +1,5 @@
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnReplicated.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <Core/callOnTypeIndex.h>
@@ -57,6 +58,15 @@ SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, cons
         result.index_size = static_cast<UInt8>(low_cardinality_column->getSizeOfIndexType());
         result.dictionary_has_null = dictionary.nestedColumnIsNullable();
         result.dictionary_values = dictionary.getNestedNotNullableColumn().get();
+        return result;
+    }
+
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column))
+    {
+        result.values = replicated->getIndexesColumn()->getRawData().data();
+        result.index_size = static_cast<UInt8>(replicated->getIndexes().getSizeOfIndexType());
+        if (!null_map)
+            result.replicated_strings = typeid_cast<const ColumnString *>(replicated->getNestedColumn().get());
         return result;
     }
 
@@ -154,8 +164,9 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
     permutation = perm;
 }
 
-SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description)
+SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description, bool has_replicated_keys)
 {
+    chassert(!has_replicated_keys || !sort_description.compiled_sort_description);
     bool has_collation = false;
     for (const auto & column_description : sort_description)
     {
@@ -173,6 +184,12 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
     }
     if (sort_description.size() == 1)
     {
+        if (has_replicated_keys)
+        {
+            initializeQueues<SimpleSortCursor>();
+            return;
+        }
+
         bool result = false;
         if (!sort_description_types[0]->isNullable())
         {

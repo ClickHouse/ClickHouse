@@ -1638,17 +1638,12 @@ RowsMask findRows(const ColumnWithTypeAndName & values, Probe && probe)
 
     if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
     {
-        const auto & nested_column = column_replicated->getNestedColumn();
-
-        /// The nested column can have more rows than the block as well.
-        if (nested_column->size() > rows)
-        {
-            auto full_column = column_replicated->convertToFullColumnIfReplicated();
-            return findRows({full_column, values.type, values.name}, probe);
-        }
-
-        const auto nested_mask = findRows({nested_column, values.type, values.name}, probe);
-        auto expand = [&](const ColumnPtr & mask) { return mask->index(*column_replicated->getIndexesColumn(), 0); };
+        /// An unreferenced value could fail a cast. Probe only the referenced values and count
+        /// passing rows after expansion. For indexes [1, 0, 1, 1] and mask [0, 1], three rows pass.
+        const auto compact = column_replicated->buildCompaction();
+        const auto keys = compact.apply(column_replicated->getNestedColumn());
+        const auto nested_mask = findRows({keys, values.type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask) { return mask->index(*compact.compact_indexes, 0); };
         return expandRowsMask(nested_mask, rows, expand);
     }
 

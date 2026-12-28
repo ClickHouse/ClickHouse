@@ -206,6 +206,10 @@ public:
     const ShortCircuitArgumentStatisticsPtr & getShortCircuitArgumentStatistics() const { return short_circuit_argument_statistics; }
     const ColumnsWithTypeAndName & getCapturedColumns() const { return captured_columns; }
 
+    /// Rebuild the lambda with the same capture types on a different set of rows.
+    /// Each replacement capture must have `size` rows, e.g. one per retained position.
+    ColumnPtr cloneWithCapturedColumns(size_t size, const ColumnsWithTypeAndName & captures) const;
+
 private:
     size_t elements_size;
     FunctionBasePtr function;

@@ -1,3 +1,4 @@
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
@@ -234,6 +235,8 @@ bool BlockNestedLoopJoinData::addBlock(Block block, size_t num_rows, size_t stre
     for (auto & column : columns)
         column = recursiveRemoveSparse(column->convertToFullColumnIfConst());
 
+    /// Unused dictionary entries should not determine the slice size or the spill decision.
+    ColumnBatch(columns).compactReplicatedColumns();
     BuildBlock build_block{std::move(columns), num_rows, /*index=*/ 0};
 
     /// A store that may compress or spill materializes a block whole on every read, and a probe
@@ -258,10 +261,13 @@ bool BlockNestedLoopJoinData::addBlock(Block block, size_t num_rows, size_t stre
         for (size_t offset = 0; offset < num_rows; offset += slice_rows)
         {
             const size_t length = std::min(slice_rows, num_rows - offset);
-            Columns slice;
-            slice.reserve(build_block.columns.size());
-            for (const auto & column : build_block.columns)
-                slice.push_back(column->cut(offset, length));
+            Columns slice = build_block.columns;
+            ColumnBatch batch(slice);
+            batch.cut(offset, length);
+
+            /// A cut keeps the whole dictionary alive. Keep only this slice's values
+            /// because each stored block can be compressed and reloaded independently.
+            batch.compactReplicatedColumns();
             store_size = appendBlock(BuildBlock{std::move(slice), length, /*index=*/ 0}, stream_index);
         }
     }

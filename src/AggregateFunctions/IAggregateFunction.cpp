@@ -1,8 +1,10 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnIndex.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
@@ -306,6 +308,83 @@ void IAggregateFunction::insertMergeResultIntoBatch(const AggregateDataPtr * pla
 {
     for (size_t i = 0; i < size; ++i)
         insertMergeResultInto(places[i], to, arena);
+}
+
+/// Resolve the add function once per batch so all aggregates share the loop for each index width.
+void IAggregateFunction::addBatchIndexed(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr * places,
+    size_t place_offset,
+    const IColumn ** columns,
+    const ColumnIndex & value_indexes,
+    Arena * arena) const
+{
+    const auto add_one = getAddressOfAddFunction();
+    const bool skips_repeats = getRowSelection().ignoresRepeatedRows();
+
+    /// With positions `[2, 0, 2]`, the last row can skip updating `min` only if its group already
+    /// received position 2. Remember the last group per position when there are at least twice as
+    /// many rows as stored values. Otherwise, check only consecutive rows.
+    if (skips_repeats && columns[0]->size() <= (row_end - row_begin) / 2)
+    {
+        PaddedPODArray<AggregateDataPtr> last_group(columns[0]->size(), nullptr);
+        value_indexes.visitIndexes([&](const auto & indexes)
+        {
+            for (size_t i = row_begin; i < row_end; ++i)
+            {
+                auto * const place = places[i];
+                if (!place)
+                    continue;
+                const size_t position = indexes[i];
+                auto & last = last_group[position];
+                if (last == place)
+                    continue;
+                last = place;
+                add_one(this, place + place_offset, columns, position, arena);
+            }
+        });
+        return;
+    }
+
+    value_indexes.visitIndexes([&](const auto & indexes)
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            /// Consecutive rows can reuse a value but belong to different groups.
+            if (!places[i] || (skips_repeats && i > row_begin && places[i] == places[i - 1] && indexes[i] == indexes[i - 1]))
+                continue;
+            add_one(this, places[i] + place_offset, columns, indexes[i], arena);
+        }
+    });
+}
+
+void IAggregateFunction::addBatchIndexedSinglePlace(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr __restrict place,
+    const IColumn ** columns,
+    const ColumnIndex & value_indexes,
+    Arena * arena) const
+{
+    const auto add_one = getAddressOfAddFunction();
+    const auto selection = getRowSelection();
+    if (selection.kind == AggregateFunctionRowSelection::Kind::AnyRow && row_begin < row_end)
+    {
+        add_one(this, place, columns, value_indexes.getIndexAt(row_begin), arena);
+        return;
+    }
+
+    const bool skips_repeats = selection.ignoresRepeatedRows();
+    value_indexes.visitIndexes([&](const auto & indexes)
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (skips_repeats && i > row_begin && indexes[i] == indexes[i - 1])
+                continue;
+            add_one(this, place, columns, indexes[i], arena);
+        }
+    });
 }
 
 void IAggregateFunction::addBatchSparseSinglePlace(

@@ -28,12 +28,13 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
+        const bool reads_replicated_keys = !is_join_get && join.probeReadsReplicatedKeys();
         disjuncts.reserve(join.table_join->getClauses().size());
         for (const auto & onexpr : join.table_join->getClauses())
         {
             const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
-            disjuncts.emplace_back(
-                JoinOnKeyColumns(block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType())));
+            disjuncts.emplace_back(JoinOnKeyColumns(
+                block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType()), reads_replicated_keys));
         }
         left_block_state.key_type = join.keyType();
     }
@@ -47,6 +48,9 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         && (join_features.inner || join_features.left || join_features.full);
     const bool record_refs_for_stats = refs_can_carry_stats && join.recordsRowRefsForStats();
 
+    /// The `ASOF` key is read at each row, so its keys hold the rows (see `HashJoin::probeReadsReplicatedKeys`).
+    chassert(!join_features.is_asof_join || !disjuncts[0].columns.key_value_indexes);
+
     /** For LEFT/INNER JOIN, the saved blocks do not contain keys.
       * For FULL/RIGHT JOIN, the saved blocks contain keys;
       *  but they will not be used at this stage of joining (and will be in `NotJoinedHash`), and they need to be skipped.
@@ -58,7 +62,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
-        join.table_join->getMixedJoinExpression(),
+        join.max_joined_block_rows,
         join.additional_filter_required_rhs_pos,
         is_join_get,
         record_refs_for_stats);
@@ -68,10 +72,6 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     bool has_required_right_keys = (join.required_right_keys.columns() != 0);
     added_columns.need_filter = join_features.need_filter || has_required_right_keys;
-    added_columns.max_joined_block_rows = join.max_joined_block_rows;
-
-    if (!added_columns.max_joined_block_rows)
-        added_columns.max_joined_block_rows = std::numeric_limits<size_t>::max();
 
     size_t processed_rows = JoinProbe::probeBlock<KIND, STRICTNESS, MapsTemplate>(
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());

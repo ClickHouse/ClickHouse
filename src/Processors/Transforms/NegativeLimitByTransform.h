@@ -22,6 +22,9 @@ struct ChunkSlice
     ColumnsPtr columns;
     UInt64 start = 0;
     UInt64 length = 0;
+
+    /// Consume the leading slices from one source chunk and return them together, in input order.
+    static Chunk takeFirstChunk(auto & slices);
 };
 
 

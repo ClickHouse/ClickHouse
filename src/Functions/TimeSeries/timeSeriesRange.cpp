@@ -64,6 +64,9 @@ public:
     [[nodiscard]] bool isDeterministic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    /// `function_range_max_elements_in_block` limits the total size of the arrays of a block, which counts every row.
+    [[nodiscard]] bool mustRunOnEveryRow() const override { return true; }
+
     /// Documentation-only — both variants produce a timestamp array tagged
     /// with the broadest decimal-scale among the inputs (e.g. a `DateTime64(3)`
     /// argument promotes the result), which isn't expressible in the DSL.

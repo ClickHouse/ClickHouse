@@ -2,12 +2,14 @@
 #include <cstring>
 #include <span>
 #include <type_traits>
+#include <variant>
 
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/StagedArgumentSources.h>
 #include <Interpreters/Aggregator.h>
+#include <Interpreters/PreparedAggregateInputs.h>
 
 
 namespace DB
@@ -82,22 +84,19 @@ namespace
     }
 }
 
-template <typename Method, typename State>
-AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
-    const AggregateFunctionInstruction * aggregate_instructions,
+/// Share the writer across hash methods with the same record format. Only byte-staged keys
+/// need the probe state to read the original key columns.
+template <typename RecordKey, typename Format, typename State>
+static AdaptiveStagedBytes NO_INLINE appendRecords(
+    const Format & record_format,
+    const AdaptiveArgumentLayout * adaptive_argument_layout,
+    std::span<const PreparedAggregateArgument> columns,
     AdaptiveAggregationProducer & adaptive,
-    State & local_find_state,
-    Arena & scratch_pool) const
+    State && local_find_state,
+    Arena & scratch_pool)
 {
-    using RecordKey = AdaptiveRecordKey<Method>;
-
-    /// The writer reads the row of every slot of every record.
-    adaptive.misses.fillSlotRows();
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
-    if (!total)
-        return {};
-
     auto & partitions = *adaptive.partitions;
     const AdaptivePartitionLayout layout = adaptive.session->layout;
     const auto * hashes = misses.getHashes().data();
@@ -304,12 +303,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         chassert(!misses.hasMultiplicities() || misses.getMultiplicities().size() == total);
         [[maybe_unused]] const UInt32 * const batch_multiplicities = misses.hasMultiplicities() ? misses.getMultiplicities().data() : nullptr;
 
-        /// The arguments are staged in the form the drain rebuilds and the instructions consume (see
-        /// `AdaptiveArgumentLayout::build`): the instructions' `arguments` (see `argumentColumnsByPosition`).
-        /// They hold whole rows, unlike the `batch_arguments` that an `-Array` combinator unnests: the drain
-        /// rebuilds the instructions from the staged rows and unnests them again. Building them again from the
-        /// block's own columns would copy each such column once more, however few rows miss.
-        const auto columns = argumentColumnsByPosition(aggregates_positions, aggregate_instructions);
+        /// Stage whole arguments at the selected rows. For example, the drain of `sumArray`
+        /// needs each array before it can pass its elements to `sum`.
         const StagedArgumentSources sources(argument_layout, misses, columns);
         const std::span<const StagedArgumentSource> arguments = sources.byPosition();
         StagedVariableArgumentsWriter variable_arguments(argument_layout, arguments);
@@ -402,28 +397,21 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    visitStagedRecordFormat<Method>(
-        adaptive_argument_layout.get(),
-        is_simple_count,
-        adaptive_packed_key_bytes,
-        has_nullable_keys,
-        [&]<typename Record>(const Record & format) ALWAYS_INLINE
-        {
-            const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
-            {
-                if constexpr (Record::with_arguments)
-                    append_argument_records(format, positions);
-                else
-                    append_key_records(format, positions);
-            };
-            if (record_positions)
-            {
-                append(std::true_type{});
-                tails->recordsWritten(format);
-            }
-            else
-                append(std::false_type{});
-        });
+    const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
+    {
+        if constexpr (Format::with_arguments)
+            append_argument_records(record_format, positions);
+        else
+            append_key_records(record_format, positions);
+    };
+    if (record_positions)
+    {
+        append(std::true_type{});
+        tails->recordsWritten(record_format);
+    }
+    else
+        append(std::false_type{});
+
     /// The kernel and the writer decide on keeping the key bytes from the same state, and every kept byte belongs to
     /// exactly one record, or to all the records of a constant key.
     chassert(!batch_keeps_key_bytes
@@ -432,11 +420,41 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     return {.key_bytes = key_bytes, .record_bytes = record_bytes};
 }
 
+template <typename Method, typename State>
+AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
+    const PreparedAggregateInputs & inputs,
+    AdaptiveAggregationProducer & adaptive,
+    State & local_find_state,
+    Arena & scratch_pool) const
+{
+    using RecordKey = AdaptiveRecordKey<Method>;
+
+    /// The writer reads the row of every slot of every record.
+    adaptive.misses.fillSlotRows();
+    if (adaptive.misses.empty())
+        return {};
+
+    const auto * layout = adaptive_argument_layout.get();
+    const auto columns = inputs.stagingArguments();
+    return visitStagedRecordFormat<Method>(
+        layout,
+        is_simple_count,
+        adaptive_packed_key_bytes,
+        has_nullable_keys,
+        [&](const auto & format) ALWAYS_INLINE
+        {
+            if constexpr (adaptive_key_stages_bytes<RecordKey>)
+                return appendRecords<RecordKey>(format, layout, columns, adaptive, local_find_state, scratch_pool);
+            else
+                return appendRecords<RecordKey>(format, layout, columns, adaptive, std::monostate{}, scratch_pool);
+        });
+}
+
 #define M(NAME) \
     template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
         std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache>( \
-        const AggregateFunctionInstruction *, \
+        const PreparedAggregateInputs &, \
         AdaptiveAggregationProducer &, \
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache &, \
         Arena &) const;
@@ -449,7 +467,7 @@ APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
     template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
         std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
         ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache>>( \
-        const AggregateFunctionInstruction *, \
+        const PreparedAggregateInputs &, \
         AdaptiveAggregationProducer &, \
         ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache> &, \
         Arena &) const;
@@ -458,6 +476,19 @@ M(keys128)
 M(keys128_void)
 M(nullable_keys128)
 M(nullable_keys128_void)
+#undef M
+/// Dispatch indexed keys through the same methods as the frozen probe.
+/// `LowCardinality` has a separate dictionary-aware state.
+#define M(NAME) \
+    template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
+        std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
+        IndexedKeyStateOf<std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>>>( \
+        const PreparedAggregateInputs &, \
+        AdaptiveAggregationProducer &, \
+        IndexedKeyStateOf<std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>> &, \
+        Arena &) const;
+
+APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL_WITHOUT_LOW_CARDINALITY(M)
 #undef M
 
 }

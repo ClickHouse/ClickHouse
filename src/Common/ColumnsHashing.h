@@ -1,11 +1,12 @@
 #pragma once
 
-#include <base/arithmeticOverflow.h>
 #include <base/demangle.h>
 #include <base/getL2CacheSize.h>
 #include <Common/HashTable/HashTable.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/ColumnsHashing/HashMethod.h>
+#include <Common/ColumnsHashing/HashMethodIndexed.h>
+#include <Common/ColumnsHashing/SerializedKeyPositionCache.h>
 #include <Common/HashTable/Prefetching.h>
 #include <Common/ColumnsHashingImpl.h>
 #include <Common/Arena.h>
@@ -19,10 +20,8 @@
 
 #include <Core/Defines.h>
 #include <algorithm>
-#include <bit>
-#include <cstring>
-#include <limits>
 #include <memory>
+#include <optional>
 #include <Common/HashTable/Hash.h>
 
 namespace DB
@@ -86,23 +85,22 @@ private:
     Cache cache;
 };
 
-/// Single low cardinality column.
+/// Adapt a single `LowCardinality` key to `HashMethodIndexed`. `SingleColumnMethod`
+/// hashes the dictionary values. Position 0 represents `NULL` in a nullable dictionary.
+/// Reuse saved hashes from the dictionary itself or from an equal dictionary in
+/// `LowCardinalityDictionaryCache` to avoid hashing its strings again.
 template <typename SingleColumnMethod, typename Mapped, bool use_cache>
-struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
+class LowCardinalityKeySource
 {
+public:
     using Base = SingleColumnMethod;
-
-    enum class VisitValue : uint8_t
-    {
-        Empty = 0,
-        Found = 1,
-        NotFound = 2,
-    };
-
-    static constexpr bool has_mapped = !std::is_same_v<Mapped, void>;
     using EmplaceResult = typename Base::EmplaceResult;
     using FindResult = columns_hashing_impl::FindResultImpl<Mapped>;
+    static constexpr bool has_mapped = !std::is_same_v<Mapped, void>;
+    static constexpr bool has_null_position = true;
 
+    /// Only the inline count of a lone `count()` skips the memo, and it runs only through `StateNoCache`.
+    static constexpr bool may_skip_memo = has_mapped && !use_cache;
     static constexpr bool has_cheap_key_calculation = Base::has_cheap_key_calculation;
     static constexpr bool has_cheap_key_holder = Base::has_cheap_key_holder;
     static constexpr bool has_pre_computed_hashes = Base::has_pre_computed_hashes;
@@ -112,68 +110,12 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         return std::make_shared<LowCardinalityDictionaryCache>(settings);
     }
 
-    ColumnRawPtrs key_columns;
-    const IColumn * positions = nullptr;
-    size_t size_of_index_type = 0;
-
-    /// saved hash is from current column or from cache. Dictionary positions outside it have no
-    /// saved hash and are hashed from the key.
-    std::span<const UInt64> saved_hash;
-    /// Hold dictionary in case saved_hash is from cache to be sure it won't be deleted.
-    ColumnPtr dictionary_holder;
-
-    /// Cache AggregateDataPtr for current column in order to decrease the number of hash table usages.
-    columns_hashing_impl::MappedCache<Mapped> mapped_cache;
-    PaddedPODArray<VisitValue> visit_cache;
-
-    PaddedPODArray<UInt64> filled_visit_cache_indexes;
-
-    /// With the inline count the mapped value is the counter itself, so no copy of it may be handed out:
-    /// `emplaceKey` and `findKey` then return the table cell and never fill `mapped_cache` or `visit_cache`.
-    /// The inline count runs only through `StateNoCache`, so the cached state has it off at compile time.
-    bool mapped_in_table_only = false;
-
-    [[nodiscard]] ALWAYS_INLINE bool mappedInTableOnly() const { return !use_cache && mapped_in_table_only; }
-
-    /// Scratch of `forEachPositionCount`: per dictionary position, the row count (zero between calls) and the
-    /// first row relative to the range, plus the positions a call counted.
-    PaddedPODArray<UInt32> position_counts;
-    PaddedPODArray<UInt32> position_first_rows;
-    PaddedPODArray<UInt32> counted_positions;
-
-    /// `emplaceKey` calls this before it changes the hash table, so that if `emplaceKey` throws, the table has no key whose
-    /// insertion the caller never saw. An index left for a position that stays `Empty` is harmless to `resetCache`.
-    ALWAYS_INLINE void addFilledVisitIndex(size_t index)
+    /// Build the underlying hash method on the dictionary. It receives dictionary positions.
+    LowCardinalityKeySource(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, const HashMethodContextPtr & context)
+        : base({getLowCardinalityColumn(key_columns[0]).getDictionary().getNestedNotNullableColumn().get()}, key_sizes, context)
+        , positions(getLowCardinalityColumn(key_columns[0]).getIndexesPtr())
     {
-        if (visit_cache[index] == VisitValue::Empty)
-            filled_visit_cache_indexes.push_back(index);
-    }
-
-    ALWAYS_INLINE void setVisited(size_t index, VisitValue value)
-    {
-        addFilledVisitIndex(index);
-        visit_cache[index] = value;
-    }
-
-    /// If initialized column is nullable.
-    bool is_nullable = false;
-
-    static const ColumnLowCardinality & getLowCardinalityColumn(const IColumn * column)
-    {
-        const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(column);
-        if (!low_cardinality_column)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid aggregation key type for HashMethodSingleLowCardinalityColumn method. "
-                            "Excepted LowCardinality, got {}", column->getName());
-        return *low_cardinality_column;
-    }
-
-    /// The range is not forwarded to the base: the base is built over the dictionary's nested column,
-    /// whose rows are dictionary entries rather than block rows.
-    HashMethodSingleLowCardinalityColumn(
-        const ColumnRawPtrs & key_columns_low_cardinality, const Sizes & key_sizes, const HashMethodContextPtr & context, RowRange /*rows*/ = {})
-        : Base({getLowCardinalityColumn(key_columns_low_cardinality[0]).getDictionary().getNestedNotNullableColumn().get()}, key_sizes, context)
-    {
-        const auto * column = &getLowCardinalityColumn(key_columns_low_cardinality[0]);
+        const auto & column = getLowCardinalityColumn(key_columns[0]);
 
         if (!context)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cache wasn't created for HashMethodSingleLowCardinalityColumn");
@@ -189,25 +131,27 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             }
         }
 
+        /// With an inline `count()`, increments must reach the counter in the table cell.
+        /// Only `StateNoCache` can use this layout, so the other path needs no runtime check.
         if constexpr (has_mapped && !use_cache)
             mapped_in_table_only = lcd_cache && lcd_cache->simple_count;
         else
             chassert(!lcd_cache || !lcd_cache->simple_count);
 
         /// The dictionary cache shares hashes, never mapped values, so the inline count keeps it.
-        const bool use_dictionary_cache = use_cache || mappedInTableOnly();
+        const bool use_dictionary_cache = use_cache || mapped_in_table_only;
 
-        const auto * dict = column->getDictionary().getNestedNotNullableColumn().get();
-        is_nullable = column->getDictionary().nestedColumnIsNullable();
-        key_columns = {dict};
-        const bool is_shared_dict = column->isSharedDictionary();
+        const auto * dict = column.getDictionary().getNestedNotNullableColumn().get();
+        is_nullable = column.getDictionary().nestedColumnIsNullable();
+        positions_count = dict->size();
+        const bool is_shared_dict = column.isSharedDictionary();
 
         typename LowCardinalityDictionaryCache::DictionaryKey dictionary_key{};
         typename LowCardinalityDictionaryCache::CachedValuesPtr cached_values;
 
         if (is_shared_dict)
         {
-            dictionary_key = {column->getDictionary().getHash(), dict->size()};
+            dictionary_key = {column.getDictionary().getHash(), dict->size()};
             if (use_dictionary_cache)
                 cached_values = lcd_cache->get(dictionary_key);
         }
@@ -219,118 +163,37 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
         else
         {
-            saved_hash = column->getDictionary().tryGetSavedHash();
-            dictionary_holder = column->getDictionaryPtr();
+            saved_hash = column.getDictionary().tryGetSavedHash();
+            dictionary_holder = column.getDictionaryPtr();
 
-            if (use_dictionary_cache)
+            if (use_dictionary_cache && is_shared_dict)
             {
-                if (is_shared_dict)
-                {
-                    cached_values = std::make_shared<typename LowCardinalityDictionaryCache::CachedValues>();
-                    cached_values->saved_hash = saved_hash;
-                    cached_values->dictionary_holder = dictionary_holder;
-
-                    lcd_cache->set(dictionary_key, cached_values);
-                }
+                cached_values = std::make_shared<typename LowCardinalityDictionaryCache::CachedValues>();
+                cached_values->saved_hash = saved_hash;
+                cached_values->dictionary_holder = dictionary_holder;
+                lcd_cache->set(dictionary_key, cached_values);
             }
         }
-
-        if constexpr (has_mapped)
-        {
-            if (!mappedInTableOnly())
-                mapped_cache.resize(key_columns[0]->size());
-        }
-
-        visit_cache.assign(key_columns[0]->size(), VisitValue::Empty);
-
-        size_of_index_type = column->getSizeOfIndexType();
-        positions = column->getIndexesPtr().get();
     }
 
-    ALWAYS_INLINE void resetCache()
-    {
-        Base::resetCache();
+    /// An inline counter must be updated in its cell, so we cannot cache a copy.
+    [[nodiscard]] bool memoizes() const { return !mapped_in_table_only; }
 
-        if (filled_visit_cache_indexes.size() > visit_cache.size() / 4)
-            std::fill(visit_cache.begin(), visit_cache.end(), VisitValue::Empty);
-        else
-            for (UInt64 index : filled_visit_cache_indexes)
-                visit_cache[index] = VisitValue::Empty;
+    [[nodiscard]] const ColumnIndex & getIndexes() const { return positions; }
+    [[nodiscard]] size_t positionsCount() const { return positions_count; }
 
-        filled_visit_cache_indexes.clear();
-    }
-
-    [[nodiscard]] ALWAYS_INLINE size_t getIndexAt(size_t row) const
-    {
-        switch (size_of_index_type)
-        {
-            case sizeof(UInt8): return assert_cast<const ColumnUInt8 *>(positions)->getElement(row);
-            case sizeof(UInt16): return assert_cast<const ColumnUInt16 *>(positions)->getElement(row);
-            case sizeof(UInt32): return assert_cast<const ColumnUInt32 *>(positions)->getElement(row);
-            case sizeof(UInt64): return assert_cast<const ColumnUInt64 *>(positions)->getElement(row);
-            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
-        }
-    }
-
-    /// Get the key holder from the key columns for insertion into the hash table.
-    ALWAYS_INLINE auto getKeyHolder(size_t row, Arena & pool) const
-    {
-        return Base::getKeyHolder(getIndexAt(row), pool);
-    }
-
-    /// Resolves the source row through the dictionary before exposing the base method's padded key bytes.
-    /// Like `getKeyHolder`, it does not handle the `NULL` sentinel at dictionary index 0: the caller must
-    /// check `isNullAt` first. The adaptive aggregator, which uses it, rejects `LowCardinality` keys in
-    /// `adaptiveAggregatorRejectionReason`.
-    [[nodiscard]] std::string_view getKeyBytes(size_t row) const
-        requires requires (const Base & base) { base.getKeyBytes(row); }
-    {
-        return Base::getKeyBytes(getIndexAt(row));
-    }
+    [[nodiscard]] ALWAYS_INLINE bool isNullAt(size_t position) const { return is_nullable && position == 0; }
 
     template <typename Data>
-    ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row_, Arena & pool)
+    ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t position, Arena & pool)
     {
-        size_t row = getIndexAt(row_);
-
-        if (is_nullable && row == 0)
-        {
-            if (!mappedInTableOnly())
-                addFilledVisitIndex(row);
-            bool has_null_key = data.hasNullKeyData();
-            data.hasNullKeyData() = true;
-
-            if constexpr (has_mapped)
-            {
-                if (mappedInTableOnly())
-                    return EmplaceResult(data.getNullKeyData(), data.getNullKeyData(), !has_null_key);
-                visit_cache[row] = VisitValue::Found;
-                return EmplaceResult(data.getNullKeyData(), mapped_cache[0], !has_null_key);
-            }
-            else
-            {
-                visit_cache[row] = VisitValue::Found;
-                return EmplaceResult(!has_null_key);
-            }
-        }
-
-        if (visit_cache[row] == VisitValue::Found)
-        {
-            if constexpr (has_mapped)
-                return EmplaceResult(mapped_cache[row], mapped_cache[row], false);
-            else
-                return EmplaceResult(false);
-        }
-
-        if (!mappedInTableOnly())
-            addFilledVisitIndex(row);
-        auto key_holder = getKeyHolder(row_, pool);
+        auto key_holder = base.getKeyHolder(position, pool);
         auto key = keyHolderGetKey(key_holder);
 
         bool inserted = false;
         typename Data::LookupResult it;
-        if (row < saved_hash.size())
-            data.emplace(key_holder, it, inserted, saved_hash[row]);
+        if (position < saved_hash.size())
+            data.emplace(key_holder, it, inserted, saved_hash[position]);
         else
             data.emplace(key_holder, it, inserted);
 
@@ -338,195 +201,81 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         {
             auto & mapped = it->getMapped();
             if (inserted)
-            {
                 new (&mapped) Mapped();
-            }
-            if (mappedInTableOnly())
-                return EmplaceResult(mapped, mapped, inserted, std::move(key));
-            visit_cache[row] = VisitValue::Found;
-            mapped_cache[row] = mapped;
-            return EmplaceResult(mapped, mapped_cache[row], inserted, std::move(key));
+            return EmplaceResult(mapped, mapped, inserted, std::move(key));
         }
         else
-        {
-            visit_cache[row] = VisitValue::Found;
             return EmplaceResult(inserted);
-        }
     }
-
-    /// Calls `f(row)` for the rows of [row_begin, row_end) whose position `emplaceKey` has not found since `resetCache`.
-    /// For the other rows `emplaceKey` returns the cached result, which is never inserted.
-    template <typename F>
-    ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
-    {
-        const auto for_each_row = [&]<typename Index>(PaddedSpan<const Index> indexes)
-        {
-            const Index * index_data = indexes.data();
-            const VisitValue * visited = visit_cache.data();
-            for (size_t row = row_begin; row < row_end; ++row)
-            {
-                if (visited[index_data[row]] != VisitValue::Found) [[unlikely]]
-                {
-                    f(row);
-                    visited = visit_cache.data();
-                }
-            }
-        };
-
-        switch (size_of_index_type)
-        {
-            case sizeof(UInt8): for_each_row(assert_cast<const ColumnUInt8 &>(*positions).getData()); return;
-            case sizeof(UInt16): for_each_row(assert_cast<const ColumnUInt16 &>(*positions).getData()); return;
-            case sizeof(UInt32): for_each_row(assert_cast<const ColumnUInt32 &>(*positions).getData()); return;
-            case sizeof(UInt64): for_each_row(assert_cast<const ColumnUInt64 &>(*positions).getData()); return;
-            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
-        }
-    }
-
-    ALWAYS_INLINE bool isNullAt(size_t i)
-    {
-        if (!is_nullable)
-            return false;
-
-        return getIndexAt(i) == 0;
-    }
-
-    /// Whether a row of the block may have the NULL key, which `isNullAt` tells row by row: a nullable
-    /// dictionary may map any row to it. False means that no row has it.
-    [[nodiscard]] ALWAYS_INLINE bool mayHaveNullRows() const { return is_nullable; }
 
     template <typename Data>
-    ALWAYS_INLINE FindResult findKey(Data & data, size_t row_, Arena & pool)
+    ALWAYS_INLINE FindResult findKey(Data & data, size_t position, Arena & pool)
     {
-        size_t row = getIndexAt(row_);
-
-        if (is_nullable && row == 0)
-        {
-            if constexpr (has_mapped)
-                return FindResult(data.hasNullKeyData() ? &data.getNullKeyData() : nullptr, data.hasNullKeyData(), 0);
-            else
-                return FindResult(data.hasNullKeyData(), 0);
-        }
-
-        if (visit_cache[row] != VisitValue::Empty)
-        {
-            if constexpr (has_mapped)
-                return FindResult(&mapped_cache[row], visit_cache[row] == VisitValue::Found, 0);
-            else
-                return FindResult(visit_cache[row] == VisitValue::Found, 0);
-        }
-
-        auto key_holder = getKeyHolder(row_, pool);
+        auto key_holder = base.getKeyHolder(position, pool);
 
         typename Data::LookupResult it;
-        if (row < saved_hash.size())
-            it = data.find(keyHolderGetKey(key_holder), saved_hash[row]);
+        if (position < saved_hash.size())
+            it = data.find(keyHolderGetKey(key_holder), saved_hash[position]);
         else
             it = data.find(keyHolderGetKey(key_holder));
 
-        bool found = it;
-
-        size_t offset = 0;
-
-        if constexpr (FindResult::has_offset)
-            offset = found ? data.offsetInternal(it) : 0;
-
+        const bool found = it;
         if constexpr (has_mapped)
-        {
-            if (mappedInTableOnly())
-                return FindResult(found ? &it->getMapped() : nullptr, found, offset);
-        }
-
-        setVisited(row, found ? VisitValue::Found : VisitValue::NotFound);
-
-        if constexpr (has_mapped)
-        {
-            if (found)
-                mapped_cache[row] = it->getMapped();
-            return FindResult(&mapped_cache[row], found, offset);
-        }
+            return FindResult(found ? &it->getMapped() : nullptr, found, 0);
         else
-            return FindResult(found, offset);
-    }
-
-    /// Whether `forEachPositionCount` can count the rows [row_begin, row_end) in its 32-bit scratch.
-    [[nodiscard]] bool canCountPositions(size_t row_begin, size_t row_end) const
-    {
-        return size_of_index_type < sizeof(UInt64) && row_end - row_begin <= std::numeric_limits<UInt32>::max();
-    }
-
-    /// Calls `f(first_row, count)` once for every dictionary position that the rows [row_begin, row_end)
-    /// reference, in the order of their first rows, with the number of those rows. Requires `canCountPositions`.
-    /// With `skip_marked_rows`, the rows whose `skip_rows` byte is set are not counted.
-    template <bool skip_marked_rows = false, typename F>
-    void forEachPositionCount(size_t row_begin, size_t row_end, F && f, const UInt8 * skip_rows = nullptr)
-    {
-        const size_t dictionary_size = key_columns[0]->size();
-        if (position_counts.size() < dictionary_size)
-        {
-            position_counts.resize_fill(dictionary_size, 0);
-            position_first_rows.resize(dictionary_size);
-        }
-
-        counted_positions.clear();
-        const auto count_rows = [&](const auto & indexes)
-        {
-            const auto count_row = [&](size_t row)
-            {
-                const auto position = indexes[row];
-                const UInt32 old_count = position_counts[position];
-                ++position_counts[position];
-                if (old_count == 0)
-                {
-                    position_first_rows[position] = static_cast<UInt32>(row - row_begin);
-                    counted_positions.push_back(static_cast<UInt32>(position));
-                }
-            };
-
-            size_t row = row_begin;
-            if constexpr (skip_marked_rows)
-            {
-                for (; row + 64 <= row_end; row += 64)
-                    for (UInt64 kept = ~bytes64MaskToBits64Mask(skip_rows + row); kept; kept &= kept - 1)
-                        count_row(row + std::countr_zero(kept));
-            }
-            for (; row < row_end; ++row)
-            {
-                if constexpr (skip_marked_rows)
-                {
-                    if (skip_rows[row])
-                        continue;
-                }
-                count_row(row);
-            }
-        };
-
-        switch (size_of_index_type)
-        {
-            case sizeof(UInt8): count_rows(assert_cast<const ColumnUInt8 &>(*positions).getData()); break;
-            case sizeof(UInt16): count_rows(assert_cast<const ColumnUInt16 &>(*positions).getData()); break;
-            case sizeof(UInt32): count_rows(assert_cast<const ColumnUInt32 &>(*positions).getData()); break;
-            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for counting low cardinality positions.");
-        }
-
-        for (const UInt32 position : counted_positions)
-        {
-            const UInt32 count = position_counts[position];
-            position_counts[position] = 0;
-            f(row_begin + position_first_rows[position], count);
-        }
+            return FindResult(found, 0);
     }
 
     template <typename Data>
-    ALWAYS_INLINE size_t getHash(const Data & data, size_t row, Arena & pool)
+    ALWAYS_INLINE size_t getHash(const Data & data, size_t position, Arena & pool)
     {
-        row = getIndexAt(row);
-        if (row < saved_hash.size())
-            return saved_hash[row];
-
-        return Base::getHash(data, row, pool);
+        if (position < saved_hash.size())
+            return saved_hash[position];
+        return base.getHash(data, position, pool);
     }
+
+    ALWAYS_INLINE auto getKeyHolder(size_t position, Arena & pool) const { return base.getKeyHolder(position, pool); }
+
+    /// The adaptive aggregator, which reads the key bytes, rejects `LowCardinality` keys in
+    /// `adaptiveAggregatorRejectionReason`.
+    [[nodiscard]] std::string_view getKeyBytes(size_t position) const
+        requires requires(const Base & state) { state.getKeyBytes(size_t{}); }
+    {
+        return base.getKeyBytes(position);
+    }
+
+    [[nodiscard]] ALWAYS_INLINE bool mayHaveNullRows() const { return is_nullable; }
+
+    [[nodiscard]] bool keyViewsAreBlockStable() const { return base.keyViewsAreBlockStable(); }
+
+    void resetCache() { base.resetCache(); }
+
+private:
+    static const ColumnLowCardinality & getLowCardinalityColumn(const IColumn * column)
+    {
+        const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(column);
+        if (!low_cardinality_column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid aggregation key type for HashMethodSingleLowCardinalityColumn method. "
+                            "Excepted LowCardinality, got {}", column->getName());
+        return *low_cardinality_column;
+    }
+
+    Base base;
+    ColumnIndex positions;
+    size_t positions_count = 0;
+    bool is_nullable = false;
+    bool mapped_in_table_only = false;
+
+    /// Reuse the available dictionary hashes and compute any missing ones from the key.
+    std::span<const UInt64> saved_hash;
+
+    /// Holds the dictionary whose hashes `saved_hash` points to.
+    ColumnPtr dictionary_holder;
 };
+
+/// Translate logical rows to positions before hashing a single `LowCardinality` key.
+template <typename SingleColumnMethod, typename Mapped, bool use_cache>
+using HashMethodSingleLowCardinalityColumn = HashMethodIndexed<LowCardinalityKeySource<SingleColumnMethod, Mapped, use_cache>, Mapped>;
 
 class HashMethodSerializedContext : public HashMethodContext
 {
@@ -594,28 +343,9 @@ struct HashMethodSerialized
     /// The positions to serialize the rows of the current chunk into.
     mutable PODArray<char *> memories;
 
-    /// Dense cache of aggregate state pointers keyed by the linearized positions of the
-    /// `LowCardinality` dictionaries. It is enabled when every key is a non-nullable
-    /// `LowCardinality` column and the product of the dictionary sizes is small, so that a repeated
-    /// key tuple skips serializing and hashing the key entirely. The hash table still stores the
-    /// serialized key values, so the output, merge and spill paths are not affected.
-    static constexpr size_t lc_cache_max_size = 1 << 16;
-    using LcCacheValue = std::conditional_t<std::is_void_v<Mapped>, char *, Mapped>;
-    bool lc_cache_enabled = false;
-    std::vector<size_t> lc_strides;
-    ColumnRawPtrs lc_index_columns;
-    std::vector<LcCacheValue> lc_cache;
-    /// A sub-range state with more positions than slots hashes the position to a slot that remembers it.
-    struct LcHashedSlot
-    {
-        size_t position = 0;
-        LcCacheValue value = nullptr;
-    };
-    std::vector<LcHashedSlot> lc_hashed_cache;
-    size_t lc_hashed_shift = 0;
-    /// The rows a sub-range state's cache is valid for: the keys constant over them are not part of the position.
-    size_t lc_range_begin = 0;
-    size_t lc_range_end = 0;
+    using PositionCache = SerializedKeyPositionCache<std::conditional_t<Base::has_mapped, Mapped, char *>, for_sub_range>;
+    std::optional<PositionCache> position_cache;
+
     /// Scratch for the non-batch `getKeyHolder`: the serialized key bytes must
     /// outlive `emplaceKey`, because the pre-emplace key snapshot returned in
     /// `EmplaceResult` is consumed after it returns (the top-K heap persists it).
@@ -677,7 +407,7 @@ struct HashMethodSerialized
         if constexpr (!nullable && Base::has_mapped)
         {
             if (!hash_serialized_context->settings.simple_count)
-                initLowCardinalityCache(row_range);
+                position_cache = PositionCache::tryCreate(key_columns, row_range);
         }
 
         if constexpr (prealloc)
@@ -719,118 +449,14 @@ struct HashMethodSerialized
         }
     }
 
-    /// Set up the `LowCardinality` position cache when every key column is a non-nullable `LowCardinality`: a dense array
-    /// when the product of the dictionary sizes is small enough, otherwise (sub-range states only) a hashed one.
-    void initLowCardinalityCache(RowRange row_range)
-    {
-        if (keys_size < 2)
-            return;
-
-        size_t range_begin = 0;
-        size_t range_end = 0;
-        if constexpr (for_sub_range)
-        {
-            range_end = std::min(row_range.end, key_columns[0]->size());
-            range_begin = std::min(row_range.begin, range_end);
-            /// A slot is filled at the second row of a key new to the table, so it first hits at the third.
-            if (range_end - range_begin < 3)
-                return;
-        }
-
-        std::vector<size_t> dict_sizes;
-        dict_sizes.reserve(keys_size);
-        size_t product = 1;
-        constexpr size_t max_product = for_sub_range ? std::numeric_limits<size_t>::max() : lc_cache_max_size;
-
-        for (size_t i = 0; i < keys_size; ++i)
-        {
-            const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[i]);
-            if (!low_cardinality || low_cardinality->getDictionary().nestedColumnIsNullable())
-                return;
-
-            const size_t dict_size = low_cardinality->getDictionary().size();
-
-            if constexpr (for_sub_range)
-            {
-                if (isConstantOnRange(low_cardinality->getIndexes(), range_begin, range_end))
-                    continue;
-            }
-
-            if (dict_size == 0 || product > max_product / dict_size)
-                return;
-
-            product *= dict_size;
-            dict_sizes.push_back(dict_size);
-            lc_index_columns.push_back(low_cardinality->getIndexesPtr().get());
-        }
-
-        const size_t num_cached_keys = dict_sizes.size();
-        lc_strides.assign(num_cached_keys, 1);
-        for (size_t i = num_cached_keys; i > 1; --i)
-            lc_strides[i - 2] = lc_strides[i - 1] * dict_sizes[i - 1];
-
-        lc_cache_enabled = true;
-        if constexpr (for_sub_range)
-        {
-            lc_range_begin = range_begin;
-            lc_range_end = range_end;
-            /// At most twice the rows of the range, however large the dictionaries are.
-            const size_t slots = std::min(std::bit_ceil(2 * (range_end - range_begin)), lc_cache_max_size);
-            if (product > slots)
-            {
-                lc_hashed_cache.assign(slots, {});
-                lc_hashed_shift = 64 - std::countr_zero(slots);
-                return;
-            }
-        }
-        lc_cache.assign(product, nullptr);
-    }
-
-    static bool isConstantOnRange(const IColumn & column, size_t begin, size_t end)
-    {
-        if (end - begin < 2)
-            return true;
-        const size_t width = column.sizeOfValueIfFixed();
-        const char * data = column.getRawData().data() + begin * width;
-        return memcmp(data, data + width, (end - begin - 1) * width) == 0;
-    }
-
-    ALWAYS_INLINE size_t getLowCardinalityPosition(size_t row) const
-    {
-        size_t position = 0;
-        for (size_t i = 0; i < lc_index_columns.size(); ++i)
-            position += lc_index_columns[i]->getUInt(row) * lc_strides[i];
-        return position;
-    }
-
-    ALWAYS_INLINE LcCacheValue & getLowCardinalityCacheSlot(size_t row)
-    {
-        const size_t position = getLowCardinalityPosition(row);
-        if constexpr (for_sub_range)
-        {
-            chassert(row >= lc_range_begin && row < lc_range_end);
-            if (lc_hashed_shift)
-            {
-                LcHashedSlot & slot = lc_hashed_cache[common::mulIgnoreOverflow(position, 0x9E3779B97F4A7C15ULL) >> lc_hashed_shift];
-                if (slot.position != position)
-                {
-                    slot.position = position;
-                    slot.value = nullptr;
-                }
-                return slot.value;
-            }
-        }
-        return lc_cache[position];
-    }
-
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
         if constexpr (Base::has_mapped)
         {
-            if (lc_cache_enabled)
+            if (position_cache)
             {
-                LcCacheValue & cached = getLowCardinalityCacheSlot(row);
+                auto & cached = (*position_cache)[row];
                 if (cached != nullptr)
                     return EmplaceResult(cached, cached, false);
 
@@ -848,9 +474,9 @@ struct HashMethodSerialized
     {
         if constexpr (Base::has_mapped)
         {
-            if (lc_cache_enabled)
+            if (position_cache)
             {
-                LcCacheValue & cached = getLowCardinalityCacheSlot(row);
+                auto & cached = (*position_cache)[row];
                 if (cached != nullptr)
                     return FindResult(&cached, true, 0);
             }
@@ -882,10 +508,9 @@ struct HashMethodSerialized
             return;
         }
 
-        /// The hashes are computed together with the serialization of the keys, see `getPrecomputedHash`.
+        /// Replicated indexes can start with `[2, 0]`. Looking up position 2 first tells us
+        /// nothing about position 0. Only `skipRowsBefore` can exclude a prefix from hashing.
         precomputed_hashes.resize(row_sizes.size());
-        /// The keys of the rows below the first one may be not serialized, see `skipRowsBefore`.
-        hashed_rows = std::max(hashed_rows, first_row);
     }
 
     /// The top-K filter of `Aggregator` skips rows without a lookup, but the precomputed hashes would hash and prefetch them.
@@ -980,8 +605,13 @@ struct HashMethodSerialized
 
     bool shouldUseBatchSerialize() const
     {
+        /// Serializing a whole block expands replicated strings even on a position cache hit.
+        /// Reuse a single key buffer instead.
+        if (std::ranges::any_of(key_columns, [](const auto * key) { return key->isReplicated(); }))
+            return false;
+
 #if defined(__aarch64__)
-        // On ARM64 architectures, always use batch serialization, otherwise it would cause performance degradation in related perf tests.
+        /// For the remaining inputs, batch serialization is faster on ARM64.
         return true;
 #endif
 

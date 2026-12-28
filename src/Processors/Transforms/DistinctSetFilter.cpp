@@ -1,10 +1,12 @@
 #include <Processors/Transforms/DistinctSetFilter.h>
+#include <base/scope_guard.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/IndexedBlockView.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -13,12 +15,18 @@
 #include <DataTypes/NullableUtils.h>
 #include <Common/BitHelpers.h>
 #include <Common/ColumnsHashing.h>
+#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
+
+namespace ProfileEvents
+{
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -220,6 +228,8 @@ std::pair<IColumn::Filter, size_t> DistinctLowCardinalityFilter::buildMask(const
 namespace
 {
 
+using FirstReferenceRows = PaddedPODArray<size_t>;
+
 /// Builds the `DISTINCT` filter for a chunk: `filter[i] == 1` for rows whose key was not in the set yet (the
 /// rows are inserted into the set). `mask[i] == 0` marks rows excluded from the deduplication - known
 /// duplicates by the `LowCardinality` dictionary index, or `NULL`-key rows in the `skip_null_keys` mode -
@@ -274,24 +284,27 @@ NO_INLINE size_t buildDistinctFilterWithInsertionCheck(
     IColumn::Filter & filter,
     const size_t rows,
     SetVariants & variants,
-    const DistinctSetFilter::InsertionCheck & can_insert)
+    const DistinctSetFilter::InsertionCheck & can_insert,
+    const ColumnIndex * value_indexes = nullptr)
 {
-    typename Method::State state(key_columns, key_sizes, /*context=*/ nullptr);
+    typename Method::State state(
+        key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = value_indexes != nullptr, .asks_few_rows = value_indexes != nullptr});
     for (size_t i = 0; i < rows; ++i)
     {
-        if (state.findKey(method.data, i, variants.string_pool).isFound())
+        const size_t position = value_indexes ? value_indexes->getIndexAt(i) : i;
+        if (state.findKey(method.data, position, variants.string_pool).isFound())
         {
             filter[i] = 0;
             continue;
         }
 
-        if (!can_insert(variants.estimateGrowthMemory(key_columns, i, 1)))
+        if (!can_insert(variants.estimateGrowthMemory(key_columns, position, 1)))
         {
             std::fill(filter.begin() + i, filter.end(), 0);
             return i;
         }
 
-        const auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
+        const auto emplace_result = state.emplaceKey(method.data, position, variants.string_pool);
         chassert(emplace_result.isInserted());
         filter[i] = 1;
     }
@@ -334,7 +347,6 @@ void markLowCardinalityNullRows(const ColumnLowCardinality & column, IColumn::Fi
 DistinctSetFilter::DistinctSetFilter(
     const Block & header, const Names & columns, const SizeLimits & set_size_limits_, bool skip_null_keys_)
     : key_columns_pos(calculateDistinctKeyColumnsPositions(header, columns))
-    , non_constant_columns_pos(calculateDistinctKeyColumnsPositions(header, {}))
     , data(std::make_unique<SetVariants>())
     , set_size_limits(set_size_limits_)
     , skip_null_keys(skip_null_keys_)
@@ -455,31 +467,33 @@ void DistinctSetFilter::initialize(const ColumnRawPtrs & key_columns)
     data->init(SetVariants::chooseMethod(key_columns, key_sizes));
 }
 
-void DistinctSetFilter::dropRepeatedRows(Chunk & chunk) const
+const IndexedValues * DistinctSetFilter::getIndexedKeys(const Columns & columns) const
 {
-    const size_t num_rows = chunk.getNumRows();
-    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, key_columns_pos);
-    if (!groups || groups->num_groups == num_rows)
-        return;
-
-    auto columns = chunk.detachColumns();
-    const size_t rows_left = filterRowsOfGroups(columns, *groups, 1);
-    chunk.setColumns(std::move(columns), rows_left);
+    return skip_null_keys ? nullptr : indexed_keys.find(columns, key_columns_pos);
 }
 
 void DistinctSetFilter::prepareForInsert(Chunk & chunk)
 {
     chassert(hasKeyColumns());
 
-    dropRepeatedRows(chunk);
-    materializeChunk(chunk, non_constant_columns_pos);
+    /// Expand only the keys the hash set will read by row. Indexed keys can
+    /// reuse their mapping, and the remaining columns only need to support filtering.
+    const auto * keys = getIndexedKeys(chunk.getColumns());
+    if (!keys)
+        materializeChunk(chunk, key_columns_pos);
+
     if (data->empty())
-        initialize(getHashedKeyColumns(chunk.getColumns()).columns);
+        initialize(keys ? getRawColumnPointers(keys->values) : getHashedKeyColumns(chunk.getColumns()).columns);
 }
 
 size_t DistinctSetFilter::estimateGrowthMemory(const Chunk & chunk) const
 {
-    size_t growth_memory = data->estimateGrowthMemory(getHashedKeyColumns(chunk.getColumns()).columns, 0, chunk.getNumRows());
+    /// All rows at one stored position contribute at most one new set entry.
+    size_t growth_memory = 0;
+    if (const auto * keys = getIndexedKeys(chunk.getColumns()))
+        growth_memory = data->estimateGrowthMemory(getRawColumnPointers(keys->values), 0, keys->values.front()->size());
+    else
+        growth_memory = data->estimateGrowthMemory(getHashedKeyColumns(chunk.getColumns()).columns, 0, chunk.getNumRows());
     if (key_columns_pos.size() == 1)
     {
         const size_t bitmap_growth = lc_filter.estimateGrowthMemory(*chunk.getColumns()[key_columns_pos.front()]);
@@ -498,9 +512,16 @@ size_t DistinctSetFilter::estimateFilteringMemory(const Chunk & chunk) const
     const size_t mask_bytes = roundUpToPowerOfTwoOrZero(
         chunk.getNumRows() * sizeof(IColumn::Filter::value_type) + IColumn::Filter::pad_left + IColumn::Filter::pad_right);
     const size_t num_masks = skip_null_keys ? 4 : 2;
-    /// Packed keys live through insertion but are released before filtering copies the columns.
-    const size_t prepared_keys_bytes = data->estimatePreparedKeysMemory(chunk.getNumRows(), key_sizes);
-    return std::max<size_t>(chunk.allocatedBytes(), prepared_keys_bytes) + num_masks * mask_bytes;
+
+    /// Indexed hash keys reserve one first row per stored position. Like packed keys, these
+    /// row numbers are released before filtering copies the columns.
+    const auto * indexed_hash_keys = data->type == SetVariants::Type::hashed ? getIndexedKeys(chunk.getColumns()) : nullptr;
+    const size_t insertion_bytes = indexed_hash_keys
+        ? PODArrayDetails::minimum_memory_for_elements(
+            indexed_hash_keys->values.front()->size(), sizeof(FirstReferenceRows::value_type),
+            FirstReferenceRows::pad_left, FirstReferenceRows::pad_right)
+        : data->estimatePreparedKeysMemory(chunk.getNumRows(), key_sizes);
+    return std::max<size_t>(chunk.allocatedBytes(), insertion_bytes) + num_masks * mask_bytes;
 }
 
 Chunk DistinctSetFilter::filter(Chunk chunk)
@@ -527,15 +548,15 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterWithInsertionCheck(Chun
 /// of the whole chunk without per-key budget checks.
 DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert)
 {
-    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
-    /// is prepared: `prepareForInsert` has dropped the repeated rows of it already.
-    const size_t num_input_rows = chunk.getNumRows();
-    if (!can_insert)
-        dropRepeatedRows(chunk);
+    if (const auto * keys = getIndexedKeys(chunk.getColumns()))
+    {
+        SCOPE_EXIT({ indexed_keys.clear(); });
+        return filterIndexedKeys(std::move(chunk), *keys, can_insert);
+    }
 
-    /// The hash-set methods require materialized keys. Header constants are excluded from the keys
-    /// and can remain compact when filtering the output.
-    materializeChunk(chunk, non_constant_columns_pos);
+    /// The indexed path returned above. Expand the remaining keys for the hash
+    /// set, leaving payload columns and header constants untouched.
+    materializeChunk(chunk, key_columns_pos);
 
     const auto num_rows = chunk.getNumRows();
     auto columns = chunk.detachColumns();
@@ -576,7 +597,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
         /// An empty mask means that this chunk contains no candidate rows.
         if (lc_mask && lc_mask->empty())
-            return {{}, num_input_rows};
+            return {{}, num_rows};
     }
 
     /// The `NULL`-key rows and the rows that are known duplicates by their `LowCardinality` index are
@@ -598,7 +619,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
     const auto old_set_size = data->getTotalRowCount();
     IColumn::Filter filter_values(num_rows);
-    size_t processed_rows = num_input_rows;
+    size_t processed_rows = num_rows;
 
     data->callOnMethod([&](auto & method)
     {
@@ -620,6 +641,80 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
         }
     });
 
+    chunk.setColumns(std::move(columns), num_rows);
+    return keepNewRows(std::move(chunk), filter_values, old_set_size, processed_rows);
+}
+
+DistinctSetFilter::FilterResult DistinctSetFilter::filterIndexedKeys(
+    Chunk chunk, const IndexedValues & keys, const InsertionCheck * can_insert)
+{
+    const size_t num_rows = chunk.getNumRows();
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    auto values = getRawColumnPointers(keys.values);
+    Columns normalized_keys;
+    replaceNegativeZeros(values, normalized_keys);
+
+    if (data->empty())
+        initialize(values);
+
+    const auto old_set_size = data->getTotalRowCount();
+    size_t processed_rows = num_rows;
+    IColumn::Filter filter_values(num_rows, 0);
+    data->callOnMethod([&](auto & method)
+    {
+        if (can_insert)
+        {
+            processed_rows = buildDistinctFilterWithInsertionCheck(
+                method, values, key_sizes, filter_values, num_rows, *data, *can_insert, &keys.indexes);
+            return;
+        }
+
+        /// Different positions can hold equal keys, so insert them in first occurrence order.
+        using Method = std::decay_t<decltype(method)>;
+        const size_t num_values = values.front()->size();
+        size_t visited = 0;
+        if constexpr (std::is_same_v<Method, SetMethodHashed<typename Method::Data>>)
+        {
+            /// After `ARRAY JOIN`, first occurrences often visit positions 0, 1, ... in order.
+            /// Give `HashMethodHashed` that exact range so it can prepare the hashes in batches.
+            FirstReferenceRows first_rows;
+            first_rows.reserve_exact(num_values);
+            bool is_prefix = true;
+            keys.indexes.forEachFirstReference(num_values, 0, num_rows, [&](size_t row, size_t position)
+            {
+                is_prefix &= position == first_rows.size();
+                first_rows.push_back(row);
+            });
+            visited = first_rows.size();
+            typename Method::State state(values, key_sizes, nullptr,
+                {.end = is_prefix ? visited : num_values, .skips_rows = !is_prefix, .asks_few_rows = !is_prefix});
+            const ColumnIndexView indexes(keys.indexes);
+            for (size_t i = 0; i < visited; ++i)
+            {
+                const size_t row = first_rows[i];
+                const size_t position = is_prefix ? i : indexes[row];
+                filter_values[row] = state.emplaceKey(method.data, position, data->string_pool).isInserted();
+            }
+        }
+        else
+        {
+            typename Method::State state(values, key_sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
+            keys.indexes.forEachFirstReference(num_values, 0, num_rows, [&](size_t row, size_t position)
+            {
+                filter_values[row] = state.emplaceKey(method.data, position, data->string_pool).isInserted();
+                ++visited;
+            });
+        }
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - visited);
+    });
+
+    return keepNewRows(std::move(chunk), filter_values, old_set_size, processed_rows);
+}
+
+DistinctSetFilter::FilterResult DistinctSetFilter::keepNewRows(
+    Chunk chunk, const IColumn::Filter & filter_values, size_t old_set_size, size_t processed_rows)
+{
     const auto new_set_size = data->getTotalRowCount();
     const size_t num_selected = new_set_size - old_set_size;
 
@@ -633,14 +728,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
     if (num_selected == 0)
         return {{}, processed_rows};
 
-    /// When every row is a new distinct value, the columns are kept unchanged, without copying.
-    if (num_selected != num_rows)
-    {
-        for (auto & column : columns)
-            column = column->filter(filter_values, num_selected);
-    }
-
-    chunk.setColumns(std::move(columns), num_selected);
+    chunk.filter(filter_values, num_selected);
     return {std::move(chunk), processed_rows};
 }
 

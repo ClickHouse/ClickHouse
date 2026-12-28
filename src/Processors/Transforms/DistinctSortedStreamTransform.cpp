@@ -1,12 +1,15 @@
 #include <Processors/Transforms/DistinctSortedStreamTransform.h>
 
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnConst.h>
-#include <Common/typeid_cast.h>
+#include <Columns/ColumnSparse.h>
 #include <Core/SortCursor.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -26,17 +29,6 @@ namespace ErrorCodes
 /// Poll cancellation every this many rows while skipping plain (no-hash-table) ranges,
 /// so KILL QUERY interrupts long equal-key runs instead of waiting for the whole chunk.
 constexpr size_t poll_interval = 4096;
-
-namespace
-{
-/// The column and row holding the value at `row`: a constant holds it once, in its nested column.
-std::pair<const IColumn *, size_t> getValueSource(const IColumn & column, size_t row)
-{
-    if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
-        return {&const_column->getDataColumn(), 0};
-    return {&column, row};
-}
-}
 
 DistinctSortedStreamTransform::DistinctSortedStreamTransform(
     SharedHeader header_,
@@ -165,11 +157,7 @@ void DistinctSortedStreamTransform::saveLatestKey(const size_t row_pos)
 {
     prev_chunk_latest_key.clear();
     for (const auto & col : sorted_columns)
-    {
-        const auto [source, source_row] = getValueSource(*col, row_pos);
-        prev_chunk_latest_key.emplace_back(source->cloneEmpty());
-        prev_chunk_latest_key.back()->insertFrom(*source, source_row);
-    }
+        prev_chunk_latest_key.push_back(col->getFullRow(row_pos));
 }
 
 bool DistinctSortedStreamTransform::isLatestKeyFromPrevChunk(const size_t row_pos) const
@@ -187,8 +175,8 @@ bool DistinctSortedStreamTransform::isLatestKeyFromPrevChunk(const size_t row_po
                 i,
                 sorted_column.getFamilyName());
 
-        const auto [rhs, rhs_row] = getValueSource(sorted_column, row_pos);
-        const int res = prev_chunk_latest_key[i]->compareAt(0, rhs_row, *rhs, sorted_columns_descr[i].nulls_direction);
+        const int res = prev_chunk_latest_key[i]->compareAtWithDifferentRepresentations(
+            0, row_pos, sorted_column, sorted_columns_descr[i].nulls_direction);
         if (res != 0)
             return false;
     }
@@ -241,10 +229,17 @@ void DistinctSortedStreamTransform::transform(Chunk & chunk)
     if (unlikely(0 == chunk_rows))
         return;
 
-    removeSpecialColumnRepresentations(chunk);
-    materializeChunk(chunk, materialized_columns_pos);
-
+    /// Within a chunk, `getEqualRangeEndAssumeSorted` can compare replicated rows
+    /// directly. Across chunks, `isLatestKeyFromPrevChunk` compares the saved boundary
+    /// row even if the next chunk uses a different representation. Only the remaining
+    /// keys need expansion for the hash set.
     Columns input_columns = chunk.detachColumns();
+    for (const auto pos : materialized_columns_pos)
+    {
+        const bool sorted = std::ranges::find(sorted_columns_pos, pos) != sorted_columns_pos.end();
+        if (!sorted || !input_columns[pos]->isReplicated())
+            input_columns[pos] = removeSpecialRepresentations(input_columns[pos]->convertToFullColumnIfConst());
+    }
     /// split input columns into sorted and other("non-sorted") columns
     initChunkProcessing(input_columns);
     key_runs.reset(sorted_columns.size());
@@ -340,19 +335,9 @@ void DistinctSortedStreamTransform::transform(Chunk & chunk)
 
     saveLatestKey(chunk_rows - 1);
 
-    if (output_rows == chunk_rows)
-    {
-        /// Every row is a new distinct value: keep the chunk unchanged, without copying it.
-        chunk.setColumns(std::move(input_columns), chunk_rows);
-    }
-    else
-    {
-        /// apply the built filter
-        for (auto & input_column : input_columns)
-            input_column = input_column->filter(filter, output_rows);
-
-        chunk.setColumns(std::move(input_columns), output_rows);
-    }
+    if (output_rows != chunk_rows)
+        ColumnBatch(input_columns).filter(filter, output_rows);
+    chunk.setColumns(std::move(input_columns), output_rows);
 
     /// Update total output rows and check limits. The size limits are checked before the limit
     /// hint, matching DistinctTransform: in the `throw` overflow mode `check` throws, and a limit

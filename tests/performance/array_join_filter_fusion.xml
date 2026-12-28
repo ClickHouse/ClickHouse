@@ -7,7 +7,7 @@
          Note on lazy replication: master already wraps large/variable passenger columns (e.g. String) in
          a lazy ColumnReplicated whose filter is index-only, so for those columns there is little to gain.
          The fusion win shows up where replication is actually eager: a fixed-width passenger that
-         `isLazyReplicationUseful` skips (UInt64), or String with `enable_lazy_columns_replication = 0`. -->
+         `ColumnReplicated::isUsefulFor` skips (UInt64), or String with `enable_lazy_columns_replication = 0`. -->
     <create_query>
         CREATE TABLE array_join_filter_fusion (id UInt64, arr Array(String), payload String)
         ENGINE = MergeTree ORDER BY id

@@ -1,0 +1,9 @@
+	empty	1	3
+a	present	\N	3
+b		\N	3
+\N		\N	3
+	empty	1
+a	present	\N
+b	\N	\N
+\N	\N	\N
+['','a']

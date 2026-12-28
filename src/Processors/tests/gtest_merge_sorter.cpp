@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
@@ -25,7 +26,11 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Sources/SourceFromChunks.h>
+#include <Processors/Transforms/MergeSorter.h>
+#include <Processors/Transforms/MergeSortingTransform.h>
+#include <QueryPipeline/QueryPipeline.h>
 
 using namespace DB;
 
@@ -257,6 +262,27 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
     }
 }
 
+TEST(MergeSorter, ShortTailReservesOnlyRemainingRows)
+{
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
+    constexpr size_t block_size = 4096;
+
+    /// The last row can come from the end of the input or from a limit inside the input.
+    for (const size_t limit : {size_t{0}, block_size + 1})
+    {
+        const size_t rows = limit ? 2 * block_size : block_size + 1;
+        Chunks chunks;
+        chunks.emplace_back(Columns{ColumnUInt64::create(rows, 1), ColumnUInt64::create(rows, 2)}, rows);
+        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit);
+        const auto full = sorter.read();
+        const auto tail = sorter.read();
+        ASSERT_EQ(full.getNumRows(), block_size);
+        ASSERT_EQ(tail.getNumRows(), 1);
+        EXPECT_LT(tail.allocatedBytes(), full.allocatedBytes());
+        EXPECT_FALSE(sorter.read());
+    }
+}
+
 TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
@@ -270,6 +296,152 @@ TEST(MergeSorter, PreserveRowsKeepsDuplicates)
         if (limit && limit < expected.size())
             expected.resize(limit);
         EXPECT_EQ(readPayloads(sorter, 2), expected);
+    }
+}
+
+TEST(MergeSorter, SharedStringValues)
+{
+    const auto type = DB::make_intrusive<DataTypeString>();
+    const auto header = makeHeader(type);
+    auto strings = type->createColumn();
+    strings->insert("c");
+    strings->insert("a");
+    strings->insert("b");
+    ColumnPtr dictionary = std::move(strings);
+    auto numbers = ColumnUInt64::create();
+    for (UInt64 value : {3u, 1u, 2u})
+        numbers->insertValue(value);
+    const ColumnPtr payload = std::move(numbers);
+
+    Chunks chunks;
+    for (UInt8 first : {UInt8{1}, UInt8{2}})
+    {
+        auto indexes = ColumnUInt8::create();
+        indexes->insertValue(first);
+        indexes->insertValue(0);
+        ColumnPtr mapping = std::move(indexes);
+        chunks.emplace_back(Columns{ColumnReplicated::create(dictionary, mapping), ColumnReplicated::create(payload, mapping)}, 2);
+    }
+    MergeSorter sorter(header, std::move(chunks), ascending(), 2, 0);
+    String merged;
+    while (auto chunk = sorter.read())
+    {
+        const auto & key = chunk.getColumns().front();
+        ASSERT_TRUE(key->isReplicated());
+        const auto & keys = assert_cast<const ColumnReplicated &>(*key);
+        const auto & values = assert_cast<const ColumnReplicated &>(*chunk.getColumns().back());
+        EXPECT_EQ(keys.getNestedColumn(), dictionary);
+        EXPECT_EQ(values.getNestedColumn(), payload);
+        EXPECT_EQ(keys.getIndexesColumn(), values.getIndexesColumn());
+        for (size_t i = 0; i < chunk.getNumRows(); ++i)
+            merged += key->getDataAt(i);
+    }
+    EXPECT_EQ(merged, "abcc");
+}
+
+TEST(MergeSorter, BufferPreservesOverlappingDictionaries)
+{
+    const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
+    auto strings = ColumnString::create();
+    strings->insert("c");
+    strings->insert("a");
+    strings->insert("b");
+    const ColumnPtr dictionary = std::move(strings);
+
+    /// Each chunk omits one key. The merge can still copy only indexes if buffering
+    /// preserves the common dictionary until both chunks reach the writer.
+    Chunks chunks;
+    for (UInt8 first : {UInt8{1}, UInt8{2}})
+    {
+        auto indexes = ColumnUInt8::create();
+        indexes->getData() = {first, first, 0, 0};
+        auto key = ColumnReplicated::create(dictionary, ColumnPtr(std::move(indexes)));
+        chunks.emplace_back(Columns{std::move(key), ColumnUInt64::create(4, first)}, 4);
+    }
+
+    auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
+    auto sort = std::make_shared<MergeSortingTransform>(
+        header, ascending(), /*max_merged_block_size_=*/ 4, 0, 0, false, 0, 0., 0, 0, 0, nullptr, 0, 0);
+    connect(source->getPort(), sort->getInputs().front());
+    auto processors = std::make_shared<Processors>(Processors{source, sort});
+    QueryPipeline pipeline(QueryPlanResourceHolder{}, processors, &sort->getOutputs().front());
+    PullingPipelineExecutor executor(pipeline);
+
+    Chunk chunk;
+    String merged;
+    while (executor.pull(chunk))
+    {
+        const auto & key = chunk.getColumns().front();
+        ASSERT_TRUE(key->isReplicated());
+        EXPECT_EQ(assert_cast<const ColumnReplicated &>(*key).getNestedColumn(), dictionary);
+        for (size_t row = 0; row < chunk.getNumRows(); ++row)
+            merged += key->getDataAt(row);
+    }
+    EXPECT_EQ(merged, "aabbcccc");
+}
+
+TEST(MergeSorter, MixedPayloadAcrossOutputBlocks)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// The first range spans multiple batches of deferred copies. The second output
+    /// block contains both replicated rows and ordinary strings, truncated by the limit.
+    auto strings = ColumnString::create();
+    strings->insert("a");
+    strings->insert("b");
+    auto indexes = ColumnUInt8::create();
+    for (size_t i = 0; i < 600; ++i)
+        indexes->insertValue(i % 2);
+    Chunks chunks;
+    chunks.emplace_back(Columns{ColumnUInt64::create(600, 1), ColumnReplicated::create(MutableColumnPtr(std::move(strings)), std::move(indexes))}, 600);
+    auto tail = ColumnString::create();
+    tail->insert("c");
+    tail->insert("d");
+    chunks.emplace_back(Columns{ColumnUInt64::create(2, 2), std::move(tail)}, 2);
+
+    MergeSorter sorter(header, std::move(chunks), ascending(), 500, 601);
+    size_t row = 0;
+    while (auto chunk = sorter.read())
+    {
+        const auto & payload = chunk.getColumns().back();
+        for (size_t i = 0; i < chunk.getNumRows(); ++i, ++row)
+            EXPECT_EQ(payload->getDataAt(i), row == 600 ? "c" : (row % 2 ? "b" : "a"));
+    }
+    EXPECT_EQ(row, 601);
+}
+
+TEST(MergeSorter, MixedReplicatedPayloadSizes)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// Alternate the sources. Reusing the long value requires finding it again
+    /// after inserting a short value. When both sizes are close, bulk copies win.
+    for (size_t short_size : {16, 768})
+    {
+        const String short_value(short_size, 's');
+        const String long_value(1024, 'l');
+        Chunks chunks;
+        for (UInt64 source : {0u, 1u})
+        {
+            auto keys = ColumnUInt64::create();
+            keys->getData() = {source, source + 2};
+            auto values = ColumnString::create();
+            values->insert(source ? long_value : short_value);
+            auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(values)), ColumnUInt8::create(2, UInt8{0}));
+            chunks.emplace_back(Columns{std::move(keys), std::move(payload)}, 2);
+        }
+
+        MergeSorter sorter(header, std::move(chunks), ascending(), 4, 0);
+        auto chunk = sorter.read();
+        ASSERT_EQ(chunk.getNumRows(), 4);
+        const auto & payload = chunk.getColumns().back();
+        EXPECT_EQ(payload->isReplicated(), short_size == 16);
+        for (size_t row = 0; row < 4; ++row)
+            EXPECT_EQ(payload->getDataAt(row), row % 2 ? long_value : short_value);
     }
 }
 
@@ -297,6 +469,37 @@ TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
         const std::vector<UInt64> expected = mode == MergeSorter::Mode::PreserveRows
             ? std::vector<UInt64>{100, 300, 200, 201, 301} : std::vector<UInt64>{100, 200, 201, 301};
         EXPECT_EQ(readPayloads(sorter, 2), expected);
+    }
+}
+
+TEST(MergeSorter, PreferredBytesAccountForExpandedPayload)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// Two short inputs expand to about 512 bytes per row, so a 64 KiB block
+    /// holds about 128 rows. With one large input the short one still expands,
+    /// even though the output can retain indexes for the large values.
+    for (const size_t second_width : {512, 4096})
+    {
+        Chunks chunks;
+        for (char value : {'a', 'b'})
+        {
+            auto strings = ColumnString::create();
+            strings->insert(String(value == 'a' ? 512 : second_width, value));
+            auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(strings)), ColumnUInt8::create(1024, UInt8{0}));
+            chunks.emplace_back(Columns{ColumnUInt64::create(1024, value == 'a' ? 1 : 2), std::move(payload)}, 1024);
+        }
+
+        MergeSorter sorter(header, std::move(chunks), ascending(), 1024, 0, MergeSorter::Mode::PreserveRows, 64 * 1024);
+        if (second_width == 512)
+            EXPECT_EQ(sorter.getMaxMergedBlockSize(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
+        else
+            EXPECT_LE(sorter.getMaxMergedBlockSize(), 256);
+        const auto first = sorter.read();
+        ASSERT_EQ(first.getNumRows(), sorter.getMaxMergedBlockSize());
+        EXPECT_EQ(first.getColumns().back()->getDataAt(0), String(512, 'a'));
     }
 }
 

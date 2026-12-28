@@ -85,6 +85,10 @@ struct JoinRightColumnsData
 {
     [[nodiscard]] MatchWord * matchWordsOf(size_t k) const { return match_words + k * words_stride; }
 
+    /// Finishing one left row can take the call past the limit, for example when
+    /// one key has 100 candidate pairs and the limit is 64.
+    [[nodiscard]] size_t remainingRows() const { return added_rows < max_joined_rows ? max_joined_rows - added_rows : 0; }
+
     const Functions & functions;
     const Tables tables;
     AddedColumns & added_columns;

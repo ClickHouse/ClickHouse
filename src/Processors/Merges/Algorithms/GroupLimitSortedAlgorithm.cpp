@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <limits>
 
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
 #include <base/arithmeticOverflow.h>
 
 namespace DB

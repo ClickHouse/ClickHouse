@@ -236,12 +236,7 @@ IProcessor::Status NegativeOffsetTransform::tryPushRemainingChunkPrefix()
     /// Push the prefix that leaves exactly 'offset' queued.
     const UInt64 take = queued_row_count - offset;
 
-    const UInt64 num_columns = chunk.getNumColumns();
-    auto columns = chunk.detachColumns();
-    for (UInt64 i = 0; i < num_columns; ++i)
-        columns[i] = columns[i]->cut(0, take);
-
-    chunk.setColumns(std::move(columns), take);
+    chunk.cut(0, take);
 
     /// Remove the remaining rows after the cut.
     queued_row_count -= (front_chunk_rows - take);

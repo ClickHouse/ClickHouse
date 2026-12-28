@@ -1,4 +1,5 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 
@@ -498,13 +499,15 @@ void LazyMaterializingTransform::prepareLazyChunk()
 
     {
         Stopwatch permute_watch;
-        for (auto & col : lazy_columns)
+        if (should_replicate || !is_identity_permutation)
         {
-            if (should_replicate)
-                col = col->replicate(offsets);
-
-            if (!is_identity_permutation)
-                col = col->permute(inverted_permutation, rows);
+            ColumnBatch::Transform restore_order([&](const ColumnPtr & column)
+            {
+                auto expanded = should_replicate ? column->replicate(offsets) : column;
+                return is_identity_permutation ? expanded : expanded->permute(inverted_permutation, rows);
+            });
+            for (auto & column : lazy_columns)
+                column = restore_order.apply(column);
         }
         permute_ms = permute_watch.elapsedMilliseconds();
     }

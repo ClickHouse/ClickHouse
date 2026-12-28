@@ -9,6 +9,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <base/range.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 
@@ -134,6 +135,24 @@ struct ReverseIndexHashTableCell
 };
 
 
+/// Grows only on overflow because the input keys may already be in the dictionary. If doubling
+/// the table leaves room for the whole append, skip the usual fourfold growth. For example, a
+/// 65,536-cell table at half load needs only one doubling to hold 40,000 keys.
+struct ReverseIndexGrower : public HashTableGrowerWithPrecalculation<>
+{
+    size_t max_keys_after_append = 0;
+
+    void increaseSize()
+    {
+        auto doubled = *this;
+        doubled.increaseSizeDegree(1);
+        if (max_keys_after_append && !doubled.overflow(max_keys_after_append))
+            *this = doubled;
+        else
+            HashTableGrowerWithPrecalculation<>::increaseSize();
+    }
+};
+
 /**
   * ReverseIndexHashTableBase implements a special hash table interface for
   * reverse index.
@@ -153,10 +172,10 @@ struct ReverseIndexHashTableCell
   * separately.
   */
 template <typename Key, typename Cell, typename Hash>
-class ReverseIndexHashTableBase : public HashTable<Key, Cell, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>
+class ReverseIndexHashTableBase : public HashTable<Key, Cell, Hash, ReverseIndexGrower, HashTableAllocator>
 {
     using State = typename Cell::State;
-    using Base = HashTable<Key, Cell, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>;
+    using Base = HashTable<Key, Cell, Hash, ReverseIndexGrower, HashTableAllocator>;
 
 public:
     using Base::Base;
@@ -164,6 +183,8 @@ public:
     using LookupResult = typename Base::LookupResult;
     State & getState() { return *this; }
 
+    /// Each input row adds at most one key. Zero clears the bound when the append ends.
+    void setAppendSize(size_t rows) { this->grower.max_keys_after_append = rows ? this->size() + rows : 0; }
 
     template <typename ObjectToCompareWith>
     [[nodiscard]] size_t ALWAYS_INLINE reverseIndexFindCell(const ObjectToCompareWith & x, size_t hash_value, size_t place_value) const
@@ -331,6 +352,21 @@ public:
     static constexpr bool use_saved_hash = !is_numeric_column;
 
     UInt64 insert(std::string_view data);
+
+    /// Keeps the growth bound on an existing index until the returned guard goes out of scope.
+    /// The first insert still builds the index lazily.
+    [[nodiscard]] auto limitGrowthForAppend(size_t rows)
+    {
+        if (index)
+            index->setAppendSize(rows);
+
+        return make_scope_guard([this]
+        {
+            /// A failed insert drops the index before the guard runs.
+            if (index)
+                index->setAppendSize(0);
+        });
+    }
 
     /// Returns the found data's index in the dictionary. If index is not built, builds it.
     UInt64 getInsertionPoint(std::string_view data)

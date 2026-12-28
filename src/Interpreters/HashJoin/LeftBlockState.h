@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::JoinProbe
@@ -18,6 +19,8 @@ using MatchWord = UInt64;
 /// What the probe of one left block keeps for one ON disjunct: its key columns, and what the key searches build from them.
 struct DisjunctState
 {
+    explicit DisjunctState(JoinOnKeyColumns columns_) : columns(std::move(columns_)) {}
+
     /// The key columns of the disjunct, made from the whole source block.
     JoinOnKeyColumns columns;
     /// See `keptKeyGetter`. A kept getter may cache cells of the table that the disjunct probes, as the `LowCardinality`
@@ -29,6 +32,36 @@ struct DisjunctState
     IColumn::Filter skip_buffer;
     /// See `prepareKeys`.
     PODArray<UInt64> ready_keys_buffer;
+
+    /// One lookup result per stored key position. Keep these across calls so a
+    /// probe resumed after an output limit can reuse the first batch's lookups.
+    std::shared_ptr<void> value_results;
+};
+
+/// Binds the mixed `JOIN ON` condition to the columns of one left block. Each batch
+/// reuses the binding and evaluates the condition on its own candidate pairs.
+class AdditionalFilterInputs
+{
+public:
+    explicit AdditionalFilterInputs(const AddedColumns & added);
+
+    /// For offsets `[2, 2, 3]`, the first left row has two candidate pairs, the second has
+    /// none and the third has one. Each entry of `selected_rows` identifies the right row
+    /// of one pair. The result has one flag per pair in the same order.
+    ColumnPtr execute(
+        const AddedColumns & added, size_t first_row, const PODArray<UInt64> & selected_rows, IColumn::OffsetsView offsets);
+
+private:
+    struct Source
+    {
+        size_t position;
+        bool from_right;
+    };
+
+    Block header;
+    VectorWithMemoryTracking<ssize_t> input_positions;
+    VectorWithMemoryTracking<Source> sources;
+    Columns columns;
 };
 
 /// Everything the probe of one left block keeps or works in, except the block and the outputs that go to
@@ -64,6 +97,9 @@ struct LeftBlockState
     IColumn::Offsets row_replicate_offset;
     /// With several disjuncts: the right rows that one disjunct of a left row added, so later disjuncts of the row skip them.
     PODArray<UInt64> new_known_rows;
+
+    /// The first nonempty batch binds the inputs for all continuations of this block.
+    std::unique_ptr<AdditionalFilterInputs> filter_inputs;
 
     /// The join Bloom filter, if it was deciding when the probe of this block began. The probe reports its rows to it.
     HashJoinBloomFilter * probe_hit_rate_sink = nullptr;

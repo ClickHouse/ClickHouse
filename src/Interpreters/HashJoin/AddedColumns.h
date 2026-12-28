@@ -9,6 +9,8 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/TableJoin.h>
 
+#include <algorithm>
+#include <limits>
 #include <span>
 
 namespace DB
@@ -19,25 +21,35 @@ namespace ErrorCodes
 }
 
 class ExpressionActions;
-using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class MatchedRowsStats;
 
 struct JoinOnKeyColumns
 {
-    Names key_names;
-
-    Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
-
     std::optional<NullMapView> null_map;
-    ColumnPtr null_map_holder;
 
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
+    /// With `key_value_indexes`, `key_columns` and `null_map` have one entry per
+    /// stored position. Keys `[Rome, Paris, Rome, Paris]` can use values `[Paris, Rome]`
+    /// with indexes `[1, 0, 1, 0]`. `JoinProbe::ValuesLookup` probes `Rome` once and
+    /// reuses the match for rows 0 and 2. The `ON` mask still applies to each row.
+    /// Only enable this layout for probes that understand the mapping
+    /// (see `HashJoin::probeReadsReplicatedKeys`).
+    std::optional<ColumnIndex> key_value_indexes;
+
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
+        const ScatteredBlock & block,
+        const Names & key_names,
+        const String & cond_column_name,
+        bool keep_lowcardinality = false,
+        bool reads_replicated_keys = false);
+
+    /// With indexed keys, `ValuesLookup` has already recorded a miss for every `NULL`
+    /// position. Only the `ON` mask can still differ between copies of one key.
+    [[nodiscard]] std::optional<NullMapView> rowNullMap() const { return key_value_indexes ? std::nullopt : null_map; }
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -45,8 +57,13 @@ struct JoinOnKeyColumns
     /// 1 = skip). Without an ON-section condition it returns the null map itself, with no
     /// copy, or nullptr when the keys are not nullable either: then no row is skipped.
     /// With a condition it fills `buffer` with the merged null-and-mask bytes of every
-    /// row of the block.
+    /// row of the block. For indexed keys, `ValuesLookup` handles the null map
+    /// and only the mask remains to check when replaying matches.
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
+
+private:
+    Columns materialized_keys_holder;
+    ColumnPtr null_map_holder;
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
@@ -154,13 +171,14 @@ public:
         const Block & saved_block_sample,
         const HashJoin & join,
         const IColumn * left_asof_key_,
-        ExpressionActionsPtr additional_filter_expression_,
+        size_t max_joined_block_rows_,
         const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos_,
         bool is_join_get_,
         bool record_refs_for_stats)
         : left_block(left_block_.getSourceBlock())
-        , additional_filter_expression(additional_filter_expression_)
+        , additional_filter_expression(join.getTableJoin().getMixedJoinExpression().get())
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
+        , max_joined_block_rows(max_joined_block_rows_ ? max_joined_block_rows_ : std::numeric_limits<size_t>::max())
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
         , amac_mode(join.getTableJoin().hashJoinAmacMode())
@@ -172,7 +190,8 @@ public:
             ++num_columns_to_add;
 
         record_row_refs = num_columns_to_add > 0 || record_refs_for_stats;
-        lazy_output.reserve(rows_to_add);
+        if (record_row_refs)
+            lazy_output.reserve(std::min(rows_to_add, max_joined_block_rows));
 
         columns.reserve(num_columns_to_add);
         lazy_output.type_name.reserve(num_columns_to_add);
@@ -260,11 +279,13 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
-    Block left_block;
-    ExpressionActionsPtr additional_filter_expression;
+    /// The probe borrows the source block until it splits off the remaining rows.
+    /// The join owns the expression for the lifetime of the probe.
+    const Block & left_block;
+    const ExpressionActions * const additional_filter_expression;
     const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos;
 
-    size_t max_joined_block_rows = 0;
+    const size_t max_joined_block_rows;
     size_t rows_to_add;
     bool need_filter = false;
     bool enable_prefetch = true;

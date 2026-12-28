@@ -1,4 +1,8 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/IndexedBlockView.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/replaceNegativeZeros.h>
 
@@ -8,16 +12,42 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
-    : key_names(key_names_)
-    /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
-    /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
-    , materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
-    , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    const ScatteredBlock & block,
+    const Names & key_names,
+    const String & cond_column_name,
+    bool keep_lowcardinality,
+    bool reads_replicated_keys)
+    : join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
 {
+    const Block & source_block = block.getSourceBlock();
+
+    /// Every field of a composite key must use the same mapping. Gather only the
+    /// referenced positions because `ValuesLookup` probes every key we give it.
+    std::optional<IndexedValues> key_values;
+    if (reads_replicated_keys && !keep_lowcardinality && !key_names.empty() && source_block.getByName(key_names.front()).column->isReplicated())
+    {
+        Columns columns;
+        columns.reserve(key_names.size());
+        for (const auto & name : key_names)
+            columns.push_back(source_block.getByName(name).column);
+        key_values = IndexedBlockView(columns).findReferencedValues(0, columns.size());
+    }
+
+    if (key_values)
+    {
+        for (const auto & column : key_values->values)
+            materialized_keys_holder.push_back(recursiveRemoveLowCardinality(removeSpecialRepresentations(column)));
+        key_value_indexes.emplace(std::move(key_values->indexes));
+    }
+    else
+    {
+        /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
+        /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
+        materialized_keys_holder = keep_lowcardinality ? JoinCommon::materializeColumnsKeepLowCardinality(source_block, key_names)
+                                                       : JoinCommon::materializeColumns(source_block, key_names);
+    }
+    key_columns = getRawColumnPointers(materialized_keys_holder);
+
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
@@ -70,7 +100,7 @@ const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCo
 
 const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
 {
-    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
+    return DB::buildRowSkipData(rowNullMap(), join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)

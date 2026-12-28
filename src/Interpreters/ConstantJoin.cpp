@@ -233,6 +233,7 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, J
     }
 
     auto block_to_save = JoinCommon::materializeColumnsFromRightBlock(source_block, right_sample_block);
+    block_to_save.compactReplicatedColumns();
     assertBlocksHaveEqualStructureAllowReplicated(right_sample_block, block_to_save, "joined block");
 
     if (shrink_blocks)
@@ -458,10 +459,10 @@ void insertRangeFromStoredBlock(MutableColumns & dst_columns, size_t dst_offset,
     {
         if (const auto * replicated_column = stored_block.replicated_columns[col_num])
         {
-            for (size_t row = start; row != start + rows; ++row)
-                dst_columns[dst_offset + col_num]->insertFrom(
-                    *replicated_column->getNestedColumn(),
-                    replicated_column->getIndexes().getIndexAt(row));
+            /// The range is gathered from the nested column in one pass and inserted in bulk: inserting its rows one by
+            /// one costs a virtual call each, and a cross join inserts every stored row once per probe row.
+            const auto range_indexes = replicated_column->getIndexesColumn()->cut(start, rows);
+            dst_columns[dst_offset + col_num]->insertRangeFrom(*replicated_column->getNestedColumn()->index(*range_indexes, 0), 0, rows);
         }
         else
             dst_columns[dst_offset + col_num]->insertRangeFrom(*stored_block.columns[col_num], start, rows);

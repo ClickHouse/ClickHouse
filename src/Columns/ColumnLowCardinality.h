@@ -339,6 +339,7 @@ public:
     /// IColumn & getIndexes() { return *idx.getIndexes(); }
     const IColumn & getIndexes() const { return *idx.getIndexes(); }
     const ColumnPtr & getIndexesPtr() const { return idx.getIndexes(); }
+    [[nodiscard]] const ColumnIndex & getColumnIndex() const { return idx; }
     size_t getSizeOfIndexType() const { return idx.getSizeOfIndexType(); }
 
     ALWAYS_INLINE size_t getIndexAt(size_t row) const

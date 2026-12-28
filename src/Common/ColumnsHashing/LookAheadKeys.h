@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/ColumnsHashing/HashMethodIndexed.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
 #include <base/defines.h>
@@ -26,7 +27,7 @@ namespace ColumnsHashing
   *
   * Usage, with `look_ahead` from `PrefetchingHelper`:
   *
-  *     LookAheadKeysFor<prefetch, KeyHolder> look_ahead_keys(row_begin);
+  *     LookAheadKeysFor<prefetch, KeyHolder, State> look_ahead_keys(row_begin);
   *     for (size_t i = row_begin; i < row_end; ++i)
   *     {
   *         if constexpr (prefetch)
@@ -44,7 +45,13 @@ public:
     template <typename State, typename Data>
     ALWAYS_INLINE void prefetch(State & state, Data & data, size_t row, size_t look_ahead, size_t end, Arena & pool)
     {
-        if (row + look_ahead < end)
+        if (row + look_ahead >= end)
+            return;
+
+        /// Indexed states can skip positions that already have a cached result.
+        if constexpr (KeyStateOverPositions<State>)
+            state.prefetchKey(data, row + look_ahead, pool);
+        else
             data.prefetch(state.getKeyHolder(row + look_ahead, pool));
     }
 
@@ -100,11 +107,13 @@ private:
     size_t built_end;
 };
 
-/// The way a prefetching loop gets the keys of `KeyHolder` (see `RebuiltLookAheadKeys`): it keeps the keys
-/// that store their hash, and builds the others again.
-template <bool prefetch, typename KeyHolder>
-using LookAheadKeysFor
-    = std::conditional_t<prefetch && key_holder_key_stores_hash<KeyHolder>, KeptLookAheadKeys<KeyHolder>, RebuiltLookAheadKeys>;
+/// Indexed states need `emplaceKey` to consult their memo. Other states can keep
+/// the keys that already store a hash and insert them through `emplaceKeyHolder`.
+template <bool prefetch, typename KeyHolder, typename State>
+using LookAheadKeysFor = std::conditional_t<
+    prefetch && !KeyStateOverPositions<State> && key_holder_key_stores_hash<KeyHolder>,
+    KeptLookAheadKeys<KeyHolder>,
+    RebuiltLookAheadKeys>;
 
 }
 

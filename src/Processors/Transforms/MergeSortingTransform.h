@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Processors/SpillableAdapter.h>
+#include <Processors/Transforms/MergeSorter.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -79,12 +81,22 @@ private:
 
     size_t sum_rows_in_blocks = 0;
     size_t sum_bytes_in_blocks = 0;
-    size_t bytes_kept_by_remerge = 0;
+
+    /// Wait for `max_bytes_before_remerge` more bytes above this baseline before remerging for memory.
+    /// A short final block can raise the baseline above the bytes actually retained.
+    size_t remerge_baseline_bytes = 0;
+
+    /// The buffered chunks own these columns. Release their identities with the chunks.
+    UnorderedSetWithMemoryTracking<const IColumn *> counted_columns;
+    size_t accountChunk(const Chunk & chunk);
+    Chunks takeChunks();
 
     LoggerPtr log = getLogger("MergeSortingTransform");
 
     /// Disables further remerging when it fails to achieve the configured memory reduction ratio.
     bool remerge_is_useful = true;
+
+    bool shouldRemerge() const;
 
     /// Merges accumulated chunks and retains at most `limit` rows to release discarded rows' memory.
     void remerge();

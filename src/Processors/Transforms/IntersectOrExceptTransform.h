@@ -9,6 +9,8 @@
 namespace DB
 {
 
+struct IndexedValues;
+
 class Block;
 
 class IntersectOrExceptTransform final : public IProcessor
@@ -65,6 +67,9 @@ private:
     void accumulate(Chunk chunk);
 
     void filter(Chunk & chunk);
+
+    /// Probe each stored key once, then map its pass bit back to every row that reads it.
+    void filterByValues(Chunk & chunk, const IndexedValues & values);
 
     template <typename Method>
     void addToSet(Method & method, const ColumnRawPtrs & key_columns, size_t rows, SetVariants & variants) const;

@@ -1,6 +1,9 @@
 #include <Columns/replaceNegativeZeros.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/IntersectOrExceptTransform.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/IndexedBlockView.h>
 
 #include <algorithm>
 #include <Common/FailPoint.h>
@@ -261,6 +264,17 @@ size_t IntersectOrExceptTransform::buildFilter(
 
 void IntersectOrExceptTransform::accumulate(Chunk chunk)
 {
+    /// Repeated rows do not change membership in a set. The `ALL` variants need
+    /// the number of occurrences, so they must process every row.
+    if (!isAllOperator())
+    {
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValuesOnly(0, chunk.getNumColumns()))
+        {
+            const size_t num_values = values->front()->size();
+            chunk.setColumns(std::move(*values), num_values);
+        }
+    }
+
     removeSpecialColumnRepresentations(chunk);
 
     auto num_rows = chunk.getNumRows();
@@ -307,6 +321,20 @@ void IntersectOrExceptTransform::accumulate(Chunk chunk)
 
 void IntersectOrExceptTransform::filter(Chunk & chunk)
 {
+    /// With `DISTINCT`, rows sharing a position have the same membership result.
+    /// With `ALL`, an earlier match can consume the last copy of a key.
+    if (!isAllOperator())
+    {
+        /// Probing needs the original row mapping to replay each result in input order.
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValues(0, chunk.getNumColumns()))
+        {
+            for (auto & column : values->values)
+                column = removeSpecialRepresentations(column);
+            filterByValues(chunk, *values);
+            return;
+        }
+    }
+
     removeSpecialColumnRepresentations(chunk);
 
     auto num_rows = chunk.getNumRows();
@@ -360,6 +388,43 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
         column = column->filter(row_filter, -1);
 
     chunk.setColumns(std::move(columns), new_rows_num);
+}
+
+void IntersectOrExceptTransform::filterByValues(Chunk & chunk, const IndexedValues & values)
+{
+    const size_t num_rows = chunk.getNumRows();
+    const size_t num_values = values.values.front()->size();
+
+    auto value_ptrs = getRawColumnPointers(values.values);
+    Columns normalized_columns;
+    replaceNegativeZeros(value_ptrs, normalized_columns);
+
+    if (!data)
+        data.emplace();
+    if (data->empty())
+        data->init(SetVariants::chooseMethod(value_ptrs, key_sizes));
+
+    IColumn::Filter value_filter(num_values);
+    auto & data_set = *data;
+    data_set.callOnMethod([&](auto & method) { buildFilter(method, value_ptrs, value_filter, num_values, data_set); });
+
+    IColumn::Filter row_filter(num_rows);
+    size_t new_rows_num = 0;
+    values.indexes.visitIndexes([&](const auto & indexes)
+    {
+        for (size_t row = 0; row < num_rows; ++row)
+        {
+            row_filter[row] = value_filter[indexes[row]];
+            new_rows_num += row_filter[row];
+        }
+    });
+    if (!new_rows_num)
+    {
+        chunk.clear();
+        return;
+    }
+
+    chunk.filter(row_filter, new_rows_num);
 }
 
 }

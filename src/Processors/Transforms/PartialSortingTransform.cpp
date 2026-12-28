@@ -1,3 +1,4 @@
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Core/SortCursor.h>
@@ -247,10 +248,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
 
     /// Materialize sort key columns that are ColumnReplicated to avoid index indirection during comparison and sorting.
     for (const auto & col_desc : description)
-    {
-        auto & column_entry = block.getByName(col_desc.column_name);
-        column_entry.column = convertToFullColumnIfReplicationNotUseful(column_entry.column);
-    }
+        ColumnReplicated::materializeIfNotUseful(block.getByName(col_desc.column_name).column);
 
     /** If we've saved columns from previously blocks we could filter all rows from current block
       * which are unnecessary for sortBlock(...) because they obviously won't be in the top LIMIT rows.
@@ -279,10 +277,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
             return;
 
         if (result_size_hint < rows_num)
-        {
-            for (auto & column : block)
-                column.column = column.column->filter(filter, result_size_hint);
-        }
+            ColumnBatch(block).filter(filter, result_size_hint);
     }
 
     /// a partial sort of most of a block is slower than a full one, the merge cuts it
@@ -314,14 +309,10 @@ void PartialSortingTransform::transform(Chunk & chunk)
             size_t raw_block_columns_size = raw_block_columns.size();
             Columns sort_description_threshold_columns_updated(raw_block_columns_size);
 
+            /// Unwrap the threshold row. Otherwise `assertTypeEquality` may fail when comparing
+            /// a `ColumnNullable` against a `ColumnReplicated` from a `JOIN`.
             for (size_t i = 0; i < raw_block_columns_size; ++i)
-            {
-                MutableColumnPtr sort_description_threshold_column_updated = raw_block_columns[i]->cloneEmpty();
-                sort_description_threshold_column_updated->insertFrom(*raw_block_columns[i], min_row_to_compare);
-                /// Without this, `assertTypeEquality` may fail when comparing a ColumnNullable against a ColumnReplicated (received from JOIN).
-                sort_description_threshold_columns_updated[i]
-                    = removeSpecialRepresentations(sort_description_threshold_column_updated->getPtr());
-            }
+                sort_description_threshold_columns_updated[i] = raw_block_columns[i]->getFullRow(min_row_to_compare);
 
             sort_description_threshold_columns = std::move(sort_description_threshold_columns_updated);
             if (threshold_tracker)

@@ -263,7 +263,8 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
             [&](const SharedHeader & header)
             {
                 return tag_tail(std::make_shared<SimpleSquashingChunksTransform>(
-                    header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes));
+                    header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes,
+                    /*pass_first_rows_=*/false, SimpleSquashingChunksTransform::CompactColumns::CountStoredBytes));
             });
     }
     else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))

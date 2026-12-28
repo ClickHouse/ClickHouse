@@ -10,9 +10,11 @@
 #include <bit>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnStringView.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Interpreters/AggregationCommon.h>
@@ -356,24 +358,18 @@ struct HashMethodPackedString : public columns_hashing_impl::HashMethodBase<
     /// use it.
     using Hash = PackedStringHash;
 
-    const IColumn::Offset * offsets;
-    const UInt8 * chars;
+    ColumnStringView strings;
 
     HashMethodPackedString(const ColumnRawPtrs & key_columns, const Sizes & /*key_sizes*/, const HashMethodContextPtr &, RowRange /*rows*/ = {})
-        : Base(key_columns[0])
+        : Base(key_columns[0]), strings(*key_columns[0])
     {
-        const ColumnString & column_string = assert_cast<const ColumnString &>(*key_columns[0]);
-        offsets = column_string.getOffsets().data();
-        chars = column_string.getChars().data();
     }
 
     /// Returns the row's bytes in the padded source column, without packing or persisting the key. The
     /// view remains valid for this block and permits reads up to 15 bytes past its end.
     [[nodiscard]] std::string_view getKeyBytes(ssize_t row) const
     {
-        const char * data = reinterpret_cast<const char *>(chars + offsets[row - 1]);
-        const size_t size = offsets[row] - offsets[row - 1];
-        return {data, size};
+        return strings[static_cast<size_t>(row)];
     }
 
     ALWAYS_INLINE ArenaPackedStringHolder getKeyHolder(ssize_t row, Arena & pool) const
@@ -393,7 +389,7 @@ protected:
 /// returns bare mapped pointers, or untyped cell addresses for a set, from which the cache cannot read the key.
 /// With `for_sub_range`, it is the `SubRangeState` of the method.
 ///
-/// The `String` key can be `LowCardinality(String)`: the string of a row is then its dictionary entry. When
+/// A `LowCardinality(String)` or replicated `String` key reads the string at the row's position. When
 /// the dictionary has no more entries than the state has rows, the state hashes each entry for the first row
 /// with it and reuses the hash for the later ones; otherwise each row hashes its string (see `entry_hashes`).
 /// The key and its hash are the same as from a `String` column, so shards that store the column as `String`
@@ -463,13 +459,10 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
     PaddedPODArray<Keys> prepared_keys;
     size_t prepared_keys_begin = 0;
 
-    /// The buffers of the `String` key column, whose rows are the strings, or of the dictionary of a
-    /// `LowCardinality(String)` key column, whose entries are.
-    const IColumn::Offset * string_offsets = nullptr;
-    const UInt8 * string_chars = nullptr;
+    std::optional<ColumnStringView> string_key;
 
-    /// A `LowCardinality(String)` key column, whose rows are positions in its dictionary.
-    const ColumnLowCardinality * low_cardinality_strings = nullptr;
+    /// Only a nullable dictionary needs the indexes to set the null flags in bulk.
+    const ColumnIndex * nullable_string_indexes = nullptr;
 
     /// The null map of a `Nullable(String)` key; the NULL of `LowCardinality(Nullable(String))` is dictionary
     /// entry 0. Any non-zero byte of a null map is a NULL, here and in `fixed_null_maps`: `if(c, NULL, x)`
@@ -544,7 +537,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
     ALWAYS_INLINE ArenaKeysAndPackedStringHolder<Keys> getKeyHolder(ssize_t row, Arena & pool) const
     {
         const Keys keys = getFixedKeys(row);
-        const ssize_t position = stringPositionOf(row);
+        const size_t position = stringPositionOf(row);
         const std::string_view str = stringOfRow(row, position);
         if (!entry_hashes.empty())
         {
@@ -640,21 +633,22 @@ private:
     /// a copy with empty strings under NULL when the rows hold such strings.
     void initStringKey(const IColumn & key_column, size_t rows_begin, size_t rows_end, bool sub_range, bool batch_packs_sub_range)
     {
-        const IColumn * column = &key_column;
-        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column))
+        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&key_column))
         {
-            low_cardinality_strings = low_cardinality;
-            if (low_cardinality->getDictionary().nestedColumnIsNullable())
+            const auto & dictionary = low_cardinality->getDictionary();
+            const auto & indexes = low_cardinality->getColumnIndex();
+            if (dictionary.nestedColumnIsNullable())
+            {
                 string_null_flag = static_cast<UInt8>(1u << fixed_columns.size());
-            column = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-            if (column->size() <= rows_end - rows_begin)
-                entry_hashes.resize_fill(column->size(), 0);
+                nullable_string_indexes = &indexes;
+            }
+            string_key.emplace(assert_cast<const ColumnString &>(*dictionary.getNestedNotNullableColumn()), indexes);
         }
-        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&key_column))
         {
             string_null_flag = static_cast<UInt8>(1u << fixed_columns.size());
             string_null_map = nullable->getNullMapRawDataOrZeros();
-            column = &nullable->getNestedColumn();
+            const IColumn * column = &nullable->getNestedColumn();
             const auto & strings = assert_cast<const ColumnString &>(*column);
             if (sub_range && !batch_packs_sub_range)
             {
@@ -667,12 +661,16 @@ private:
                     copyWithEmptyNulls(strings, string_null_map, string_rows_begin, sub_range ? rows_end : strings.size()));
                 column = materialized_columns.back().get();
             }
+            string_key.emplace(*column);
         }
+        else
+            string_key.emplace(key_column);
+
         has_null_flags |= string_null_flag != 0;
 
-        const auto & column_string = assert_cast<const ColumnString &>(*column);
-        string_offsets = column_string.getOffsets().data();
-        string_chars = column_string.getChars().data();
+        const size_t entries = string_key->getValues().size();
+        if (string_key->hasIndexes() && entries <= rows_end - rows_begin)
+            entry_hashes.resize_fill(entries, 0);
     }
 
     /// Prepares the fixed-width values of the rows [rows_begin, rows_end) in one of these ways:
@@ -740,30 +738,17 @@ private:
         }
     }
 
-    /// The position of the string of the row in the buffers that `stringAt` reads: the row itself for a
-    /// `String` key column, its dictionary entry for a `LowCardinality(String)` one.
-    [[nodiscard]] ALWAYS_INLINE ssize_t stringPositionOf(ssize_t row) const
+    [[nodiscard]] ALWAYS_INLINE size_t stringPositionOf(size_t row) const
     {
-        if (low_cardinality_strings)
-            return static_cast<ssize_t>(low_cardinality_strings->getIndexAt(static_cast<size_t>(row)));
         if constexpr (for_sub_range)
-            return row - static_cast<ssize_t>(string_rows_begin);
-        else
-            return row;
+            row -= string_rows_begin;
+        return string_key->positionOf(row);
     }
 
-    /// The string of row `i` of the `String` column, or of entry `i` of the dictionary, in its padded
-    /// buffers.
-    [[nodiscard]] ALWAYS_INLINE std::string_view stringAt(ssize_t i) const
+    /// A null row contributes an empty string even if its underlying bytes are nonempty.
+    [[nodiscard]] ALWAYS_INLINE std::string_view stringOfRow(ssize_t row, size_t position) const
     {
-        const char * data = reinterpret_cast<const char *>(string_chars + string_offsets[i - 1]);
-        return {data, string_offsets[i] - string_offsets[i - 1]};
-    }
-
-    /// The string of the row, at `position` in the buffers that `stringAt` reads: an empty one at a NULL.
-    [[nodiscard]] ALWAYS_INLINE std::string_view stringOfRow(ssize_t row, ssize_t position) const
-    {
-        const std::string_view str = stringAt(position);
+        const std::string_view str = string_key->getValues().getDataAt(position);
         if constexpr (for_sub_range)
         {
             if (blanking_null_map && blanking_null_map[row])
@@ -864,26 +849,12 @@ private:
         {
             setNullFlag(keys, size, string_null_map + begin, Keys{}, string_flag);
         }
-        else if (string_null_flag)
+        else if (nullable_string_indexes)
         {
-            const IColumn & positions = low_cardinality_strings->getIndexes();
-            switch (low_cardinality_strings->getSizeOfIndexType())
+            nullable_string_indexes->visitIndexes([&](const auto & positions)
             {
-                case sizeof(UInt8):
-                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt8 &>(positions).getData().data() + begin, string_flag);
-                    break;
-                case sizeof(UInt16):
-                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt16 &>(positions).getData().data() + begin, string_flag);
-                    break;
-                case sizeof(UInt32):
-                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt32 &>(positions).getData().data() + begin, string_flag);
-                    break;
-                case sizeof(UInt64):
-                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt64 &>(positions).getData().data() + begin, string_flag);
-                    break;
-                default:
-                    throwUnexpectedLowCardinalityIndexType(low_cardinality_strings->getSizeOfIndexType());
-            }
+                setNullFlagOfPositions(keys, size, positions.data() + begin, string_flag);
+            });
         }
     }
 
@@ -998,7 +969,7 @@ private:
             }
             offset += fixed_sizes[j];
         }
-        if (string_null_flag && (string_null_map ? string_null_map[row] : low_cardinality_strings->getIndexAt(row) == 0))
+        if (string_null_flag && (string_null_map ? string_null_map[row] : string_key->positionOf(row) == 0))
             bytes[null_flags_offset] |= static_cast<char>(string_null_flag);
         return keys;
     }

@@ -180,9 +180,7 @@ private:
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
         }
 
-        const auto & data_column = arguments[1];
-
-        return filter->find(data_column);
+        return filter->find(arguments[1]);
     }
 };
 

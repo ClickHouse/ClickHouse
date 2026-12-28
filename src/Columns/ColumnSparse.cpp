@@ -22,9 +22,24 @@ namespace ErrorCodes
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// Wrappers nest in one order, outer to inner: `Const`, `Replicated`, `Sparse`. `SerializationInfo::checkKindStack`
+/// checks the same order on the wire. So the values of a sparse column are never a constant, replicated or sparse
+/// column.
+void checkValuesColumnKind(const IColumn & values)
+{
+    if (values.isConst() || values.isReplicated() || values.isSparse())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnSparse cannot hold {}", values.getName());
+}
+
+}
+
 ColumnSparse::ColumnSparse(MutableColumnPtr && values_)
     : values(std::move(values_)), _size(0)
 {
+    checkValuesColumnKind(*std::as_const(values));
     if (!values->empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Not empty values passed to ColumnSparse, but no offsets passed");
 
@@ -42,6 +57,8 @@ ColumnSparse::ColumnSparse(MutableColumnPtr && values_, MutableColumnPtr && offs
     /// is `> 1` and the assertion would fire.
     const auto & const_offsets = std::as_const(offsets);
     const auto & const_values = std::as_const(values);
+
+    checkValuesColumnKind(*const_values);
 
     const ColumnUInt64 * offsets_concrete = typeid_cast<const ColumnUInt64 *>(const_offsets.get());
 
@@ -158,6 +175,11 @@ std::string_view ColumnSparse::getDataAt(size_t n) const
 
 ColumnPtr ColumnSparse::convertToFullColumnIfSparse() const
 {
+    /// A sparse filter can select exactly the non-default rows. They are already
+    /// contiguous after the default at position zero.
+    if (getNumberOfDefaultRows() == 0)
+        return values->cut(1, _size);
+
     return values->createWithOffsets(getOffsetsData(), *createColumnConst(values, 0), _size, /*shift=*/ 1);
 }
 
@@ -892,33 +914,29 @@ ColumnPtr ColumnSparse::replicate(OffsetsView replicate_offsets) const
     auto res_values = values->cloneEmpty();
     res_values->insertDefault();
 
-    /// First calculate the exact size of the resulting column to avoid reallocations and to use the exact amount of memory.
-    size_t total_offsets_size = 0;
-    {
-        auto offset_it = begin();
-        for (size_t i = 0; i < _size; ++i, ++offset_it)
-        {
-            if (!offset_it.isDefault())
-            {
-                size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
-                total_offsets_size += replicate_size;
-            }
-        }
-    }
-    res_offsets_data.reserve_exact(total_offsets_size);
+    /// Count only copies of stored rows so we can allocate the output offsets exactly.
+    /// For stored rows [1, 3] and replication offsets [1, 3, 5, 5], row 1 produces offsets [1, 2]
+    /// and row 3 produces none. Copies of the default rows need no offsets.
+    const auto source_rows = getOffsetsData();
+    size_t num_output_offsets = 0;
+    for (auto row : source_rows)
+        num_output_offsets += replicate_offsets[row] - replicate_offsets[static_cast<ssize_t>(row) - 1];
 
-    auto offset_it = begin();
-    for (size_t i = 0; i < _size; ++i, ++offset_it)
+    res_offsets_data.resize_exact(num_output_offsets);
+    size_t written = 0;
+    for (size_t i = 0; i < source_rows.size(); ++i)
     {
-        if (!offset_it.isDefault())
-        {
-            size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
-            for (size_t row = replicate_offsets[static_cast<ssize_t>(i) - 1]; row < replicate_offsets[i]; ++row)
-            {
-                res_offsets_data.push_back(row);
-            }
-            res_values->insertManyFrom(*values, offset_it.getValueIndex(), replicate_size);
-        }
+        const auto row = source_rows[i];
+        const auto first_copy = replicate_offsets[static_cast<ssize_t>(row) - 1];
+        const size_t num_copies = replicate_offsets[row] - first_copy;
+        if (!num_copies)
+            continue;
+
+        iota(res_offsets_data.data() + written, num_copies, first_copy);
+        written += num_copies;
+
+        /// The default occupies position zero, so the value for `source_rows[i]` is at `i + 1`.
+        res_values->insertManyFrom(*values, i + 1, num_copies);
     }
 
     return ColumnSparse::create(std::move(res_values), std::move(res_offsets), replicate_offsets.back());

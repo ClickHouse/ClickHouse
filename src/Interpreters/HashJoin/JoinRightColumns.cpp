@@ -1,6 +1,8 @@
 #include <Interpreters/HashJoin/JoinRightColumns.h>
+#include <Columns/FilterDescription.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Common/typeid_cast.h>
 #include <base/MemorySanitizer.h>
 
 #include <algorithm>
@@ -106,7 +108,7 @@ size_t findKeysOfDisjunct(JoinRightColumnsData & data, size_t k)
          .base = data.batch_first_row,
          .words = data.matchWordsOf(k),
          .key_offsets = data.key_offsets,
-         .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)});
+         .max_output_rows = data.remainingRows()});
 }
 
 /// For a join that stops at the first match: removes the rows that disjunct `k` matched from `unmatched_rows`. The match
@@ -140,120 +142,107 @@ void keepUnmatchedRows(JoinRightColumnsData & data, size_t k)
     unmatched_rows.resize(kept);
 }
 
-ColumnPtr buildAdditionalFilter(
-    size_t first_row,
-    const PODArray<UInt64> & selected_rows,
-    IColumn::OffsetsView row_replicate_offset,
-    const AddedColumns & added_columns)
+ColumnPtr buildAdditionalFilter(JoinRightColumnsData & data)
 {
+    auto & state = data.left_block_state;
+    const auto & added = data.added_columns;
+    const size_t num_pairs = state.selected_rows.size();
+    if (!num_pairs)
+        return ColumnUInt8::create();
+
     ColumnPtr result_column;
-    do
+    if (added.additional_filter_expression->getRequiredColumnsWithTypes().empty())
     {
-        if (selected_rows.empty())
-        {
-            result_column = ColumnUInt8::create();
-            break;
-        }
-
-        if (!added_columns.additional_filter_expression)
-        {
-            auto filter = ColumnUInt8::create();
-            filter->insertMany(1, selected_rows.size());
-            result_column = std::move(filter);
-            break;
-        }
-
-        const auto & required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
-        if (required_cols.empty())
-        {
-            Block block;
-            added_columns.additional_filter_expression->execute(block);
-            result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
-            break;
-        }
-
-        ColumnsWithTypeAndName required_columns;
-        required_columns.reserve(required_cols.size());
-        auto rhs_pos_it = added_columns.additional_filter_required_rhs_pos.begin();
-        auto req_cols_it = required_cols.begin();
-        for (size_t pos = 0; pos < required_cols.size(); ++pos, ++req_cols_it)
-        {
-            if (rhs_pos_it != added_columns.additional_filter_required_rhs_pos.end() && pos == rhs_pos_it->first)
-            {
-                const auto & req_col = *req_cols_it;
-                required_columns.emplace_back(nullptr, req_col.type, req_col.name);
-
-                auto col = req_col.type->createColumn();
-                for (const UInt64 selected_row : selected_rows)
-                {
-                    const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
-                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), rhs_pos_it->second);
-                    col->insertFrom(*src_col, row_pos);
-                }
-                required_columns[pos].column = std::move(col);
-                ++rhs_pos_it;
-            }
-            else
-            {
-                const auto & col_name = req_cols_it->name;
-                const auto * src_col = added_columns.left_block.findByName(col_name);
-                if (!src_col)
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "required columns: [{}], but not found any in left table. left table: {}, required column: {}",
-                        required_cols.toString(),
-                        added_columns.left_block.dumpNames(),
-                        col_name);
-
-                auto new_col = src_col->column->cloneEmpty();
-                for (size_t i = 0; i < row_replicate_offset.size(); ++i)
-                {
-                    size_t rows = row_replicate_offset[i] - row_replicate_offset[static_cast<ssize_t>(i) - 1];
-                    if (rows)
-                        new_col->insertManyFrom(*src_col->column, first_row + i, rows);
-                }
-                required_columns.push_back({std::move(new_col), src_col->type, col_name});
-            }
-        }
-
-        Block executed_block(std::move(required_columns));
-
-        for (const auto & col : executed_block.getColumnsWithTypeAndName())
-            if (!col.column || !col.type)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal nullptr column in input block: {}", executed_block.dumpStructure());
-
-        added_columns.additional_filter_expression->execute(executed_block);
-        result_column = executed_block.getByPosition(0).column->convertToFullColumnIfConst();
-        executed_block.clear();
-    } while (false);
-
-    result_column = result_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    if (result_column->isNullable())
-    {
-        /// Convert `Nullable(UInt8)` to `UInt8` ensuring that `NULL`s are zeros without copying when uniquely owned.
-        ColumnPtr mask_column = assert_cast<const ColumnNullable &>(*result_column).tryGetNullMapColumnPtr();
-        if (!mask_column)
-            return assert_cast<const ColumnNullable &>(*result_column).getNestedColumnPtr();
-
-        MutableColumnPtr mutable_column;
-        {
-            ColumnPtr nested_column = assert_cast<const ColumnNullable &>(*result_column).getNestedColumnPtr();
-            result_column.reset();
-            mutable_column = IColumn::mutate(std::move(nested_column));
-        }
-
-        auto & column_data = assert_cast<ColumnUInt8 &>(*mutable_column).getData();
-        const auto & mask_column_data = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
-        for (size_t i = 0; i < column_data.size(); ++i)
-        {
-            if (mask_column_data[i])
-                column_data[i] = 0;
-        }
-        return mutable_column;
+        Block block;
+        added.additional_filter_expression->execute(block);
+        result_column = block.getByPosition(0).column->cloneResized(num_pairs);
     }
-    return result_column;
+    else
+    {
+        if (!state.filter_inputs)
+            state.filter_inputs = std::make_unique<AdditionalFilterInputs>(added);
+        result_column = state.filter_inputs->execute(added, data.batch_first_row, state.selected_rows, state.row_replicate_offset);
+    }
+
+    if (typeid_cast<const ColumnUInt8 *>(result_column.get()))
+        return result_column;
+
+    return FilterDescription::preprocessFilterColumn(std::move(result_column));
 }
 
+}
+
+AdditionalFilterInputs::AdditionalFilterInputs(const AddedColumns & added)
+{
+    const auto & required = added.additional_filter_expression->getRequiredColumnsWithTypes();
+    const auto & right_positions = added.additional_filter_required_rhs_pos;
+    auto right = right_positions.begin();
+    sources.reserve(required.size());
+    for (const auto & input : required)
+    {
+        if (right != right_positions.end() && right->first == sources.size())
+        {
+            sources.push_back({.position = right->second, .from_right = true});
+            header.insert({nullptr, input.type, input.name});
+            ++right;
+        }
+        else
+        {
+            const auto position = added.left_block.findPositionByName(input.name);
+            if (!position)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Column {} required by the JOIN ON condition is missing from the left block [{}]",
+                    input.name, added.left_block.dumpNames());
+            sources.push_back({.position = *position, .from_right = false});
+            header.insert({nullptr, added.left_block.getByPosition(*position).type, input.name});
+        }
+    }
+    input_positions = added.additional_filter_expression->getInputPositions(header);
+}
+
+ColumnPtr AdditionalFilterInputs::execute(
+    const AddedColumns & added, size_t first_row, const PODArray<UInt64> & selected_rows, IColumn::OffsetsView offsets)
+{
+    columns.resize(sources.size());
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        const auto [position, from_right] = sources[i];
+        if (from_right)
+        {
+            auto column = header.getByPosition(i).type->createColumn();
+            column->reserve(selected_rows.size());
+            for (const UInt64 selected_row : selected_rows)
+            {
+                const auto * block = added.lazy_output.stored_columns[refWordBlockNo(selected_row)];
+                const auto [source, row] = getBlockColumnAndRow(block, refWordRowNo(selected_row), position);
+                column->insertFrom(*source, row);
+            }
+            columns[i] = std::move(column);
+        }
+        else
+        {
+            const auto & source = added.left_block.getByPosition(position).column;
+            auto column = source->cloneEmpty();
+            for (size_t row = 0; row < offsets.size(); ++row)
+            {
+                const size_t count = offsets[row] - offsets[static_cast<ssize_t>(row) - 1];
+                if (count)
+                    column->insertManyFrom(*source, first_row + row, count);
+            }
+            columns[i] = std::move(column);
+        }
+    }
+
+    size_t rows = selected_rows.size();
+    columns = added.additional_filter_expression->executeOnColumns(std::move(columns), header, input_positions, rows);
+    if (rows != selected_rows.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "JOIN condition returned {} rows for {} candidate pairs", rows, selected_rows.size());
+
+    auto result = std::move(columns.front());
+    columns.clear();
+    return result;
 }
 
 /// Keep out of line under ThinLTO: inlining spills registers in `addMatchesOfDisjuncts`, even on unmatched rows.
@@ -292,7 +281,7 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
     AddedColumns & added_columns = data.added_columns;
     const size_t num_disjuncts = data.tables.size();
     const size_t rows = data.batch_rows;
-    const size_t remaining = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows);
+    const size_t remaining = data.remainingRows();
 
     PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
     IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
@@ -354,7 +343,7 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
     row_replicate_offset.resize_assume_reserved(i);
     data.added_rows += selected_rows.size();
 
-    ColumnPtr filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
+    ColumnPtr filter_col = buildAdditionalFilter(data);
     if (added_columns.match_stats) [[unlikely]]
     {
         PaddedSpan<const UInt8> filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
@@ -406,11 +395,18 @@ size_t runProbe(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());
     }
 
+    /// A mixed condition counts candidate pairs before filtering. If the last left row fills
+    /// the quota exactly, the next lookup belongs to the next call even if every pair failed.
+    const auto reached_limit = [&](size_t processed)
+    {
+        return processed < data.batch_rows || (added_columns.additional_filter_expression && !data.remainingRows());
+    };
+
     size_t done = 0;
     if (startLookedUpBatch(data))
     {
         done = functions.add_matches(data);
-        if (done < data.batch_rows || done == rows)
+        if (done == rows || reached_limit(done))
             return done;
     }
     const size_t max_batch_rows = std::min(rows, functions.max_batch_rows);
@@ -432,7 +428,7 @@ size_t runProbe(
         /// and in row order, and a right row that two disjuncts reach is added once.
         const size_t finished = functions.add_matches(data);
         done += finished;
-        if (finished < data.batch_rows)
+        if (reached_limit(finished))
             break;
     } while (done < rows);
     return done;
@@ -443,7 +439,7 @@ bool canUseFastPath(const LeftBlockState & left_block_state)
     return std::ranges::all_of(
         left_block_state.disjuncts,
         [](const DisjunctState & disjunct)
-        { return !disjunct.columns.null_map && disjunct.columns.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue; });
+        { return !disjunct.columns.rowNullMap() && disjunct.columns.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue; });
 }
 
 }

@@ -273,6 +273,71 @@ llvm::Value * IColumn::compileComparator(
 }
 #endif
 
+namespace
+{
+
+/// The plain column that holds row `row` of `column`, and the number of that row in it. Wrappers nest, for example
+/// `Replicated(Sparse)`, so it unwraps until it reaches a column that is none of them.
+std::pair<const IColumn *, size_t> resolveRow(const IColumn & column, size_t row)
+{
+    const IColumn * current = &column;
+    while (true)
+    {
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(current))
+        {
+            current = &column_const->getDataColumn();
+            row = 0;
+        }
+        else if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(current))
+        {
+            row = column_replicated->getIndexes().getIndexAt(row);
+            current = column_replicated->getNestedColumn().get();
+        }
+        else if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(current))
+        {
+            row = column_sparse->getValueIndex(row);
+            current = &column_sparse->getValuesColumn();
+        }
+        else
+            return {current, row};
+    }
+}
+
+}
+
+ColumnPtr IColumn::getFullRow(size_t row) const
+{
+    const auto [plain, plain_row] = resolveRow(*this, row);
+    auto result = plain->cloneEmpty();
+    result->insertFrom(*plain, plain_row);
+    return result->convertToFullIfWrapped();
+}
+
+int IColumn::compareAtWithDifferentRepresentations(
+    size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator) const
+{
+    const auto [lhs_plain, lhs_plain_row] = resolveRow(*this, n);
+    const auto [rhs_plain, rhs_plain_row] = resolveRow(rhs, m);
+
+    /// Tuple fields can have different wrappers in different chunks. Resolve just the compared rows.
+    if (const auto * tuple = typeid_cast<const ColumnTuple *>(lhs_plain))
+    {
+        const auto & other = assert_cast<const ColumnTuple &>(*rhs_plain);
+        for (size_t i = 0; i < tuple->tupleSize(); ++i)
+        {
+            const int result = tuple->getColumn(i).compareAtWithDifferentRepresentations(
+                lhs_plain_row, rhs_plain_row, other.getColumn(i), nan_direction_hint, collator);
+            if (result)
+                return result;
+        }
+        return 0;
+    }
+
+    if (collator && lhs_plain->isCollationSupported())
+        return lhs_plain->compareAtWithCollation(lhs_plain_row, rhs_plain_row, *rhs_plain, nan_direction_hint, *collator);
+    return lhs_plain->compareAt(lhs_plain_row, rhs_plain_row, *rhs_plain, nan_direction_hint);
+}
+
 int IColumn::compareAtWithCollation(size_t, size_t, const IColumn &, int, const Collator &) const
 {
     throw Exception(

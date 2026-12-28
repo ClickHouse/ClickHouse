@@ -24,13 +24,8 @@ public:
     DirectKeyValueJoin(
         std::shared_ptr<TableJoin> table_join_,
         const Block & right_sample_block_,
-        std::shared_ptr<const IKeyValueEntity> storage_);
-
-    DirectKeyValueJoin(
-        std::shared_ptr<TableJoin> table_join_,
-        const Block & right_sample_block_,
         std::shared_ptr<const IKeyValueEntity> storage_,
-        const Block & right_sample_block_with_storage_column_names_);
+        const Block & lookup_header_ = {});
 
     std::string getName() const override { return "DirectKeyValueJoin"; }
 
@@ -60,11 +55,13 @@ public:
     IBlocksStreamPtr getNonJoinedBlocks(const Block &, const Block &, UInt64) const override { return nullptr; }
 
 private:
+    struct LookupResult;
+    [[nodiscard]] LookupResult lookupKeys(const ColumnWithTypeAndName & key) const;
+
     std::shared_ptr<TableJoin> table_join;
     std::shared_ptr<const IKeyValueEntity> storage;
     Block right_sample_block;
-    Block right_sample_block_with_storage_column_names;
-    Block sample_block_with_columns_to_add;
+    Block lookup_header;
     LoggerPtr log;
 
     std::atomic<UInt64> left_rows_total{0};

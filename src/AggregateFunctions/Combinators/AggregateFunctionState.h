@@ -131,6 +131,12 @@ public:
     }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
 
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        /// Repeated rows leave the nested state unchanged, but the result is the state itself.
+        return AggregateFunctionRowSelection::ofRowFilter(nested_func->getRowSelection());
+    }
+
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
         nested_func->parallelizeMergePrepare(places, thread_pool, is_cancelled);
