@@ -395,6 +395,19 @@ void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query)
 namespace
 {
 
+/// Whether the table function can read tables that the query text does not name, e.g. `merge`, `remote` or `eval`.
+bool canReadUnnamedTables(const ITableFunction & table_function)
+{
+    /// Files and foreign servers do not know the temporary tables of the session.
+    if (const auto source = table_function.getSourceAccessObject())
+        return *source == AccessTypeObjects::Source::REMOTE;
+
+    static const NameSet generators{
+        "numbers", "numbers_mt", "zeros", "zeros_mt", "generateSeries", "generate_series", "generateRandom", "values",
+        "SQLStandardValues", "null"};
+    return !generators.contains(table_function.getName());
+}
+
 /// Collects the names that the replicas may resolve as the tables a query reads: every identifier of the query,
 /// of the `additional_table_filters` values, of the bodies of the SQL UDFs it calls and of the stored queries
 /// of the views it reads (the replicas expand them, the forwarded text has only their names), also of views behind an `Alias`.
@@ -436,8 +449,9 @@ private:
                 applyParserLimits(set_query->changes, limits);
 
         if (const auto * set_query = ast.as<ASTSetQuery>())
-            if (const auto * additional_filters = set_query->changes.tryGet("additional_table_filters"))
-                visitAdditionalFilters(SettingFieldMap(*additional_filters).value, limits);
+            for (const auto & change : set_query->changes)
+                if (change.name == "additional_table_filters")
+                    visitAdditionalFilters(SettingFieldMap(change.value).value, limits);
 
         /// Not `as`, which matches the exact type only: an `ASTTableIdentifier` is an `ASTIdentifier` too.
         if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
@@ -448,13 +462,12 @@ private:
         }
         else if (const auto * table_expression = ast.as<ASTTableExpression>())
         {
-            /// A cluster function reads only its files. Others can read tables that the text does not name (`merge`, `remote`,
-            /// `eval`), and so can a parameterized view, `FROM v(param = value)`, which is not in the factory.
+            /// A parameterized view, `FROM v(param = value)`, is not in the factory, and a parameter can be the name of a table.
             if (table_expression->table_function)
             {
                 const auto * function = table_expression->table_function->as<ASTFunction>();
                 const auto table_function = function ? TableFunctionFactory::instance().tryGet(function->name, context) : nullptr;
-                if (!table_function || !table_function->isClusterFunction())
+                if (!table_function || canReadUnnamedTables(*table_function))
                     needs_all_tables = true;
             }
         }
@@ -523,16 +536,17 @@ private:
         if (!storage_id)
             return;
         auto storage = unwrapStorageProxy(DatabaseCatalog::instance().tryGetTable(storage_id, context));
-        /// An `Alias` reads its target, which may be a view.
+        /// An `Alias` and a materialized view read their target.
         if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
             storage = unwrapStorageProxy(alias->tryGetTargetTable());
-        /// The tables that e.g. a `Merge` or a `Distributed` table reads may be views as well.
-        if (storage && storage->readsFromOtherTables())
+        if (const auto * materialized_view = storage ? storage->as<StorageMaterializedView>() : nullptr)
+            storage = unwrapStorageProxy(materialized_view->tryGetTargetTable());
+        /// The tables that e.g. a `Merge` or a `Distributed` table reads may be views.
+        if (storage && (storage->readsFromOtherTables() || storage->as<StorageMaterializedView>()))
             needs_all_tables = true;
         if (!storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
             return;
         const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-        /// A `View` keeps only `inner_query`, a materialized view also `select_query`.
         if (const auto & inner_query = metadata->getSelectQuery().inner_query)
             pending.emplace_back(inner_query, limits);
     }
