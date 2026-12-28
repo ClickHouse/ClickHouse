@@ -27,6 +27,7 @@ def _is_local_run():
 class Digest:
     def __init__(self):
         self.digest_cache = {}
+        self.file_digest_cache = {}
 
     @staticmethod
     def _hash_digest_config(digest_config: Job.CacheDigestConfig) -> str:
@@ -57,14 +58,16 @@ class Digest:
                 job_config.digest_config.include_paths,
                 job_config.digest_config.exclude_paths,
                 sorted=True,
+                dir_links=True,
             )
             print(
                 f"calc digest for job [{job_config.name}]: hash_key [{cache_key}], include [{len(included_files)}] files"
             )
 
             hash_md5 = hashlib.md5()
-            for i, file_path in enumerate(included_files):
-                hash_md5 = self._calc_file_digest(file_path, hash_md5)
+            for file_path in included_files:
+                hash_md5.update(os.fsencode(os.path.normpath(file_path)) + b"\0")
+                hash_md5.update(self._file_digest(file_path))
             submodules_shas = Digest.get_submodule_shas(config)
             if submodules_shas:
                 hash_md5.update(submodules_shas.encode())
@@ -197,6 +200,18 @@ class Digest:
                 "git submodule | awk '{print $1, $2}' | sed 's/^[+-]//'", verbose=True
             ).splitlines()
         ]
+
+    def _file_digest(self, file_path):
+        digest = self.file_digest_cache.get(file_path)
+        if digest is None:
+            if os.path.isdir(file_path):  # a symlink to a directory, see `dir_links`
+                digest = hashlib.md5(os.fsencode(os.readlink(file_path))).digest()
+                digest += b"l"
+            else:
+                digest = self._calc_file_digest(file_path, hashlib.md5()).digest()
+                digest += b"x" if os.access(file_path, os.X_OK) else b"-"
+            self.file_digest_cache[file_path] = digest
+        return digest
 
     @staticmethod
     def _calc_file_digest(file_path, hash_md5):

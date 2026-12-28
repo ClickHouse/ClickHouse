@@ -10,5 +10,9 @@
         <rabbitmq_username>root</rabbitmq_username>
         <rabbitmq_password>clickhouse</rabbitmq_password>
     </rabbit1>
+    <rabbit_server_credentials>
+        <rabbitmq_host_port>rabbitmq1:5672</rabbitmq_host_port>
+        <rabbitmq_format>JSONEachRow</rabbitmq_format>
+    </rabbit_server_credentials>
   </named_collections>
 </clickhouse>

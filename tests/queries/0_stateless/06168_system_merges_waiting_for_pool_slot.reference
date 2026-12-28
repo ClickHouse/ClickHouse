@@ -1,0 +1,15 @@
+threads and tasks of the pool	1	3
+system.merges
+t_merges_waiting_1	['all_1_1_0','all_2_2_0']	all_1_2_1	0	Running	1	1	200
+t_merges_waiting_1	['all_3_3_0']	all_3_3_0_4	1	WaitingForPoolSlot	0	0	0
+t_merges_waiting_2	['all_1_1_0','all_2_2_0']	all_1_2_1	0	WaitingForPoolSlot	0	0	0
+after the pool has executed everything
+t_merges_waiting_1	all_1_2_1_5
+t_merges_waiting_1	all_3_3_0_5
+t_merges_waiting_2	all_1_2_1
+300	45150
+200	19900
+SHOW MERGES
+t_merges_waiting_1 0 Running
+t_merges_waiting_1 1 WaitingForPoolSlot
+t_merges_waiting_2 0 WaitingForPoolSlot

@@ -865,6 +865,88 @@ SELECT * FROM s3_table1;
   </Frame>
 </div>
 
+## Boas práticas para discos S3 {#s3-disk-best-practices}
+
+Uma tabela `MergeTree` em um disco `s3` mantém seus dados no bucket, enquanto os metadados que associam cada objeto a um arquivo de uma parte ficam no disco local do servidor.
+Somente esse servidor sabe quais objetos utiliza.
+As configurações de bucket abaixo rompem esse vínculo ou mantêm no bucket dados que ficam sem uso.
+
+### Abortar envios em múltiplas partes incompletos {#s3-abort-incomplete-multipart-uploads}
+
+O ClickHouse grava arquivos grandes por meio de envio em múltiplas partes.
+Quando um envio falha, ele o aborta; porém, se o servidor sofrer uma falha abrupta ou for encerrado durante um envio, as partes já enviadas permanecem no bucket, e o servidor não as remove ao ser reiniciado.
+Envios incompletos não são objetos, portanto não aparecem nas listagens de objetos, mas o armazenamento que ocupam é cobrado.
+Adicione uma regra de ciclo de vida que aborte envios em múltiplas partes incompletos após alguns dias.
+Para o Amazon S3, consulte [Configuring a bucket lifecycle configuration to delete incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html).
+
+### Não expire nem exclua objetos fora do ClickHouse {#s3-do-not-delete-objects}
+
+O próprio ClickHouse exclui os objetos de uma parte quando ela deixa de ser necessária, por exemplo, após uma mesclagem, uma mutação ou um `DROP TABLE`.
+Não adicione regras de ciclo de vida que expirem objetos no caminho do disco nem os exclua manualmente.
+Uma consulta que lê um objeto ausente falha com `The specified key does not exist`, e a métrica [`DiskS3NoSuchKeyErrors`](/pt-BR/reference/system-tables/metrics#disks3nosuchkeyerrors) aumenta.
+Uma tabela `ReplicatedMergeTree` pode obter a parte novamente de outra réplica, mas uma tabela `MergeTree` não tem outra cópia.
+Para manter dados por tempo limitado, use um [TTL da tabela](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).
+
+### Não habilite o versionamento {#s3-do-not-enable-versioning}
+
+O ClickHouse exclui objetos sem um ID de versão.
+Em um bucket com versionamento habilitado, uma exclusão apenas adiciona um marcador de exclusão, de modo que os dados de cada parte removida por uma mesclagem, uma mutação ou um `DROP TABLE` permanecem no bucket como versões não atuais.
+Como as mesclagens reescrevem dados o tempo todo, essas versões crescem conforme a quantidade de dados gravados, e não conforme o tamanho das tabelas.
+Se for necessário manter o versionamento habilitado, adicione uma regra de ciclo de vida que expire as versões não atuais.
+
+### Não use replicação de bucket {#s3-do-not-use-bucket-replication}
+
+Os objetos de um disco `s3` não podem ser convertidos de volta em tabelas por si sós: a correspondência entre cada objeto e o arquivo ao qual ele pertence fica registrada apenas nos metadados locais do servidor.
+Por isso, um bucket replicado dobra o custo de armazenamento sem oferecer uma cópia que você possa restaurar.
+Para manter uma cópia dos dados em outro bucket ou região, use [`BACKUP`](/pt-BR/concepts/features/backup-restore/overview) ou uma réplica de uma tabela `ReplicatedMergeTree` com disco próprio.
+
+### Não use FUSE sobre S3 como disco local {#s3-do-not-use-fuse}
+
+Ferramentas como s3fs ou Mountpoint for Amazon S3 montam um bucket como sistema de arquivos, mas não oferecem suporte a hard links nem a renomeações atômicas de diretórios.
+Uma tabela `MergeTree` em um disco local depende de ambos: de hard links para mutações, `ALTER TABLE ... FREEZE` e backups, e de renomeações de diretórios para fazer o commit das partes.
+Em vez disso, configure um disco `s3`.
+
+### Use um caminho exclusivo para cada servidor {#s3-one-path-per-server}
+
+As chaves dos objetos são aleatórias, e cada servidor registra apenas os objetos que ele mesmo grava; por isso, um servidor não consegue rastrear nem limpar os objetos que outro servidor grava no mesmo caminho.
+Discos com [metadados `plain_rewritable`](/pt-BR/concepts/features/configuration/server-config/storing-data#s3-plain-rewritable-storage) mantêm seus metadados no bucket e os montam na inicialização fazendo a listagem do seu caminho.
+Servidores que compartilham esse caminho veem os arquivos uns dos outros, e um servidor pode excluir dados que outro ainda está lendo.
+
+Atribua um caminho exclusivo a cada servidor que grava dados.
+Somente discos com `readonly` definido como `true` podem apontar para o caminho de um disco que grava, conforme descrito em [Snapshot de metadados](/pt-BR/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot).
+Os parâmetros `endpoint` e `endpoint_subpath` expandem [macros](/pt-BR/reference/settings/server-settings/settings/other#macros), de modo que um único arquivo de configuração pode atender a todos os servidores:
+
+```xml
+<endpoint>https://my-bucket.s3.amazonaws.com/clickhouse/{shard}/{replica}/</endpoint>
+```
+
+### Use um bucket separado para o ClickHouse {#s3-separate-bucket}
+
+Regras de ciclo de vida, versionamento, replicação e políticas de acesso são definidas para o bucket inteiro.
+Em um bucket compartilhado com outras cargas de trabalho, uma configuração adequada a elas, como uma regra de expiração, também pode acabar se aplicando aos objetos do ClickHouse.
+
+### Verificar objetos órfãos {#s3-check-orphaned-objects}
+
+Objetos que não são referenciados por nenhum servidor permanecem no bucket e continuam sendo cobrados — por exemplo, depois que um servidor perde seus metadados locais.
+Para encontrá-los, compare o tamanho do caminho do disco no bucket com o tamanho dos arquivos referenciados pelo ClickHouse, obtido em [`system.remote_data_paths`](/pt-BR/reference/system-tables/remote_data_paths):
+
+```sql
+SELECT formatReadableSize(sum(size)) AS referenced
+FROM
+(
+    SELECT DISTINCT remote_path, size
+    FROM system.remote_data_paths
+    WHERE disk_name = 's3_disk'
+)
+SETTINGS traverse_shadow_remote_data_paths = 1
+```
+
+A configuração [`traverse_shadow_remote_data_paths`](/pt-BR/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) também contabiliza as partes congeladas com [`ALTER TABLE ... FREEZE`](/pt-BR/reference/statements/alter/partition#freeze-partition), que permanecem no bucket até serem descongeladas, mesmo depois que a tabela correspondente é removida.
+A consulta não contabiliza backups gravados com `BACKUP ... TO Disk('s3_disk', ...)`: eles são cópias das partes, com objetos próprios sob o mesmo caminho.
+Mantenha os backups em um disco dedicado exclusivamente a eles, conforme recomendado em [BACKUP / RESTORE em disco](/pt-BR/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk).
+Um caminho muito maior que `referenced` pode conter objetos órfãos ou backups gravados no mesmo disco.
+Em um caminho menor que `referenced`, faltam objetos que foram excluídos fora do ClickHouse.
+
 <div id="s3-multi-region">
   ## Replicando um único shard entre duas regiões da AWS usando armazenamento de objetos S3 {#s3-multi-region}
 </div>

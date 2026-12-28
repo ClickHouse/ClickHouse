@@ -1,0 +1,11 @@
+child alias
+2
+2	0	[1,2]
+0	2
+0
+subcolumn of child alias
+1	0
+1	0	[1,2]
+child row policy
+1
+1	0

@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/getVariantGlobalDiscriminator.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -61,12 +62,12 @@ public:
             const IDataType * current_type = &type;
             while (const DataTypeArray * array = checkAndGetDataType<DataTypeArray>(current_type))
                 current_type = array->getNestedType().get();
-            return isVariant(current_type);
+            return isVariant(*current_type);
         };
 
         FunctionArgumentDescriptors mandatory_args{
             {"variant", is_variant_or_array_of_variant, nullptr, "Variant or Array of Variant"},
-            {"name", &isString, &isColumnConst, "const String"}
+            {"name", &isString, &isConstArgumentColumn, "const String"}
         };
 
         FunctionArgumentDescriptors optional_args{
@@ -85,13 +86,13 @@ public:
 
         const DataTypeVariant * variant_type = checkAndGetDataType<DataTypeVariant>(input_type);
 
-        std::optional<size_t> variant_global_discr = getVariantGlobalDiscriminator(arguments[1].column, *variant_type, arguments.size());
+        std::optional<size_t> variant_global_discr = getVariantGlobalDiscriminator(getName(), arguments[1].column, *variant_type, arguments.size());
         if (variant_global_discr.has_value())
         {
             DataTypePtr return_type = makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant_type->getVariant(variant_global_discr.value()));
 
             for (; count_arrays; --count_arrays)
-                return_type = std::make_shared<DataTypeArray>(return_type);
+                return_type = make_intrusive<DataTypeArray>(return_type);
 
             return return_type;
         }
@@ -127,7 +128,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "First argument for function {} must be Variant or array of Variants. Actual {}", getName(), input_arg.type->getName());
 
-        auto variant_discr = getVariantGlobalDiscriminator(arguments[1].column, *input_type_as_variant, arguments.size());
+        auto variant_discr = getVariantGlobalDiscriminator(getName(), arguments[1].column, *input_type_as_variant, arguments.size());
 
         if (!variant_discr)
             return arguments[2].column;
@@ -137,27 +138,6 @@ public:
     }
 
 private:
-    [[nodiscard]] std::optional<size_t> getVariantGlobalDiscriminator(const ColumnPtr & index_column, const DataTypeVariant & variant_type, size_t argument_size) const
-    {
-        const auto * name_col = checkAndGetColumnConst<ColumnString>(index_column.get());
-        if (!name_col)
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                            "Second argument to {} with Variant argument must be a constant String",
-                            getName());
-
-        auto variant_element_name = name_col->getValue<String>();
-        if (auto variant_element_type = DataTypeFactory::instance().tryGet(variant_element_name))
-        {
-            if (auto discr = variant_type.tryGetVariantDiscriminator(variant_element_type->getName()))
-                return discr;
-        }
-
-        if (argument_size == 2)
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} doesn't contain variant with type {}", variant_type.getName(), variant_element_name);
-
-        return std::nullopt;
-    }
-
     [[nodiscard]] ColumnPtr wrapInArraysAndConstIfNeeded(ColumnPtr res, const Columns & array_offsets, bool input_arg_is_const, size_t input_rows_count) const
     {
         for (auto it = array_offsets.rbegin(); it != array_offsets.rend(); ++it)
