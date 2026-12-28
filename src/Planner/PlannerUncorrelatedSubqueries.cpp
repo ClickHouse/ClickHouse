@@ -19,6 +19,7 @@
 #include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -340,10 +341,15 @@ bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr
         /// fractional part, while the join would match the changed value.
         /// A set compares floating-point values by their bits, while a sort-merge join compares the numbers and matches any two NaNs.
         /// A cast to a tuple, or to a type that cannot be inside `Nullable`, throws on a value the column type cannot hold.
+        /// A set compares a number with a `Bool` column by its value, while the cast to `Bool` turns it into `true`.
+        /// A set turns a nonzero byte of a `SimpleAggregateFunction(f, Bool)` key into 1, while the join compares the bytes.
         const auto not_comparable = [](const IDataType & type) { return !type.isComparableForEquality(); };
+        const auto holds_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
         if (anyInTypeTree(*key_base, not_comparable) || anyInTypeTree(*column_base, not_comparable)
             || (key_base->getName() != column_base->getName()
                 && anyInTypeTree(*key_base, [](const IDataType & type) { return isDateTime64(type) || isTime64(type) || isDecimal(type); }))
+            || (holds_bool(column_base) && !holds_bool(key_base) && (isInteger(key_base) || isFloat(key_base)))
+            || (isSimpleAggregateFunctionOfBool(*column_base) && key_base->getName() == column_base->getName())
             || hasTypeThatCanContainFloat(subquery_columns[i].type)
             || (key_base->getName() != column_base->getName() && (!column_base->canBeInsideNullable() || isTuple(column_base))))
             return false;

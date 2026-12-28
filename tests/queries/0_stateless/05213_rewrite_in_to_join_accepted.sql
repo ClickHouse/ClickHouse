@@ -111,7 +111,7 @@ FROM (EXPLAIN SELECT count() FROM w WHERE if(k = 3, NULL, (k, v)) IN (SELECT CAS
 SELECT groupArray(ifNull(toString(c), 'NULL')) FROM (SELECT if(k = 3, NULL, (k, v)) IN (SELECT CAST((1, 1), 'Tuple(UInt64, UInt64)')) AS c FROM w ORDER BY k) SETTINGS rewrite_in_to_join = 0;
 SELECT groupArray(ifNull(toString(c), 'NULL')) FROM (SELECT if(k = 3, NULL, (k, v)) IN (SELECT CAST((1, 1), 'Tuple(UInt64, UInt64)')) AS c FROM w ORDER BY k) SETTINGS rewrite_in_to_join = 1;
 
-SELECT '-- The subquery column is Bool, which the key is cast to like the set casts it';
+SELECT '-- The subquery column is Bool, which the set compares a number key with by its value, so it keeps the set';
 SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
 FROM (EXPLAIN SELECT id - 1 IN (SELECT true) AS c FROM t);
 
