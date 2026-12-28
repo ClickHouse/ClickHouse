@@ -586,7 +586,7 @@ bool joinEquals(
     MutableColumns & left_columns,
     MutableColumns & right_columns,
     MergeJoinEqualRange & range,
-    size_t max_rows [[maybe_unused]])
+    size_t max_rows)
 {
     bool one_more = true;
 
@@ -1786,8 +1786,8 @@ void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)
 /// Split block into processed (result) and not processed. Not processed block would be joined next time.
 template <bool is_all>
 std::optional<MergeJoin::NotProcessed> MergeJoin::extraBlock(Block & processed, MutableColumns && left_columns, MutableColumns && right_columns,
-                                    size_t left_position [[maybe_unused]], size_t left_key_tail [[maybe_unused]],
-                                    size_t right_position [[maybe_unused]], size_t right_block_number [[maybe_unused]])
+                                    size_t left_position, size_t left_key_tail,
+                                    size_t right_position, size_t right_block_number)
 {
     std::optional<NotProcessed> not_processed;
 
