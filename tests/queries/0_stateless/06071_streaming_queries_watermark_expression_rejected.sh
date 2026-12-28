@@ -21,28 +21,28 @@ CREATE FUNCTION ${f_in} AS (d) -> if(d IN (SELECT ts FROM t), d, d);
 CREATE FUNCTION ${f_array_join} AS (d) -> if(arrayJoin([1, 2]) > 0, d, d);
 
 -- A subquery or a table (#139418)
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS (SELECT ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS if(ts IN (SELECT ts FROM t), ts, ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS (SELECT ts UNION ALL SELECT ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond((SELECT 5)); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(assumeNotNull((SELECT 5))); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ${f_scalar}(ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ${f_scalar_not_null}(ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ${f_in}(ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS if((ts, x) IN t, ts, ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS (SELECT ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS if(ts IN (SELECT ts FROM t), ts, ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS (SELECT ts UNION ALL SELECT ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ts - toIntervalSecond((SELECT 5)); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ts - toIntervalSecond(assumeNotNull((SELECT 5))); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ${f_scalar}(ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ${f_scalar_not_null}(ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ${f_in}(ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS if((ts, x) IN t, ts, ts); -- { serverError ILLEGAL_STREAM }
 
 -- An aggregate or a window function, or arrayJoin (#139419)
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts) OVER (); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayJoin([ts, ts]); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS unnest([ts, ts]); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ${f_array_join}(ts); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(arrayJoin, [[ts, ts]]), 1); -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(${f_array_join}, [ts]), 1); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS max(ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS max(ts) OVER (); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS arrayJoin([ts, ts]); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS unnest([ts, ts]); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS ${f_array_join}(ts); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS arrayElement(arrayMap(arrayJoin, [[ts, ts]]), 1); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM WATERMARK FOR ts AS arrayElement(arrayMap(${f_array_join}, [ts]), 1); -- { serverError ILLEGAL_STREAM }
 
 -- A row-level expression is still accepted, also when a lambda shadows the name arrayJoin
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND ORDER BY x;
-SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap((v -> v) AS arrayJoin, [ts]), 1) + toIntervalSecond(arrayJoin(0)) ORDER BY x;
+SELECT x FROM t STREAM WATERMARK FOR ts AS ts - INTERVAL 5 SECOND LIMIT 2;
+SELECT x FROM t STREAM WATERMARK FOR ts AS arrayElement(arrayMap((v -> v) AS arrayJoin, [ts]), 1) + toIntervalSecond(arrayJoin(0)) LIMIT 2;
 
 DROP FUNCTION ${f_scalar};
 DROP FUNCTION ${f_scalar_not_null};
