@@ -607,3 +607,14 @@ select CAST(CAST('{"a":["12345678901234567.89"]}' as JSON(DEFAULT PATH TYPE Arra
 select toUnixTimestamp(CAST(CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as JSON(a Dynamic)).a::DateTime('UTC'));
 select toUnixTimestamp(CAST(CAST('{"a":{"b":"2024-01-01 00:00:00"}}' as JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE DateTime('Asia/Tokyo')))) as JSON(a JSON)).a.b::DateTime('UTC')) = toUnixTimestamp(CAST('2024-01-01 00:00:00' as DateTime('Asia/Tokyo')));
 select CAST(CAST(tuple(toDecimal128('12345678901234567.89', 2)) as Tuple(a Decimal(20, 2))) as JSON(DEFAULT PATH TYPE String)).a;
+-- Recursive destination-aware formatting preserves per-leaf target types across nested JSON, Tuple, Map, Array(JSON), and Variant(Float64, String).
+select j.a.b, dynamicType(j.a.c), j.a.c from (select CAST(CAST('{"a":{"b":"12345678901234567.89","c":"2.5"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as JSON(`a.b` Decimal(20, 2))) as j);
+select j.a.b, j.a.c from (select CAST(CAST('{"a":{"b":"2020-01-01 08:00:00","c":"2020-01-01 08:00:00"}}' as JSON(a JSON(b DateTime('Asia/Shanghai'), c DateTime('Asia/Shanghai')))) as JSON(`a.b` DateTime('Asia/Shanghai'), DEFAULT PATH TYPE String)) as j);
+select j.a.b, dynamicType(j.a.c), j.a.c from (select CAST(CAST('{"a":{"b":"12345678901234567.89","c":"2.5"}}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as JSON(a JSON(b Decimal(20, 2)))) as j);
+select j.a[1].b, dynamicType(j.a[1].c), j.a[1].c from (select CAST(CAST('{"a":[{"b":"12345678901234567.89","c":"2.5"}]}' as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(20, 2))))) as JSON(a Array(JSON(b Decimal(20, 2))))) as j);
+select j.b, dynamicType(j.c), j.c from (select CAST(CAST(tuple(toDecimal128('12345678901234567.89', 2), toDecimal128('2.50', 2)) as Tuple(b Decimal(20, 2), c Decimal(10, 2))) as JSON(b Decimal(20, 2), x JSON(DEFAULT PATH TYPE String))) as j);
+select j.b, dynamicType(j.c), j.c from (select CAST(map('b', toDecimal128('12345678901234567.89', 2), 'c', toDecimal128('2.50', 2)) as JSON(b Decimal(20, 2), x JSON(DEFAULT PATH TYPE String))) as j);
+select variantType(j.a), j.a from (select CAST(CAST('{"a":"2.5"}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as JSON(a Variant(Float64, String))) as j);
+select CAST(CAST('{"a":{"b":"2020-01-01 08:00:00"}}' as JSON(DEFAULT PATH TYPE DateTime('Asia/Shanghai'))) as JSON(a String)).a;
+select CAST(CAST('{"a":[["12345678901234567.89"]]}' as JSON(DEFAULT PATH TYPE Array(Array(Decimal(20, 2))))) as JSON(a Array(Array(Decimal(20, 2))))).a;
+select CAST(CAST('{"a":["12345678901234567.89","2.5"]}' as JSON(DEFAULT PATH TYPE Array(Decimal(20, 2)))) as JSON(a Variant(Tuple(Decimal(20, 2), Float64), Int64))).a;

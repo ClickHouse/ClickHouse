@@ -120,10 +120,19 @@ public:
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
 
-    using PathFormatSettingsSelector = std::function<const FormatSettings &(std::string_view)>;
-    virtual void serializeTextJSONWithPathSettings(
+    /// Callback used by `CAST(... AS JSON(...))` to serialize each path's value with destination-aware settings.
+    /// For binary-encoded shared data of plain `JSON`, `val_col` is nullptr and `shared_binary_value` holds the encoded bytes.
+    using PathValueJSONSerializer = std::function<void(
+        std::string_view path,
+        const DataTypePtr & val_type,
+        const IColumn * val_col,
+        size_t val_row,
+        std::string_view shared_binary_value,
+        WriteBuffer & ostr)>;
+
+    virtual void serializeTextJSONWithValueCallback(
         const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
-        const PathFormatSettingsSelector & /*path_settings_selector*/) const
+        const PathValueJSONSerializer & /*value_serializer*/) const
     {
         serializeTextJSON(column, row_num, ostr, settings);
     }
