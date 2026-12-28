@@ -1330,15 +1330,21 @@ private:
 
         /// Second, check for the requested path in dynamic paths.
         /// For dynamic paths, we consider null equivalent to absence of the value.
-        const auto & dynamic_paths = object_column.getDynamicPaths();
-        if (auto it = dynamic_paths.find(path); it != dynamic_paths.end() && !it->second->isNullAt(row))
-            return true;
-
-        for (const auto & [key, col] : dynamic_paths)
+        const bool found_in_dynamic = object_column.dispatchDefaultPathType([&](auto is_default_path_type) -> bool
         {
-            if (key.starts_with(prefix) && !col->isNullAt(row))
+            const auto & dynamic_paths = object_column.getDynamicPathsPtrs<is_default_path_type>();
+            if (auto it = dynamic_paths.find(path); it != dynamic_paths.end() && !it->second->isNullAt(row))
                 return true;
-        }
+
+            for (const auto & [key, col] : dynamic_paths)
+            {
+                if (key.starts_with(prefix) && !col->isNullAt(row))
+                    return true;
+            }
+            return false;
+        });
+        if (found_in_dynamic)
+            return true;
 
         /// Third, check for the requested path in shared data.
         return hasPathInSharedData(path, prefix, shared_paths, shared_offsets, row);

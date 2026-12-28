@@ -54,8 +54,8 @@ TEST(ColumnObject, DefaultPathTypeStorage)
         object.insert(Object{});
         ASSERT_EQ(object.getDefaultPathType()->getName(), name);
         ASSERT_EQ(object.getDynamicPaths().at("a")->getName(), expected_dynamic);
-        ASSERT_EQ(object.getSharedDataPathsAndDefaultTypeValues().second->getName(), expected_shared);
-        ASSERT_EQ((*object.getSharedDataPathsAndDefaultTypeValues().second)[0], value);
+        ASSERT_EQ(object.getSharedDataPathsAndValues<IColumn>().second->getName(), expected_shared);
+        ASSERT_EQ((*object.getSharedDataPathsAndValues<IColumn>().second)[0], value);
         ASSERT_FALSE(object.getDynamicPaths().at("a")->isDefaultAt(0));
         ASSERT_TRUE(object.getDynamicPaths().at("a")->isDefaultAt(1));
 
@@ -64,7 +64,7 @@ TEST(ColumnObject, DefaultPathTypeStorage)
             const auto & result_object = assert_cast<const ColumnObject &>(*result);
             ASSERT_TRUE(object.structureEquals(result_object));
             ASSERT_EQ(result_object.getDefaultPathType()->getName(), name);
-            ASSERT_EQ(result_object.getSharedDataPathsAndDefaultTypeValues().second->getName(), expected_shared);
+            ASSERT_EQ(result_object.getSharedDataPathsAndValues<IColumn>().second->getName(), expected_shared);
             ASSERT_EQ(result_object.getDynamicPaths().at("a")->getName(), expected_dynamic);
         };
         check_structure(object.cloneEmpty());
@@ -225,8 +225,8 @@ TEST(ColumnObject, DefaultPathTypeInsertFieldMismatch)
         ASSERT_EQ(object.getTypedPaths().at("t")->size(), 1);
         ASSERT_EQ(object.getDynamicPaths().size(), 1);
         ASSERT_EQ(object.getDynamicPaths().at("a")->size(), 1);
-        ASSERT_EQ(object.getSharedDataPathsAndDefaultTypeValues().first->size(), 1);
-        ASSERT_EQ(object.getSharedDataPathsAndDefaultTypeValues().second->size(), 1);
+        ASSERT_EQ(object.getSharedDataPathsAndValues<IColumn>().first->size(), 1);
+        ASSERT_EQ(object.getSharedDataPathsAndValues<IColumn>().second->size(), 1);
     }
 
     object.insert(Object{{"a", Int64(3)}, {"b", Int64(4)}});
@@ -252,7 +252,7 @@ TEST(ColumnObject, DefaultPathTypeInsertFieldConversion)
         ASSERT_FALSE(converted.isNull()) << name;
         object.insert(converted);
         ASSERT_TRUE(object.tryInsert(converted));
-        ASSERT_EQ(object.getSharedDataPathsAndDefaultTypeValues().second->size(), 2);
+        ASSERT_EQ(object.getSharedDataPathsAndValues<IColumn>().second->size(), 2);
         for (size_t row = 0; row != 2; ++row)
             ASSERT_EQ(object[row], Field(Object{{"a", expected}, {"b", expected}})) << name;
     }

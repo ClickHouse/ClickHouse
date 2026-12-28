@@ -663,10 +663,10 @@ ColumnPtr extractSubObjectColumn(const ColumnObject & object_column, const Strin
     result_object_column.setDynamicPaths(result_dynamic_paths);
 
     const auto & shared_data_offsets = object_column.getSharedDataOffsets();
-    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndDefaultTypeValues();
+    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues<IColumn>();
     auto & result_shared_data_offsets = result_object_column.getSharedDataOffsets();
     result_shared_data_offsets.reserve(shared_data_offsets.size());
-    auto [result_shared_data_paths, result_shared_data_values] = result_object_column.getSharedDataPathsAndDefaultTypeValues();
+    auto [result_shared_data_paths, result_shared_data_values] = result_object_column.getSharedDataPathsAndValues<IColumn>();
     auto extract_shared_data = [&](auto * dst_values, const auto * src_values)
     {
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)

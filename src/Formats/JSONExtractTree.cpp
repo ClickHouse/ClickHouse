@@ -2412,7 +2412,7 @@ public:
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
         , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
-        , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
+        , dynamic_node(default_path_type ? nullptr : std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
         , default_path_node(
               default_path_type
                   ? buildJSONExtractTree<JSONParser>(
@@ -2485,7 +2485,7 @@ public:
         for (const auto & [path, _] : paths_and_values_for_shared_data)
             new_paths_total_size += path.size();
 
-        auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
+        auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues<IColumn>();
         reserveCharsWithGrowthCap(shared_data_paths->getChars(), shared_data_paths->getChars().size() + new_paths_total_size, format_settings.json_max_string_column_growth_step);
         shared_data_paths->getOffsets().reserve(shared_data_paths->getOffsets().size() + paths_and_values_for_shared_data.size());
         /// With DEFAULT PATH TYPE T shared data values are a T column, otherwise binary serialized Dynamic values.
@@ -2765,7 +2765,7 @@ private:
         {
             const bool ok = column_object.dispatchDefaultPathType([&](auto is_default_path_type) -> bool
             {
-                auto & ptrs = column_object.getDynamicPathsPtrsForMode<is_default_path_type>();
+                auto & ptrs = column_object.getDynamicPathsPtrs<is_default_path_type>();
                 if (auto dynamic_it = ptrs.find(current_path); dynamic_it != ptrs.end())
                 {
                     if (dynamic_it->second->size() > current_size)
@@ -2784,8 +2784,9 @@ private:
                 }
                 else if constexpr (is_default_path_type)
                 {
-                    /// Parse before adding a new dynamic path so an invalid value skipped by
-                    /// `type_json_skip_invalid_typed_paths` doesn't take a slot of `max_dynamic_paths`.
+                    /// Parse before adding a new dynamic path so an invalid value (skipped by
+                    /// `type_json_skip_invalid_typed_paths`, or rejected under `accurateCastOrNull` /
+                    /// `input_format_allow_errors_num`) doesn't take a slot of `max_dynamic_paths`.
                     if (column_object.canAddNewDynamicPath())
                     {
                         auto value_column = column_object.getDefaultPathValuesType()->createColumn();
@@ -2800,7 +2801,7 @@ private:
                             seen_skipped_default_paths.insert(current_path);
                             return true;
                         }
-                        auto * dynamic_column = column_object.tryToAddNewDefaultTypeDynamicPath(current_path);
+                        auto * dynamic_column = column_object.tryToAddNewDynamicPath<true>(current_path);
                         ColumnObject::insertDefaultTypeDynamicPathValueFrom(*dynamic_column, *value_column, 0);
                     }
                     else

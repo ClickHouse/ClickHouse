@@ -30,7 +30,8 @@ SerializationObjectSharedDataPath::SerializationObjectSharedDataPath(
     bool make_variant_subcolumn_nullable_)
     : SerializationWrapper(nested_)
     , serialization_version(serialization_version_)
-    , serialization_map(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type_)->getDefaultSerialization())
+    , shared_data_type(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type_))
+    , serialization_map(shared_data_type->getDefaultSerialization())
     , path(path_)
     , path_subcolumn(path_subcolumn_)
     , path_subcolumn_array_level(path_subcolumn_array_level_)
@@ -104,7 +105,6 @@ void SerializationObjectSharedDataPath::enumerateStreams(
         }
 
         const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectSharedDataPath>(data.deserialize_state) : nullptr;
-        auto shared_data_type = DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type);
         auto map_data = SubstreamData(serialization_map)
                             .withType(data.type ? shared_data_type : nullptr)
                             .withColumn(data.column ? shared_data_type->createColumn() : nullptr)
@@ -266,7 +266,7 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
             /// Otherwise deserialize the whole shared data map and cache it for other path subcolumns.
             else
             {
-                auto mutable_map_column = DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type)->createColumn();
+                auto mutable_map_column = shared_data_type->createColumn();
                 serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_map_column, limit, settings, shared_data_path_state->map_state, cache);
                 num_read_rows = mutable_map_column->size();
                 map_column = std::move(mutable_map_column);
@@ -285,7 +285,7 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
             /// If we don't have it in cache, deserialize the bucket's map into a fresh column and cache it.
             else
             {
-                auto mutable_map_column = DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type)->createColumn();
+                auto mutable_map_column = shared_data_type->createColumn();
                 serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_map_column, limit, settings, shared_data_path_state->map_state, cache);
                 map_column = std::move(mutable_map_column);
                 addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, map_column, map_column->size());

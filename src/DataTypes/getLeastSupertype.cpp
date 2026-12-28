@@ -666,8 +666,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 /// Keep DEFAULT PATH TYPE only if all types have the same one and the same set of typed paths,
                 /// otherwise values of a dropped typed path would have to be routed into the default path type.
                 if (merged_default_path_type
-                    && (!current.getDefaultPathType() || !merged_default_path_type->equals(*current.getDefaultPathType())
-                        || merged_default_path_type->getName() != current.getDefaultPathType()->getName()
+                    && (!DataTypeObject::hasSameDefaultPathType(merged_default_path_type, current.getDefaultPathType())
                         || new_merged.size() != merged_typed_paths.size() || new_merged.size() != current_typed_paths.size()))
                     merged_default_path_type = nullptr;
                 merged_typed_paths = std::move(new_merged);

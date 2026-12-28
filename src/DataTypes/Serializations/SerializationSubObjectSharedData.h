@@ -77,6 +77,7 @@ private:
     String paths_prefix;
     DataTypePtr dynamic_type;
     SerializationPtr dynamic_serialization;
+    DataTypePtr shared_data_type;
     SerializationPtr serialization_map;
 };
 

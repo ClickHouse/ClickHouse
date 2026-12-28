@@ -42,11 +42,11 @@ struct AggregateFunctionDistinctJSONPathsData
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data.insert(path);
-        column.forEachDynamicPath([&](std::string_view path, const auto & dynamic_column)
+        column.forEachDynamicPath([&](const String & path, const auto & dynamic_column)
         {
             /// Add path from dynamic paths only if it's present in this row.
             if (!dynamic_column.isNullAt(row_num))
-                data.insert(String(path));
+                data.insert(path);
         });
 
         /// Iterate over paths in shared data in this row.
@@ -62,12 +62,12 @@ struct AggregateFunctionDistinctJSONPathsData
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data.insert(path);
-        column.forEachDynamicPath([&](std::string_view path, const auto & dynamic_column)
+        column.forEachDynamicPath([&](const String & path, const auto & dynamic_column)
         {
             /// Add dynamic path only if it has at least one non-null value.
             /// getNumberOfDefaultRows is O(1) for both ColumnDynamic and ColumnVariant.
             if (dynamic_column.getNumberOfDefaultRows() != dynamic_column.size())
-                data.insert(String(path));
+                data.insert(path);
         });
 
         /// Iterate over all paths in shared data.
@@ -136,7 +136,7 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
         if (default_path_values_type)
         {
             const auto & type_name = default_path_values_type->getName();
-            for (const auto & [path, dynamic_column] : column.getDefaultTypeDynamicPathsPtrs())
+            for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs<true>())
             {
                 if (!dynamic_column->isNullAt(row_num))
                     data[path].insert(type_name);
@@ -182,7 +182,7 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
         if (default_path_values_type)
         {
             const auto & type_name = default_path_values_type->getName();
-            for (const auto & [path, dynamic_column] : column.getDefaultTypeDynamicPathsPtrs())
+            for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs<true>())
             {
                 if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
                     data[path].insert(type_name);

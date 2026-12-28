@@ -273,7 +273,7 @@ private:
         if constexpr (Impl::paths_mode == PathsMode::SHARED_DATA_PATHS)
         {
             const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-            const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
+            const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues<IColumn>();
             /// Iterate over all rows and extract types from dynamic values in shared data.
             for (size_t i = 0; i != shared_data_offsets.size(); ++i)
             {
@@ -309,7 +309,7 @@ private:
         std::sort(sorted_typed_and_dynamic_paths_with_types.begin(), sorted_typed_and_dynamic_paths_with_types.end());
 
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
+        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues<IColumn>();
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)
         {
             size_t start = shared_data_offsets[static_cast<ssize_t>(i) - 1];

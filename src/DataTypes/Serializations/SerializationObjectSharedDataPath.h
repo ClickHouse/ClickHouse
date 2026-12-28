@@ -53,6 +53,7 @@ public:
 
 private:
     SerializationObjectSharedData::SerializationVersion serialization_version;
+    DataTypePtr shared_data_type;
     SerializationPtr serialization_map;
     String path;
     String path_subcolumn;

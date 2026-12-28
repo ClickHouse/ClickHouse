@@ -2,7 +2,6 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/Context_fwd.h>
 
 
 namespace DB
@@ -47,13 +46,6 @@ struct FormatSettings;
   * Known limitation: a conversion whose `from` is itself a composite over the carrier - e.g.
   * `Array(Dynamic)` to `Array(String)` - is NOT faithful, because `convertFieldToType` converts the
   * elements of a composite with no element type at hand, so a per-element alternative is never reached.
-  *
-  * `Object` (`JSON`) sources converted to `Object` targets (directly or inside `Array`/`Tuple`/`Map`/
-  * `Variant`/`Nullable`) are handled column-natively via `CAST` rather than through an untyped
-  * `Field::Types::Object`, preserving per-path source types, `SKIP` rules, and `DEFAULT PATH TYPE`
-  * validation/coercion. Pass `context` when available so query settings such as
-  * `type_json_skip_invalid_typed_paths` apply via `createInternalCast` (otherwise `castColumn` is used
-  * with `format_settings`).
   */
 ColumnPtr convertColumnToTypeOrNull(
     const IColumn & value,
@@ -61,8 +53,7 @@ ColumnPtr convertColumnToTypeOrNull(
     const DataTypePtr & to,
     const FormatSettings & format_settings,
     bool strict = false,
-    bool convert_inexact_floats = false,
-    const ContextPtr & context = nullptr);
+    bool convert_inexact_floats = false);
 ColumnPtr convertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to);
 
 /// Same, but also returns `ColumnPtr{}` if conversion throws (twin of `tryConvertFieldToType`).
@@ -72,8 +63,7 @@ ColumnPtr tryConvertColumnToTypeOrNull(
     const DataTypePtr & to,
     const FormatSettings & format_settings,
     bool strict = false,
-    bool convert_inexact_floats = false,
-    const ContextPtr & context = nullptr);
+    bool convert_inexact_floats = false);
 ColumnPtr tryConvertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to);
 
 /// Twin of `convertFieldToTypeOrThrow`: throws `TYPE_MISMATCH` for a NULL value that `to` cannot hold,
@@ -83,8 +73,7 @@ ColumnPtr convertColumnToTypeOrThrow(
     const DataTypePtr & from,
     const DataTypePtr & to,
     const FormatSettings & format_settings,
-    bool convert_inexact_floats = false,
-    const ContextPtr & context = nullptr);
+    bool convert_inexact_floats = false);
 ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to);
 
 /// For a non-`NULL` `Variant` or `Dynamic` constant, returns the value of its active alternative with that alternative's
