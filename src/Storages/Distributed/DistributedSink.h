@@ -45,6 +45,7 @@ public:
         const StorageMetadataPtr & metadata_snapshot_,
         const ClusterPtr & cluster_,
         bool insert_sync_,
+        bool is_async_insert_flush_,
         UInt64 insert_timeout_,
         const Names & columns_to_send_);
 
@@ -113,6 +114,7 @@ private:
     size_t inserted_rows = 0;
 
     bool insert_sync;
+    bool is_async_insert_flush;
     bool random_shard_insert;
     bool allow_materialized;
 

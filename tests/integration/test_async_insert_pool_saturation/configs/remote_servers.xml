@@ -3,5 +3,8 @@
         <self_via_loopback>
             <shard><replica><host>127.0.0.2</host><port>9000</port></replica></shard>
         </self_via_loopback>
+        <local_shard>
+            <shard><replica><host>127.0.0.1</host><port>9000</port></replica></shard>
+        </local_shard>
     </remote_servers>
 </clickhouse>
