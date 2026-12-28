@@ -10,6 +10,8 @@ ALTER TABLE numbers_in_default ADD COLUMN row_number UInt64 DEFAULT rowNumberInA
 ALTER TABLE numbers_in_default ADD COLUMN added DateTime DEFAULT now();
 
 SET max_threads = 1, max_streams_for_merge_tree_reading = 1;
+-- With prefetches one stream reads with several readers, and each reader counts the rows of a default on its own.
+SET allow_prefetched_read_pool_for_remote_filesystem = 0;
 SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
 SET distributed_plan_default_reader_bucket_count = 4, distributed_plan_default_shuffle_join_bucket_count = 4;
 SET distributed_plan_max_rows_to_broadcast = 0;
