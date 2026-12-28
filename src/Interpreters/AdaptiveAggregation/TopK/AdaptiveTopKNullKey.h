@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #include <base/types.h>
+#include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 
 namespace DB
 {
@@ -14,9 +16,11 @@ class AdaptiveTopKThreshold;
 /// there. The key has no hash, so no bin bounds its rank (see `AdaptiveTopKPruning`). Instead,
 /// each producer reports the rank in every table it spills and in the table it keeps in memory.
 /// After the finish barrier the ranks give the following bounds.
-/// - The sum of the counts is the exact `count`.
+/// - The sum of the counts is the exact `count` or `countIf`.
 /// - The largest rank is exact for `max` and `min`, whose ranks increase towards the better value.
 /// - A `uniqExact` union has at least as many elements as the largest set and at most their sum.
+/// - The magnitude of a `sum` or a `sumIf` is at most the sum of the magnitudes of its partial sums, which bound nothing
+///   from below.
 ///
 /// The threshold can use a bound before any unit merges (see `offerBeforeMerge`). The unit holding
 /// the NULL key must then keep it while that rank can reach the top (see `canReachTop`). The exact
@@ -36,7 +40,10 @@ public:
         {
             held |= other.held;
             max = std::max(max, other.max);
-            upper_bound = extremum ? max : upper_bound + other.upper_bound;
+            if (extremum)
+                upper_bound = max;
+            else if (__builtin_add_overflow(upper_bound, other.upper_bound, &upper_bound))
+                upper_bound = std::numeric_limits<UInt64>::max();
         }
 
         void add(UInt64 rank, bool extremum)
@@ -49,9 +56,20 @@ public:
     /// `producer_buffers_mutex`.
     void addProducerRanks(const TableRanks & producer_ranks, bool extremum) { ranks.add(producer_ranks, extremum); }
 
-    /// The exact rank for `count`, `max` and `min`, and an upper bound for `uniqExact`.
+    /// Makes the ranks keys of a `sum` or a `sumIf`, whose partial sums bound only from above: the producers add the
+    /// magnitudes of the keys (see `adaptiveSumMagnitudeOfKey`), and no rank is offered. Called before any producer finishes.
+    void setRanksBoundOnly(bool signed_keys_)
+    {
+        ranks_bound_only = true;
+        signed_keys = signed_keys_;
+    }
+
+    /// The exact rank for `count`, `countIf`, `max` and `min`, and an upper bound for `uniqExact`, `sum` and `sumIf`.
     /// Returns zero if no table held the key.
-    [[nodiscard]] UInt64 upperBound() const { return ranks.upper_bound; }
+    [[nodiscard]] UInt64 upperBound() const
+    {
+        return ranks_bound_only ? adaptiveSumBoundToKey(ranks.upper_bound, signed_keys) : ranks.upper_bound;
+    }
 
     /// Offers the exact rank in either order. For distinct counts only a descending top-K can use
     /// the largest individual set as a floor. The caller has finished every producer.
@@ -73,6 +91,8 @@ public:
 private:
     TableRanks ranks;
     bool ascending = false;
+    bool ranks_bound_only = false;
+    bool signed_keys = false;
 
     /// The rank that `offerBeforeMerge` offered.
     std::optional<UInt64> offered;
