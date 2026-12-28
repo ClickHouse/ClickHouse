@@ -73,5 +73,7 @@ x	x
 1
 -- to_start_of_interval_preserves_argument_type = 0: the same type, but the start of the day before the epoch is not clamped
 1
+1
 0
 18000	18000
+1

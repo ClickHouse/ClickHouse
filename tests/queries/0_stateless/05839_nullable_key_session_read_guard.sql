@@ -188,9 +188,12 @@ SET array_count_legacy_uint32_result = 0;
 
 SELECT '-- to_start_of_interval_preserves_argument_type = 0: the same type, but the start of the day before the epoch is not clamped';
 SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(0, 'America/New_York') SETTINGS force_primary_key = 1, analyze_index_match_key_by_structure = 1;
 SET to_start_of_interval_preserves_argument_type = 0;
 SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
 SELECT toUInt32(min(toStartOfInterval(ts, INTERVAL 1 DAY))), toUInt32(max(toStartOfInterval(ts, INTERVAL 1 DAY))) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') SETTINGS use_query_condition_cache = 0, analyze_index_match_key_by_structure = 1;
+SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SET to_start_of_interval_preserves_argument_type = 1;
 
 DROP TABLE t_null_plain;
