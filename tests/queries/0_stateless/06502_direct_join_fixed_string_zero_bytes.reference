@@ -105,6 +105,8 @@
 3	30
 -- a cache dictionary is still looked up: read as a table it has only the cached keys
 50
+-- a naive Bayes dictionary is still looked up: it classifies any text
+1
 -- only the direct algorithm
 10
 10

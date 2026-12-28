@@ -49,6 +49,8 @@ public:
 
     BlockIO loadAll() override;
 
+    [[nodiscard]] bool isLoadAllComplete() const override { return false; }
+
     BlockIO loadUpdatedAll() override;
 
     BlockIO loadIds(const VectorWithMemoryTracking<UInt64> & ids) override;

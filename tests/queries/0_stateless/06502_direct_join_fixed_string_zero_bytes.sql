@@ -7,8 +7,10 @@ SET join_algorithm = 'direct,hash';
 DROP TABLE IF EXISTS l;
 DROP DICTIONARY IF EXISTS r_dict;
 DROP DICTIONARY IF EXISTS r_cache;
+DROP DICTIONARY IF EXISTS r_bayes;
 DROP TABLE IF EXISTS r_mt;
 DROP TABLE IF EXISTS r_src;
+DROP TABLE IF EXISTS r_ngrams;
 DROP TABLE IF EXISTS r_rdb;
 DROP TABLE IF EXISTS r_rdb_lc;
 DROP TABLE IF EXISTS r_rdb_tuple;
@@ -86,6 +88,14 @@ SELECT id, v FROM (SELECT id, (k, 1::UInt8) AS k FROM l) AS l INNER JOIN r_rdb_t
 SELECT '-- a cache dictionary is still looked up: read as a table it has only the cached keys';
 SELECT v FROM (SELECT toFixedString('w', 4) AS k) AS l INNER JOIN r_cache AS r ON l.k = r.k;
 
+CREATE TABLE r_ngrams (ngram String, class_id UInt32, count UInt64) ENGINE = MergeTree ORDER BY ngram;
+INSERT INTO r_ngrams VALUES ('good', 0, 10), ('bad', 1, 10);
+CREATE DICTIONARY r_bayes (ngram String, class_id UInt32 DEFAULT 0, count UInt64 DEFAULT 0) PRIMARY KEY ngram
+SOURCE(CLICKHOUSE(TABLE 'r_ngrams' DB currentDatabase())) LAYOUT(NAIVE_BAYES(class_attribute 'class_id' n 1 mode 'token')) LIFETIME(0);
+
+SELECT '-- a naive Bayes dictionary is still looked up: it classifies any text';
+SELECT class_id FROM (SELECT toFixedString('bad bad', 8) AS k) AS l INNER JOIN r_bayes AS r ON l.k = r.ngram;
+
 SELECT '-- only the direct algorithm';
 SET join_algorithm = 'direct';
 SELECT id, v FROM l INNER JOIN r_rdb AS r ON l.k = r.k; -- { serverError NOT_IMPLEMENTED }
@@ -96,4 +106,5 @@ SELECT v FROM (SELECT toFixedString('a', 1) AS k) AS l INNER JOIN r_mt AS r ON C
 
 DROP DICTIONARY r_dict;
 DROP DICTIONARY r_cache;
-DROP TABLE l, r_mt, r_src, r_rdb, r_rdb_lc, r_rdb_tuple;
+DROP DICTIONARY r_bayes;
+DROP TABLE l, r_mt, r_src, r_ngrams, r_rdb, r_rdb_lc, r_rdb_tuple;

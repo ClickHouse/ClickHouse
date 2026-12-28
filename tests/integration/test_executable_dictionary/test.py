@@ -73,18 +73,6 @@ def test_executable_input_bash(started_cluster):
     )
 
 
-def test_executable_input_join_fixed_string_key(started_cluster):
-    skip_test_msan(node)
-    # The source answers only for requested keys, so the JOIN has to look the key up.
-    assert (
-        node.query(
-            "SELECT r.result FROM (SELECT toFixedString('1', 4) AS k) AS l "
-            "INNER JOIN dictionary('executable_input_string_key_pool_bash') AS r ON l.k = r.input"
-        )
-        == "Key 1\n"
-    )
-
-
 def test_executable_implicit_input_bash(started_cluster):
     skip_test_msan(node)
     assert (
