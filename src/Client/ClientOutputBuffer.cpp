@@ -37,7 +37,7 @@ namespace ErrorCodes
 #if defined(CLIENT_OUTPUT_IS_INTERRUPTIBLE)
 
 /// Returns -1 on failure. Then a write can block after `poll`: a terminal is ready with room for one byte, a pipe can have other writers.
-static int openNonBlocking(int fd, bool is_terminal)
+static int openNonBlocking(int fd, const struct stat & file_stat, bool is_terminal)
 {
     static constexpr int flags = O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
 
@@ -50,6 +50,15 @@ static int openNonBlocking(int fd, bool is_terminal)
     ::ttyname_r(fd, path, sizeof(path));
 #endif
     int res = ::open(path, flags);
+
+    /// Another file can have the path of a deleted pipe.
+    struct stat opened_stat{};
+    if (res >= 0
+        && (0 != ::fstat(res, &opened_stat) || opened_stat.st_dev != file_stat.st_dev || opened_stat.st_ino != file_stat.st_ino))
+    {
+        (void)::close(res);
+        res = -1;
+    }
 
     /// After `su` the terminal belongs to another user, but everybody may open the terminal of the own session.
     if (res < 0 && is_terminal && ::tcgetsid(fd) == ::getsid(0))
@@ -76,7 +85,7 @@ ClientOutputBuffer::ClientOutputBuffer(
     is_socket = S_ISSOCK(file_stat.st_mode);
     can_block = is_terminal || is_socket || S_ISFIFO(file_stat.st_mode);
     if (can_block && !is_socket)
-        private_fd = openNonBlocking(fd, is_terminal);
+        private_fd = openNonBlocking(fd, file_stat, is_terminal);
 #endif
 }
 
