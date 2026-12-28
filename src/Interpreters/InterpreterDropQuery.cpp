@@ -244,7 +244,7 @@ static AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
-static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
+static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, bool truncate, const ContextPtr & context)
 {
     auto rows = table->totalRows(context);
     if (rows > 0)
@@ -253,7 +253,8 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
     /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
     /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
     /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
-    if (!rows && table->storesDataOnDisk())
+    /// `TRUNCATE` deletes the data even when the table does not own it (e.g. `File` with an explicit path), so it always refuses.
+    if (!rows && (truncate || table->storesDataOnDisk()))
         throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
             "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
             backQuoteIfNeed(table_name), table->getName());
@@ -343,7 +344,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
     if (database && table)
     {
         if (query.if_empty)
-            checkTableIsEmpty(table, table_id.table_name, getContext());
+            checkTableIsEmpty(table, table_id.table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
 
         AccessFlags drop_storage = getDropAccessType(*table);
 
@@ -781,6 +782,16 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
+
+        if (query.if_empty)
+            checkTableIsEmpty(table, table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
+
+        if (query.is_view && !table->isView())
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", backQuoteIfNeed(table_name));
+
+        if (query.is_dictionary && !table->isDictionary())
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a Dictionary", backQuoteIfNeed(table_name));
+
         if (query.kind == ASTDropQuery::Kind::Truncate)
         {
             auto table_lock
@@ -791,8 +802,6 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
-            if (query.if_empty)
-                checkTableIsEmpty(table, table_name, getContext());
             context_handle->removeExternalTable(table_name);
         }
     }
