@@ -161,8 +161,13 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
         }
 
         /// A value is complete. It is an item of the innermost open array or map, which can be complete in turn.
-        while (!missing_items.empty() && --missing_items.back() == 0)
+        while (!missing_items.empty())
+        {
+            --missing_items.back();
+            if (missing_items.back() != 0)
+                break;
             missing_items.pop_back();
+        }
 
         if (missing_items.empty())
             return true;
