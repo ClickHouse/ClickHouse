@@ -269,6 +269,16 @@ bool isCompressionMethodHintAuto(const std::string & hint)
     return hint.empty() || boost::algorithm::iequals(hint, "auto");
 }
 
+bool isKnownCompressionMethodHint(const std::string & hint)
+{
+    if (isCompressionMethodHintAuto(hint) || boost::algorithm::iequals(hint, "none"))
+        return true;
+
+    const std::string hint_lower = boost::algorithm::to_lower_copy(hint);
+    return std::ranges::any_of(
+        compressing_methods, [&](auto method) { return std::ranges::contains(getFileSuffixesForCompressionMethod(method), hint_lower); });
+}
+
 CompressionMethod chooseCompressionMethod(const std::string & path, const std::string & hint)
 {
     /// Both the autodetection gate below and the uncompressed fallback must agree on the spelling.
