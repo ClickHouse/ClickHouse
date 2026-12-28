@@ -217,7 +217,7 @@ INSERT INTO $db.t_right VALUES (1), (3);
 GRANT SELECT ON $db.t_left TO $definer;
 GRANT SELECT ON $db.t_right TO $definer;
 CREATE VIEW $db.join_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT t_left.k AS k FROM $db.t_left INNER JOIN $db.t_right ON t_left.k = t_right.k;
-CREATE VIEW $db.in_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left WHERE k IN (SELECT k FROM $db.t_right);
+CREATE VIEW $db.in_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left WHERE k IN (SELECT k AS hidden_column FROM $db.t_right);
 CREATE VIEW $db.top_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left ORDER BY s LIMIT 2;
 CREATE VIEW $db.order_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left ORDER BY k;
 CREATE VIEW $db.plain_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left;
@@ -246,6 +246,15 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "
 ${CLICKHOUSE_CLIENT} --user "$user" --query "
     SELECT k, (SELECT count() FROM numbers(5) WHERE number < x.k) FROM $db.in_view AS x ORDER BY k
     SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0, use_index_for_in_with_subqueries = 0" 2>&1
+
+echo "and so do the columns of its source, which only a user who sees the source can see"
+for client in "$CLICKHOUSE_CLIENT" "$CLICKHOUSE_CLIENT --user $user"; do
+    for options in "header = 1, input_headers = 1" "header = 1, input_headers = 1, json = 1"; do
+        ${client} --query "
+            EXPLAIN ${options} SELECT k, (SELECT count() FROM numbers(5) WHERE number < x.k) FROM $db.in_view AS x ORDER BY k
+            SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0, use_index_for_in_with_subqueries = 0" | grep -q hidden_column && echo visible || echo hidden
+    done
+done
 
 echo "a view that is sealed only for EXPLAIN, with the outer sort and limit pushed into its plan"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "

@@ -100,6 +100,11 @@ a set built by the outer plan stays hidden
 0
 1	1
 3	3
+and so do the columns of its source, which only a user who sees the source can see
+visible
+visible
+hidden
+hidden
 a view that is sealed only for EXPLAIN, with the outer sort and limit pushed into its plan
 ReadFromSealedView
 --- only a view that runs with other privileges and can hide rows is sealed

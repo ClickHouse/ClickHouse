@@ -15,6 +15,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
+#include <Processors/QueryPlan/ReadFromSealedViewStep.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
@@ -325,6 +326,8 @@ VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::ma
         /// its `MaterializingCTEsStep` gates every reader in this plan. A plan built on its own
         /// (`view()`, `prometheusQuery()`) keeps the writer of its own CTEs.
         removeSafetyNetDelayedMaterializingCTEsSteps(*plan);
+
+        ReadFromSealedViewStep::moveRootStepIntoSealedPlan(*plan);
 
         plan->optimize(optimization_settings);
         plans.emplace_back(std::move(plan));

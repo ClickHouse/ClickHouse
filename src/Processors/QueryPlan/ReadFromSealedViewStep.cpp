@@ -7,6 +7,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/typeid_cast.h>
 
 #include <ranges>
 
@@ -109,6 +110,26 @@ void ReadFromSealedViewStep::sealSets(const PreparedSets::Subqueries & sets) con
         sealed_set_plan->addStep(std::move(sealed_set));
         set->setQueryPlan(std::move(sealed_set_plan));
     }
+}
+
+void ReadFromSealedViewStep::moveRootStepIntoSealedPlan(QueryPlan & plan)
+{
+    auto & root = *plan.getRootNode();
+    if (root.children.size() != 1)
+        return;
+
+    auto & child = *root.children.front();
+    auto * sealed = typeid_cast<ReadFromSealedViewStep *>(child.step.get());
+    if (!sealed)
+        return;
+
+    sealed->view_plan.addStep(std::move(root.step));
+    /// A sealed view can read another one, which the user who sees the plan of the first one cannot see.
+    moveRootStepIntoSealedPlan(sealed->view_plan);
+    sealed->output_header = sealed->view_plan.getCurrentHeader();
+
+    root.step = std::move(child.step);
+    root.children.clear();
 }
 
 }

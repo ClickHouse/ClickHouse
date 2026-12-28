@@ -41,6 +41,10 @@ public:
     /// Seals the plans of the sets taken out of the view's plan, which are built by the outer plan.
     void sealSets(const std::vector<FutureSetFromSubqueryPtr> & sets) const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- this is `PreparedSets::Subqueries`; naming it here would need the full PreparedSets header
 
+    /// If the root step of `plan` reads from a sealed plan, moves it into that plan. The header of the sealed plan of a set
+    /// has the names and the types of columns the invoker may not know, and `EXPLAIN` shows it as the input of the root step.
+    static void moveRootStepIntoSealedPlan(QueryPlan & plan);
+
 private:
     ReadFromSealedViewStep(QueryPlan view_plan_, QueryPlanOptimizationSettings optimization_settings_, bool show_plan_);
 
