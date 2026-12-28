@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Names.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
@@ -41,6 +42,8 @@ struct GroupLimitParams
     /// stream. Each transform holds about `1 / num_streams` of the state, so it applies that share of the
     /// spill floor.
     size_t num_streams = 1;
+    /// The hash table size statistics of `LIMIT BY` (see `LimitByGroupFilter`), recorded only by a run that does not spill.
+    StatsCollectingParams stats_collecting_params{};
 };
 
 /// The hash-based group limit (`DISTINCT` or `LIMIT BY`) that spills to disk. `Traits` supplies the in-memory
@@ -146,6 +149,7 @@ private:
         Filter filter;
         /// EOF is observed in `prepare`, but releasing the filter belongs to `work`.
         bool input_finished = false;
+        bool preallocation_checked = false;
     };
 
     struct ExtractingSeenGroups
