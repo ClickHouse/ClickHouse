@@ -110,7 +110,8 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     size_t moment_size = 0;
     std::function<bool(const IAST &)> is_small_constant = [&](const IAST & node)
     {
-        if (++moment_size > 500)
+        ++moment_size;
+        if (moment_size > 500)
             return false;
         if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() != "kql_day")
             return false;
