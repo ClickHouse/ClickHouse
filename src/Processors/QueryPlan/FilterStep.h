@@ -36,6 +36,7 @@ public:
         , filter_column_name(other.filter_column_name)
         , remove_filter_column(other.remove_filter_column)
         , condition(other.condition)
+        , condition_from_plan(other.condition_from_plan)
         , row_level_filter_after_read(other.row_level_filter_after_read)
         , optimize_constant_columns_after_filter(other.optimize_constant_columns_after_filter)
     {}
@@ -172,6 +173,9 @@ private:
     bool remove_filter_column;
 
     std::optional<std::pair<UInt64, String>> condition; /// for query condition cache
+    /// The `condition` was read from a serialized plan, and nothing verified that it describes this filter.
+    /// Such a key may feed only a per-query sink, never the shared cache (see `transformPipeline`).
+    bool condition_from_plan = false;
     bool row_level_filter_after_read = false;
 
     std::optional<bool> optimize_constant_columns_after_filter;
@@ -181,7 +185,7 @@ private:
 /// No atom can be moved in front of such an atom, which must not be evaluated on fewer rows.
 bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom);
 
-/// Does the AND chain have a column or constant atom? Such an atom is never split off, so it is evaluated in the last filter of the chain.
+/// Does the AND chain have a column or constant atom? Such an atom is not always split off, so other atoms can be evaluated on the rows it rejects.
 bool hasTrivialAndChainAtom(const ActionsDAG::Node * filter);
 
 /// Can every atom of the AND chain be evaluated before the atoms that precede it (see `canBeMovedToTheFrontOfAndChain`)?

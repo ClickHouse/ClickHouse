@@ -26,15 +26,27 @@ function sample()
     $CLICKHOUSE_CLIENT --user "$user" -q "SELECT x FROM gen LIMIT 1 SETTINGS max_threads = 1"
 }
 
+# The check whether the table is in use is a short probe of its locks, which can fail under load
+# (e.g. a query of another test reads all tables with `merge`), and then the table is skipped. Retry until it is reattached.
+function reattached_with_retries()
+{
+    local before after
+    before=$(sample)
+    for _ in {1..100}
+    do
+        $CLICKHOUSE_CLIENT "$@" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
+        after=$(sample)
+        [ "$before" != "$after" ] && return 0
+    done
+    return 1
+}
+
 before=$(sample)
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
 after=$(sample)
 [ "$before" = "$after" ] && echo "restricted user: not reattached" || echo "restricted user: reattached"
 
-before=$(sample)
-$CLICKHOUSE_CLIENT -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
-after=$(sample)
-[ "$before" = "$after" ] && echo "default user: not reattached" || echo "default user: reattached"
+reattached_with_retries && echo "default user: reattached" || echo "default user: not reattached"
 
 # `ATTACH` checks much more than the grants on the table itself (`TABLE ENGINE` on its engine, the grants on the targets
 # of a materialized view, ...), so only a user with `ALL ON *.*` gets the tables reattached.
@@ -52,10 +64,7 @@ after=$(sample)
 
 $CLICKHOUSE_CLIENT -q "GRANT CURRENT GRANTS ON *.* TO $user"
 
-before=$(sample)
-$CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
-after=$(sample)
-[ "$before" = "$after" ] && echo "user with ALL: not reattached" || echo "user with ALL: reattached"
+reattached_with_retries --user "$user" && echo "user with ALL: reattached" || echo "user with ALL: not reattached"
 
 # A table defined with a table function is recreated by executing the function on `ATTACH`, which has its own access checks,
 # so it is not reattached even for the default user. `generateRandom` without a seed also chooses a new seed when it is attached.

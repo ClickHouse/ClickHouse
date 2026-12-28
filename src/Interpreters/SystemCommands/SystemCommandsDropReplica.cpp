@@ -7,9 +7,9 @@
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseReplicated.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Databases/enableAllExperimentalSettings.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -66,6 +66,8 @@ namespace
 /// affects every database on the server that the command can target, so it requires `SYSTEM DROP REPLICA` for all of them.
 /// Instead of silently skipping the databases the user has no access to (and possibly doing nothing at all),
 /// check the permissions in advance and tell the user which databases they are missing the privilege for.
+/// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed, and a list without them
+/// would be incomplete, so if the privilege is missing on such a database, the denial asks for the global privilege instead.
 /// When there is nothing to target at all, the server-wide command is still a privileged operation
 /// and must not succeed for a user without any privileges, so the global privilege is required in that case.
 void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & target_databases, std::string_view query_name)
@@ -79,8 +81,13 @@ void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & 
 
     std::vector<String> databases_without_access;
     for (const auto & database_name : target_databases)
-        if (!access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
-            databases_without_access.emplace_back(database_name);
+    {
+        if (access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
+            continue;
+        if (!access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            context->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
+        databases_without_access.emplace_back(database_name);
+    }
 
     if (!databases_without_access.empty())
         throw Exception(
@@ -449,16 +456,24 @@ std::optional<String> DropReplicaCommands::getDetachedDatabaseFromKeeperPath(con
     for (const auto it = default_db_disk->iterateDirectory(pathToGenericString(metadata_dir_path)); it->isValid(); it->next())
     {
         auto sub_path = fs::path(it->path());
-        if (!default_db_disk->existsFile(pathToGenericString(sub_path)))
+        const String metadata_file = pathToGenericString(sub_path);
+        if (sub_path.extension() != ".sql" || !default_db_disk->existsFile(metadata_file))
             continue;
 
-        String db_name = sub_path.filename().string();
-        if (sub_path.extension() == ".sql")
-            db_name = pathToGenericString(sub_path.stem());
-
-        auto buf = default_db_disk->readFile(pathToGenericString(sub_path), getContext()->getReadSettings());
-        std::string query;
-        readStringUntilEOF(query, *buf);
+        String db_name = pathToGenericString(sub_path.stem());
+        String query;
+        try
+        {
+            query = readMetadataFile(default_db_disk, metadata_file);
+        }
+        catch (...)
+        {
+            /// Ok: a DDL that changes the file of a database holds the database-level guard until the change is visible.
+            auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(unescapeForFileName(db_name), "", nullptr);
+            if (!default_db_disk->existsFile(metadata_file))
+                continue;
+            query = readMetadataFile(default_db_disk, metadata_file);
+        }
         ParserCreateQuery parser;
         auto ast = parseQuery(
             parser,

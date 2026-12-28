@@ -1,0 +1,34 @@
+admin
+projection	p	SELECT id, secret ORDER BY secret	['secret']
+index	idx_minmax	minmax	minmax	secret
+index	idx_text	text	text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(secret))	secret
+implicit	['auto_minmax_index_id','auto_minmax_index_secret']
+constraint	c_secret	CHECK	length(secret) < 100
+alias	p	SELECT id, secret ORDER BY secret
+alias index	idx_minmax	secret
+alias index	idx_text	secret
+alias constraint	c_secret	length(secret) < 100
+column-scoped grants
+projection	p		[]
+index	idx_minmax	minmax		
+index	idx_text	text		
+implicit	[]
+constraint	c_secret	CHECK	
+alias	p	
+alias index	idx_minmax	
+alias index	idx_text	
+alias constraint	c_secret	
+ACCESS_DENIED
+['id']
+own temporary table
+c_y	y > 0
+SHOW COLUMNS
+projection	p	SELECT id, secret ORDER BY secret	['secret']
+index	idx_minmax	minmax	minmax	secret
+index	idx_text	text	text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(secret))	secret
+implicit	['auto_minmax_index_id','auto_minmax_index_secret']
+constraint	c_secret	CHECK	length(secret) < 100
+alias	p	SELECT id, secret ORDER BY secret
+alias index	idx_minmax	secret
+alias index	idx_text	secret
+alias constraint	c_secret	length(secret) < 100
