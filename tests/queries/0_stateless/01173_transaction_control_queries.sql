@@ -6,6 +6,9 @@
 -- feature-interaction issue in the inline path; pin the legacy path so the transaction-control
 -- semantics this test is about remain testable.
 
+-- `COMMIT` waits until a new transaction on this replica can see its changes.
+set wait_changes_become_visible_after_commit_mode = 'wait_visible';
+
 drop table if exists mt1;
 drop table if exists mt2;
 

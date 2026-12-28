@@ -41,7 +41,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE HANDLER ${REMOTE_HANDLER} URL '${REMOTE_URL}' AS
     SELECT dummy FROM remote('127.0.0.2', system.one)
 " && echo "created"
-${CLICKHOUSE_CURL} -sS "${BASE}${REMOTE_URL}?dialect=prql"
+${CLICKHOUSE_CURL} -sS "${BASE}${REMOTE_URL}?dialect=trino"
 ${CLICKHOUSE_CURL} -sS "${BASE}${REMOTE_URL}?dialect=kusto"
 ${CLICKHOUSE_CURL} -sS "${BASE}${REMOTE_URL}?dialect=clickhouse_json&enable_json_ast_dialect=1"
 

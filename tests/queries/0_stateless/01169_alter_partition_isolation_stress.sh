@@ -70,6 +70,8 @@ function thread_partition_src_to_dst()
         session_id="_src_to_dst_$i"
         session_id_debug="_src_to_dst_debug_$i"
 
+        # The check below must see the rows of the earlier iterations.
+        tx $session_id "SET wait_changes_become_visible_after_commit_mode = 'wait_visible'"
         tx $session_id "BEGIN TRANSACTION"
         tx_id=$(tx $session_id "select transactionID().1" | awk '{print $2}')
 
