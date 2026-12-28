@@ -1,0 +1,32 @@
+-- one type with NULLs, Compact part
+d = 5	1
+d < 100	99
+NOT (d < 100)	701
+d IS NULL	200
+d.Int64 < 100	99
+d.Int64 IN (1, 2, 3)	3
+d.Int64 IS NULL	200
+100
+-- one type compared with a String, Wide part
+d > \'2024-01-01 00:10:00\'	399
+-- implicit statistics
+d < 100	99
+-- several types in a part
+d IS NULL	200
+d.Int64 < 100	99
+d.String = \'600\'	1
+100
+-- one type per part, different types
+d.Int64 < 100	99
+d IS NULL	0
+-- values in the shared variant
+d.Int64 < 100	99
+d IS NULL	0
+-- parts without the statistics of the types
+d < 100, before merge	330
+d < 100, after merge	99
+-- merged statistics are the same as built ones
+d < 100	99
+d IS NULL	200
+-- the format of the table decides the statistics types of a Dynamic column
+TDigest,Uniq,basic,uniq_v2

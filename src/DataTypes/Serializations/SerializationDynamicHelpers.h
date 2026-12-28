@@ -27,6 +27,10 @@ struct FlattenedDynamicColumn
 /// Create flattened Dynamic column representation.
 FlattenedDynamicColumn flattenDynamicColumn(const ColumnDynamic & dynamic_column);
 
+/// The same without `indexes_column` and `indexes_type`: the types and the columns of their values. The variants come
+/// first, in the order of their discriminators, and their columns are not copied.
+FlattenedDynamicColumn flattenDynamicColumnWithoutIndexes(const ColumnDynamic & dynamic_column);
+
 /// Insert data from flattened Dynamic column representation to a usual Dynamic column
 void unflattenDynamicColumn(FlattenedDynamicColumn && flattened_column, ColumnDynamic & dynamic_column);
 

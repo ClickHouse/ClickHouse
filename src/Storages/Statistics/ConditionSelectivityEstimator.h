@@ -123,6 +123,7 @@ public:
 
 private:
     friend class ColumnStatistics;
+    friend class DynamicSubcolumnStatistics;
 
     struct ColumnEstimator
     {

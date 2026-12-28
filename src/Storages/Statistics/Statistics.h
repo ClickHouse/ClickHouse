@@ -33,13 +33,14 @@ enum class StatisticsFileVersion : UInt16
     V5 = 5, /// the min and max of `minmax` and `basic` statistics are written with the serialization of the
             /// column type, like any other value of the column, instead of the self-describing `Field` encoding,
             /// and `minmax` no longer repeats the column type name. See `StatisticsUtils::serializeBounds`.
-            /// It is written only with the MergeTree setting `serialize_statistics_bounds_with_column_type`,
-            /// so that the versions that cannot read it keep working during a rolling upgrade.
+            /// The version is chosen by the MergeTree setting `statistics_serialization_version`, so that the versions
+            /// that cannot read it keep working during a rolling upgrade.
+    V6 = 6, /// a `Dynamic` column also has the statistics of the values of each of its types, see `DynamicColumnStatistics::serializeBody`.
 };
 
 /// The latest version, which can be written when nothing else reads the file, e.g. in merge checkpoints.
-static constexpr StatisticsFileVersion LATEST_STATISTICS_FILE_VERSION = StatisticsFileVersion::V5;
-/// The version of the statistics files of data parts by default, readable by all supported versions.
+static constexpr StatisticsFileVersion LATEST_STATISTICS_FILE_VERSION = StatisticsFileVersion::V6;
+/// The version readable by all supported versions.
 static constexpr StatisticsFileVersion COMPATIBLE_STATISTICS_FILE_VERSION = StatisticsFileVersion::V4;
 
 class Field;
@@ -184,32 +185,55 @@ struct Estimate
 
 using Estimates = std::unordered_map<String, Estimate>;
 
-/// All statistics objects for a column in a part
+/// All statistics objects for a column in a part. The class is used for every type of column but `Dynamic`, whose
+/// subclass adds the statistics of its types (see `MergeTreeStatisticsFactory::get`). The virtual methods are the ones
+/// a subclass changes.
 class ColumnStatistics
 {
 public:
     using StatsMap = std::map<StatisticsType, StatisticsPtr>;
     explicit ColumnStatistics(const ColumnStatisticsDescription & stats_desc_);
+    virtual ~ColumnStatistics() = default;
 
-    /// `version` is `V4` or later.
+    /// Writes the version, then `serializeBody`. `version` is `V4` or later.
     void serialize(WriteBuffer & buf, StatisticsFileVersion version) const;
-    static std::shared_ptr<ColumnStatistics> deserialize(ReadBuffer & buf, const DataTypePtr & data_type);
+    /// Null when the statistics were built for another type of the column.
+    static ColumnStatisticsPtr deserialize(ReadBuffer & buf, const DataTypePtr & data_type);
     /// `Basic` statistics built from the rows, bounds and NULL count of data that was not read; nullopt for an unknown
     /// NULL count.
     static std::shared_ptr<ColumnStatistics> createBasicFromSummary(
         const DataTypePtr & data_type, UInt64 rows, const Field & min_value, const Field & max_value, std::optional<UInt64> null_count);
 
-    void build(const ColumnPtr & column);
-    void merge(const ColumnStatisticsPtr & other);
+    /// What follows the version in a file of `version`.
+    virtual void serializeBody(WriteBuffer & buf, StatisticsFileVersion version) const;
+    /// Reads what `serializeBody` writes into empty statistics without declared types. False when the statistics were
+    /// built for another type of the column.
+    virtual bool deserializeBody(ReadBuffer & buf, StatisticsFileVersion version);
+
+    virtual void build(const ColumnPtr & column);
+    virtual void merge(const ColumnStatisticsPtr & other);
+    [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
+    /// Whether merging `other` gives the nested statistics (e.g. of the types of a `Dynamic` column) that building them
+    /// from the rows would, so a merge of parts does not have to build them from the rows.
+    [[nodiscard]] virtual bool canMergeNestedStatistics(const ColumnStatistics & /*other*/) const { return true; }
+    [[nodiscard]] virtual ColumnStatisticsPtr cloneEmpty() const;
+
+    [[nodiscard]] virtual DataTypePtr getDataType() const { return stats_desc.data_type; }
+    /// The type of the values the estimates compare a constant with, so the constant is converted to it.
+    [[nodiscard]] virtual DataTypePtr getValuesType() const { return getDataType(); }
+    /// The statistics of subcolumns, by the name of the subcolumn in the column. They describe all rows of the column
+    /// and are only for estimates: they cannot be built, merged or written.
+    [[nodiscard]] virtual std::vector<std::pair<String, ColumnStatisticsPtr>> getSubcolumnsStatistics() const { return {}; }
+    [[nodiscard]] const StatsMap & getStats() const { return stats; }
 
     [[nodiscard]] UInt64 getNumRows() const { return rows; }
     /// Total NULL rows for a Nullable column when `Basic` statistics are present; 0 otherwise.
     /// Callers should consult `hasNullCount` first.
-    [[nodiscard]] UInt64 getNullCount() const;
+    [[nodiscard]] virtual UInt64 getNullCount() const;
     /// Returns `rows - getNullCount()` when null-count tracking is available, else `rows`.
     [[nodiscard]] UInt64 getNonNullRowCount() const;
     /// True iff null-count tracking is available for this column (e.g. via `Basic` on a Nullable column).
-    [[nodiscard]] bool hasNullCount() const;
+    [[nodiscard]] virtual bool hasNullCount() const;
     /// Average byte size of a non-NULL `String` or `FixedString` value when `Basic` statistics are present.
     [[nodiscard]] std::optional<Float64> getAvgStringBytes() const;
     /// True iff loaded statistics include a source of numeric min/max values
@@ -219,8 +243,8 @@ public:
     /// True iff `estimateCardinality` is backed by a uniq sketch or set by `setCardinality`. When it is not, that method
     /// returns a fixed fraction of the row count, which callers dividing by the cardinality must not mistake for a
     /// measurement.
-    [[nodiscard]] bool hasCardinality() const;
-    [[nodiscard]] UInt64 estimateCardinality() const;
+    [[nodiscard]] virtual bool hasCardinality() const;
+    [[nodiscard]] virtual UInt64 estimateCardinality() const;
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
     /// lake metadata).
     void setCardinality(UInt64 value) { external_cardinality = value; }
@@ -231,23 +255,29 @@ public:
     /// `(rows - null_count) / rows` when `Basic` statistics are present; otherwise a default factor.
     [[nodiscard]] Float64 estimateIsNotNull() const;
 
-    [[nodiscard]] std::optional<Float64> estimateLess(const Field & val) const;
+    [[nodiscard]] virtual std::optional<Float64> estimateLess(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateGreater(const Field & val) const;
-    [[nodiscard]] std::optional<Float64> estimateEqual(const Field & val) const;
+    [[nodiscard]] virtual std::optional<Float64> estimateEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateRange(const Range & range) const;
 
-    [[nodiscard]] Estimate getEstimate() const;
-    [[nodiscard]] String getNameForLogs() const;
+    [[nodiscard]] virtual Estimate getEstimate() const;
+    [[nodiscard]] virtual String getNameForLogs() const;
     /// The approximate amount of memory retained by this object and its statistics objects.
-    [[nodiscard]] size_t allocatedBytes() const;
-    [[nodiscard]] DataTypePtr getDataType() const { return stats_desc.data_type; }
+    [[nodiscard]] virtual size_t allocatedBytes() const;
 
-    [[nodiscard]] const StatsMap & getStats() const { return stats; }
-    [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
-    [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
-
-private:
+protected:
+    friend class DynamicColumnStatistics;
+    friend class DynamicSubcolumnStatistics;
     friend class MergeTreeStatisticsFactory;
+
+    [[nodiscard]] UInt64 getStatTypesMask() const;
+    /// Writes the payloads of `stats`, each with its size.
+    void serializeStats(WriteBuffer & buf, StatisticsFileVersion version) const;
+    /// Reads the statistics of `stat_types_mask` written by `serializeStats`.
+    void deserializeStats(ReadBuffer & buf, StatisticsFileVersion version, UInt64 stat_types_mask);
+    /// Makes the statistics objects of empty statistics compatible with those of `other`, see `cloneEmpty`.
+    void copyStructureFrom(const ColumnStatistics & other);
+
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
     UInt64 rows = 0; /// the number of rows in the column
@@ -264,7 +294,8 @@ public:
     using Base = std::map<String, ColumnStatisticsPtr>;
     using Base::Base;
 
-    explicit ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns = {});
+    /// `version` is the version of the statistics files of the table, which decides what statistics are built.
+    ColumnsStatistics(const ColumnsDescription & columns, StatisticsFileVersion version, const NameSet & exclude_columns = {});
     [[nodiscard]] ColumnsStatistics cloneEmpty() const;
 
     void build(const Block & block);
@@ -285,14 +316,24 @@ public:
     /// already exists in the table's metadata (e.g. a table created by an older version). It is set
     /// only when the current CREATE/ALTER does not newly introduce `minmax`, so unrelated ALTERs of
     /// such old tables are not rejected.
-    void validate(const ColumnStatisticsDescription & stats, const DataTypePtr & data_type, bool allow_deprecated_minmax = false) const;
-    [[nodiscard]] ColumnStatisticsDescription cloneWithSupportedStatistics(const ColumnStatisticsDescription & stats, const DataTypePtr & data_type) const;
+    /// `version` is the version of the statistics files of the table: from `V6` a `Dynamic` column accepts every
+    /// statistics type, built for the values of the types that support it; before it only `basic`.
+    void validate(
+        const ColumnStatisticsDescription & stats,
+        const DataTypePtr & data_type,
+        StatisticsFileVersion version,
+        bool allow_deprecated_minmax = false) const;
+    [[nodiscard]] ColumnStatisticsDescription cloneWithSupportedStatistics(
+        const ColumnStatisticsDescription & stats, const DataTypePtr & data_type, StatisticsFileVersion version) const;
 
     using Validator = std::function<bool(const SingleStatisticsDescription & stats, const DataTypePtr & data_type)>;
     using Creator = std::function<StatisticsPtr(const SingleStatisticsDescription & stats, const DataTypePtr & data_type)>;
 
-    [[nodiscard]] ColumnStatisticsPtr get(const ColumnDescription & column_desc) const;
-    [[nodiscard]] ColumnStatisticsPtr get(const ColumnStatisticsDescription & stats_desc) const;
+    /// `DynamicColumnStatistics` for a `Dynamic` column, `ColumnStatistics` otherwise. `version` is the version of the
+    /// statistics files of the table: from `V6` a `Dynamic` column gets the statistics of its types.
+    [[nodiscard]] ColumnStatisticsPtr get(const ColumnDescription & column_desc, StatisticsFileVersion version) const;
+    [[nodiscard]] ColumnStatisticsPtr get(
+        const ColumnStatisticsDescription & stats_desc, StatisticsFileVersion version = COMPATIBLE_STATISTICS_FILE_VERSION) const;
     [[nodiscard]] ColumnStatisticsDescription::StatisticsTypeDescMap get(const std::vector<StatisticsType> & stat_types, const DataTypePtr & data_type) const;
     /// Create a single statistics object by type. Returns `nullptr` if the type is unknown
     /// or unsupported for `data_type`. Used by the V4 deserializer to instantiate statistics
@@ -313,7 +354,8 @@ private:
 };
 
 void removeImplicitStatistics(ColumnsDescription & columns);
-void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);
+/// `version` is the version of the statistics files of the table, see `MergeTreeStatisticsFactory::validate`.
+void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, StatisticsFileVersion version);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`

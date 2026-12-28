@@ -14,6 +14,7 @@ namespace DB
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool serialize_statistics_bounds_with_column_type;
+    extern const MergeTreeSettingsMergeTreeStatisticsSerializationVersion statistics_serialization_version;
 }
 
 String getStatisticsFilename(const String & column_name)
@@ -24,9 +25,10 @@ String getStatisticsFilename(const String & column_name)
 
 StatisticsFileVersion getStatisticsFileVersion(const MergeTreeSettings & settings)
 {
-    return settings[MergeTreeSetting::serialize_statistics_bounds_with_column_type]
-        ? StatisticsFileVersion::V5
-        : COMPATIBLE_STATISTICS_FILE_VERSION;
+    auto version = static_cast<StatisticsFileVersion>(settings[MergeTreeSetting::statistics_serialization_version].value);
+    if (settings[MergeTreeSetting::serialize_statistics_bounds_with_column_type])
+        version = std::max(version, StatisticsFileVersion::V5);
+    return version;
 }
 
 std::unique_ptr<WriteBufferFromFileBase> serializeStatisticsPacked(

@@ -2053,7 +2053,8 @@ static void dropTTLInfosOfChangedInputs(
             ttl_infos.columns_ttl.erase(name);
 }
 
-static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats)
+static ColumnsStatistics getStatisticsToRecalculate(
+    const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats, StatisticsFileVersion version)
 {
     ColumnsStatistics stats_to_recalc;
     const auto & stats_factory = MergeTreeStatisticsFactory::instance();
@@ -2063,7 +2064,7 @@ static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & m
     {
         /// A mutation already in the queue must drain rather than retry forever.
         if (!col_desc.statistics.empty() && columns.hasPhysical(col_desc.name) && materialized_stats.contains(col_desc.name))
-            stats_to_recalc.emplace(col_desc.name, stats_factory.get(col_desc));
+            stats_to_recalc.emplace(col_desc.name, stats_factory.get(col_desc, version));
     }
     return stats_to_recalc;
 }
@@ -4257,7 +4258,8 @@ private:
         /// This task rewrites every column, so the statistics are created empty from the current
         /// metadata and all of them have to be computed. They already carry the current names, so only
         /// a `CLEAR STATISTICS` pending in the mutation still applies to them; see `processStatisticsChanges`.
-        ctx->all_gathered_data.statistics = ColumnsStatistics(ctx->metadata_snapshot->getColumns());
+        ctx->all_gathered_data.statistics
+            = ColumnsStatistics(ctx->metadata_snapshot->getColumns(), getStatisticsFileVersion(*ctx->data->getSettings()));
 
         MutationHelpers::processStatisticsChanges(
             ctx->files_to_skip,
@@ -6037,7 +6039,8 @@ bool MutateTask::prepare()
                 projections_to_skip.emplace_back(&projection);
         }
 
-        ctx->stats_to_recalc = MutationHelpers::getStatisticsToRecalculate(ctx->metadata_snapshot, ctx->materialized_statistics);
+        ctx->stats_to_recalc = MutationHelpers::getStatisticsToRecalculate(
+            ctx->metadata_snapshot, ctx->materialized_statistics, getStatisticsFileVersion(*ctx->data->getSettings()));
 
         auto all_indices_to_recalc = ctx->indices_to_recalc;
         all_indices_to_recalc.insert(ctx->text_indices_to_recalc.begin(), ctx->text_indices_to_recalc.end());
