@@ -971,31 +971,31 @@ bool insertCell(
         return inserted;
     }
 
-    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
-    {
-        auto & nullable_column = assert_cast<ColumnNullable &>(column);
-        if (cell.isNull())
-        {
-            nullable_column.insertDefault();
-            return true;
-        }
-        const auto & nested_type = nullable_type->getNestedType();
-        insertNotNullCell(
-            nullable_column.getNestedColumn(), nested_type, nested_type->getDefaultSerialization(), cell, date1904, format_settings);
-        nullable_column.getNullMapData().push_back(false);
-        return true;
-    }
-
     if (cell.isNull())
     {
+        if (canContainNull(*type))
+        {
+            column.insertDefault();
+            return true;
+        }
         if (!format_settings.null_as_default)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "Cannot insert an empty cell into a column of non-Nullable type {}. "
                 "Enable the setting `input_format_null_as_default` to insert the default value instead",
                 type->getName());
-        column.insertDefault();
+        type->insertDefaultInto(column);
         return false;
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        auto & nullable_column = assert_cast<ColumnNullable &>(column);
+        const auto & nested_type = nullable_type->getNestedType();
+        insertNotNullCell(
+            nullable_column.getNestedColumn(), nested_type, nested_type->getDefaultSerialization(), cell, date1904, format_settings);
+        nullable_column.getNullMapData().push_back(false);
+        return true;
     }
 
     insertNotNullCell(column, type, serialization, cell, date1904, format_settings);
@@ -1019,17 +1019,23 @@ void ColumnTypeInferrer::add(const Cell & cell)
         case CellType::Number:
             switch (cell.format)
             {
-                case NumberFormatKind::Date:
-                    has_date = true;
-                    return;
-                case NumberFormatKind::DateTime:
-                    has_date_time = true;
-                    return;
                 case NumberFormatKind::Time:
                 case NumberFormatKind::Duration:
                     /// There are no data types for a time of day and a duration by default, so they are read as text like `12:30:00` or `60:00:00`.
                     has_string = true;
                     return;
+                case NumberFormatKind::Date:
+                case NumberFormatKind::DateTime:
+                    /// A number that is not a valid Excel date (Excel shows `#####` for it) is read as a plain number.
+                    if (serialToLocalDateTime(cell.number, /*date1904=*/ false))
+                    {
+                        if (cell.format == NumberFormatKind::Date)
+                            has_date = true;
+                        else
+                            has_date_time = true;
+                        return;
+                    }
+                    [[fallthrough]];
                 case NumberFormatKind::Number:
                     if (cell.text.empty())
                     {

@@ -231,6 +231,7 @@ public:
 
     /// A query without a client-reported version (server-initiated, or from an interface such as HTTP
     /// that does not send one) has this server as its initiator: fill in this server's version.
+    /// A protocol revision the peer reported is kept.
     void setInitiatorVersionIfUnset();
 
     /// Initialize parameters related to HTTP request.
