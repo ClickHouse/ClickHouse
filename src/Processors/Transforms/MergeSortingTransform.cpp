@@ -141,20 +141,8 @@ void MergeSortingTransform::consume(Chunk chunk)
     sum_bytes_in_blocks += accountChunk(chunk);
     chunks.push_back(std::move(chunk));
 
-    /// Remerge buffered chunks when the row limit can discard enough rows to reduce memory use. When a
-    /// spill is due, the kept bytes count too, so that a useful remerge runs before spilling.
-    const size_t bytes_for_remerge = isSpillDue() ? sum_bytes_in_blocks : sum_bytes_in_blocks - bytes_kept_by_remerge;
-    if ((chunks.size() > 1
-        && limit
-        /// Equivalent to `limit * 2 < sum_rows_in_blocks`, which wraps for the huge limits that
-        /// mean "no limit" and then spuriously asks for a remerge. 2 is just a guess.
-        && limit < (sum_rows_in_blocks + 1) / 2
-        && remerge_is_useful
-        && max_bytes_before_remerge
-        && bytes_for_remerge > max_bytes_before_remerge) || (threshold_tracker && (static_cast<double>(sum_rows_in_blocks) > static_cast<double>(limit) * 1.5)))
-    {
+    if (shouldRemerge())
         remerge();
-    }
 
     /// Spill buffered chunks as one sorted, compressed file when both enabled memory thresholds
     /// are exceeded. The temporary-file reservation in `prepareSpill` checks the available disk space.
@@ -192,6 +180,24 @@ Chunks MergeSortingTransform::takeChunks()
 {
     counted_columns.clear();
     return std::move(chunks);
+}
+
+bool MergeSortingTransform::shouldRemerge() const
+{
+    /// Updating the Top-K threshold can pay off even when remerging saves little memory.
+    if (threshold_tracker && static_cast<double>(sum_rows_in_blocks) > static_cast<double>(limit) * 1.5)
+        return true;
+
+    /// To save memory, require the limit to discard more than half the rows.
+    /// Dividing the row count avoids doubling a potentially huge `limit`.
+    if (!remerge_is_useful || chunks.size() < 2 || !limit || limit >= (sum_rows_in_blocks + 1) / 2)
+        return false;
+
+    if (!max_bytes_before_remerge || sum_bytes_in_blocks <= max_bytes_before_remerge)
+        return false;
+
+    /// Before a spill, count all buffered bytes so a useful remerge can avoid writing to disk.
+    return sum_bytes_in_blocks - max_bytes_before_remerge > remerge_baseline_bytes || isSpillDue();
 }
 
 bool MergeSortingTransform::isSpillDue() const
@@ -265,7 +271,7 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
 
     sum_bytes_in_blocks = 0;
     sum_rows_in_blocks = 0;
-    bytes_kept_by_remerge = 0;
+    remerge_baseline_bytes = 0;
     return sink;
 }
 
@@ -437,17 +443,27 @@ void MergeSortingTransform::remerge()
 
     LOG_DEBUG(log, "Memory usage is lowered from {} to {}", ReadableSize(sum_bytes_in_blocks), ReadableSize(new_sum_bytes_in_blocks));
 
-    /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
-    if (remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(sum_bytes_in_blocks)))
+    remerge_baseline_bytes = new_sum_bytes_in_blocks;
+    const double input_bytes = static_cast<double>(sum_bytes_in_blocks);
+    const double min_input_bytes = static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio;
+    if (min_input_bytes > input_bytes)
     {
         remerge_is_useful = false;
         LOG_DEBUG(log, "Re-merging is not useful (memory usage was not lowered by remerge_sort_lowered_memory_bytes_ratio={})", remerge_lowered_memory_bytes_ratio);
+    }
+    else if (new_chunks.size() > 1 && merge_mode == MergeSorter::Mode::PreserveRows)
+    {
+        /// Estimate a full last block at the average retained bytes per row. If only the short
+        /// tail made this pass meet the ratio, wait for up to one extra result's worth of input.
+        const size_t unused_rows = max_merged_block_size - new_chunks.back().getNumRows();
+        const double extra_fraction = static_cast<double>(unused_rows) / static_cast<double>(new_sum_rows_in_blocks);
+        if (min_input_bytes * (1.0 + extra_fraction) > input_bytes)
+            remerge_baseline_bytes += std::min(new_sum_bytes_in_blocks, max_bytes_before_remerge);
     }
 
     chunks = std::move(new_chunks);
     sum_rows_in_blocks = new_sum_rows_in_blocks;
     sum_bytes_in_blocks = new_sum_bytes_in_blocks;
-    bytes_kept_by_remerge = new_sum_bytes_in_blocks;
 
     /// Publish the updated TopK value if optimization is ON
     if (threshold_tracker && sum_rows_in_blocks == limit && chunks.size() == 1)
