@@ -6,23 +6,25 @@
 #include <Core/UUID.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/SharedThreadPools.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Processors/Formats/Impl/Puffin/PuffinColumnSketches.h>
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Formats/Impl/Puffin/PuffinReader.h>
 #include <Processors/Formats/Impl/Puffin/PuffinHllSketch.h>
 #include <Processors/Formats/Impl/Puffin/PuffinWriter.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+
+#include <base/scope_guard.h>
 
 namespace DB::Setting
 {
@@ -118,12 +120,99 @@ String serializeTableStatistics(const TableStatisticsNdv & statistics)
     return Poco::JSON::Stringifier::stringify(object);
 }
 
-std::optional<TableStatisticsNdv> readTableStatistics(const TableSnapshot & snapshot, const LoggerPtr & log)
+std::optional<TableStatisticsNdv> readTableStatistics(::SharedSnapshot * snapshot, ::SharedExternEngine * engine, const LoggerPtr & log)
 {
-    const auto configuration = snapshot.getDomainMetadata(TABLE_STATISTICS_DOMAIN);
+    const std::unique_ptr<std::string> configuration(static_cast<std::string *>(KernelUtils::unwrapResult(
+        ::get_domain_metadata(snapshot, KernelUtils::toDeltaString(TABLE_STATISTICS_DOMAIN), engine, KernelUtils::allocateString),
+        "get_domain_metadata")));
     if (!configuration)
         return std::nullopt;
     return parseTableStatistics(*configuration, log);
+}
+
+bool supportsDomainMetadata(::SharedSnapshot * snapshot)
+{
+    struct ProtocolVisitor
+    {
+        int32_t min_writer_version = 0;
+        bool has_domain_metadata_feature = false;
+
+        static void visitVersions(void * context, int32_t /* min_reader */, int32_t min_writer)
+        {
+            static_cast<ProtocolVisitor *>(context)->min_writer_version = min_writer;
+        }
+
+        static void visitFeature(void * context, bool is_reader, ::KernelStringSlice feature)
+        {
+            if (!is_reader && std::string_view(feature.ptr, feature.len) == "domainMetadata")
+                static_cast<ProtocolVisitor *>(context)->has_domain_metadata_feature = true;
+        }
+    };
+
+    using KernelProtocol = KernelPointerWrapper<::SharedProtocol, ::free_protocol>;
+    KernelProtocol protocol(::snapshot_get_protocol(snapshot));
+    ProtocolVisitor visitor;
+    ::visit_protocol(protocol.get(), &visitor, ProtocolVisitor::visitVersions, ProtocolVisitor::visitFeature);
+    return visitor.min_writer_version >= 7 && visitor.has_domain_metadata_feature;
+}
+
+bool hasDataFiles(::SharedSnapshot * snapshot, ::SharedExternEngine * engine)
+{
+    using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
+    using KernelScanMetadataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
+
+    struct FileVisitor
+    {
+        ::SharedExternEngine * engine;
+        bool found;
+        std::exception_ptr exception;
+
+        static bool visitFile(
+            ::NullableCvoid context,
+            ::KernelStringSlice /* path */,
+            int64_t /* size */,
+            int64_t /* mod_time */,
+            const ::Stats * /* stats */,
+            ::SharedDvInfo * dv_info,
+            ::SharedExpression * transform,
+            const ::CStringMap * /* deprecated */)
+        {
+            ::free_kernel_dv_info(dv_info);
+            if (transform)
+                ::free_kernel_expression(transform);
+            static_cast<FileVisitor *>(context)->found = true;
+            return false;
+        }
+
+        /// Called from the kernel, so it must not throw.
+        static void visitBatch(void * context, ::SharedScanMetadata * scan_metadata)
+        {
+            SCOPE_EXIT({ ::free_scan_metadata(scan_metadata); });
+            auto * visitor = static_cast<FileVisitor *>(context);
+            try
+            {
+                KernelUtils::unwrapResult(
+                    ::visit_scan_metadata(scan_metadata, visitor->engine, context, visitFile), "visit_scan_metadata");
+            }
+            catch (...)
+            {
+                visitor->exception = std::current_exception();
+            }
+        }
+    };
+
+    KernelScan scan(KernelUtils::unwrapResult(::scan(snapshot, engine, /* predicate */ nullptr, /* schema */ nullptr), "scan"));
+    KernelScanMetadataIterator iterator(
+        KernelUtils::unwrapResult(::scan_metadata_iter_init(engine, scan.get()), "scan_metadata_iter_init"));
+
+    FileVisitor visitor{.engine = engine, .found = false, .exception = nullptr};
+    while (!visitor.found
+           && KernelUtils::unwrapResult(::scan_metadata_next(iterator.get(), &visitor, FileVisitor::visitBatch), "scan_metadata_next"))
+    {
+        if (visitor.exception)
+            std::rethrow_exception(visitor.exception);
+    }
+    return visitor.found;
 }
 
 }
@@ -135,79 +224,53 @@ bool shouldWriteDeltaLakeTableStatisticsNdv(const DB::ContextPtr & context)
 
 #if USE_AVRO
 
-class ColumnSketches
+class ColumnSketches : public DB::PuffinColumnSketches<DB::PuffinColumnHllSketch, String>
 {
 public:
     explicit ColumnSketches(const DB::Block & header)
-        : runner(
-              (DB::getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), DB::getFormatEncodingThreadPool().get()),
-              DB::ThreadName::FORMAT_ENCODER)
+        : PuffinColumnSketches(getLogger("DeltaLakeTableStatisticsNdv"))
     {
         for (size_t position = 0; position < header.columns(); ++position)
         {
             const auto & column = header.getByPosition(position);
-            if (DB::PuffinColumnHllSketch::isSupportedType(column.type))
-                sketches.push_back({position, DB::PuffinColumnHllSketch(column.type)});
+            addColumn(position, column.name, column.type);
         }
     }
-
-    void update(const DB::Columns & columns)
-    {
-        try
-        {
-            runner.waitForAllToFinishAndRethrowFirstError();
-            if (failed)
-                return;
-            runner.reserve(sketches.size());
-            for (auto & column_sketch : sketches)
-            {
-                runner.enqueueAndKeepTrack([&column_sketch, column = columns[column_sketch.position]]
-                {
-                    column_sketch.sketch.update(*column);
-                });
-            }
-        }
-        catch (...)
-        {
-            DB::tryLogCurrentException(
-                getLogger("DeltaLakeTableStatisticsNdv"), "Cannot update the column sketches, no statistics will be written");
-            failed = true;
-        }
-    }
-
-    std::optional<std::map<size_t, String>> finish()
-    {
-        runner.waitForAllToFinishAndRethrowFirstError();
-        if (failed)
-            return {};
-        std::map<size_t, String> result;
-        for (const auto & column : sketches)
-            result.emplace(column.position, column.sketch.serialize().bytes);
-        return result;
-    }
-
-private:
-    struct ColumnSketch
-    {
-        size_t position;
-        DB::PuffinColumnHllSketch sketch;
-    };
-
-    std::vector<ColumnSketch> sketches;
-    bool failed = false;
-    DB::ThreadPoolCallbackRunnerLocal<void> runner;
 };
 
 std::unique_ptr<TableStatisticsNdvWriter> TableStatisticsNdvWriter::create(
-    const TableSnapshot & snapshot,
+    ::SharedSnapshot * snapshot,
+    ::SharedExternEngine * engine,
+    const DB::Block & header,
+    String data_path,
+    DB::ObjectStoragePtr object_storage,
+    DB::ContextPtr context)
+{
+    try
+    {
+        return createImpl(snapshot, engine, header, std::move(data_path), std::move(object_storage), std::move(context));
+    }
+    catch (...)
+    {
+        LOG_ERROR(
+            getLogger("DeltaLakeTableStatisticsNdv"),
+            "Cannot read the previous table statistics, no statistics will be written: {}",
+            DB::getCurrentExceptionMessage(/* with_stacktrace */ true));
+        return nullptr;
+    }
+}
+
+std::unique_ptr<TableStatisticsNdvWriter> TableStatisticsNdvWriter::createImpl(
+    ::SharedSnapshot * snapshot,
+    ::SharedExternEngine * engine,
     const DB::Block & header,
     String data_path,
     DB::ObjectStoragePtr object_storage,
     DB::ContextPtr context)
 {
     const auto log = getLogger("DeltaLakeTableStatisticsNdv");
-    const size_t version = snapshot.getVersion();
-    if (!snapshot.supportsDomainMetadata())
+    const size_t version = ::version(snapshot);
+    if (!supportsDomainMetadata(snapshot))
     {
         LOG_DEBUG(log, "Version {}: no table statistics written, the protocol has no `domainMetadata` writer feature", version);
         return nullptr;
@@ -215,7 +278,7 @@ std::unique_ptr<TableStatisticsNdvWriter> TableStatisticsNdvWriter::create(
 
     Parent parent;
     String previous_statistics_file;
-    const auto statistics = readTableStatistics(snapshot, log);
+    const auto statistics = readTableStatistics(snapshot, engine, log);
     if (statistics)
         previous_statistics_file = statistics->statistics_file;
 
@@ -226,18 +289,11 @@ std::unique_ptr<TableStatisticsNdvWriter> TableStatisticsNdvWriter::create(
         for (const auto & [name, column] : statistics->columns)
             parent.field_ids.emplace(name, column.field_id);
     }
-    else
+    else if (hasDataFiles(snapshot, engine))
     {
-        const auto rows = snapshot.getTotalRows();
-        if (!rows || *rows != 0)
-        {
-            LOG_DEBUG(
-                log,
-                "Version {}: no table statistics written, the table has {} rows but no statistics of this version",
-                version,
-                rows ? DB::toString(*rows) : "an unknown number of");
-            return nullptr;
-        }
+        LOG_DEBUG(
+            log, "Version {}: no table statistics written, the table has data files but no statistics of this version", version);
+        return nullptr;
     }
 
     return std::unique_ptr<TableStatisticsNdvWriter>(new TableStatisticsNdvWriter(
@@ -309,10 +365,9 @@ std::optional<String> TableStatisticsNdvWriter::write()
         if (parent.has_rows)
             parent_sketches = readParentSketches();
 
-        std::map<String, DB::PuffinColumnHllSketch::Serialized> column_sketches;
-        for (const auto & [position, bytes] : *new_sketches)
+        std::map<String, DB::PuffinSerializedSketch> column_sketches;
+        for (const auto & [name, bytes] : *new_sketches)
         {
-            const auto & name = header.getByPosition(position).name;
             if (!parent.has_rows)
                 column_sketches.emplace(name, DB::unionHllSketches({bytes}));
             else if (const auto parent_sketch = parent_sketches.find(name); parent_sketch != parent_sketches.end())
@@ -342,9 +397,9 @@ std::optional<String> TableStatisticsNdvWriter::write()
         writer.finalize();
         out.finalize();
 
-        written_file = data_path + statistics.statistics_file;
+        written_file = statistics.statistics_file;
         auto file = object_storage->writeObject(
-            DB::StoredObject(written_file), DB::WriteMode::Rewrite, std::nullopt, DB::DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
+            DB::StoredObject(data_path + written_file), DB::WriteMode::Rewrite, std::nullopt, DB::DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
         file->write(out.str().data(), out.str().size());
         file->finalize();
 
@@ -353,25 +408,34 @@ std::optional<String> TableStatisticsNdvWriter::write()
     }
     catch (...)
     {
-        DB::tryLogCurrentException(log, fmt::format("Version {}: cannot write the table statistics", commit_version));
+        LOG_ERROR(
+            log,
+            "Version {}: cannot write the table statistics: {}",
+            commit_version,
+            DB::getCurrentExceptionMessage(/* with_stacktrace */ true));
         onCommitFailed();
         return std::nullopt;
     }
 }
 
-void TableStatisticsNdvWriter::removeFile(const String & path) const
+void TableStatisticsNdvWriter::removeFile(std::string_view statistics_file) const noexcept
 {
     try
     {
-        object_storage->removeObjectIfExists(DB::StoredObject(path));
+        object_storage->removeObjectIfExists(DB::StoredObject(fmt::format("{}{}", data_path, statistics_file)));
     }
     catch (...)
     {
-        DB::tryLogCurrentException(log, fmt::format("Cannot remove the table statistics file {}", path));
+        /// `LOG_ERROR` does not throw, even when an allocation fails.
+        LOG_ERROR(
+            log,
+            "Cannot remove the table statistics file {}: {}",
+            statistics_file,
+            DB::getCurrentExceptionMessage(/* with_stacktrace */ true));
     }
 }
 
-void TableStatisticsNdvWriter::onCommitFailed()
+void TableStatisticsNdvWriter::onCommitFailed() noexcept
 {
     if (written_file.empty())
         return;
@@ -379,10 +443,10 @@ void TableStatisticsNdvWriter::onCommitFailed()
     written_file.clear();
 }
 
-void TableStatisticsNdvWriter::onCommitted()
+void TableStatisticsNdvWriter::onCommitted() noexcept
 {
     if (!written_file.empty() && !previous_statistics_file.empty())
-        removeFile(data_path + previous_statistics_file);
+        removeFile(previous_statistics_file);
 }
 
 #else
@@ -392,7 +456,7 @@ class ColumnSketches
 };
 
 std::unique_ptr<TableStatisticsNdvWriter>
-TableStatisticsNdvWriter::create(const TableSnapshot &, const DB::Block &, String, DB::ObjectStoragePtr, DB::ContextPtr)
+TableStatisticsNdvWriter::create(::SharedSnapshot *, ::SharedExternEngine *, const DB::Block &, String, DB::ObjectStoragePtr, DB::ContextPtr)
 {
     return nullptr;
 }
@@ -400,8 +464,8 @@ TableStatisticsNdvWriter::create(const TableSnapshot &, const DB::Block &, Strin
 TableStatisticsNdvWriter::~TableStatisticsNdvWriter() = default;
 void TableStatisticsNdvWriter::update(const DB::Columns &) {}
 std::optional<String> TableStatisticsNdvWriter::write() { return std::nullopt; }
-void TableStatisticsNdvWriter::onCommitFailed() {}
-void TableStatisticsNdvWriter::onCommitted() {}
+void TableStatisticsNdvWriter::onCommitFailed() noexcept {}
+void TableStatisticsNdvWriter::onCommitted() noexcept {}
 
 #endif
 

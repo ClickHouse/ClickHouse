@@ -39,7 +39,7 @@ public:
     /// Commit written files to DeltaLake.
     void commit(const std::vector<CommitFile> & files);
 
-    void setStatisticsWriter(std::unique_ptr<TableStatisticsNdvWriter> statistics_writer_);
+    void createStatisticsWriter(const DB::Block & header, DB::ObjectStoragePtr object_storage, DB::ContextPtr context);
     [[nodiscard]] TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
 
     /// Validate if schema is consistent with the write schema of the transaction.
@@ -52,6 +52,7 @@ public:
     [[nodiscard]] const std::unordered_set<String> & getTimestampNtzPaths() const;
 
 private:
+    using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
     using KernelTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveUpdateTableTransaction, ::free_update_table_txn>;
     using KernelExternEngine = DeltaLake::KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
     using KernelWriteContext = DeltaLake::KernelPointerWrapper<::SharedWriteContext, ::free_write_context>;
@@ -66,6 +67,7 @@ private:
     std::string path_prefix;
 
     KernelExternEngine engine;
+    KernelSnapshot snapshot;
     KernelTransaction transaction;
     KernelWriteContext unpartitioned_write_context;
     DB::NamesAndTypesList write_schema;

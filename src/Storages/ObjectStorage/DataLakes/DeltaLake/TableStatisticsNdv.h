@@ -14,11 +14,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string_view>
+
+#include "delta_kernel_ffi.hpp"
 
 namespace DeltaLake
 {
 
-class TableSnapshot;
 class ColumnSketches;
 
 inline constexpr auto TABLE_STATISTICS_DOMAIN = "clickhouse.tableStatistics";
@@ -28,8 +30,10 @@ bool shouldWriteDeltaLakeTableStatisticsNdv(const DB::ContextPtr & context);
 class TableStatisticsNdvWriter
 {
 public:
+    /// Never throws: returns `nullptr` if the statistics cannot be written.
     static std::unique_ptr<TableStatisticsNdvWriter> create(
-        const TableSnapshot & snapshot,
+        ::SharedSnapshot * snapshot,
+        ::SharedExternEngine * engine,
         const DB::Block & header,
         String data_path,
         DB::ObjectStoragePtr object_storage,
@@ -43,11 +47,19 @@ public:
 
     std::optional<String> write();
 
-    void onCommitFailed();
+    void onCommitFailed() noexcept;
 
-    void onCommitted();
+    void onCommitted() noexcept;
 
 private:
+    static std::unique_ptr<TableStatisticsNdvWriter> createImpl(
+        ::SharedSnapshot * snapshot,
+        ::SharedExternEngine * engine,
+        const DB::Block & header,
+        String data_path,
+        DB::ObjectStoragePtr object_storage,
+        DB::ContextPtr context);
+
     struct Parent
     {
         bool has_rows = false;
@@ -65,7 +77,7 @@ private:
         DB::ContextPtr context_);
 
     [[nodiscard]] std::map<String, String> readParentSketches() const;
-    void removeFile(const String & path) const;
+    void removeFile(std::string_view statistics_file) const noexcept;
 
     const size_t snapshot_version;
     const Parent parent;

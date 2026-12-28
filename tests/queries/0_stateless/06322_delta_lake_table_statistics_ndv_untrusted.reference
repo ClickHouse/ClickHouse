@@ -7,6 +7,9 @@ an array of 4-bit registers with an auxiliary marker but without auxiliary entri
 an HLL sketch with an invalid number of registers is skipped
 1
 1
+an HLL sketch with a repeated auxiliary register is skipped
+1
+1
 a statistics file outside of the statistics directory is neither read nor removed
 1
 0

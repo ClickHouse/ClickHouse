@@ -6,14 +6,12 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
-#include <base/unaligned.h>
 
 #if USE_DATASKETCHES
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 
-#include <algorithm>
 #include <cmath>
 
 #include <hll.hpp>
@@ -69,7 +67,7 @@ bool isSupportedNestedType(const DataTypePtr & type)
     }
 }
 
-PuffinColumnHllSketch::Serialized serializeSketch(const datasketches::hll_sketch & sketch)
+PuffinSerializedSketch serializeSketch(const datasketches::hll_sketch & sketch)
 {
     const datasketches::hll_sketch compact(sketch, datasketches::HLL_4);
     const auto bytes = compact.serialize_compact();
@@ -78,69 +76,8 @@ PuffinColumnHllSketch::Serialized serializeSketch(const datasketches::hll_sketch
         .ndv = static_cast<UInt64>(std::llround(compact.get_estimate()))};
 }
 
-void checkSerializedHllSketch(std::string_view bytes)
-{
-    namespace constants = datasketches::hll_constants;
-
-    const auto check = [](bool condition, std::string_view reason)
-    {
-        if (!condition)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize HLL sketch: {}", reason);
-    };
-    const auto byte_at = [&](size_t offset) { return static_cast<uint8_t>(bytes[offset]); };
-
-    check(bytes.size() >= constants::EMPTY_SKETCH_SIZE_BYTES, "the header is truncated");
-    check(byte_at(constants::LG_K_BYTE) == HLL_LG_K, "unexpected number of registers");
-    check((byte_at(constants::FLAGS_BYTE) & constants::COMPACT_FLAG_MASK) != 0, "the sketch is not compact");
-
-    const uint8_t mode = byte_at(constants::MODE_BYTE);
-    check(((mode >> 2) & 0x3) == datasketches::HLL_4, "the registers are not 4-bit");
-
-    if ((mode & 0x3) == datasketches::SET)
-    {
-        check(bytes.size() >= constants::HASH_SET_INT_ARR_START, "the coupon set is truncated");
-        const auto coupon_count = unalignedLoad<UInt32>(bytes.data() + constants::HASH_SET_COUNT_INT);
-        check(coupon_count <= (1U << (HLL_LG_K - 3)) * constants::RESIZE_NUMER / constants::RESIZE_DENOM, "too many coupons in the set");
-    }
-
-    if ((mode & 0x3) != datasketches::HLL)
-        return;
-
-    const size_t registers_size = 1ULL << (HLL_LG_K - 1);
-    check(bytes.size() >= constants::HLL_BYTE_ARR_START + registers_size, "the registers are truncated");
-
-    const uint32_t cur_min = byte_at(constants::HLL_CUR_MIN_BYTE);
-    uint32_t num_at_cur_min = 0;
-    uint32_t aux_count = 0;
-    uint32_t max_value = cur_min;
-    for (const char registers : bytes.substr(constants::HLL_BYTE_ARR_START, registers_size))
-    {
-        const uint32_t byte = static_cast<uint8_t>(registers);
-        for (const uint32_t value : {byte & constants::loNibbleMask, byte >> 4})
-        {
-            if (value == constants::AUX_TOKEN)
-            {
-                ++aux_count;
-                continue;
-            }
-            num_at_cur_min += value == 0;
-            max_value = std::max(max_value, cur_min + value);
-        }
-    }
-
-    check(max_value <= constants::VAL_MASK_6, "a register is out of range");
-    check(
-        num_at_cur_min == unalignedLoad<UInt32>(bytes.data() + constants::CUR_MIN_COUNT_INT),
-        "the number of minimal registers does not match the registers");
-    check(
-        aux_count == unalignedLoad<UInt32>(bytes.data() + constants::AUX_COUNT_INT),
-        "the number of auxiliary entries does not match the registers");
-}
-
 datasketches::hll_sketch deserializeHllSketch(std::string_view bytes)
 {
-    checkSerializedHllSketch(bytes);
-
     try
     {
         return datasketches::hll_sketch::deserialize(bytes.data(), bytes.size());
@@ -236,22 +173,18 @@ PuffinColumnHllSketch::PuffinColumnHllSketch(const DataTypePtr & type_)
     impl = std::make_unique<Impl>(std::move(type));
 }
 
-void PuffinColumnHllSketch::updateNotNull(const ColumnPtr & column, std::optional<NullMapView> null_map)
+void PuffinColumnHllSketch::update(const IColumn & column)
 {
-    impl->update(*column, null_map);
+    const PuffinSketchInput input(column);
+    impl->update(*input.nested, input.null_map);
 }
 
-PuffinColumnHllSketch::Serialized PuffinColumnHllSketch::serialize() const
+PuffinSerializedSketch PuffinColumnHllSketch::serialize() const
 {
     return serializeSketch(impl->sketch);
 }
 
-void PuffinColumnHllSketch::reset()
-{
-    impl->sketch.reset();
-}
-
-PuffinColumnHllSketch::Serialized unionHllSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
+PuffinSerializedSketch unionHllSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
 {
     datasketches::hll_union sketch_union(HLL_LG_K);
     for (const auto bytes : sketches)
@@ -289,20 +222,16 @@ PuffinColumnHllSketch::PuffinColumnHllSketch(const DataTypePtr &)
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HLL sketches are disabled, ClickHouse was built without DataSketches");
 }
 
-void PuffinColumnHllSketch::updateNotNull(const ColumnPtr &, std::optional<ColumnUInt8::ContainerView>)
+void PuffinColumnHllSketch::update(const IColumn &)
 {
 }
 
-PuffinColumnHllSketch::Serialized PuffinColumnHllSketch::serialize() const
+PuffinSerializedSketch PuffinColumnHllSketch::serialize() const
 {
     return {};
 }
 
-void PuffinColumnHllSketch::reset()
-{
-}
-
-PuffinColumnHllSketch::Serialized unionHllSketches(const VectorWithMemoryTracking<std::string_view> &)
+PuffinSerializedSketch unionHllSketches(const VectorWithMemoryTracking<std::string_view> &)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HLL sketches are disabled, ClickHouse was built without DataSketches");
 }

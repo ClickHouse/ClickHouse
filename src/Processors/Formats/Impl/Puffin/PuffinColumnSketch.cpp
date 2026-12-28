@@ -6,13 +6,15 @@
 namespace DB
 {
 
-void IPuffinColumnSketch::update(const IColumn & column)
+PuffinSketchInput::PuffinSketchInput(const IColumn & column)
+    : full_column(column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality())
+    , nested(full_column)
 {
-    const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
-        updateNotNull(nullable->getNestedColumnPtr(), nullable->tryGetNullMapData());
-    else
-        updateNotNull(full_column, std::nullopt);
+    {
+        nested = nullable->getNestedColumnPtr();
+        null_map = nullable->tryGetNullMapData();
+    }
 }
 
 PuffinBlob makeSketchBlobMetadata(const String & type, Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv)

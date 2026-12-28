@@ -11,7 +11,7 @@
 namespace DB
 {
 
-class PuffinColumnThetaSketch final : public IPuffinColumnSketch
+class PuffinColumnThetaSketch
 {
 public:
     static bool isSupportedType(const DataTypePtr & type);
@@ -19,20 +19,19 @@ public:
     explicit PuffinColumnThetaSketch(const DataTypePtr & type);
     PuffinColumnThetaSketch(PuffinColumnThetaSketch && other) noexcept;
     PuffinColumnThetaSketch & operator=(PuffinColumnThetaSketch && other) noexcept;
-    ~PuffinColumnThetaSketch() override;
+    ~PuffinColumnThetaSketch();
 
-    [[nodiscard]] Serialized serialize() const override;
-    void reset() override;
+    void update(const IColumn & column);
+    [[nodiscard]] PuffinSerializedSketch serialize() const;
+    void reset();
 
 private:
-    void updateNotNull(const ColumnPtr & column, std::optional<ColumnUInt8::ContainerView> null_map) override;
-
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
 
 /// Unions serialized Theta sketches, e.g. a snapshot's with its parent's. Throws `INCORRECT_DATA` on a malformed one.
-PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
+PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
 
 PuffinBlob makeThetaSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv);
 

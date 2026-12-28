@@ -269,18 +269,19 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr & type_)
     impl = std::make_unique<Impl>(std::move(type), std::move(*cast_to));
 }
 
-void PuffinColumnThetaSketch::updateNotNull(const ColumnPtr & column, std::optional<NullMapView> null_map)
+void PuffinColumnThetaSketch::update(const IColumn & column)
 {
-    impl->update(column, null_map);
+    const PuffinSketchInput input(column);
+    impl->update(input.nested, input.null_map);
 }
 
 namespace
 {
 
-PuffinColumnThetaSketch::Serialized serializeCompact(const datasketches::compact_theta_sketch & compact)
+PuffinSerializedSketch serializeCompact(const datasketches::compact_theta_sketch & compact)
 {
     const auto bytes = compact.serialize();
-    PuffinColumnThetaSketch::Serialized result{
+    PuffinSerializedSketch result{
         .bytes = String(reinterpret_cast<const char *>(bytes.data()), bytes.size()), .ndv = static_cast<UInt64>(compact.get_estimate())};
     if (static_cast<UInt8>(result.bytes[0]) >= 2)
         unalignedStoreLittleEndian<Float32>(result.bytes.data() + 12, 1.0f);
@@ -361,12 +362,12 @@ datasketches::compact_theta_sketch PuffinColumnThetaSketch::Impl::compact() cons
     return datasketches::compact_theta_sketch(result, /*ordered=*/ true);
 }
 
-PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
+PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
 {
     return serializeCompact(impl->compact());
 }
 
-PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
+PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
 {
     /// A union keeps at most the default number of hashes, which would drop precision from a single larger sketch.
     if (sketches.size() == 1)
@@ -395,16 +396,16 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr &)
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Theta sketches are disabled, ClickHouse was built without DataSketches");
 }
 
-void PuffinColumnThetaSketch::updateNotNull(const ColumnPtr &, std::optional<ColumnUInt8::ContainerView>)
+void PuffinColumnThetaSketch::update(const IColumn &)
 {
 }
 
-PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
+PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
 {
     return {};
 }
 
-PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
+PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Theta sketches are disabled, ClickHouse was built without DataSketches");
 }

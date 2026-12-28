@@ -14,6 +14,7 @@
 
 namespace DeltaLake
 {
+class TableStatisticsNdvWriter;
 class WriteTransaction;
 using WriteTransactionPtr = std::shared_ptr<WriteTransaction>;
 }
@@ -119,6 +120,9 @@ private:
     /// Serialize the partition columns of `chunk` to `Nullable(String)` (one column per
     /// partition column, in `partition_columns` order).
     Columns computePartitionValueColumns(const Chunk & chunk) const;
+
+    void updateStatistics(
+        DeltaLake::TableStatisticsNdvWriter & statistics_writer, const Chunk & chunk, const Columns & partition_value_columns) const;
 
     StorageSinkPtr createSinkForPartition(std::string_view partition_key);
     PartitionInfoPtr getPartitionDataForPartitionKey(std::string_view partition_key, const PartitionValues & partition_values);

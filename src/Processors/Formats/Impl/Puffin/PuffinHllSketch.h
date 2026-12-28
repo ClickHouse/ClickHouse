@@ -10,7 +10,7 @@
 namespace DB
 {
 
-class PuffinColumnHllSketch final : public IPuffinColumnSketch
+class PuffinColumnHllSketch
 {
 public:
     static bool isSupportedType(const DataTypePtr & type);
@@ -18,19 +18,17 @@ public:
     explicit PuffinColumnHllSketch(const DataTypePtr & type);
     PuffinColumnHllSketch(PuffinColumnHllSketch && other) noexcept;
     PuffinColumnHllSketch & operator=(PuffinColumnHllSketch && other) noexcept;
-    ~PuffinColumnHllSketch() override;
+    ~PuffinColumnHllSketch();
 
-    [[nodiscard]] Serialized serialize() const override;
-    void reset() override;
+    void update(const IColumn & column);
+    [[nodiscard]] PuffinSerializedSketch serialize() const;
 
 private:
-    void updateNotNull(const ColumnPtr & column, std::optional<ColumnUInt8::ContainerView> null_map) override;
-
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
 
-PuffinColumnHllSketch::Serialized unionHllSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
+PuffinSerializedSketch unionHllSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
 
 PuffinBlob makeHllSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv);
 

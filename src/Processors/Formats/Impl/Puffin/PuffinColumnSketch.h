@@ -9,27 +9,19 @@
 namespace DB
 {
 
-class IPuffinColumnSketch
+struct PuffinSerializedSketch
 {
-public:
-    struct Serialized
-    {
-        String bytes;
-        UInt64 ndv = 0;
-    };
+    String bytes;
+    UInt64 ndv = 0;
+};
 
-    virtual ~IPuffinColumnSketch() = default;
+struct PuffinSketchInput
+{
+    explicit PuffinSketchInput(const IColumn & column);
 
-    void update(const IColumn & column);
-    [[nodiscard]] virtual Serialized serialize() const = 0;
-    virtual void reset() = 0;
-
-protected:
-    IPuffinColumnSketch() = default;
-    IPuffinColumnSketch(IPuffinColumnSketch &&) noexcept = default;
-    IPuffinColumnSketch & operator=(IPuffinColumnSketch &&) noexcept = default;
-
-    virtual void updateNotNull(const ColumnPtr & column, std::optional<ColumnUInt8::ContainerView> null_map) = 0;
+    ColumnPtr full_column;
+    ColumnPtr nested;
+    std::optional<ColumnUInt8::ContainerView> null_map;
 };
 
 PuffinBlob makeSketchBlobMetadata(const String & type, Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv);

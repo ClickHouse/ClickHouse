@@ -76,6 +76,12 @@ echo "an HLL sketch with an invalid number of registers is skipped"
 insert_after_malformed_sketch t_bad_lg_k \
     "concat(unhex('0a0107ff00080002'), repeat(char(0), 2080))"
 
+echo "an HLL sketch with a repeated auxiliary register is skipped"
+insert_after_malformed_sketch t_duplicate_aux \
+    "concat(unhex('0a01070c0d080002'), repeat(char(0), 24), unhex('01000000ff0f0000'), repeat(unhex('ff'), 2047), unhex('0f'),
+        arrayStringConcat(arrayMap(i -> reverse(unhex(leftPad(hex(toUInt32(bitOr(bitShiftLeft(toUInt32(15), 26), i))), 8, '0'))), range(4094))),
+        unhex('fd0f0040'))"
+
 echo "a statistics file outside of the statistics directory is neither read nor removed"
 create t_victim "x Int32"
 create t_traversal "x Int32"
