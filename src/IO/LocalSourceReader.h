@@ -41,7 +41,7 @@ private:
         PlatformFileVersion version;
     };
 
-    File createFile(const StoredObject & object, bool use_descriptors_cache) const;
+    [[nodiscard]] File createFile(const StoredObject & object, bool use_descriptors_cache) const;
     const File & getFile(const StoredObject & object, const std::optional<PlatformFileVersion> & current_version);
 
     ReadSettings read_settings;
