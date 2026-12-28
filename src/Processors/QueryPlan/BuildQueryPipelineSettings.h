@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <Processors/QueryPlan/WorkerPayload.h>
@@ -71,6 +72,8 @@ struct BuildQueryPipelineSettings
     QuerySnapshotParticipantPtr query_snapshot_participant;
     CheckedLookupPtr<IParameterLookup> parameter_lookup;
     CheckedLookupPtr<IExchangeLookup> exchange_lookup;
+    /// The formats of the data a distributed plan task exchanges, those of the version its initiator sent; the newest outside a task.
+    DistributedExecutionFormatsVersion distributed_execution_formats = DistributedExecutionFormatsVersion{};
     /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
     WorkerPayloadsPtr worker_payloads;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).

@@ -1,0 +1,14 @@
+Types
+Decimal(9, 2)	Decimal(18, 2)	Decimal(38, 4)	Decimal(76, 6)	Decimal(153, 8)	Nullable(Decimal(38, 4))	Array(Decimal(38, 4))	Tuple(Decimal(38, 4), Nullable(Decimal(18, 2)))
+Rows with a changed value
+0	0	0	0	0	0	0	0
+Kinds of conversion
+0	0	0	0	0	0	0	0	Nullable(Decimal(38, 4))	Nullable(Decimal(38, 4))
+Constants
+-12345678901234567890.1234	Decimal(38, 4)	1	1234567890.12	Decimal(18, 2)	0	\N	Nullable(Decimal(38, 4))
+Other scale or width
+-170464401123276211368015715.7754	Decimal(38, 6)	-170464401123276211368015715.77	Decimal(38, 2)	-6347727847258.22	Decimal(38, 2)	-170464401123276211368015715.7754	Decimal(76, 4)	-170464401123276211368015715.7754	Decimal(30, 4)
+-165442658806821034909375001.9824	Decimal(38, 6)	-165442658806821034909375001.98	Decimal(38, 2)	-2132226604399.48	Decimal(38, 2)	-165442658806821034909375001.9824	Decimal(76, 4)	-165442658806821034909375001.9824	Decimal(30, 4)
+Aggregation
+1	1	1	559877999831301768036987302.2301	Decimal(38, 4)	1	-99837826087275.81	Decimal(38, 2)	1	1
+Inserted	1000	1	1	143

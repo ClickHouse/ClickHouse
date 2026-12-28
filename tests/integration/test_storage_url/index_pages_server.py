@@ -62,6 +62,7 @@ DATA_PARTS = {
     "/data/dictionary/data.tsv": "1\tone\n",
     "/data/hive_glob/date=2025-01-01/part.tsv": "1\n",
     "/data/hive_glob/date=2025-01-02/part.tsv": "2\n",
+    "/data/web_hold/data/held.tsv": "1\n2\n",
 }
 
 SHARD_0_ARCHIVE = make_zip_file([("value.tsv", "101\n")])
@@ -73,6 +74,13 @@ REDIRECT_HOLD_RELEASE = "/tmp/redirect_hold.release"
 S3_REDIRECT_HOLD_ARMED = "/tmp/s3_redirect_hold.armed"
 S3_REDIRECT_HOLD_ARRIVED = "/tmp/s3_redirect_hold.arrived"
 S3_REDIRECT_HOLD_RELEASE = "/tmp/s3_redirect_hold.release"
+# Answered with a same-origin redirect only after the test creates the release file.
+HELD_REDIRECTS = {
+    ("GET", "/data/redirect_hold/part.tsv"): "/data/2025/part1.tsv",
+    ("GET", "/data/web_hold/listing/"): "/data/2025/",
+    ("HEAD", "/data/web_hold/probe/held.tsv"): "/data/2025/part1.tsv",
+    ("GET", "/data/web_hold/data/held.tsv"): "/data/2025/part1.tsv",
+}
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -88,6 +96,25 @@ class RequestHandler(BaseHTTPRequestHandler):
         for header in ("Authorization", "x-amz-request-payer"):
             if header in self.headers:
                 self.request_counts[header] = self.request_counts.get(header, 0) + 1
+
+    def _hold_and_redirect(self, method, path):
+        # This server is single-threaded, so no other request is served meanwhile.
+        target = HELD_REDIRECTS.get((method, path))
+        if target is None:
+            return False
+        open(REDIRECT_HOLD_ARRIVED, "w").close()
+        for _ in range(1200):
+            if os.path.exists(REDIRECT_HOLD_RELEASE):
+                break
+            time.sleep(0.05)
+        for marker in (REDIRECT_HOLD_ARRIVED, REDIRECT_HOLD_RELEASE):
+            if os.path.exists(marker):
+                os.remove(marker)
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
 
     def _handle_control(self):
         if self.path == "/__stats__":
@@ -197,6 +224,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._record_request("HEAD", path)
         if path == "/data/s3_redirect_hold/part1.tsv":
             self._s3_redirect_hold()
+            return
+        if self._hold_and_redirect("HEAD", path):
             return
         page_cache_identity_tsv = self._page_cache_identity_tsv_for_request(parsed)
         if page_cache_identity_tsv is not None:
@@ -343,21 +372,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path == "/data/redirect_hold/part.tsv":
-            # Answers with the redirect only after the test creates the release file. This server is
-            # single-threaded, so no other request is served meanwhile.
-            open(REDIRECT_HOLD_ARRIVED, "w").close()
-            for _ in range(1200):
-                if os.path.exists(REDIRECT_HOLD_RELEASE):
-                    break
-                time.sleep(0.05)
-            for marker in (REDIRECT_HOLD_ARRIVED, REDIRECT_HOLD_RELEASE):
-                if os.path.exists(marker):
-                    os.remove(marker)
-            self.send_response(302)
-            self.send_header("Location", "/data/2025/part1.tsv")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if self._hold_and_redirect("GET", path):
             return
         page_cache_identity_tsv = self._page_cache_identity_tsv_for_request(parsed)
         if page_cache_identity_tsv is not None:
@@ -384,6 +399,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/data/2025/":
             body = "<a href=\"part1.tsv\">part1.tsv</a>\n<a href=\"part2.tsv\">part2.tsv</a>\n"
             self._send_html(body)
+            return
+
+        if path in ("/data/web_hold/probe/", "/data/web_hold/data/"):
+            self._send_html("<a href=\"held.tsv\">held.tsv</a>\n")
             return
 
         if path == "/data/apache_sort/":
