@@ -118,9 +118,9 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
 }
 
-StoragePtr StorageAlias::getTargetTableForInsert(ContextPtr local_context) const
+StoragePtr StorageAlias::getTargetTableOfQuery(const TargetAccess & access_check) const
 {
-    local_context->checkAccess(AccessType::INSERT, target_database, target_table);
+    access_check.context->checkAccess(access_check.access_type, target_database, target_table);
     return getTargetTable();
 }
 
@@ -506,7 +506,7 @@ SinkToStoragePtr StorageAlias::write(
     ContextPtr local_context,
     bool async_insert)
 {
-    auto target_storage = getTargetTableForInsert(local_context);
+    auto target_storage = getTargetTableOfQuery({local_context, AccessType::INSERT});
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
 
     /// Use AliasSink which executes full INSERT pipeline on target
@@ -848,7 +848,7 @@ std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery
         && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
-    return getTargetTableForInsert(local_context)->distributedWrite(query, local_context);
+    return getTargetTableOfQuery({local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }
 
 StorageMetadataHandle StorageAlias::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const

@@ -256,7 +256,7 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
 {
-    VectorWithMemoryTracking<StorageID> alias_ids;
+    VectorWithMemoryTracking<StorageID> checked_ids;
     UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     StoragePtr current = storage;
 
@@ -264,11 +264,15 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
     {
         if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
         {
-            if (context && !alias_ids.empty())
+            if (context && !checked_ids.empty())
             {
+                /// The names that the query was analyzed with, whatever the tables are called by now.
+                for (const auto & [database, table] : castStorage<StorageAlias>(storage, DeferredTable::Load)->getTargetChain())
+                    checked_ids.emplace_back(database, table);
+
                 const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
-                for (const auto & alias_id : alias_ids)
-                    checkSetOperandAccess(alias_id, metadata->getColumns(), context);
+                for (const auto & checked_id : checked_ids)
+                    checkSetOperandAccess(checked_id, metadata->getColumns(), context);
             }
             return storage_set;
         }
@@ -278,9 +282,9 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
         if (!alias || !visited.insert(alias->getStorageID()).second)
             return nullptr;
 
-        alias_ids.push_back(alias->getStorageID());
+        checked_ids.push_back(alias->getStorageID());
         /// As in `StorageAlias::read`, the target is looked up only once the user may see it.
-        current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
+        current = context ? alias->getTargetTableOfQuery({context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
     }
 
     return nullptr;

@@ -18,11 +18,11 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "
     SYSTEM DISABLE FAILPOINT $FAILPOINT;
-    DROP ROW POLICY IF EXISTS policy_06443 ON a_filtered, numbers_filtered;
+    DROP ROW POLICY IF EXISTS policy_06443 ON a_filtered, numbers_filtered, ids;
     DROP USER IF EXISTS $user;
     DROP TABLE IF EXISTS mv_inserted, buffer_inserted, a_inserted, inserted, other_inserted;
-    DROP TABLE IF EXISTS mv, mv_source, buffer, a_strings, a_altered, a_recreated, a_sharded, a_numbers, a_filtered, a_target_filtered, a_replacing, a_outer, a_gate;
-    DROP TABLE IF EXISTS strings, fixed_strings, other_strings, altered, recreated, local, sharded, merge_tree, numbers, numbers_filtered, log, other_numbers, replacing, gate;
+    DROP TABLE IF EXISTS mv, mv_source, buffer, a_strings, a_altered, a_recreated, a_sharded, a_numbers, a_filtered, a_target_filtered, a_replacing, a_ids, a_outer, a_gate;
+    DROP TABLE IF EXISTS strings, fixed_strings, other_strings, altered, recreated, local, sharded, merge_tree, numbers, numbers_filtered, log, other_numbers, replacing, ids, gate;
     "
 }
 trap cleanup EXIT
@@ -90,6 +90,10 @@ INSERT INTO replacing VALUES (1);
 INSERT INTO replacing VALUES (1);
 CREATE TABLE a_replacing ENGINE = Alias('replacing');
 
+CREATE TABLE ids (x UInt64) ENGINE = Set;
+INSERT INTO ids VALUES (3);
+CREATE TABLE a_ids ENGINE = Alias('ids');
+
 CREATE TABLE gate (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO gate VALUES (100);
 CREATE TABLE a_gate ENGINE = Alias('gate');
@@ -147,6 +151,15 @@ echo "Before the row policy of the target is looked up"
 exchange_during "
 SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM a_target_filtered) ORDER BY c
 " numbers_filtered other_numbers
+echo "Before the set of a Set table is taken"
+query_with_set="SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM numbers WHERE x IN (a_ids)) ORDER BY c"
+exchange_during "$query_with_set" ids other_numbers
+echo "The same with a row policy on the name in the definition of the alias"
+change_during "$query_with_set" "
+EXCHANGE TABLES ids AND other_numbers;
+CREATE ROW POLICY policy_06443 ON ids USING 0 TO ALL;
+" | grep -oF 'ACCESS_DENIED' | uniq
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES ids AND other_numbers"
 
 # The two tables have different column types, so rows that were prepared for the one do not fit the other.
 $CLICKHOUSE_CLIENT -q "

@@ -53,6 +53,8 @@ public:
     /// Get the target storage this alias points to: by its name with `access_check`, otherwise the one the query already uses.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
     StoragePtr tryGetTargetTable() const { return getTargetTableOfCurrentQuery(/*throw_if_not_found=*/ false); }
+    /// The one the query already uses, with the grant checked on the name in the definition of the alias.
+    StoragePtr getTargetTableOfQuery(const TargetAccess & access_check) const;
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
@@ -150,7 +152,7 @@ public:
     /// so the check is repeated here, before the data is queued.
     void checkInsertIsAllowed(ContextPtr local_context) const override
     {
-        getTargetTableForInsert(local_context)->checkInsertIsAllowed(local_context);
+        getTargetTableOfQuery({local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
     }
 
     /// Mutate target table
@@ -380,9 +382,6 @@ protected:
     String target_table;
 
 private:
-    /// The target the query already uses, with the `INSERT` grant checked on its name in the definition of the alias.
-    StoragePtr getTargetTableForInsert(ContextPtr local_context) const;
-
     /// The target that each running query uses. An entry lives while the query holds a pointer, metadata, a snapshot or a sink that it
     /// got through this alias. The value is not a weak pointer to the table: the catalog holds the table too, and that must not count.
     mutable std::mutex targets_of_queries_mutex;

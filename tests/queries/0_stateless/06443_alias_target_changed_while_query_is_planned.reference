@@ -28,6 +28,11 @@ Before PREWHERE is planned
 Before the row policy of the target is looked up
 3
 100
+Before the set of a Set table is taken
+1
+100
+The same with a row policy on the name in the definition of the alias
+ACCESS_DENIED
 INSERT into the alias, the user has no grant on the other table
 String	1	x100
 FixedString	0	
