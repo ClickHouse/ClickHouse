@@ -2727,19 +2727,38 @@ MergeTreeIndexPtr bloomSlicedIndexCreator(StorageMetadataPtr metadata_snapshot, 
     bool text_index_rewrites_token_functions = false;
     if (metadata_snapshot)
     {
-        const auto & column = index.column_names.at(0);
+        /// The `text` index matcher recognizes more than the exact index expression: a map element `m['key']` is
+        /// covered by `mapValues(m)`, a JSON path `j.s` by `JSONAllValues(j)`, and expressions are normalized
+        /// (e.g. `s = ''` to `empty(s)`). Rather than replicate these rules, treat any `text` index that reads
+        /// one of the same storage columns as this index as one that may rewrite the token functions.
+        const auto & columns = metadata_snapshot->getColumns();
+        auto storage_columns_of = [&](const IndexDescription & description)
+        {
+            NameSet result;
+            Names names = description.column_names;
+            if (description.expression)
+            {
+                const Names required = description.expression->getRequiredColumns();
+                names.insert(names.end(), required.begin(), required.end());
+            }
+            for (const auto & name : names)
+            {
+                if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                    result.insert(column->getNameInStorage());
+                else
+                    result.insert(name);
+            }
+            return result;
+        };
+
+        const NameSet own_storage_columns = storage_columns_of(index);
         for (const auto & other_index : metadata_snapshot->getSecondaryIndices())
         {
             if (other_index.type != TEXT_INDEX_NAME)
                 continue;
 
-            bool reads_column = std::ranges::find(other_index.column_names, column) != other_index.column_names.end();
-            if (!reads_column && other_index.expression)
-            {
-                const Names required_columns = other_index.expression->getRequiredColumns();
-                reads_column = std::ranges::find(required_columns, column) != required_columns.end();
-            }
-            if (!reads_column)
+            const NameSet other_storage_columns = storage_columns_of(other_index);
+            if (!std::ranges::any_of(other_storage_columns, [&](const String & name) { return own_storage_columns.contains(name); }))
                 continue;
 
             auto text_index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, other_index, settings);
