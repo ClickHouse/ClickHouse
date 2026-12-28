@@ -117,3 +117,14 @@ echo "ATTACH without the grant"
 run_as_user "DETACH TABLE t_column"
 run_as_user "ATTACH TABLE t_column"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_column; EXISTS TABLE t_column"
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE t_column;
+    DROP TABLE t_user;
+    DROP DICTIONARY default.dict_$db;
+    DROP DICTIONARY dict_$db;
+    DROP DICTIONARY allowed;
+    DROP DICTIONARY dict;
+    DROP TABLE public;
+    DROP TABLE secret;
+"

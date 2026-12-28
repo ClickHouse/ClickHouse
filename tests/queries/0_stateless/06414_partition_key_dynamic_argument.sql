@@ -11,3 +11,5 @@ SELECT d FROM src;
 
 SELECT replaceOne(_file, currentDatabase(), 'db'), d
 FROM file(currentDatabase() || '_partition_key_dynamic_*.tsv', 'TSV', 'd String');
+
+DROP TABLE src;
