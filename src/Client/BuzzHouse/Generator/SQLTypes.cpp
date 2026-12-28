@@ -2500,10 +2500,9 @@ String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt)
 
     if (gt == GeoTypes::Geometry)
     {
-        /// Pick any concrete geo type. In the enumeration, `Geometry` sits between `MultiPolygon` and `MultiPoint`,
-        /// so remap a draw of `Geometry` to `MultiPoint` to cover all seven concrete alternatives uniformly.
-        const uint32_t choice = rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes::Geometry));
-        imp = choice == static_cast<uint32_t>(GeoTypes::Geometry) ? GeoTypes::MultiPoint : static_cast<GeoTypes>(choice);
+        /// Pick any concrete geo type: skip over `Geometry`, which is in the middle of the enumeration
+        const uint32_t choice = rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes_MAX) - 1);
+        imp = static_cast<GeoTypes>(choice + static_cast<uint32_t>(choice >= static_cast<uint32_t>(GeoTypes::Geometry)));
     }
 
     switch (imp)
@@ -2586,6 +2585,27 @@ String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt)
             }
             ret += "]";
             break;
+        case GeoTypes::GeometryCollection: {
+            /// Array of any other geometries but Ring. Few of them, because a MultiPolygon can be large
+            static const std::vector<GeoTypes> members
+                = {GeoTypes::LineString,
+                   GeoTypes::MultiLineString,
+                   GeoTypes::MultiPoint,
+                   GeoTypes::MultiPolygon,
+                   GeoTypes::Point,
+                   GeoTypes::Polygon};
+            const uint32_t nmembers = rg.randomInt<uint32_t>(0, 4);
+
+            ret += "[";
+            for (uint32_t i = 0; i < nmembers; i++)
+            {
+                if (i != 0)
+                    ret += ", ";
+                ret += strAppendGeoValue(rg, rg.pickRandomly(members));
+            }
+            ret += "]";
+            break;
+        }
         case GeoTypes::Geometry: chassert(0);
     }
     return ret;

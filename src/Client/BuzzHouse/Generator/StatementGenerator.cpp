@@ -787,10 +787,31 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
     matchQueryAliases(next, sparen->release_select(), sparen->mutable_select());
     if (rg.nextSmallNumber() < 3)
     {
+        setSQLSecurity(rg, !next.is_materialized, true, cv->mutable_sql_security());
+    }
+    if (rg.nextSmallNumber() < 3)
+    {
         cv->set_comment(nextComment(rg));
     }
     const String vkey = next.name;
     this->staged_views[vkey] = std::move(next);
+}
+
+void StatementGenerator::setSQLSecurity(RandomGenerator & rg, const bool allow_invoker, const bool allow_none, SQLSecurityClause * ssc)
+{
+    /// The printer falls back to `DEFINER = CURRENT_USER` when neither is set
+    if (rg.nextSmallNumber() < 5)
+    {
+        ssc->set_definer(rg.nextSmallNumber() < 8 ? "CURRENT_USER" : "default");
+    }
+    if (rg.nextSmallNumber() < 8)
+    {
+        const uint32_t noption = rg.nextSmallNumber();
+
+        ssc->set_security(
+            allow_invoker && noption < 4 ? SQLSecurityClause::INVOKER
+                                         : (allow_none && noption > 7 ? SQLSecurityClause::NONE : SQLSecurityClause::DEFINER));
+    }
 }
 
 /// `DROP HYPOTHETICAL INDEX|PROJECTION name ON table` and its `DROP ALL HYPOTHETICAL INDEXES|PROJECTIONS`
@@ -2329,6 +2350,13 @@ std::optional<String> StatementGenerator::alterSingleTable(
                  generateNextTablePartition(
                      rg, 1, rg.nextSmallNumber() < 9, true, t, ati->mutable_drop_detached_partition()->mutable_partition());
              }},
+            {3 * static_cast<uint32_t>(is_mt),
+             [&]
+             {
+                 static const DB::Strings patterns = {"%", "%\\_0", "%\\_1\\_1\\_%", "all%", "broken%", "all\\_1\\_1\\__"};
+
+                 ati->set_drop_detached_part_like(rg.pickRandomly(patterns));
+             }},
             {5 * static_cast<uint32_t>(no_oracle && is_mt),
              [&]
              {
@@ -2437,6 +2465,9 @@ std::optional<String> StatementGenerator::alterSingleTable(
              }},
             /// Comment table
             {2, [&] { ati->set_comment(nextComment(rg)); }},
+            /// The streaming engines reject `SQL SECURITY NONE`
+            {8 * static_cast<uint32_t>(t.supportsSQLSecurity()),
+             [&] { setSQLSecurity(rg, true, false, ati->mutable_modify_sql_security()); }},
             /// Rewrite parts
             {3,
              [&] { maybeSinglePartition(rg, t, ati->mutable_rewrite_parts()); }},
@@ -2555,25 +2586,8 @@ void StatementGenerator::generateAlter(RandomGenerator & rg, const bool in_paral
                        {sql_security_view,
                         [&]
                         {
-                            SQLSecurityClause * ssc = ati->mutable_modify_sql_security();
-
-                            /// The printer falls back to `DEFINER = CURRENT_USER` when neither is set
-                            if (rg.nextSmallNumber() < 5)
-                                ssc->set_definer(rg.nextSmallNumber() < 8 ? "CURRENT_USER" : "default");
-                            if (rg.nextSmallNumber() < 8)
-                            {
-                                std::uniform_int_distribution<uint32_t> sec_range(
-                                    1, static_cast<uint32_t>(SQLSecurityClause::SQLSecurityType_MAX));
-                                auto security = static_cast<SQLSecurityClause_SQLSecurityType>(sec_range(rg.generator));
-
-                                /// Materialized views reject `SQL SECURITY INVOKER`
-                                if (v.is_materialized && security == SQLSecurityClause_SQLSecurityType_INVOKER)
-                                {
-                                    security = rg.nextBool() ? SQLSecurityClause_SQLSecurityType_DEFINER
-                                                             : SQLSecurityClause_SQLSecurityType_NONE;
-                                }
-                                ssc->set_security(security);
-                            }
+                            /// Materialized views reject `SQL SECURITY INVOKER`
+                            setSQLSecurity(rg, !v.is_materialized, true, ati->mutable_modify_sql_security());
                         }}});
               }
               this->enforce_final = prev_enforce_final;
@@ -2937,6 +2951,21 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
          [&] { cluster = setTableSystemStatement<SQLTable>(rg, has_time_series_func, sc->mutable_drop_time_series_caches()); }},
         {8 * has_table,
          [&] { cluster = setTableSystemStatement<SQLTable>(rg, attached_tables, sc->mutable_prewarm_primary_index_cache()); }},
+        {8 * has_merge_tree,
+         [&]
+         {
+             PrewarmVectorSimilarityIndexCache * pvc = sc->mutable_prewarm_vector_similarity_index_cache();
+             const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(has_merge_tree_func));
+             const String dname = t.getDatabaseName();
+             const String tname = t.getBaseName();
+
+             cluster = t.getCluster();
+             t.setName(pvc->mutable_est(), false);
+             if (rg.nextSmallNumber() < 4 && fc.tableCountIndexes(dname, tname) > 0)
+             {
+                 pvc->mutable_idx()->set_value(fc.tableGetRandomIndex(rg.nextInFullRange(), dname, tname));
+             }
+         }},
         /// Drop caches
         {3, [&] { sc->set_drop_connections_cache(true); }},
         {3, [&] { sc->set_drop_primary_index_cache(true); }},
@@ -3181,6 +3210,19 @@ void StatementGenerator::generateNextShowStatement(RandomGenerator & rg, ShowSta
              auto * const u = st->mutable_dictionaries();
              UNUSED(u);
          }},
+        {8,
+         [&]
+         {
+             ShowViews * sv = st->mutable_views();
+             sv->set_full(rg.nextBool());
+             sv->set_materialized(rg.nextBool());
+             if (has_database && rg.nextSmallNumber() < 9)
+             {
+                 const std::shared_ptr<SQLDatabase> & d
+                     = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
+                 d->setName(sv->mutable_database());
+             }
+         }},
         {6 * has_table,
          [&]
          {
@@ -3290,6 +3332,7 @@ void StatementGenerator::setBackupOut(RandomGenerator & rg, BackupOut * bout)
         static const DB::Strings backupFormats = {"tar", "zip", "zipx", "tzst", "tgz"};
         const String & nsuffix = rg.pickRandomly(backupFormats);
 
+        bout->set_is_archive(true);
         backup_file += ".";
         backup_file += nsuffix;
         if (nsuffix == "tar" && rg.nextBool())
@@ -3334,6 +3377,24 @@ void StatementGenerator::setBackupOut(RandomGenerator & rg, BackupOut * bout)
           }},
          {out_to_null, [&] { outf = BackupOut_BackupOutput_Null; }}});
     bout->set_out(outf);
+}
+
+/// Small files stored together in packs. Rejected for an archive, ON CLUSTER and BACKUP FROM SNAPSHOT, and with these
+/// two settings, so call it after the random settings are set. A pack must be able to hold the largest packed file.
+void StatementGenerator::maybeUsePackedBackup(RandomGenerator & rg, BackupRestore * br)
+{
+    if (!br->out().is_archive() && !br->has_from_snapshot() && !br->cluster().has_cluster() && rg.nextBool())
+    {
+        static const std::vector<uint64_t> pack_sizes = {1, 1024, 65536, 1048576, 33554432};
+        const uint64_t pack_size = rg.pickRandomly(pack_sizes);
+        SettingValues * svs = br->mutable_setting_values();
+
+        appendSetting(svs, "backup_use_packed_format", "1");
+        appendSetting(svs, "backup_pack_size", std::to_string(pack_size));
+        appendSetting(svs, "backup_pack_min_size", std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.4, 0, pack_size)));
+        appendSetting(svs, "deduplicate_files", "1");
+        appendSetting(svs, "experimental_lightweight_snapshot", "0");
+    }
 }
 
 void StatementGenerator::generateNextBackup(RandomGenerator & rg, BackupRestore * br)
@@ -3512,6 +3573,10 @@ void StatementGenerator::generateNextBackupOrRestore(RandomGenerator & rg, Backu
     if (rg.nextSmallNumber() < 4)
     {
         generateSettingValues(rg, isBackup ? backupSettings : restoreSettings, br->mutable_setting_values());
+    }
+    if (isBackup)
+    {
+        maybeUsePackedBackup(rg, br);
     }
     if (!from_snapshot && isBackup && !backups.empty() && rg.nextBool())
     {
@@ -3889,7 +3954,9 @@ void StatementGenerator::generateNextExplain(RandomGenerator & rg, bool in_paral
                 /// `empirical`, `projection_scan_budget_rows` and `index_scan_budget_rows`
                 this->ids.insert(this->ids.end(), {23, 28, 29});
                 break;
-            case ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_CURRENT_TRANSACTION: break;
+            /// No options are supported
+            case ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_CURRENT_TRANSACTION:
+            case ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_SUBSTRAIT: break;
             default: break;
         }
         if (!this->ids.empty())
@@ -3910,9 +3977,10 @@ void StatementGenerator::generateNextExplain(RandomGenerator & rg, bool in_paral
     }
     if (val.has_value()
         && (val.value() == ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_WHATIF
-            || val.value() == ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_ANALYZE))
+            || val.value() == ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_ANALYZE
+            || val.value() == ExplainQuery_ExplainValues::ExplainQuery_ExplainValues_SUBSTRAIT))
     {
-        /// Only SELECT is supported for EXPLAIN WHATIF. EXPLAIN ANALYZE executes the query do the same
+        /// Only SELECT is supported for EXPLAIN WHATIF and SUBSTRAIT. EXPLAIN ANALYZE executes the query do the same
         generateTopSelect(rg, false, std::numeric_limits<uint32_t>::max(), eq->mutable_inner_query()->mutable_select());
     }
     else

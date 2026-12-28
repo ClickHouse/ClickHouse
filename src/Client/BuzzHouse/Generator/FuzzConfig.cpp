@@ -1144,25 +1144,36 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
     loadServerSettings<String>(this->caches, "caches", "SHOW FILESYSTEM CACHES");
     if (enable_failpoints)
     {
-        /// Only fail points that throw an exception, or fail a Keeper operation once, in background work and writes.
+        /// Only fail points that throw an exception, or fail an operation once, in background work and writes.
         /// Others sleep, pause, abort, wedge a queue entry, change results, or fail every merge with an ordinary code.
         static const DB::Strings allowed_failpoints
             = {"azure_inject_auth_failure_on_request_once",
                "azure_inject_poco_network_error_once",
                "azure_inject_poco_timeout_once",
+               "backup_coordination_fail_reading_file_infos",
+               "backup_fail_before_removing_lock_file",
                "backup_fail_before_writing_metadata",
                "backup_fail_lock_file_check_after_creation",
                "backup_fail_lock_file_write_after_commit",
                "backup_fail_lock_file_write_after_open",
                "backup_fail_reading_archive_size",
+               "backup_fail_while_finalizing_archive",
+               "backup_fail_writing_file",
+               "backup_metadata_finder_fail_to_track_task",
                "check_table_inject_retryable_zk_error",
                "compact_part_writer_fail_in_add_streams",
                "deduplication_log_fail_durable_drop_sync",
                "delta_lake_commit_fail_before_log_write",
+               "delta_lake_write_throw_before_commit",
                "disk_object_storage_fail_commit_metadata_transaction",
                "disk_object_storage_fail_precommit_metadata_transaction",
+               "drop_table_fail_after_metadata_drop",
+               "drop_table_fail_before_metadata_drop",
                "file_cache_slru_downgrade_fail_before_finalize",
+               "iceberg_mutation_lose_metadata_commit_request",
+               "iceberg_mutation_lose_metadata_commit_response",
                "iceberg_writes_cleanup",
+               "iceberg_writes_lose_statistics_write_response",
                "keepermap_fail_drop_data",
                "local_directory_sync_fail",
                "local_object_storage_network_error_during_remove",
@@ -1185,6 +1196,7 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
                "object_storage_queue_fail_commit_once",
                "object_storage_queue_fail_delete",
                "object_storage_queue_fail_in_the_middle_of_file",
+               "object_storage_queue_fail_register_once",
                "object_storage_queue_fail_tags_fetch",
                "plain_object_storage_copy_fail_on_file_move",
                "plain_object_storage_copy_temp_source_file_fail_on_file_move",
@@ -1197,12 +1209,15 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
                "replicated_merge_tree_commit_zk_fail_after_op",
                "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault",
                "replicated_merge_tree_insert_quorum_fail_0",
+               "rest_catalog_lose_request_response",
                "restore_part_inject_no_space_error",
                "rocksdb_rename_throw_filesystem_error",
                "s3_read_buffer_throw_expired_token",
                "s3_send_request_throw_expired_token",
+               "serialization_spill_reserve_more_refused",
                "smt_insert_fake_hardware_error",
                "stripe_log_sink_write_fallpoint",
+               "unique_key_merge_throw_before_publish",
                "wide_part_writer_fail_in_add_streams",
                "write_through_cache_fail"};
         /// A build without one of them rejects its `SYSTEM ENABLE FAILPOINT`, which is harmless

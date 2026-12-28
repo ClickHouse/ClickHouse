@@ -130,7 +130,7 @@ void StatementGenerator::generateDerivedTable(
     const uint32_t allowed_clauses,
     const uint32_t ncols,
     const bool backup,
-    std::optional<String> recursive,
+    const std::optional<RecursiveCTE> & recursive,
     Select * sel)
 {
     /// Built on the stack so an exception escaping `generateSelect` cannot leak it; `matchQueryAliases` swaps it into `sel`.
@@ -2144,7 +2144,20 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
             const bool recursive = fc.allow_infinite_tables && this->depth<this->fc.max_depth && this->fc.max_width> this->width + 1
                 && rg.nextSmallNumber() < 4;
 
+            /// Which row of a key is kept may depend on the read order, unless every column is a key
+            const bool keyed = recursive && rg.nextBool();
+
             nqcte->set_recursive(recursive);
+            if (keyed)
+            {
+                const uint32_t nkeys = this->allow_not_deterministic ? rg.randomInt<uint32_t>(1, ncols) : ncols;
+                std::vector<uint32_t> keys(ncols);
+
+                std::iota(keys.begin(), keys.end(), 0);
+                std::shuffle(keys.begin(), keys.end(), rg.generator);
+                for (uint32_t j = 0; j < nkeys; j++)
+                    nqcte->add_key_columns()->set_column("c" + std::to_string(keys[j]));
+            }
             nqcte->set_is_materialized(rg.nextSmallNumber() < 4);
             generateDerivedTable(
                 rg,
@@ -2152,7 +2165,7 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
                 allowed_clauses,
                 ncols,
                 rg.nextSmallNumber() < 7,
-                recursive ? std::make_optional<String>(name) : std::nullopt,
+                recursive ? std::make_optional<RecursiveCTE>(name, keyed) : std::nullopt,
                 nqcte->mutable_query());
             nqcte->mutable_table()->set_value(name);
             this->ctes[this->current_level][name] = std::move(rel);
@@ -2276,7 +2289,7 @@ void StatementGenerator::generateSelect(
     bool force_global_agg,
     const uint32_t ncols,
     uint32_t allowed_clauses,
-    std::optional<String> recursive,
+    const std::optional<RecursiveCTE> & recursive,
     Select * sel)
 {
     CTEs * qctes = nullptr;
@@ -2345,13 +2358,20 @@ void StatementGenerator::generateSelect(
                 /// Add recursive CTE reference when that's the case
                 if (recursive.has_value())
                 {
-                    SQLRelation rel(recursive.value());
-
-                    for (uint32_t i = 0; i < ncols; i++)
+                    const auto add_table = [&](const String & name)
                     {
-                        rel.cols.emplace_back(SQLRelationCol(recursive.value(), {"c" + std::to_string(i)}));
-                    }
-                    this->ctes[this->current_level][recursive.value()] = std::move(rel);
+                        SQLRelation rel(name);
+
+                        for (uint32_t i = 0; i < ncols; i++)
+                        {
+                            rel.cols.emplace_back(SQLRelationCol(name, {"c" + std::to_string(i)}));
+                        }
+                        this->ctes[this->current_level][name] = std::move(rel);
+                    };
+                    add_table(recursive->name);
+                    /// The rows accumulated so far are visible as a second table
+                    if (recursive->keyed)
+                        add_table(recursive->name + "_settled");
                 }
                 generateSelect(rg, false, false, ncols, allowed_clauses, std::nullopt, tsel->mutable_sel());
             }

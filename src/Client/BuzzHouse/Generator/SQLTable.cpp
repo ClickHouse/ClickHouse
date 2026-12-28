@@ -2516,11 +2516,18 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
 
                 idef->add_params()->set_unescaped_sval("posting_list_block_size = " + std::to_string(next_dist(rg.generator)));
             }
-            if (rg.nextBool())
+            /// BM25 scoring needs an explicit codec other than `none`
+            const bool scoring = rg.nextMediumNumber() < 26;
+            if (scoring || rg.nextBool())
             {
-                static const DB::Strings post_codecs = {"none", "bitpacking", "pfor"};
+                static const DB::Strings post_codecs = {"bitpacking", "pfor", "none"};
+                const size_t ncodec = rg.randomInt<size_t>(0, scoring ? 1 : 2);
 
-                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + rg.pickRandomly(post_codecs) + "'");
+                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + post_codecs[ncodec] + "'");
+            }
+            if (scoring)
+            {
+                idef->add_params()->set_unescaped_sval("scoring = 'bm25'");
             }
         }
         break;
@@ -3256,6 +3263,10 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
 
     this->enforce_final = prev_enforce_final;
     this->allow_not_deterministic = prev_allow_not_deterministic;
+    if (next.supportsSQLSecurity() && !ct->has_table_as() && rg.nextSmallNumber() < 5)
+    {
+        setSQLSecurity(rg, true, false, ct->mutable_sql_security());
+    }
     if (rg.nextSmallNumber() < 3)
     {
         ct->set_comment(nextComment(rg));
@@ -3876,6 +3887,11 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
     if (rg.nextSmallNumber() < 3)
     {
         cd->set_comment(nextComment(rg));
+    }
+    if (clickhouse_dsd && !clickhouse_dsd->has_user() && rg.nextSmallNumber() < 4)
+    {
+        /// Only for a source on this server without credentials, it says who reads it
+        setSQLSecurity(rg, false, true, cd->mutable_sql_security());
     }
     const String dkey = next.name;
     this->staged_dictionaries[dkey] = std::move(next);

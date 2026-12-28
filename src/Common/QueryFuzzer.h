@@ -42,11 +42,13 @@ class ASTFunctionWithKeyValueArguments;
 class ASTIndexDeclaration;
 class ASTProjectionDeclaration;
 class ASTRefreshStrategy;
+class ASTSQLSecurity;
 class ASTSetQuery;
 class ASTStorage;
 struct ASTTableExpression;
 struct ASTTableJoin;
 struct ASTWindowDefinition;
+class ASTWithElement;
 
 class SettingsChanges;
 
@@ -346,6 +348,7 @@ private:
     void fuzzCreateQuery(ASTCreateQuery & create);
     void fuzzOnCluster(IAST & ast);
     void fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_incremental);
+    void fuzzSQLSecurity(ASTSQLSecurity & sql_security);
     void fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_list);
     void fuzzExplainQuery(ASTExplainQuery & explain);
     ASTExplainQuery::ExplainKind fuzzExplainKind(ASTExplainQuery::ExplainKind kind = ASTExplainQuery::ExplainKind::QueryPipeline);
@@ -415,6 +418,7 @@ private:
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
     void addOrReplacePredicate(ASTSelectQuery * sel, ASTSelectQuery::Expression expr);
+    void fuzzKeyColumns(ASTWithElement & with_elem);
     void addStreamTimeAttribute(ASTSelectQuery & select);
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
     void fuzzAssignments(ASTs & assignments);

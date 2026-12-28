@@ -291,6 +291,7 @@ void QueryOracle::backupRestoreSteps(
         }
     };
     maybeAddSettings(bac, backupSettings);
+    gen.maybeUsePackedBackup(rg, bac);
     maybeAddSettings(res, restoreSettings);
 
     intermediate_queries.emplace_back(next);

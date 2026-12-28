@@ -111,6 +111,14 @@ public:
     }
 };
 
+/// The recursive CTE that a query is the body of
+struct RecursiveCTE
+{
+    String name;
+    /// Has USING KEY
+    bool keyed = false;
+};
+
 const constexpr uint32_t allow_set = (1 << 0), allow_cte = (1 << 1), allow_distinct = (1 << 2), allow_from = (1 << 3),
                          allow_prewhere = (1 << 4), allow_where = (1 << 5), allow_groupby = (1 << 6), allow_global_aggregate = (1 << 7),
                          allow_groupby_settings = (1 << 8), allow_orderby = (1 << 9), allow_orderby_settings = (1 << 10),
@@ -643,6 +651,7 @@ private:
     void getNextPeerTableDatabase(RandomGenerator & rg, SQLBase & b);
 
     void generateNextRefreshableView(RandomGenerator & rg, bool allow_incremental, RefreshableView * rv);
+    static void setSQLSecurity(RandomGenerator & rg, bool allow_invoker, bool allow_none, SQLSecurityClause * ssc);
     void generateNextCreateView(RandomGenerator & rg, CreateView * cv);
     void generateNextCreateDictionary(RandomGenerator & rg, CreateDictionary * cd);
     void generateNextCreatePolicy(RandomGenerator & rg, bool row, CreatePolicy * crp);
@@ -811,7 +820,7 @@ private:
         uint32_t allowed_clauses,
         uint32_t ncols,
         bool backup,
-        std::optional<String> recursive,
+        const std::optional<RecursiveCTE> & recursive,
         Select * sel);
     /* Returns the number of from elements generated */
     uint32_t generateFromStatement(RandomGenerator & rg, uint32_t allowed_clauses, FromStatement * ft);
@@ -824,7 +833,7 @@ private:
         bool force_global_agg,
         uint32_t ncols,
         uint32_t allowed_clauses,
-        std::optional<String> recursive,
+        const std::optional<RecursiveCTE> & recursive,
         Select * sel);
     void generateExprIn(RandomGenerator & rg, bool allow_empty, ExprInType * expr);
 
@@ -854,6 +863,7 @@ private:
     void maybeSinglePartition(RandomGenerator & rg, const SQLTable & t, T * stmt);
 
     void setBackupOut(RandomGenerator & rg, BackupOut * bout);
+    void maybeUsePackedBackup(RandomGenerator & rg, BackupRestore * br);
     void generateNextBackup(RandomGenerator & rg, BackupRestore * br);
     void generateNextRestore(RandomGenerator & rg, BackupRestore * br);
     void generateNextBackupOrRestore(RandomGenerator & rg, BackupRestore * br);
