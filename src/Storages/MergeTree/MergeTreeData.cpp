@@ -7253,7 +7253,8 @@ bool usesColumnInExpression(const IAST & ast, const String & column, bool in_fun
     {
         if (const auto * list = list_matcher->column_list->as<ASTExpressionList>())
             return std::ranges::any_of(list->children, [&](const auto & child) {
-                return child->as<ASTLiteral>() && child->as<ASTLiteral>()->value.get<String>() == column;
+                const auto * literal = child->template as<ASTLiteral>();
+                return literal && literal->value.getType() == Field::Types::String && literal->value.template safeGet<String>() == column;
             });
     }
 
