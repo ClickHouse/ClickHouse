@@ -39,7 +39,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
-#include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
@@ -299,11 +298,11 @@ static bool canBeDeserializedFromFixed(const DataTypePtr & target_type, size_t f
 }
 
 /// E.g. `Int32` for `UInt32`, which Avro stores as `int`. Empty if `type` cannot be written to Avro.
-static String getInferredNameOfWrittenType(const DataTypePtr & type, const FormatSettings & settings)
+static String getInferredNameOfWrittenType(const DataTypePtr & type, AvroSerializer & serializer, const FormatSettings & settings)
 {
     try
     {
-        const auto schema = AvroSerializer::createSchemaForType(type, settings);
+        const auto schema = serializer.createSchemaForType(type);
         return AvroSchemaReader::avroNodeToDataType(schema, settings.schema_inference_allow_nullable_tuple_type)->getName();
     }
     catch (const avro::Exception &)
@@ -741,19 +740,27 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 UnorderedSetWithMemoryTracking<ColumnVariant::Discriminator> used_discriminators;
 
                 Names written_names;
-                auto find_by_written_type = [&](const avro::NodePtr & branch) -> std::optional<ColumnVariant::Discriminator>
+                auto find_by_written_name = [&](const String & name) -> std::optional<ColumnVariant::Discriminator>
                 {
                     if (written_names.empty())
                     {
+                        AvroSerializer serializer(settings);
+                        written_names.reserve(nested_types.size());
                         for (const auto & nested_type : nested_types)
-                            written_names.push_back(getInferredNameOfWrittenType(nested_type, settings));
+                            written_names.push_back(getInferredNameOfWrittenType(nested_type, serializer, settings));
                     }
 
-                    const auto name = AvroSchemaReader::avroNodeToDataType(branch, settings.schema_inference_allow_nullable_tuple_type)->getName();
-                    /// Several alternatives can be written as equal Avro types, e.g. `Int128` and `IPv6`. Such a branch is ambiguous.
-                    if (std::ranges::count(written_names, name) != 1)
-                        return {};
-                    return static_cast<ColumnVariant::Discriminator>(std::ranges::find(written_names, name) - written_names.begin());
+                    std::optional<ColumnVariant::Discriminator> result;
+                    for (size_t i = 0; i != written_names.size(); ++i)
+                    {
+                        if (written_names[i] != name)
+                            continue;
+                        /// Several alternatives can be written as equal Avro types, e.g. `Int128` and `IPv6`. Such a branch is ambiguous.
+                        if (result)
+                            return {};
+                        result = static_cast<ColumnVariant::Discriminator>(i);
+                    }
+                    return result;
                 };
 
                 bool union_has_null = false;
@@ -767,17 +774,23 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                         union_index_to_global_discriminator.insert_or_assign(i, ColumnVariant::NULL_DISCRIMINATOR);
                         continue;
                     }
-                    const auto variant = AvroSchemaReader::avroNodeToDataType(avro_node);
-                    auto corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant->getName());
+                    auto variant_name = AvroSchemaReader::avroNodeToDataType(avro_node)->getName();
+                    auto corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant_name);
+                    if (!corresponding_discriminator && !settings.schema_inference_allow_nullable_tuple_type)
+                    {
+                        /// With the setting off, schema inference gives the branch this name.
+                        variant_name = AvroSchemaReader::avroNodeToDataType(avro_node, /*allow_nullable_tuple_type=*/ false)->getName();
+                        corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant_name);
+                    }
                     if (!corresponding_discriminator)
-                        corresponding_discriminator = find_by_written_type(avro_node);
+                        corresponding_discriminator = find_by_written_name(variant_name);
                     if (!corresponding_discriminator)
                         throw Exception(
                             ErrorCodes::ILLEGAL_COLUMN,
                             "Destination {} and Avro Union containing {} are not compatible. If this is an issue, then let the Input "
                             "Format infer the schema from the Avro message instead of providing custom Variant type.",
                             variant_type.getName(),
-                            variant->getName());
+                            variant_name);
 
                     nested_deserializers.emplace_back(createDeserializeFn(avro_node, nested_types[*corresponding_discriminator]));
                     used_discriminators.insert(corresponding_discriminator.value());

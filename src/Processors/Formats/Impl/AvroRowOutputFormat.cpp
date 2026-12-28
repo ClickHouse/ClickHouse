@@ -274,7 +274,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         {
             /// Iceberg `string` and `binary` both read as DataTypeString; on the Iceberg path pick
             /// from the source logical type, else keep the regex-driven choice.
-            bool as_string = traits->isStringAsString(column_name);
+            bool as_string = traits && traits->isStringAsString(column_name);
             if (column_mapper && column_mapper->hasIcebergStringInfo())
                 as_string = column_mapper->isIcebergStringPath(column_path);
             if (as_string)
@@ -596,11 +596,16 @@ AvroSerializer::AvroSerializer(const ColumnsWithTypeAndName & columns, std::uniq
     valid_schema.setSchema(record_schema);
 }
 
-avro::NodePtr AvroSerializer::createSchemaForType(const DataTypePtr & type, const FormatSettings & settings_)
+AvroSerializer::AvroSerializer(const FormatSettings & settings_) : settings(settings_)
 {
-    AvroSerializer serializer({}, std::make_unique<AvroSerializerTraits>(settings_), settings_);
+}
+
+AvroSerializer::~AvroSerializer() = default;
+
+avro::NodePtr AvroSerializer::createSchemaForType(const DataTypePtr & type)
+{
     size_t type_name_increment = 0;
-    return serializer.createSchemaWithSerializeFn(type, type_name_increment, "column", "column").schema.root();
+    return createSchemaWithSerializeFn(type, type_name_increment, "column", "column").schema.root();
 }
 
 void AvroSerializer::setIcebergFieldIds(const avro::NodePtr & node, const String & path)

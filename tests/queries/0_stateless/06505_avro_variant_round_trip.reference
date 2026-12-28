@@ -63,9 +63,12 @@ String	[]	String	Int32
 None	['None']	None	None
 -- Nullable(Tuple) inside an alternative, read with enable_nullable_tuple_type = 0
 ((42))	Variant(String, Tuple(\n    inner Tuple(\n        y Int64)))	Tuple(inner Tuple(y Int64))
+(((42)))	Variant(String, Tuple(\n    x Variant(Tuple(\n        a Tuple(\n            y Int64)))))	Tuple(x Variant(Tuple(a Tuple(y Int64))))
 1	(NULL)	Tuple(inner Nullable(Tuple(y Int64)))
 2	((43))	Tuple(inner Tuple(y Int64))
 -- The alternative is found by type, not by position
 5000000000	UInt64
 4000000000	UInt32
+-- The regular expression for writing `String` is not used for reading, so it can be invalid
+str	String
 -- Errors

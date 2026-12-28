@@ -27,10 +27,13 @@ SELECT * FROM types FORMAT Vertical;
 SELECT * APPLY variantType FROM types FORMAT Vertical;
 
 SELECT '-- One alternative';
-CREATE TABLE one_alternative (id UInt32, i Variant(Int32), u Variant(UUID), d Variant(Decimal(9, 2)), a Variant(Array(UInt32))) ENGINE = File(Avro);
-INSERT INTO one_alternative VALUES (1, -1, '00000000-0000-0000-0000-000000000001', 1.25, [1, 4000000000]), (2, NULL, NULL, NULL, NULL);
-SELECT * FROM one_alternative ORDER BY id SETTINGS input_format_null_as_default = 1;
-SELECT * FROM one_alternative ORDER BY id SETTINGS input_format_null_as_default = 0;
+-- The `file` function uses the settings of the query. A `File` table uses only the settings of the server and of its `SETTINGS` clause.
+INSERT INTO FUNCTION file(currentDatabase() || '_one_alternative.avro', Avro, 'id UInt32, i Variant(Int32), u Variant(UUID), d Variant(Decimal(9, 2)), a Variant(Array(UInt32))')
+    VALUES (1, -1, '00000000-0000-0000-0000-000000000001', 1.25, [1, 4000000000]), (2, NULL, NULL, NULL, NULL);
+SELECT * FROM file(currentDatabase() || '_one_alternative.avro', Avro, 'id UInt32, i Variant(Int32), u Variant(UUID), d Variant(Decimal(9, 2)), a Variant(Array(UInt32))')
+    ORDER BY id SETTINGS input_format_null_as_default = 1;
+SELECT * FROM file(currentDatabase() || '_one_alternative.avro', Avro, 'id UInt32, i Variant(Int32), u Variant(UUID), d Variant(Decimal(9, 2)), a Variant(Array(UInt32))')
+    ORDER BY id SETTINGS input_format_null_as_default = 0;
 
 SELECT '-- Nested';
 CREATE TABLE nested
@@ -53,19 +56,27 @@ SELECT '-- Nullable(Tuple) inside an alternative, read with enable_nullable_tupl
 SET enable_nullable_tuple_type = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_nullable_tuple.avro', Avro, 'v Variant(String, Tuple(inner Nullable(Tuple(y Int64))))')
     SELECT tuple(tuple(42))::Tuple(inner Nullable(Tuple(y Int64)));
-CREATE TABLE both_tuples (id UInt32, v Variant(Tuple(inner Nullable(Tuple(y Int64))), Tuple(inner Tuple(y Int64)))) ENGINE = File(Avro);
+INSERT INTO FUNCTION file(currentDatabase() || '_nested_nullable_tuple.avro', Avro, 'v Variant(String, Tuple(x Variant(Tuple(a Nullable(Tuple(y Int64))), Tuple(a Tuple(y Int64)))))')
+    SELECT tuple(tuple(tuple(42))::Tuple(a Tuple(y Int64)))::Tuple(x Variant(Tuple(a Nullable(Tuple(y Int64))), Tuple(a Tuple(y Int64))));
+CREATE TABLE both_tuples (id UInt32, v Variant(Tuple(inner Nullable(Tuple(y Int64))), Tuple(inner Tuple(y Int64)))) ENGINE = File(Avro) SETTINGS enable_nullable_tuple_type = 0;
 INSERT INTO both_tuples
     SELECT 1, tuple(NULL)::Tuple(inner Nullable(Tuple(y Int64)))::Variant(Tuple(inner Nullable(Tuple(y Int64))), Tuple(inner Tuple(y Int64)))
     UNION ALL
     SELECT 2, tuple(tuple(43))::Tuple(inner Tuple(y Int64))::Variant(Tuple(inner Nullable(Tuple(y Int64))), Tuple(inner Tuple(y Int64)));
 SET enable_nullable_tuple_type = 0;
 SELECT v, toTypeName(v), variantType(v) FROM file(currentDatabase() || '_nullable_tuple.avro');
+SELECT v, toTypeName(v), variantType(v) FROM file(currentDatabase() || '_nested_nullable_tuple.avro');
 SELECT id, v, variantType(v) FROM both_tuples ORDER BY id;
 
 SELECT '-- The alternative is found by type, not by position';
 INSERT INTO FUNCTION file(currentDatabase() || '_position.avro', Avro, 'id UInt32, v Variant(Int64, UInt32)')
     SELECT number, if(number = 0, 5000000000::Int64::Variant(Int64, UInt32), 4000000000::UInt32::Variant(Int64, UInt32)) FROM numbers(2);
 SELECT v, variantType(v) FROM file(currentDatabase() || '_position.avro', Avro, 'id UInt32, v Variant(UInt32, UInt64)') ORDER BY id;
+
+SELECT '-- The regular expression for writing `String` is not used for reading, so it can be invalid';
+INSERT INTO FUNCTION file(currentDatabase() || '_pattern.avro', Avro, 'v Variant(UInt32, String)') SELECT 'str';
+SELECT v, variantType(v) FROM file(currentDatabase() || '_pattern.avro', Avro, 'v Variant(UInt32, String)')
+    SETTINGS output_format_avro_string_column_pattern = '[';
 
 SELECT '-- Errors';
 -- Alternatives with equal Avro types cannot be told apart.
@@ -81,4 +92,4 @@ INSERT INTO FUNCTION file(currentDatabase() || '_not_writable.avro', Avro, 'v Va
 SELECT * FROM file(currentDatabase() || '_not_writable.avro', Avro, 'v Variant(Tuple(`a b` Tuple(x Int32)), Time, UInt32)')
     SETTINGS enable_time_time64_type = 1; -- { serverError BAD_ARGUMENTS }
 
-DROP TABLE types, one_alternative, nested, both_tuples;
+DROP TABLE types, nested, both_tuples;
