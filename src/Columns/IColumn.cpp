@@ -489,7 +489,6 @@ void compareColumnImpl(
     const Derived & lhs,
     const IColumn & rhs,
     size_t rhs_row_num,
-    PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
     int nan_direction_hint)
 {
@@ -569,7 +568,7 @@ void IColumnHelper<Derived, Parent>::compareColumn(
         if (row_indexes)
             compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
@@ -577,7 +576,7 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, compare_results, nan_direction_hint);
     }
 }
 
