@@ -148,6 +148,14 @@ public:
         return nested_func->isState();
     }
 
+    /// A row contributes only through its elements, so even without nested `-If`s a row with empty arrays does not.
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
+    {
+        conditions.num_array_arguments = num_arguments;
+        conditions.array_elements = std::make_unique<AggregateFunctionIfConditions>();
+        nested_func->collectIfConditions(*conditions.array_elements);
+    }
+
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         /// Avoid `absl::InlinedVector`: its constructor zero-initializes the inline storage with 256-bit AVX stores on x86-64-v3,

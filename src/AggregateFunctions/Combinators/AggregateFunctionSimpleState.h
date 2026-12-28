@@ -208,9 +208,9 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
-    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
     {
-        nested_func->collectIfConditionPositions(positions);
+        nested_func->collectIfConditions(conditions);
     }
 
     /// The arguments are passed to the nested function as is, so the nested function decides which of them may be a bare `NULL`.

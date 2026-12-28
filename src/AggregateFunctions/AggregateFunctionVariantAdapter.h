@@ -288,9 +288,9 @@ public:
     AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
     /// The adapter converts `Variant` values, while `-If` requires a `UInt8` or `Nullable(UInt8)` condition.
-    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
     {
-        nested_function->collectIfConditionPositions(positions);
+        nested_function->collectIfConditions(conditions);
     }
 
     /// The arguments are passed to the nested function at the same positions, and a bare `NULL` is not converted,

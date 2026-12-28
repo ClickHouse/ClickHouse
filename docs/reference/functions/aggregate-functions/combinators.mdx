@@ -432,7 +432,7 @@ Divides data into buckets by the first argument (the x-axis key) and applies an 
 
 The result is a `String` with one character per bucket. Like [`sparkbar`](/reference/functions/aggregate-functions/sparkbar), `-Sparkbar` scales positive values relative to the largest value and renders them as `▁▂▃▄▅▆▇█`. Empty buckets and results that are `NULL`, `NaN`, zero, or negative appear as spaces. If no bucket has a positive value, the result is an empty string.
 
-Empty buckets do not affect the scale, even when the nested aggregate returns a non-zero value for an empty set, as `groupBitAnd` does. A bucket is also empty if a nested `-If` condition rejects every row in it. Both `0` and `NULL` reject a row.
+Empty buckets do not affect the scale, even when the nested aggregate returns a non-zero value for an empty set, as `groupBitAnd` does. A bucket is also empty if a nested `-If` condition rejects every row in it. Both `0` and `NULL` reject a row. With a nested `-Array`, a row counts only if at least one of its array elements passes the nested `-If` conditions under `-Array`, so a bucket that received only empty arrays is empty as well.
 
 `-Sparkbar` skips rows where `x` is `NULL` or outside `[min_x, max_x]`. By default it also skips rows with `NULL` in a forwarded argument. Aggregates that handle `NULL` themselves, such as `anyRespectNulls` and `anyLastRespectNulls`, receive those values unchanged. The result type stays `String`, including for `avgSparkbarIf` and `avgSparkbarDistinct`.
 

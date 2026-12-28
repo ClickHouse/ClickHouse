@@ -316,9 +316,9 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
-    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
     {
-        nested_function->collectIfConditionPositions(positions);
+        nested_function->collectIfConditions(conditions);
     }
 };
 

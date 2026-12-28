@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
@@ -53,9 +54,10 @@ namespace ErrorCodes
   *
   * State layout: `width` nested states (each padded to the nested alignment), followed by `width`
   * occupancy flags. A bucket is occupied when at least one row passing the conditions of the nested `-If`s
-  * was routed to it. Unoccupied buckets are rendered blank and do not take part in scaling: an empty nested
+  * was routed to it. Under a nested `-Array`, a row passes if at least one of its elements passes the conditions
+  * under `-Array`, so a row with empty arrays never does. Unoccupied buckets are rendered blank and do not take part in scaling: an empty nested
   * state does not necessarily produce zero (e.g. `groupBitAnd` returns all ones), so its result cannot be used.
-  * A bucket that received only rows rejected by the nested `-If`s is touched but not occupied: its nested state
+  * A bucket that received only rows rejected by the nested `-If`s (or `-Array`) is touched but not occupied: its nested state
   * may still be nonempty (the key of a `-ArgMin` between `-Sparkbar` and the `-If`), so it is merged and serialized,
   * but not rendered. The flag values are `BUCKET_EMPTY`, `BUCKET_OCCUPIED` and `BUCKET_TOUCHED`.
   */
@@ -91,10 +93,10 @@ private:
     /// A bare `NULL` condition rejects every row, even if an adapter has unwrapped it to `ColumnNothing`.
     bool nested_condition_only_null = false;
 
-    /// Positions of the nested `-If` conditions among the arguments of `-Sparkbar`.
+    /// The nested `-If` conditions (and `-Array` expansions), with positions among the arguments of the nested function.
     /// Rejected rows do not mark the bucket as occupied, but still go to the nested function
     /// because an intervening combinator like `-ArgMin` may need to see their keys.
-    VectorWithMemoryTracking<size_t> nested_condition_positions;
+    AggregateFunctionIfConditions nested_conditions;
 
     size_t align_of_data;
     size_t size_of_data;
@@ -238,14 +240,43 @@ private:
     }
 
     /// Read the original condition columns. `ColumnNullable::getBool` treats `NULL` as false.
+    /// A row expanded by a nested `-Array` passes if at least one of its elements passes the conditions under `-Array`.
+    static bool passesConditions(const AggregateFunctionIfConditions & conditions, const IColumn ** columns, size_t row_num)
+    {
+        for (size_t pos : conditions.positions)
+            if (!columns[pos]->getBool(row_num))
+                return false;
+
+        if (!conditions.array_elements)
+            return true;
+
+        /// Avoid an allocation for every row in the usual case of a few array arguments.
+        constexpr size_t max_inline_columns = 8;
+        std::array<const IColumn *, max_inline_columns> element_columns_inline; // NOLINT: intentionally uninitialized
+        VectorWithMemoryTracking<const IColumn *> element_columns_heap;
+        const IColumn ** element_columns = element_columns_inline.data();
+        if (conditions.num_array_arguments > max_inline_columns)
+        {
+            element_columns_heap.resize(conditions.num_array_arguments);
+            element_columns = element_columns_heap.data();
+        }
+        for (size_t i = 0; i < conditions.num_array_arguments; ++i)
+            element_columns[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
+
+        /// `-Array` checks that the arrays of a row have the same sizes, so the offsets of the first one are used.
+        const auto & offsets = assert_cast<const ColumnArray &>(*columns[0]).getOffsets();
+        for (size_t i = offsets[static_cast<ssize_t>(row_num) - 1]; i < offsets[row_num]; ++i)
+            if (passesConditions(*conditions.array_elements, element_columns, i))
+                return true;
+        return false;
+    }
+
+    /// The first argument of `-Sparkbar` (columns[0]) is the bucket key, the rest are the arguments of the nested function.
     bool passesNestedConditions(const IColumn ** columns, size_t row_num) const
     {
         if (nested_condition_only_null)
             return false;
-        for (size_t pos : nested_condition_positions)
-            if (!columns[pos]->getBool(row_num))
-                return false;
-        return true;
+        return passesConditions(nested_conditions, columns + 1, row_num);
     }
 
     /// Maps a key to UInt64 preserving the order, so that the difference of two ordered keys is computed
@@ -385,12 +416,9 @@ public:
                 "Parameter begin_x must be strictly less than end_x for aggregate function {}",
                 getName());
 
-        nested_function->collectIfConditionPositions(nested_condition_positions);
-        for (size_t & pos : nested_condition_positions)
-        {
-            ++pos; /// The first argument of `-Sparkbar` is the bucket key.
-            nested_condition_only_null |= arguments[pos]->onlyNull();
-        }
+        nested_function->collectIfConditions(nested_conditions);
+        for (size_t pos : nested_conditions.positions)
+            nested_condition_only_null |= arguments[pos + 1]->onlyNull(); /// The first argument of `-Sparkbar` is the bucket key.
     }
 
     [[nodiscard]] String getName() const override

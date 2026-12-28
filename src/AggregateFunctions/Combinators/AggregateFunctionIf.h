@@ -361,10 +361,10 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
-    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
     {
-        positions.push_back(num_arguments - 1);
-        nested_func->collectIfConditionPositions(positions);
+        conditions.positions.push_back(num_arguments - 1);
+        nested_func->collectIfConditions(conditions);
     }
 
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the

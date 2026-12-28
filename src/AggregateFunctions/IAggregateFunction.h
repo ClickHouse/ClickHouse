@@ -45,6 +45,20 @@ using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
 
+/// The `-If` conditions that decide whether an input row of an aggregate function contributes to its state,
+/// see `IAggregateFunction::collectIfConditions`.
+struct AggregateFunctionIfConditions
+{
+    /// Positions of the conditions among the arguments. A row contributes only if all of them are true.
+    VectorWithMemoryTracking<size_t> positions;
+
+    /// Set by `-Array`, which passes the elements of its `num_array_arguments` array arguments (all of them have
+    /// the same sizes) to the nested function. A row contributes only if at least one of its elements passes
+    /// `array_elements`, whose positions refer to the element columns. A row with empty arrays never contributes.
+    size_t num_array_arguments = 0;
+    std::unique_ptr<AggregateFunctionIfConditions> array_elements;
+};
+
 /** Aggregate functions interface.
   * Instances of classes with this interface do not contain the data itself for aggregation,
   *  but contain only metadata (description) of the aggregate function,
@@ -618,11 +632,12 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
-    /// Collect the positions of `-If` conditions that can be evaluated on this function's input rows.
+    /// Collect the `-If` conditions that can be evaluated on this function's input rows.
     /// Combinators and adapters that preserve the positions and values of the conditions pass the request
-    /// through. Stop at transformations such as `-Array` or `-Merge`, where the nested conditions are no
-    /// longer columns of the input. `-Sparkbar` uses these positions to keep rejected rows out of its scale.
-    virtual void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & /*positions*/) const {}
+    /// through. `-Array` describes how its rows are expanded into elements, and the conditions under it refer to
+    /// the elements. Stop at transformations such as `-Merge`, where the nested conditions are no longer columns
+    /// of the input. `-Sparkbar` uses these conditions to keep rejected rows out of its scale.
+    virtual void collectIfConditions(AggregateFunctionIfConditions & /*conditions*/) const {}
 
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an
