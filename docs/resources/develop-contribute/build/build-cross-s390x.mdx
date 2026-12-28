@@ -19,7 +19,17 @@ If the old binary is unavailable, use `CLICKHOUSE_T64_READ_LEGACY_BIG_ENDIAN=1` 
 
 ### Hashes and statistics {#s390x-hashes-and-statistics}
 
-The per-value hashes of `String` and `IPv6` on s390x now match those on little-endian hosts. These hashes are stored in the states of distinct-count aggregate functions whenever the function hashes whole values: `uniqExact` with several arguments or a `Tuple` argument, `entropy` of a `String` or other non-numeric argument, and `uniq`, `uniqExact`, `uniqHLL12`, `uniqCombined`, `uniqCombined64` and `uniqUpTo` when any argument is not a plain contiguous value, for example `Array(String)`, `Map(String, String)` or a `Tuple` that contains `String` or `IPv6`. Examples are `uniqExactState(['hello'])` and `uniqCombined64State(['hello'])`. Rebuild such persisted states, including those in `AggregatingMergeTree` tables and materialized views, from the original rows before combining them with new states. The old hashes cannot be converted back to their inputs, so merging old and new states counts the same value twice. Finish pending insert retries before upgrading, since block IDs can change for `LowCardinality(String)` and `LowCardinality(IPv6)`, including nested values.
+The per-value hashes of `String` and `IPv6` on s390x now match those on little-endian hosts. Merging old and new aggregate states that use these hashes can count the same value twice.
+
+Before upgrading, save the original rows. After upgrading, rebuild affected states from those rows before resuming inserts or merging old and new states. Include `AggregatingMergeTree` tables and the target tables of materialized views.
+
+Check these functions if any argument has type `String` or `IPv6` or contains either type.
+
+- `uniqExact` with multiple arguments or a single composite argument, such as `uniqExactState(['hello'])` or `uniqExactState(tuple('hello', 1))`.
+- `uniq`, `uniqHLL12`, `uniqCombined`, `uniqCombined64`, `uniqUpTo` and `uniqTheta` when any argument requires hashing its elements individually, as with `Array(String)` or `Map(String, String)`. These functions treat the elements of a single `Tuple` argument as separate arguments. Examples include `uniqCombined64State(['hello'])` and `uniqThetaState(['hello'])`. Only builds with DataSketches support `uniqTheta`. The standard s390x cross-build disables DataSketches.
+- `entropy` with a `String`, a composite argument or multiple arguments.
+
+Finish pending insert retries before upgrading, since block IDs can change for `LowCardinality(String)` and `LowCardinality(IPv6)`, including nested values.
 
 The s390x reader checks all buckets for affected `Map` keys because older parts can store them in a different bucket. Rewrite old parts on s390x before moving them to another architecture. To replace legacy big-endian column statistics that the new reader ignores, run `ALTER TABLE db.table MATERIALIZE STATISTICS ALL`.
 
