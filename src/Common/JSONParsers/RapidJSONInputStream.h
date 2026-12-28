@@ -48,7 +48,8 @@ public:
             return '\0';
 
         const size_t offset = position;
-        const Ch value = data[position++];
+        const Ch value = data[position];
+        ++position;
         const Ch masked_value = maskExponentDigit(value);
         if (in_string)
         {

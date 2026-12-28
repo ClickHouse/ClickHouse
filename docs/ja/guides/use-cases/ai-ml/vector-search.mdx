@@ -180,7 +180,6 @@ QBit は、浮動小数点数がビット列として表現される仕組みを
 QBitカラムは次のように作成できます。
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  バージョン 25.10 から 25.12 では、テーブルを作成する前に `SET allow_experimental_qbit_type = 1;` を実行して `QBit` 型を有効化してください。
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,9 +296,7 @@ BFloat16 は、Float32 を半分に切り詰めた形式です。符号ビット
 
 Float32 の埋め込みで表現された 100 万件の Wikipedia 記事を含む DBpedia データセットを使った実際の例で、QBit の動作を見てみましょう。
 
-<div id="setup">
-  ### セットアップ {#setup}
-</div>
+### セットアップ {#setup}
 
 まず、テーブルを作成します
 
@@ -313,9 +314,9 @@ CREATE TABLE dbpedia
 
 ```bash
 for i in $(seq 0 25); do
-  echo "ファイル ${i} を処理中..."
+  echo "Processing file ${i}..."
   clickhouse client -q "INSERT INTO dbpedia SELECT _id, title, text, \"text-embedding-3-large-1536-embedding\" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/${i}.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;"
-  echo "ファイル ${i} 完了。"
+  echo "File ${i} complete."
 done
 ```
 
@@ -349,12 +350,14 @@ FROM dbpedia
 次に、QBit カラムを追加します：
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
--- Float32の埋め込みを持つテーブルがある場合
+-- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  バージョン 25.10 から 25.12 では、カラムを追加する前に `SET allow_experimental_qbit_type = 1;` を実行して `QBit` 型を有効化してください。
+</Note>
 
 <div id="search-query">
   ### 検索クエリ {#search-query}

@@ -1173,7 +1173,7 @@ class WebTerminal:
     and waits for the prompt after every query, like a person at the browser would."""
 
     PROMPT = b":) "
-    # Replxx enables the bracketed paste mode each time it starts reading a new line, right before it
+    # The line editor enables the bracketed paste mode each time it starts reading a new line, right before it
     # prints the prompt. It distinguishes the prompt from `:) ` in the echoed queries and their results.
     PROMPT_START = b"\x1b[?2004h"
     # A bracketed paste keeps the text as is, line breaks included, and the line break after it

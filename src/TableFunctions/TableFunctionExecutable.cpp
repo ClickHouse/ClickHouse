@@ -201,7 +201,8 @@ StoragePtr TableFunctionExecutable::executeImpl(const ASTPtr & /*ast_function*/,
         input_queries,
         getActualTableStructure(context, is_insert_query),
         ConstraintsDescription{},
-        /* comment = */ "");
+        /* comment = */ "",
+        /* query_is_table_function_argument_ = */ !creates_table);
     storage->startup();
     return storage;
 }
@@ -312,7 +313,8 @@ SELECT * FROM executable(
     (SELECT id, comment FROM hackernews WHERE id > 0 AND comment != '' LIMIT 20)
 );
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+        {.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; }});
 }
 
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
@@ -17,7 +18,14 @@ namespace ErrorCodes
 }
 
 
-template <typename Impl, typename Name, bool is_injective = false>
+enum class IdempotentStringFunction : uint8_t
+{
+    No,
+    ForString,
+    ForStringAndFixedString,
+};
+
+template <typename Impl, typename Name, bool is_injective = false, IdempotentStringFunction idempotent = IdempotentStringFunction::No>
 class FunctionStringToString final : public IFunction
 {
 public:
@@ -42,6 +50,12 @@ public:
         return is_injective;
     }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        return idempotent == IdempotentStringFunction::ForStringAndFixedString
+            || (idempotent == IdempotentStringFunction::ForString && isString(removeLowCardinalityAndNullable(sample_columns[0].type)));
+    }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return true;
@@ -56,7 +70,7 @@ public:
     {
         /// In case of default implementation for Dynamic always return String even for FixedString types
         /// to avoid Dynamic result of this function.
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

@@ -1,0 +1,59 @@
+---
+title: '如何为 clickhouse-odbc-bridge 配置日志'
+sidebarTitle: 'ODBC 桥接器日志'
+slug: /resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging
+description: '通过 ClickHouse 服务器配置中 logger 部分的 odbc_bridge_* 键，设置 clickhouse-odbc-bridge 的日志文件和日志级别。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Server Admin', 'Settings', 'Troubleshooting']
+keywords: ['clickhouse-odbc-bridge', 'ODBC', 'logging', 'logger', 'odbc_bridge_log', 'odbc_bridge_level']
+---
+
+`clickhouse-odbc-bridge` 是一个独立程序，当查询使用 [`ODBC` 表引擎](/zh/reference/engines/table-engines/integrations/odbc)、[`odbc` 表函数](/zh/reference/functions/table-functions/odbc)或 ODBC 字典源时，ClickHouse 服务器会启动该程序。它的日志在服务器配置中设置：在 `logger` 部分添加 `odbc_bridge_*` 键，服务器启动桥接器时会将这些键传递给它。
+
+本文适用于自管理 ClickHouse。
+
+## 配置 {#configuration}
+
+在服务器的 `config.d` 目录下创建一个文件，例如 `/etc/clickhouse-server/config.d/odbc_bridge_logging.xml`：
+
+```xml
+<clickhouse>
+    <logger>
+        <odbc_bridge_log>/var/log/clickhouse-server/clickhouse-odbc-bridge.log</odbc_bridge_log>
+        <odbc_bridge_errlog>/var/log/clickhouse-server/clickhouse-odbc-bridge.err.log</odbc_bridge_errlog>
+        <odbc_bridge_stdout>/var/log/clickhouse-server/clickhouse-odbc-bridge.stdout</odbc_bridge_stdout>
+        <odbc_bridge_stderr>/var/log/clickhouse-server/clickhouse-odbc-bridge.stderr</odbc_bridge_stderr>
+        <odbc_bridge_level>trace</odbc_bridge_level>
+    </logger>
+</clickhouse>
+```
+
+该文件会与主配置合并，因此服务器自身的 `logger` 设置 (`level`、`log`、`errorlog` 等) 保持不变。
+
+每个键均为可选，且各自对应桥接器的一个命令行选项：
+
+| `logger` 中的键         | 传递给 `clickhouse-odbc-bridge` 的选项 | 用途                      |
+| -------------------- | -------------------------------- | ----------------------- |
+| `odbc_bridge_log`    | `--log-path`                     | 桥接器日志文件的路径          |
+| `odbc_bridge_errlog` | `--err-log-path`                 | 桥接器错误日志文件的路径        |
+| `odbc_bridge_stdout` | `--stdout-path`                  | 桥接器标准输出文件的路径        |
+| `odbc_bridge_stderr` | `--stderr-path`                  | 桥接器标准错误文件的路径        |
+| `odbc_bridge_level`  | `--log-level`                    | 桥接器的日志级别，例如 `trace` |
+
+如果未设置某个键，服务器就不会传递对应的选项，桥接器将使用其自身的默认值。服务器不会传递其他任何日志选项，因此服务器自身的 `logger` 设置对桥接器不生效。
+
+这些文件由桥接器进程写入，因此相应目录必须已存在，且运行桥接器的操作系统用户须对其具有写权限。
+
+## 变更何时生效 {#when-the-change-takes-effect}
+
+服务器在启动桥接器时读取这些键。当某个查询需要使用 ODBC 而当前没有可响应的桥接器时，服务器会启动桥接器，此后该桥接器会一直沿用启动时的选项运行。
+
+因此，新的日志设置仅对新启动的桥接器生效。必须先停止正在运行的 `clickhouse-odbc-bridge` 进程，而正常重启服务器即可将其停止。下次有查询使用 ODBC 时，服务器会以当前配置启动新的桥接器。
+
+## 相关页面 {#related-pages}
+
+* [`clickhouse-odbc-bridge`](/zh/concepts/features/tools-and-utilities/odbc-bridge)
+* [`ODBC` 表引擎](/zh/reference/engines/table-engines/integrations/odbc)
+* [`logger` 服务器设置](/zh/reference/settings/server-settings/settings/other#logger)
+* [配置文件](/zh/concepts/features/configuration/server-config/configuration-files)

@@ -6,15 +6,18 @@
 #include <Common/Exception.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/IO.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/SeccompFilter.h>
 #include <Common/waitForPid.h>
 #include <IO/ReadHelpers.h>
 #include <Common/hasLinuxCapability.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/getThreadId.h>
 #include <base/scope_guard.h>
 
 #include <fmt/format.h>
+#include <Poco/Util/ServerApplication.h>
 
 #include <algorithm>
 #include <array>
@@ -164,6 +167,7 @@ SupervisorPidFile createPidFile(const std::string & path, pid_t pid)
 /// Closes every descriptor that is not in `keep`.
 void closeOtherDescriptors(std::initializer_list<int> keep)
 {
+    /// Kernel descriptors: the names in /proc/self/fd, see KernelFileDescriptor.h.
     std::vector<int> to_close;
     {
         DIR * dir = ::opendir("/proc/self/fd");
@@ -175,13 +179,17 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
         {
             if (entry->d_name[0] == '.')
                 continue;
-            const int fd = std::stoi(entry->d_name);
-            if (fd != own_fd && std::find(keep.begin(), keep.end(), fd) == keep.end())
-                to_close.push_back(fd);
+            const int kernel_fd = std::stoi(entry->d_name);
+            /// An inherited descriptor may have no descriptor of the program (-1): then it is not one to keep.
+            const int fd = fromKernelFileDescriptor(kernel_fd);
+            const bool is_kept = fd >= 0 && (fd == own_fd || std::find(keep.begin(), keep.end(), fd) != keep.end());
+            if (!is_kept)
+                to_close.push_back(kernel_fd);
         }
     }
-    for (const int fd : to_close)
-        closeDescriptor(fd);
+    /// Not owned here: a thread of a sanitizer runtime can close its own descriptor in the meantime.
+    for (const int kernel_fd : to_close)
+        [[maybe_unused]] const int err = closeKernelFileDescriptor(kernel_fd);
 }
 
 /// The messages of the server to the supervisor: the notifications for systemd, of which only `READY=1` is relayed (a
@@ -204,7 +212,7 @@ struct NotifySocket
 NotifySocket openNotifySocket()
 {
     NotifySocket result;
-    const char * path = std::getenv("NOTIFY_SOCKET"); // NOLINT(concurrency-mt-unsafe)
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
     if (!path)
         return result;
     const size_t length = std::strlen(path);
@@ -323,7 +331,7 @@ ssize_t receiveFromServer(int fd, char * buf, size_t max_size, pid_t & sender, i
     /// the supervisor, such as `SIGINT` on Ctrl+C, reaches the server only from here, once: the server takes a second
     /// termination signal as an immediate termination. Not, with `CLICKHOUSE_WATCHDOG_NO_FORWARD=1`, a signal from the
     /// parent, the service manager, which sends the signals to every process of the service, as systemd does.
-    const char * no_forward = std::getenv("CLICKHOUSE_WATCHDOG_NO_FORWARD"); // NOLINT(concurrency-mt-unsafe)
+    const char * no_forward = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_NO_FORWARD");
     const bool forwarding_disabled = no_forward && std::string_view(no_forward) == "1";
     const pid_t parent_pid = ::getppid();
     int serving_pidfd = -1;
@@ -334,9 +342,14 @@ ssize_t receiveFromServer(int fd, char * buf, size_t max_size, pid_t & sender, i
     try
     {
         notify = openNotifySocket();
-        closeOtherDescriptors({STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, server_socket, exit_status_fd, pid_file.directory_fd, pid_file.fd, signal_fd, notify.fd});
+        closeOtherDescriptors({STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, server_socket, exit_status_fd, pid_file.directory_fd, pid_file.fd, signal_fd, notify.fd,
+            Poco::Util::ServerApplication::getDaemonLauncherDescriptor()});
         /// It has nothing to do that needs a capability.
         restrictCapabilities(0);
+        /// With `--daemon`, the server tells the process that was started when it has initialized, and the supervisor,
+        /// which stays in the background, must not hold the terminal of the user. Before the seccomp filter, which allows
+        /// only the system calls of the supervisor.
+        Poco::Util::ServerApplication::detachFromDaemonLauncher(false);
         installSupervisorSeccompFilter();
     }
     catch (...)
@@ -527,6 +540,9 @@ void runInit(int server_socket, int exit_status_fd, int signal_fd, const sigset_
 
         ::prctl(PR_SET_NAME, "clickhouse-init", 0, 0, 0);
         closeDescriptor(server_socket);
+        /// With `--daemon`, the server tells the process that was started when it has initialized, and the init, which
+        /// stays in the background, must not hold the terminal of the user.
+        Poco::Util::ServerApplication::detachFromDaemonLauncher(false);
         /// The init only waits and signals the processes of its own user. It is not dumpable, so the server cannot
         /// ptrace it or reach anything through its `/proc/1` entries.
         restrictCapabilities(0);

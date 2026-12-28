@@ -415,7 +415,8 @@ void serializeJSON(
             if (frame.next_child)
                 output.push_back(',');
 
-            const auto & member = (*members)[frame.next_child++];
+            const auto & member = (*members)[frame.next_child];
+            ++frame.next_child;
             appendSlice(output, json, member.raw_name);
             output.push_back(':');
             stack.push_back({member.value});
@@ -433,7 +434,9 @@ void serializeJSON(
         if (frame.next_child)
             output.push_back(',');
 
-        stack.push_back({elements[frame.next_child++]});
+        const JSONNodeIndex element = elements[frame.next_child];
+        ++frame.next_child;
+        stack.push_back({element});
     }
 }
 
@@ -528,7 +531,7 @@ public:
         };
         FunctionArgumentDescriptor path_arg{"path", string_validator, nullptr, "String"};
         validateFunctionArgumentsWithVariadics(*this, arguments, mandatory_args, path_arg);
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
