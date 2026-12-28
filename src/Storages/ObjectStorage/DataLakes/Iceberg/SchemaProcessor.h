@@ -155,15 +155,8 @@ public:
     /// Source fields in partition spec order, or `nullopt` if any field ID is missing from this schema.
     std::optional<NamesAndTypes> tryGetPartitionSources(Int32 schema_id, const std::vector<Int32> & source_ids) const;
 
-    struct PartitionSource
-    {
-        NameAndTypePair column;
-        String iceberg_type;
-    };
-
-    /// Check that a nested source still denotes the same field in the physical header used for writes.
-    static VectorWithMemoryTracking<PartitionSource> resolvePartitionSources(
-        const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block & physical_header);
+    /// Check that the physical header resolves the partition source to the same tuple element.
+    NameAndTypePair resolvePartitionSource(Int32 schema_id, Int32 source_id, const Block & physical_header) const;
 
     /// Element path of a field from the root of its top-level column, one segment per nesting level.
     Names getFieldPath(Int32 schema_version, Int32 source_id) const;
@@ -319,6 +312,8 @@ private:
     /// per-field lookups and the cached schema transformation DAGs in either direction. They are
     /// keyed by schema-id and never rebuilt once populated, so a stale entry would keep answering.
     void dropCachedSchema(Int32 schema_id) TSA_REQUIRES(mutex);
+
+    std::optional<Int32> tryGetFieldIdByPathUnlocked(Int32 schema_id, const Names & path) const TSA_REQUIRES_SHARED(mutex);
 
     NamesAndTypesList getSchemaType(const Poco::JSON::Object::Ptr & schema);
     DataTypePtr getComplexTypeFromObject(

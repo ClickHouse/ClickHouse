@@ -21,6 +21,8 @@ namespace DB
 namespace Iceberg
 {
 
+class IcebergSchemaProcessor;
+
 /// Metadata callers already have the source type by field ID and need no physical table header.
 struct PartitionTransform
 {
@@ -42,7 +44,8 @@ class ChunkPartitioner
 public:
     explicit ChunkPartitioner(
         Poco::JSON::Array::Ptr partition_specification,
-        Poco::JSON::Array::Ptr schema_fields,
+        const Iceberg::IcebergSchemaProcessor & schema_processor,
+        Int32 schema_id,
         ContextPtr context,
         SharedHeader sample_block_);
 
@@ -82,11 +85,12 @@ class IcebergPartitionCalculator final : public ISimpleTransform
 public:
     explicit IcebergPartitionCalculator(
         Poco::JSON::Array::Ptr partition_specification,
-        Poco::JSON::Array::Ptr schema,
+        const Iceberg::IcebergSchemaProcessor & schema_processor,
+        Int32 schema_id,
         ContextPtr context,
         SharedHeader sample_block_)
         : ISimpleTransform(sample_block_, sample_block_, true)
-        , partitioner(partition_specification, schema, context, sample_block_)
+        , partitioner(partition_specification, schema_processor, schema_id, context, sample_block_)
         {}
 
     String getName() const override { return "IcebergStatisticsTransform"; }

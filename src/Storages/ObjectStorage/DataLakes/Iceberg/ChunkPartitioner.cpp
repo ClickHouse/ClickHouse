@@ -29,6 +29,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -60,21 +61,31 @@ DataTypePtr Iceberg::PartitionTransform::getPartitionType(bool source_is_int) co
 }
 
 ChunkPartitioner::ChunkPartitioner(
-    Poco::JSON::Array::Ptr partition_specification, Poco::JSON::Array::Ptr schema_fields, ContextPtr context, SharedHeader sample_block_)
+    Poco::JSON::Array::Ptr partition_specification,
+    const Iceberg::IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id,
+    ContextPtr context,
+    SharedHeader sample_block_)
     : sample_block(sample_block_)
     , max_partitions_count(context->getSettingsRef()[Setting::iceberg_insert_max_partitions])
 {
-    const auto sources = Iceberg::IcebergSchemaProcessor::resolvePartitionSources(schema_fields, partition_specification, *sample_block);
+    const auto schema_fields = schema_processor.getIcebergTableSchemaById(schema_id)->getArray(Iceberg::f_fields);
+    const auto source_types = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_fields);
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         const auto field = partition_specification->getObject(static_cast<UInt32>(i));
-        const auto & source = sources[i];
-        const auto & transform = transforms.emplace_back(field->getValue<String>(Iceberg::f_transform), source.column, context);
-        const bool source_is_int = source.iceberg_type == Iceberg::f_int;
+        const auto source_id = field->getValue<Int32>(Iceberg::f_source_id);
+        const auto type = source_types.find(source_id);
+        if (type == source_types.end())
+            throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Unknown or non-primitive Iceberg partition source ID {}", source_id);
+
+        const auto source = schema_processor.resolvePartitionSource(schema_id, source_id, *sample_block);
+        const auto & transform = transforms.emplace_back(field->getValue<String>(Iceberg::f_transform), source, context);
+        const bool source_is_int = type->second == Iceberg::f_int;
         result_data_types.push_back(transform.getPartitionType(source_is_int));
         is_truncate_of_int.push_back(transform.is_truncate && source_is_int);
-        columns_to_apply.push_back(source.column.name);
-        source_is_binary.push_back(source.iceberg_type == Iceberg::f_binary);
+        columns_to_apply.push_back(source.name);
+        source_is_binary.push_back(type->second == Iceberg::f_binary);
         partition_field_names.push_back(field->getValue<String>(Iceberg::f_name));
     }
 }

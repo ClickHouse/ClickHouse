@@ -1535,7 +1535,12 @@ void mutate(
         const auto sample_block = std::make_shared<const Block>(fresh_storage_metadata->getSampleBlock());
         std::optional<ChunkPartitioner> chunk_partitioner;
         if (partititon_spec->has(Iceberg::f_fields) && partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
-            chunk_partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
+            chunk_partitioner.emplace(
+                partititon_spec->getArray(Iceberg::f_fields),
+                *persistent_table_components.schema_processor,
+                current_iceberg_snapshot.schema_id,
+                context,
+                sample_block);
 
         if (format_version >= 3)
         {

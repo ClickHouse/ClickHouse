@@ -919,6 +919,7 @@ void checkIfIcebergHistorySupported(const IcebergHistory & history)
 
 static bool writeMetadataFiles(
     Plan & plan,
+    const IcebergSchemaProcessor & schema_processor,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
     ContextPtr context,
@@ -940,17 +941,7 @@ static bool writeMetadataFiles(
             metadata_object->set(key, plan.initial_metadata_object->get(key));
     metadata_object->set(Iceberg::f_last_column_id, getLastAssignedFieldId(metadata_object));
 
-    auto current_schema_id = metadata_object->getValue<Int64>(Iceberg::f_current_schema_id);
-    Poco::JSON::Object::Ptr current_schema;
-    auto schemas = metadata_object->getArray(Iceberg::f_schemas);
-    for (size_t i = 0; i < schemas->size(); ++i)
-    {
-        if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(static_cast<UInt32>(i));
-            break;
-        }
-    }
+    const auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
 
     MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     std::vector<MetadataGenerator::NextMetadataResult> new_snapshots;
@@ -1032,7 +1023,7 @@ static bool writeMetadataFiles(
             partition_columns.push_back(fields_from_partition_spec->getObject(i)->getValue<String>(f_name));
         }
         const auto partition_types
-            = ChunkPartitioner(fields_from_partition_spec, current_schema->getArray(Iceberg::f_fields), context, sample_block_).getResultTypes();
+            = ChunkPartitioner(fields_from_partition_spec, schema_processor, current_schema_id, context, sample_block_).getResultTypes();
 
         for (const auto & data_manifest : plan.data_manifests)
         {
@@ -1446,6 +1437,7 @@ void compactIcebergTable(
             column_sketches ? &*column_sketches : nullptr);
         if (writeMetadataFiles(
                 plan,
+                *persistent_table_components.schema_processor,
                 persistent_table_components.path_resolver,
                 object_storage_,
                 context_,

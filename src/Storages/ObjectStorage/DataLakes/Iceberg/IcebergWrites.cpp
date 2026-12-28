@@ -421,7 +421,12 @@ void IcebergWriteSession::readLatestMetadata()
     header_with_sort_columns = std::make_shared<const Block>(std::move(extended_block_for_sorting));
 
     if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
-        partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
+    {
+        auto & schema_processor = *persistent_table_components.schema_processor;
+        schema_processor.addIcebergTableSchema(current_schema);
+        partitioner.emplace(
+            partititon_spec->getArray(Iceberg::f_fields), schema_processor, static_cast<Int32>(current_schema_id), context, sample_block);
+    }
 
     write_column_sketches
         = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);

@@ -4,6 +4,7 @@
 
 #if USE_AVRO
 
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Columns/ColumnString.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
@@ -20,7 +21,7 @@ namespace
 /// Single-column schema `c0 String`, partitioned by `identity(c0)`.
 struct PartitionerFixture
 {
-    Poco::JSON::Array::Ptr schema = new Poco::JSON::Array;
+    Iceberg::IcebergSchemaProcessor schema_processor;
     Poco::JSON::Array::Ptr spec = new Poco::JSON::Array;
     SharedHeader header;
     ContextPtr context;
@@ -35,7 +36,12 @@ struct PartitionerFixture
         field->set("name", "c0");
         field->set("type", "string");
         field->set("required", true);
-        schema->add(field);
+        Poco::JSON::Array::Ptr fields = new Poco::JSON::Array;
+        fields->add(field);
+        Poco::JSON::Object::Ptr schema = new Poco::JSON::Object;
+        schema->set("schema-id", 0);
+        schema->set("fields", fields);
+        schema_processor.addIcebergTableSchema(schema);
 
         Poco::JSON::Object::Ptr spec_field = new Poco::JSON::Object;
         spec_field->set("name", "c0");
@@ -68,7 +74,7 @@ struct PartitionerFixture
 TEST(IcebergChunkPartitioner, RowlessChunkYieldsNoPartitions)
 {
     PartitionerFixture fx;
-    ChunkPartitioner partitioner(fx.spec, fx.schema, fx.context, fx.header);
+    ChunkPartitioner partitioner(fx.spec, fx.schema_processor, 0, fx.context, fx.header);
 
     auto rowless = PartitionerFixture::rowlessChunk();
     ASSERT_FALSE(rowless.empty());
@@ -81,7 +87,7 @@ TEST(IcebergChunkPartitioner, RowlessChunkYieldsNoPartitions)
 TEST(IcebergChunkPartitioner, PartitionChunkScattersByKey)
 {
     PartitionerFixture fx;
-    ChunkPartitioner partitioner(fx.spec, fx.schema, fx.context, fx.header);
+    ChunkPartitioner partitioner(fx.spec, fx.schema_processor, 0, fx.context, fx.header);
 
     auto chunk = PartitionerFixture::chunkWithValues({"a", "b", "a"});
     auto result = partitioner.partitionChunk(chunk);
@@ -96,7 +102,7 @@ TEST(IcebergChunkPartitioner, PartitionChunkScattersByKey)
 TEST(IcebergChunkPartitioner, CalculatorSkipsRowlessChunks)
 {
     PartitionerFixture fx;
-    IcebergPartitionCalculator calculator(fx.spec, fx.schema, fx.context, fx.header);
+    IcebergPartitionCalculator calculator(fx.spec, fx.schema_processor, 0, fx.context, fx.header);
 
     /// The delete-file compaction pipeline feeds the calculator chunks that position deletes
     /// may have filtered down to zero rows. It must skip them, not abort or throw.
