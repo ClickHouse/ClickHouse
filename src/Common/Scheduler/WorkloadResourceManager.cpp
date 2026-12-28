@@ -508,31 +508,17 @@ void WorkloadResourceManager::Resource::updateResource(const ASTPtr & new_resour
     resource_entity = new_resource_entity;
 }
 
-std::future<void> WorkloadResourceManager::Resource::attachClassifier(Classifier & classifier, const String & workload_name)
+void WorkloadResourceManager::Resource::attachClassifier(Classifier & classifier, const String & workload_name)
 {
-    auto attach_promise = std::make_shared<std::promise<void>>(); // event queue task is std::function, which requires copy semantics
-    auto future = attach_promise->get_future();
-    scheduler->event_queue.enqueue([&, this, promise = std::move(attach_promise)]
+    // The implicit root lives under the empty-string key; it is internal, not a workload a
+    // query can be classified into, so an empty workload name is treated as unknown.
+    if (auto iter = node_for_workload.find(workload_name); !workload_name.empty() && iter != node_for_workload.end())
+        classifier.attach(shared_from_this(), current_version, *iter->second);
+    else
     {
-        try
-        {
-            // The implicit root lives under the empty-string key; it is internal, not a workload a
-            // query can be classified into, so an empty workload name is treated as unknown.
-            if (auto iter = node_for_workload.find(workload_name); !workload_name.empty() && iter != node_for_workload.end())
-                classifier.attach(shared_from_this(), current_version, *iter->second);
-            else
-            {
-                // This resource does not have specified workload. It is either unknown or managed by another resource manager.
-                // We leave this resource not attached to the classifier. Access denied will be thrown later on `classifier->get(resource_name)`
-            }
-            promise->set_value();
-        }
-        catch (...)
-        {
-            promise->set_exception(std::current_exception());
-        }
-    });
-    return future;
+        // This resource does not have specified workload. It is either unknown or managed by another resource manager.
+        // We leave this resource not attached to the classifier. Access denied will be thrown later on `classifier->get(resource_name)`
+    }
 }
 
 bool WorkloadResourceManager::hasResource(const String & resource_name) const
@@ -545,22 +531,11 @@ ClassifierPtr WorkloadResourceManager::acquire(const String & workload_name, con
 {
     auto classifier = std::make_shared<Classifier>(settings);
 
-    // Attach classifier to all resources in parallel (executed in every scheduler thread)
-    std::vector<std::future<void>> futures;
     {
         std::unique_lock lock{mutex};
-        futures.reserve(resources.size());
         for (auto & [resource_name, resource] : resources)
-            futures.emplace_back(resource->attachClassifier(*classifier, workload_name));
+            resource->attachClassifier(*classifier, workload_name);
     }
-
-    // Wait for all tasks to finish (to avoid races in case of exceptions)
-    for (auto & future : futures)
-        future.wait();
-
-    // Rethrow exceptions if any
-    for (auto & future : futures)
-        future.get();
 
     // All resources are attached now; size the per-resource scheduling state (one slot per attached
     // leaf) and stamp each link with a direct pointer to its slot. Done on the acquiring
