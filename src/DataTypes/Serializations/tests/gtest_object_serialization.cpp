@@ -856,7 +856,7 @@ size_t readDynamicStructurePrefix(
         structure_bytes, chunk_size, delay, std::move(cancel), cancel_after_bytes);
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.read_statistics = true;
+    settings.read_statistics = ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ;
     settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
     {
         if (!path.empty() && path.back().type == ISerialization::Substream::DynamicStructure)
@@ -1734,7 +1734,7 @@ ObjectPrefixFanOutResult readObjectPrefixWithTwoPathStreams(
     /// As both production readers do (`MergeTreeReaderWide`, `MergeTreeReaderCompact`). Without it a
     /// `Dynamic` prefix stops after its few header bytes, so the paced path would finish before the
     /// cancellation could land and the cells below would pass without testing anything.
-    settings.read_statistics = true;
+    settings.read_statistics = ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ;
     settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
     {
         if (path.empty())
