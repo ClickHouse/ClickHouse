@@ -18,3 +18,9 @@
 2	E697A5E69CACE8AA9E
 Array(FixedString(3))	['abc']
 Array(String)	['hello']
+['abc']
+['hello']
+Array(FixedString(3))	['abc']
+Array(String)	['hello']
+Tuple(c FixedString(3))	('abc')
+Tuple(c String)	('hello')
