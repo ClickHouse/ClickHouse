@@ -1553,9 +1553,6 @@ void RuntimeFilter::finishInsert()
 
 ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
 {
-    /// The filters access the probe column as one of `filter_column_target_type`. A planner-built probe
-    /// is cast to that type, but a shipped plan pairs the probe with its builder only by key.
-    /// `__applyFilter` receives the probe without `LowCardinality`.
     if (!recursiveRemoveLowCardinality(values.type)->equals(*recursiveRemoveLowCardinality(filter_column_target_type)))
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -1908,8 +1905,6 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
         key = key->children.front();
     const auto & key_casted = addKeyExpression(dag, *key);
     const String & key_name = key_casted.result_name;
-    /// The predicate compares the key with the values of the filter as if they had the type of the key, so they
-    /// must have the same type. A shipped plan pairs the probe with its builder only by key, like in `RuntimeFilter::find`.
     if (!key_casted.result_type->equals(*target_type))
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

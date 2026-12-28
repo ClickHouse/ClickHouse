@@ -381,13 +381,6 @@ static VectorWithMemoryTracking<BuildRuntimeFilterStep *> getBuildStepChain(Quer
     return chain;
 }
 
-/// Do not add a second set of filters to a shipped build side.
-static bool hasRuntimeFilterBuilders(QueryPlan::Node * build_node)
-{
-    return std::ranges::any_of(getBuildStepChain(build_node),
-        [](const BuildRuntimeFilterStep * build_step) { return !build_step->getFilterKey().empty(); });
-}
-
 bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this a join step?
@@ -410,7 +403,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         node.children[1]->step->getOutputHeader()->empty())
         return false;
 
-    if (hasRuntimeFilterBuilders(node.children[1]))
+    if (std::ranges::any_of(getBuildStepChain(node.children[1]),
+            [](const BuildRuntimeFilterStep * build_step) { return !build_step->getFilterKey().empty(); }))
         return false;
 
     /// Check if join can do runtime filtering on left table
@@ -885,24 +879,22 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
 
 NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range)
 {
+    Stack stack;
     VectorWithMemoryTracking<QueryPlan::Node *> join_nodes;
     VectorWithMemoryTracking<BuildRuntimeFilterStep *> steps_to_pair;
     UnorderedMapWithMemoryTracking<std::string_view, size_t> build_steps_per_key;
-    for (VectorWithMemoryTracking<QueryPlan::Node *> stack{&root}; !stack.empty();)
+    traverseQueryPlan(stack, root, [&](QueryPlan::Node & node)
     {
-        auto * node = stack.back();
-        stack.pop_back();
-        stack.insert(stack.end(), node->children.begin(), node->children.end());
-        if (auto * build_step = typeid_cast<BuildRuntimeFilterStep *>(node->step.get()); build_step && !build_step->getFilterKey().empty())
+        if (auto * build_step = typeid_cast<BuildRuntimeFilterStep *>(node.step.get()); build_step && !build_step->getFilterKey().empty())
         {
             ++build_steps_per_key[build_step->getFilterKey()];
             if (build_step->needsPairing())
                 steps_to_pair.push_back(build_step);
         }
-        else if (auto * join_step = typeid_cast<JoinStepLogical *>(node->step.get());
-                 allow_pairing && join_step && join_step->isOptimized() && node->children.size() == 2)
-            join_nodes.push_back(node);
-    }
+        else if (auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+                 allow_pairing && join_step && join_step->isOptimized() && node.children.size() == 2)
+            join_nodes.push_back(&node);
+    });
 
     if (steps_to_pair.empty())
         return {};
@@ -919,23 +911,20 @@ NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool 
             continue;
 
         UnorderedSetWithMemoryTracking<std::string_view> probe_keys;
-        for (VectorWithMemoryTracking<const QueryPlan::Node *> stack{node->children[0]}; !stack.empty();)
+        traverseQueryPlan(stack, *node->children[0], [&](QueryPlan::Node & probe_node)
         {
-            const auto * probe_node = stack.back();
-            stack.pop_back();
-            stack.insert(stack.end(), probe_node->children.begin(), probe_node->children.end());
             const ActionsDAG * dag = nullptr;
-            if (const auto * expression_step = typeid_cast<const ExpressionStep *>(probe_node->step.get()))
+            if (const auto * expression_step = typeid_cast<const ExpressionStep *>(probe_node.step.get()))
                 dag = &expression_step->getExpression();
-            else if (const auto * filter_step = typeid_cast<const FilterStep *>(probe_node->step.get()))
+            else if (const auto * filter_step = typeid_cast<const FilterStep *>(probe_node.step.get()))
                 dag = &filter_step->getExpression();
-            else if (const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(probe_node->step.get()))
+            else if (const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(probe_node.step.get()))
                 if (const auto & prewhere_info = source_step->getPrewhereInfo())
                     dag = &prewhere_info->prewhere_actions;
             if (dag)
                 for (const auto & [_, filter_key] : findApplyFilterCalls(*dag))
                     probe_keys.emplace(filter_key);
-        }
+        });
 
         auto & join_step = typeid_cast<JoinStepLogical &>(*node->step);
         for (auto * build_step : candidates)
@@ -943,17 +932,14 @@ NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool 
             if (!probe_keys.contains(build_step->getFilterKey()))
                 continue;
 
-            auto & descriptors = join_step.getJoinOperator().shared_runtime_filter_descriptors;
-            if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table
-                && build_step->allowsNotExactFilter()
-                && !std::ranges::contains(descriptors, build_step->getFilterKey(), &SharedRuntimeFilterDescriptor::filter_key))
+            if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table && build_step->allowsNotExactFilter())
             {
                 SharedRuntimeFilterDescriptor descriptor;
                 descriptor.filter_key = build_step->getFilterKey();
                 descriptor.build_key_name = build_step->getFilterColumnName();
                 descriptor.common_type = build_step->getFilterColumnType();
                 descriptor.filter_type = build_step->getFilterColumnType();
-                descriptors.push_back(std::move(descriptor));
+                join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
             }
             if (track_key_range)
                 build_step->enableKeyRangeTracking();
