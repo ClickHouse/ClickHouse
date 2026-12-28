@@ -1,9 +1,12 @@
 #include <Parsers/formatSettingValue.h>
 
+#include <Core/Defines.h>
 #include <Core/Field.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <Parsers/ParserSetQuery.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/SettingsChanges.h>
 
 
 namespace DB
@@ -65,34 +68,12 @@ String formatSettingValue(const Field & value)
 
 bool isSettingValueParseable(const Field & value)
 {
-    switch (value.getType())
-    {
-        case Field::Types::Null:
-        case Field::Types::UInt64:
-        case Field::Types::Int64:
-        case Field::Types::Float64:
-        case Field::Types::Bool:
-        case Field::Types::String:
-        case Field::Types::CustomType:
-            return true;
-        case Field::Types::Map:
-        {
-            for (const auto & element : value.safeGet<Map>())
-            {
-                if (element.getType() != Field::Types::Tuple)
-                    return false;
-
-                const auto & key_and_value = element.safeGet<Tuple>();
-                if (key_and_value.size() != 2
-                    || key_and_value[0].getType() != Field::Types::String
-                    || key_and_value[1].getType() != Field::Types::String)
-                    return false;
-            }
-            return true;
-        }
-        default:
-            return false;
-    }
+    const String text = "x = " + formatSettingValue(value);
+    Tokens tokens(text.data(), text.data() + text.size());
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    Expected expected;
+    SettingChange change;
+    return ParserSetQuery::parseNameValuePair(change, pos, expected) && pos->isEnd();
 }
 
 String convertSettingValueToString(const Field & value)

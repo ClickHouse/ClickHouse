@@ -5135,11 +5135,8 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
-    /// `ParserDictionarySettings` reads the value of a setting as a literal or as a map from strings to strings.
-    /// A JSON AST can carry a value of another kind, such as an array. It would be written to the definition of the
-    /// dictionary in a form that no parser accepts, and the stored definition could not be read again, also at the
-    /// next start of the server. Checked here because ON CLUSTER can send the query to other hosts before `createTable`
-    /// runs, and not in `ASTDictionarySettings::readJSON`, where the query is not masked in the log yet.
+    /// A JSON AST can have a value that would make the stored definition impossible to parse. It is rejected here, before the
+    /// query is sent to other hosts, and not in `readJSON`, where the query would be logged with its passwords.
     if (create.is_dictionary && create.dictionary && create.dictionary->dict_settings)
     {
         for (const auto & change : create.dictionary->dict_settings->changes)
