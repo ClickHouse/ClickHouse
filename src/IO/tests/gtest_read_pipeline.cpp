@@ -236,7 +236,6 @@ catch (...)
 
 TEST(ReadPipeline, LocalFileSourceReportedSizeDoesNotBoundEOF)
 {
-    /// The file is 5 bytes, but the reported size is 3.
     auto tmp_file = createLocalFileWithContent("hello");
     auto buf = buildLocalPipeline(tmp_file->path(), 3);
     ASSERT_NE(buf, nullptr);
@@ -246,7 +245,6 @@ TEST(ReadPipeline, LocalFileSourceReportedSizeDoesNotBoundEOF)
 }
 
 /// `DiskLocal::prepareRead` takes the size by path, and `ReadPipeline::build` opens the path later.
-/// A file that was replaced in between must be read as it is now, whatever its old size was.
 TEST(ReadPipeline, LocalFileReplacedBetweenPrepareAndOpen)
 try
 {
@@ -281,8 +279,7 @@ try
         {"O_DIRECT", LocalFSReadMethod::pread, 0, 1, true},
     };
 
-    /// The longer file does not fit into one O_DIRECT buffer. The shorter file and its old size are
-    /// below one page: a mapping of the old size reads zeros there and does not raise SIGBUS.
+    /// Reading past the end of a mapped file within its last page returns zeros, further on it raises SIGBUS.
     const std::vector<std::pair<String, String>> replacements
     {
         {String(3, 'a'), String(5000, 'b')},
@@ -330,8 +327,6 @@ catch (...)
     FAIL() << getCurrentExceptionMessage(true);
 }
 
-/// Some kernels reject an O_DIRECT read at EOF with EINVAL, so the reader must stop at the size of
-/// the opened file without a syscall.
 TEST(ReadPipeline, LocalFileSourceDirectIOStopsAtFileSize)
 try
 {
@@ -364,7 +359,7 @@ try
     EXPECT_TRUE(result == content);
     EXPECT_TRUE(buf->eof());
 
-    /// One read returns the whole file. The end is found without a second one.
+    /// A second O_DIRECT read, at EOF, would fail with EINVAL on some kernels.
     EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::ReadBufferFromFileDescriptorRead], reads_before + 1);
 #endif
 }
@@ -397,7 +392,6 @@ TEST(ReadPipeline, LocalFileSourceZeroSizeStillOpensPath)
     EXPECT_THROW(buildLocalPipeline(path, 0), DB::Exception);
 }
 
-/// The reported size must not change reader selection.
 TEST(ReadPipeline, LocalFileSourceKeepsReaderSelection)
 try
 {
