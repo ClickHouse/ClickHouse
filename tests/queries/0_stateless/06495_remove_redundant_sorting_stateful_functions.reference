@@ -33,3 +33,47 @@
 4
 3
 4
+-- HashJoin, parallel_replicas_plan_based = 1
+0	0
+1	0
+2	0
+3	0
+4	0
+0	0
+1	0
+2	0
+3	0
+4	0
+-- BlockNestedLoopJoin, parallel_replicas_plan_based = 1
+0	0
+1	0
+2	0
+3	0
+4	0
+0	0
+1	0
+2	0
+3	0
+4	0
+-- HashJoin, parallel_replicas_plan_based = 0
+0	0
+1	0
+2	0
+3	0
+4	0
+0	0
+1	0
+2	0
+3	0
+4	0
+-- BlockNestedLoopJoin, parallel_replicas_plan_based = 0
+0	0
+1	0
+2	0
+3	0
+4	0
+0	0
+1	0
+2	0
+3	0
+4	0

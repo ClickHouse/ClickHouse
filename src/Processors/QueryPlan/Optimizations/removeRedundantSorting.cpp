@@ -2,6 +2,7 @@
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -232,6 +233,18 @@ private:
             else if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step); logical_join)
             {
                 if (logical_join->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            /// The optimization runs again when the joins are already physical, see `optimizeTreeSecondPass`
+            else if (const auto * join = typeid_cast<const JoinStep *>(step); join)
+            {
+                const auto & condition = join->getJoin()->getTableJoin().getMixedJoinExpression();
+                if (condition && condition->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(step); nested_loop_join)
+            {
+                if (nested_loop_join->getCondition().hasStatefulFunctions())
                     return false;
             }
         }
