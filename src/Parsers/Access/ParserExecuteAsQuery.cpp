@@ -5,6 +5,7 @@
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/CommonParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -75,9 +76,9 @@ bool ParserExecuteAsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     return true;
 }
 
-std::map<String, Documentation> ParserExecuteAsQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExecuteAsQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["EXECUTE AS"] =
     {

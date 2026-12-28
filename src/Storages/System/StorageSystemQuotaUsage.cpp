@@ -56,26 +56,26 @@ ColumnsDescription StorageSystemQuotaUsage::getColumnsDescriptionImpl(bool add_c
 {
     ColumnsDescription description
     {
-        {"quota_name", std::make_shared<DataTypeString>(), "Quota name."},
-        {"quota_key", std::make_shared<DataTypeString>(), "Key value."}
+        {"quota_name", make_intrusive<DataTypeString>(), "Quota name."},
+        {"quota_key", make_intrusive<DataTypeString>(), "Key value."}
     };
 
     if (add_column_is_current)
-        description.add({"is_current", std::make_shared<DataTypeUInt8>(), "Quota usage for current user."});
+        description.add({"is_current", make_intrusive<DataTypeUInt8>(), "Quota usage for current user."});
 
     description.add({
         "start_time",
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
         "Start time for calculating resource consumption."
     });
     description.add({
         "end_time",
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
         "End time for calculating resource consumption."
     });
     description.add({
         "duration",
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()),
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt32>()),
         "Length of the time interval for calculating resource consumption, in seconds."
     });
 
@@ -85,16 +85,16 @@ ColumnsDescription StorageSystemQuotaUsage::getColumnsDescriptionImpl(bool add_c
         String column_name = type_info.name;
         DataTypePtr data_type;
         if (type_info.output_as_float)
-            data_type = std::make_shared<DataTypeFloat64>();
+            data_type = make_intrusive<DataTypeFloat64>();
         else
-            data_type = std::make_shared<DataTypeUInt64>();
-        description.add({column_name, std::make_shared<DataTypeNullable>(data_type), type_info.current_usage_description});
-        description.add({String("max_") + column_name, std::make_shared<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
+            data_type = make_intrusive<DataTypeUInt64>();
+        description.add({column_name, make_intrusive<DataTypeNullable>(data_type), type_info.current_usage_description});
+        description.add({String("max_") + column_name, make_intrusive<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
     }
 
-    description.add({"profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
+    description.add({"profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
         "The current consumption of each profile event the quota defines a limit over."});
-    description.add({"max_profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
+    description.add({"max_profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
         "Maximum allowed consumption of each profile event the quota defines a limit over. A value of 0 means the event is only tracked, without a limit."});
 
     return description;
@@ -123,19 +123,27 @@ void StorageSystemQuotaUsage::fillDataImpl(
     const std::vector<QuotaUsage> & quotas_usage)
 {
     size_t column_index = 0;
-    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_quota_key = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_quota_key = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
 
     ColumnUInt8::Container * column_is_current = nullptr;
     if (add_column_is_current)
-        column_is_current = &assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    {
+        column_is_current = &assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+        ++column_index;
+    }
 
     auto & column_start_time = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_start_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_start_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_end_time = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_end_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_end_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_duration = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_duration_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_duration_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
 
     IColumn * column_usage[static_cast<size_t>(QuotaType::MAX)];
     NullMap * column_usage_null_map[static_cast<size_t>(QuotaType::MAX)];
@@ -145,13 +153,17 @@ void StorageSystemQuotaUsage::fillDataImpl(
     {
         auto quota_type_i = static_cast<size_t>(quota_type);
         column_usage[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_usage_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_usage_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
         column_max[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
-    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
+    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
 
     /// A user may be governed by several quotas at once, so `is_current` is set for every
     /// quota enforced for the current user/context, not just one.

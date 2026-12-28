@@ -41,6 +41,17 @@ constexpr const char * SESSION_READONLY_NOTE
 constexpr const char * SESSION_READ_ONLY_QUERIES_NOTE
     = R"(The session is read-only: the `readonly` setting is 2, so the server accepts read-only queries (SELECT, SHOW, DESCRIBE, EXPLAIN, EXISTS) and setting changes, but rejects writes and DDL (INSERT, ALTER, DROP, CREATE, TRUNCATE, OPTIMIZE, SYSTEM, ...). run_query refuses those without asking the user, so tell the user that their session does not allow it instead of trying.)";
 
+/// The question that `? fix` asks when the last query of the user has failed. The query and its
+/// error are in the <recent_queries> block of the same message - see `AIAgent::chat`.
+constexpr const char * FIX_LAST_QUERY_QUESTION
+    = "Fix my last query: it is the latest entry of <recent_queries> above, and it failed with the error shown there. "
+      "Find the cause - check the schema or the documentation when the error is about names, types, functions or settings - "
+      "tell me briefly what was wrong, and run the corrected query. "
+      "If the query itself is correct and the error has another cause (a missing privilege, a limit, the state of the server), "
+      "explain what to do instead. "
+      "If a part of the query is shown as [HIDDEN], it is a secret that you are not given, so you cannot run the query: "
+      "show the corrected query with the same placeholder instead.";
+
 /// Prefix of the block with the user's recent queries included into the user message.
 constexpr const char * RECENT_QUERIES_HEADER
     = "The user's recent queries in this session (oldest first; results truncated to the first and last rows):";

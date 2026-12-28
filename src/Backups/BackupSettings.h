@@ -125,6 +125,18 @@ struct BackupSettings
     /// when `data_file_name_generator` is `Checksum`.
     std::optional<size_t> data_file_name_prefix_length;
 
+    /// Experimental: bundle small backup files into larger pack objects to cut the object count. Not supported with
+    /// archives, ON CLUSTER, lightweight snapshots, BACKUP FROM SNAPSHOT or deduplicate_files=0.
+    bool backup_use_packed_format = false;
+
+    /// Size a pack object is filled up to, its index included; a lone file just below backup_pack_min_size
+    /// can exceed it by one index header and entry.
+    UInt64 backup_pack_size = 33554432; /// 32 MiB
+
+    /// Files whose stored size is smaller than this get packed; files at or above it stay their own object.
+    /// Must not exceed backup_pack_size.
+    UInt64 backup_pack_min_size = 1048576; /// 1 MiB
+
     /// Should we back up data from refreshable materialized view targets?
     ///
     /// Data is skipped only for targets of refreshable views that fully

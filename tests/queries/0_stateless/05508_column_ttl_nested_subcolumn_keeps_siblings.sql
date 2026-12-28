@@ -49,7 +49,7 @@ ALTER TABLE t_nested_ttl_enum MODIFY COLUMN `n.a` Array(Enum8('ok' = 1, 'other' 
 OPTIMIZE TABLE t_nested_ttl_enum FINAL;
 SELECT 'enum', id, `n.a`, `n.b` FROM t_nested_ttl_enum ORDER BY id;
 
--- The `MATERIALIZED` subcolumns are computed from the same sizes, also in a later merge.
+-- A `MATERIALIZED` subcolumn keeps its stored value, also in a later merge, while `m` is recomputed.
 CREATE TABLE t_nested_ttl_dependent
 (
     id UInt64, ts DateTime, n Nested(a String, c String),
