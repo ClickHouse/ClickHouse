@@ -532,9 +532,10 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(
         addDummyColumnWithRowCount(header, 0);
 
     auto context_copy = createContextForDefaultExpressions();
-    auto dag = DB::evaluateMissingDefaults(
-        header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy,
-        /*save_unneeded_columns=*/ true, /*null_as_default=*/ false, /*nested_sizes_sources=*/ {}, rows_to_fill);
+    const auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+    auto dag = rows_to_fill.empty()
+        ? DB::evaluateMissingDefaults(header, requested_columns, combined_columns, context_copy)
+        : DB::evaluateMissingDefaultsAndFillRows(header, requested_columns, combined_columns, context_copy, rows_to_fill);
 
     ExpressionActionsPtr actions;
     if (dag)

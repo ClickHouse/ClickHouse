@@ -28,6 +28,20 @@ columns of the table are named as the internal ones
 1	1	x	42
 2	0	y	7
 3	1		43
+aliases in the defaults are named as the internal column and function
+1	42
+2	7
+1	43
+2	1
+1	44	1
+2	5	1
+1	42	43
+2	7	1
+a default reads a subcolumn of a missing column that is patched
+6
+100
+1	(5,'a')	6	11
+2	(2,'z')	100	102
 v2
 an input that is missing in the part is patched
 0	0	5	6	1
@@ -58,6 +72,20 @@ columns of the table are named as the internal ones
 1	1	x	42
 2	0	y	7
 3	1		43
+aliases in the defaults are named as the internal column and function
+1	42
+2	7
+1	43
+2	1
+1	44	1
+2	5	1
+1	42	43
+2	7	1
+a default reads a subcolumn of a missing column that is patched
+6
+100
+1	(5,'a')	6	11
+2	(2,'z')	100	102
 the default that replaces NULL reads another column
 a
 d0

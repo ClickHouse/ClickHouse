@@ -10,6 +10,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -463,22 +464,6 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
     return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
 }
 
-/// Whether some rows of the column `name` of the block are replaced by the default of the column of type `type`.
-bool isPartiallyFilledByDefault(
-    const Block & block, const String & name, const DataTypePtr & type, bool null_as_default, const NameToNameMap & rows_to_fill)
-{
-    return rows_to_fill.contains(name) || convertsNullToDefault(block, name, type, null_as_default);
-}
-
-/// The column of the block with `default_value` instead of the values that the block does not have.
-ASTPtr makePartialDefault(const String & name, ASTPtr default_value, const NameToNameMap & rows_to_fill)
-{
-    auto column = make_intrusive<ASTIdentifier>(name);
-    if (auto it = rows_to_fill.find(name); it != rows_to_fill.end())
-        return makeASTFunction("if", make_intrusive<ASTIdentifier>(it->second), std::move(default_value), std::move(column));
-    return makeASTFunction("ifNull", std::move(column), std::move(default_value));
-}
-
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
 {
     auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(type.getNestedType()->getName()));
@@ -495,15 +480,14 @@ void addDefaultRequiredExpressionsRecursively(
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
     bool null_as_default,
-    const NameToNameMap & nested_sizes_sources,
-    const NameToNameMap & rows_to_fill)
+    const NameToNameMap & nested_sizes_sources)
 {
     checkStackSize();
 
     bool is_column_in_query = block.has(required_column_name);
-    bool is_partially_filled = isPartiallyFilledByDefault(block, required_column_name, required_column_type, null_as_default, rows_to_fill);
+    bool convert_null_to_default = convertsNullToDefault(block, required_column_name, required_column_type, null_as_default);
 
-    if ((is_column_in_query && !is_partially_filled) || added_columns.contains(required_column_name))
+    if ((is_column_in_query && !convert_null_to_default) || added_columns.contains(required_column_name))
         return;
 
     auto column_default = columns.getDefault(required_column_name);
@@ -535,7 +519,7 @@ void addDefaultRequiredExpressionsRecursively(
                 continue;
 
             auto column_name = subcolumn->getNameInStorage();
-            if (block.has(column_name) && !isPartiallyFilledByDefault(block, column_name, subcolumn->getTypeInStorage(), null_as_default, rows_to_fill))
+            if (block.has(column_name) && !convertsNullToDefault(block, column_name, subcolumn->getTypeInStorage(), null_as_default))
                 continue;
 
             /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
@@ -572,11 +556,11 @@ void addDefaultRequiredExpressionsRecursively(
 
         auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
 
-        ASTPtr expr = makeASTFunction("_CAST", column_default_expr, required_type);
+        auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
 
-        if (is_partially_filled)
+        if (is_column_in_query && convert_null_to_default)
         {
-            expr = makePartialDefault(required_column_name, std::move(expr), rows_to_fill);
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
             /// ifNull does not respect LowCardinality.
             /// It may be fixed later or re-implemented properly for identical types.
             expr = makeASTFunction("_CAST", std::move(expr), required_type);
@@ -593,7 +577,7 @@ void addDefaultRequiredExpressionsRecursively(
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
                 columns, default_expr_list_accum, added_columns,
-                null_as_default && next_column, nested_sizes_sources, rows_to_fill);
+                null_as_default && next_column, nested_sizes_sources);
         }
     }
     else if (columns.has(required_column_name))
@@ -617,18 +601,18 @@ void addDefaultRequiredExpressionsRecursively(
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
                 columns, default_expr_list_accum, added_columns,
-                null_as_default, nested_sizes_sources, rows_to_fill);
+                null_as_default, nested_sizes_sources);
             return;
         }
 
         /// This column is required, but doesn't have default expression, so lets use "default default"
         auto default_value = column.type->getDefault();
         ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
-        if (is_partially_filled)
+        if (is_column_in_query && convert_null_to_default)
         {
             /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
             auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makePartialDefault(required_column_name, std::move(cast_expr), rows_to_fill);
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
         }
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
@@ -638,14 +622,13 @@ void addDefaultRequiredExpressionsRecursively(
 
 ASTPtr defaultRequiredExpressions(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
-    const NameToNameMap & nested_sizes_sources, const NameToNameMap & rows_to_fill)
+    const NameToNameMap & nested_sizes_sources)
 {
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(
-            block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, nested_sizes_sources, rows_to_fill);
+        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, nested_sizes_sources);
 
     if (default_expr_list->children.empty())
         return nullptr;
@@ -856,7 +839,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {}, /*rows_to_fill=*/ {});
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {});
     if (!expr_list)
         return nullptr;
     return resolveExpressionList(header, expr_list, context, columns).expression;
@@ -869,13 +852,12 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns,
     bool null_as_default,
-    const NameToNameMap & nested_sizes_sources,
-    const NameToNameMap & rows_to_fill)
+    const NameToNameMap & nested_sizes_sources)
 {
-    if (!columns.hasDefaults() && rows_to_fill.empty() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
+    if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources, rows_to_fill);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, columns);
 }
 
@@ -926,6 +908,80 @@ NameSet getColumnsReadByDefault(
         }
     }
     return result;
+}
+
+ActionsDAG evaluateMissingDefaultsAndFillRows(
+    const Block & header,
+    const NamesAndTypesList & required_columns,
+    const ColumnsDescription & columns,
+    ContextPtr context,
+    const NameToNameMap & rows_to_fill)
+{
+    const auto column_defaults = columns.getDefaults();
+    const auto if_function = FunctionFactory::instance().get("if", context);
+
+    Block available_columns;
+    for (const auto & column : header)
+        if (!rows_to_fill.contains(column.name))
+            available_columns.insert(column);
+
+    ActionsDAG dag(header.getNamesAndTypesList());
+
+    auto add_missing_columns = [&](const NamesAndTypesList & missing_columns)
+    {
+        /// A constant is calculated again, because it is not a constant for the expressions that read it as a column.
+        std::erase_if(dag.getOutputs(), [](const auto * output) { return output->type != ActionsDAG::ActionType::INPUT && output->column; });
+
+        Block block;
+        for (const auto * output : dag.getOutputs())
+            block.insert({nullptr, output->result_type, output->result_name});
+
+        auto expr_list = defaultRequiredExpressions(block, missing_columns, columns, /*null_as_default=*/ false, /*nested_sizes_sources=*/ {});
+        if (auto missing_columns_dag = createExpressionsAnalyzer(block, expr_list, /*save_unneeded_columns=*/ true, context, columns))
+        {
+            dag.mergeInplace(createSubcolumnsExtractionActions(block, missing_columns_dag->getRequiredColumnsNames(), context, &columns));
+            dag.mergeInplace(std::move(*missing_columns_dag));
+        }
+    };
+
+    NameSet filled_columns;
+    std::function<void(const String &)> fill_rows = [&](const String & name)
+    {
+        checkStackSize();
+
+        if (!filled_columns.insert(name).second)
+            return;
+
+        const auto * values = &dag.findInOutputs(name);
+        const ActionsDAG::Node * default_values = nullptr;
+        const auto & type = values->result_type;
+
+        if (column_defaults.contains(name))
+        {
+            auto read_columns = getColumnsReadByDefault(name, columns, column_defaults, available_columns);
+            for (const auto & [other_name, _] : rows_to_fill)
+                if (read_columns.contains(other_name) || read_columns.contains(Nested::extractTableName(other_name)))
+                    fill_rows(other_name);
+
+            dag.removeFromOutputs(name);
+            add_missing_columns({{name, type}});
+            default_values = &dag.findInOutputs(name);
+        }
+        else
+        {
+            default_values = &dag.addColumn(type->createColumnConstWithDefaultValue(0), type, "default_value");
+        }
+
+        const auto & rows = dag.findInOutputs(rows_to_fill.at(name));
+        const auto & filled = dag.addFunction(if_function, {&rows, default_values, values}, /*result_name=*/ {});
+        dag.addOrReplaceInOutputs(dag.addCast(filled, type, name, context));
+    };
+
+    for (const auto & [name, _] : rows_to_fill)
+        fill_rows(name);
+
+    add_missing_columns(required_columns);
+    return dag;
 }
 
 NameToNameMap getNestedSizesSources(

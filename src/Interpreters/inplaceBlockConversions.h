@@ -46,8 +46,6 @@ void setRowsOfColumn(Block & rows_of_columns, const String & column_name, Padded
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
 /// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
-/// The columns in `rows_to_fill` have only some of the values: the default replaces the others, which are set in the
-/// `UInt8` column of the header with the mapped name.
 /// Return nullptr if no actions required.
 std::optional<ActionsDAG> evaluateMissingDefaults(
     const Block & header,
@@ -56,8 +54,18 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true,
     bool null_as_default = false,
-    const NameToNameMap & nested_sizes_sources = {},
-    const NameToNameMap & rows_to_fill = {});
+    const NameToNameMap & nested_sizes_sources = {});
+
+/// The same for a header where the columns in `rows_to_fill` have only some of the values. Their defaults replace the
+/// others, which are set in the `UInt8` column of the header with the mapped name.
+/// Such a default is analyzed on its own, as if the column was missing, and only its result is combined with the values:
+/// in a common expression, an alias inside the default could hide the column with the rows or the function `if`.
+ActionsDAG evaluateMissingDefaultsAndFillRows(
+    const Block & header,
+    const NamesAndTypesList & required_columns,
+    const ColumnsDescription & columns,
+    ContextPtr context,
+    const NameToNameMap & rows_to_fill);
 
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.

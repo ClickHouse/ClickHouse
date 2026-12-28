@@ -191,7 +191,7 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
-    /// See `DB::evaluateMissingDefaults` for `rows_to_fill`.
+    /// See `DB::evaluateMissingDefaultsAndFillRows` for `rows_to_fill`.
     /// They are analyzed once for all blocks of the same structure.
     [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(
         const Block & input, const NameToNameMap & rows_to_fill, const NamesAndTypesList & requested_columns) const;

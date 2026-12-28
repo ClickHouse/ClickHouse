@@ -87,6 +87,33 @@ INSERT INTO t_lwu_pending (id, a, __rows_to_fill_a) VALUES (3, 43, 1);
 SELECT * FROM t_lwu_pending WHERE id = 3;
 DROP TABLE t_lwu_pending SYNC;
 
+SELECT 'aliases in the defaults are named as the internal column and function';
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2);
+ALTER TABLE t_lwu_pending
+    ADD COLUMN a UInt64 DEFAULT (7 AS __rows_to_fill_a),
+    ADD COLUMN b UInt64 DEFAULT length(arrayMap(((x, y, z) -> y) AS if, [1], [2], [3])),
+    ADD COLUMN c UInt64 DEFAULT 5,
+    ADD COLUMN d UInt64 DEFAULT (0 AS __rows_to_fill_c) + 1;
+UPDATE t_lwu_pending SET a = 42, b = 43, c = 44 WHERE id = 1;
+SELECT id, a FROM t_lwu_pending ORDER BY id;
+SELECT id, b FROM t_lwu_pending ORDER BY id;
+SELECT id, c, d FROM t_lwu_pending ORDER BY id;
+ALTER TABLE t_lwu_pending MATERIALIZE COLUMN a SETTINGS mutations_sync = 2;
+ALTER TABLE t_lwu_pending MATERIALIZE COLUMN b SETTINGS mutations_sync = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id SETTINGS apply_patch_parts = 0;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'a default reads a subcolumn of a missing column that is patched';
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2);
+ALTER TABLE t_lwu_pending ADD COLUMN t Tuple(x UInt64, y String) DEFAULT (id, 'z'), ADD COLUMN s UInt64 DEFAULT t.x + 1, ADD COLUMN r UInt64 DEFAULT t.x + s;
+UPDATE t_lwu_pending SET t = (5, 'a') WHERE id = 1;
+UPDATE t_lwu_pending SET s = 100 WHERE id = 2;
+SELECT s FROM t_lwu_pending ORDER BY id;
+SELECT id, t, s, r FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
 {% endfor -%}
 
 SELECT 'the default that replaces NULL reads another column';
