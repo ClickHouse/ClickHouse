@@ -3,7 +3,7 @@
 #include <algorithm>
 
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>

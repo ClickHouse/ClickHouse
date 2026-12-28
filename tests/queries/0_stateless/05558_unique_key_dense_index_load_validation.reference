@@ -8,3 +8,7 @@ duplicate key rows	0
 duplicate key detached	1
 readonly load fails 1
 repeated key merge fails 1
+damaged data block rows	1000
+stale index rows	2
+indexes rebuilt	1
+insert into a damaged data block fails 1
