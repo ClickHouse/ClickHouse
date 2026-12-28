@@ -1070,7 +1070,7 @@ static String getUnqualifiedWriteTarget(const IAST & query, const NameToNameMap 
 
     /// Substitute on a copy of the whole query, as on the server. `SETTINGS param_*` on the
     /// statement or an enclosing `EXPLAIN` can override the destination for this query only.
-    auto resolved = query.clone();
+    ASTPtr resolved = query.clone();
     ReplaceQueryParameterVisitor(parameters).visit(resolved);
     const auto * resolved_statement = unwrapExplain(resolved.get());
     if (const auto * insert = resolved_statement->as<ASTInsertQuery>())

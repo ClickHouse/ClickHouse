@@ -1479,7 +1479,7 @@ void AlterCommand::apply(
             RenameColumnData check_data{column_name, rename_to};
             for (const auto & alias : getAliasesUsedOnInsert(metadata.columns))
             {
-                auto expression = metadata.columns.get(alias).default_desc.expression->clone();
+                ASTPtr expression = metadata.columns.get(alias).default_desc.expression->clone();
                 const auto hash_before = expression->getTreeHash(/*ignore_aliases=*/ false);
                 RenameColumnVisitor(check_data).visit(expression);
                 if (expression->getTreeHash(/*ignore_aliases=*/ false) == hash_before)
