@@ -4,7 +4,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLGuard.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
@@ -144,6 +144,9 @@ public:
     DDLGuardPtr getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout);
     /// Get an object that protects the database from concurrent DDL queries all tables in the database
     std::unique_lock<SharedMutex> getExclusiveDDLGuardForDatabase(const String & database);
+    /// The same for two databases. Does not hold the lock of one database while it waits for the other.
+    std::pair<std::unique_lock<SharedMutex>, std::unique_lock<SharedMutex>> getExclusiveDDLGuardsForDatabases(
+        const String & first_database, const String & second_database) TSA_NO_THREAD_SAFETY_ANALYSIS;
 
     /// We need special synchronization between DROP/DETACH DATABASE and SYSTEM RESTART REPLICA
     /// because IStorage::flushAndPrepareForShutdown cannot be protected by DDLGuard (and a race with IStorage::startup is possible)
@@ -153,6 +156,12 @@ public:
 
     void assertDatabaseExists(const String & database_name) const;
     void assertDatabaseDoesntExist(const String & database_name) const;
+
+    /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
+    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
+    /// so a query that names this database (as the database of a table, as a source of a database engine,
+    /// as the database of a view target) is refused.
+    static void assertNotTemporaryDatabase(std::string_view database_name);
 
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;
@@ -186,6 +195,21 @@ public:
         const String & new_name,
         const Strings & tables_in_database,
         const RecomputedDependenciesByTable & recomputed_dependencies);
+
+    /// A database getting a new name, with the tables that are re-keyed under it.
+    struct DatabaseRename
+    {
+        String old_name;
+        String new_name;
+        Strings tables;
+        /// The dependencies of the tables recomputed against `new_name`, applied in place of the re-keyed ones.
+        RecomputedDependenciesByTable recomputed_dependencies = {};
+    };
+    using DatabaseRenames = std::vector<DatabaseRename>;
+
+    /// Renames the databases in one step. A new name may be the old name of another database of the list.
+    /// The sources of materialized views keep their names if `keep_source_view_dependencies`, as in `EXCHANGE TABLES`.
+    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies);
 
     /// database_name must be not empty
     DatabasePtr getDatabase(std::string_view database_name) const;
@@ -281,8 +305,8 @@ public:
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
-        StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
-    void undropTable(StorageID table_id, std::function<void()> throw_if_cancelled = {});
+        const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
+    void undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled = {});
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
 
@@ -319,6 +343,7 @@ public:
         const String & new_database_name,
         const Strings & tables_in_database,
         const RecomputedDependenciesByTable & recomputed_dependencies);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependencies(const DatabaseRenames & renames);
 
     struct TableMarkedAsDropped
     {
@@ -327,6 +352,12 @@ public:
         DiskPtr db_disk;
         String metadata_path;
         time_t drop_time{};
+        /// Set when the storage object could not be materialized but the metadata
+        /// signals that table data lives on shared object storage (for example,
+        /// `MergeTree` with `leader_election = 1`). In that case `dropTableFinally`
+        /// must fail close: it must not run `removeRecursive` against disks because
+        /// the data is shared with another node that still owns the lease.
+        bool skip_disk_cleanup = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 
@@ -358,11 +389,7 @@ private:
     /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
     void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
-    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-        const String & old_database_name,
-        const String & new_database_name,
-        const Strings & tables_in_database,
-        const RecomputedDependenciesByTable & recomputed_dependencies) const TSA_REQUIRES(databases_mutex);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(const DatabaseRenames & renames) const TSA_REQUIRES(databases_mutex);
 
     /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
     /// Always returns a guard, check `ownsTableLock` for the outcome.

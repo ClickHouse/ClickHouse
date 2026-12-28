@@ -8,7 +8,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
@@ -376,6 +376,7 @@ namespace
         /// Like in the analyzer, a table function which is not registered is a call of a parameterized view,
         /// e.g. `pv(id = 1)` or `db.pv(id = 1)`. A bare name is not qualified in the stored definition and is resolved
         /// against the current database of the query which runs it, so against `execution_database`.
+        /// A name quoted as one identifier, `` `a.b`(...) ``, can also be a view `a.b` of the current database, so it is not recorded.
         void visitParameterizedViewCall(const IAST & table_function)
         {
             const auto * function = table_function.as<ASTFunction>();
@@ -383,9 +384,12 @@ namespace
                 return;
 
             Identifier identifier{function->name};
-            if (identifier.getPartsSize() == 1)
-                dependencies.emplace(QualifiedTableName{execution_database, identifier[0]});
-            else if (identifier.getPartsSize() == 2)
+            if (!function->isCompoundName())
+            {
+                if (identifier.getPartsSize() == 1)
+                    dependencies.emplace(QualifiedTableName{execution_database, identifier[0]});
+            }
+            else if (identifier.getPartsSize() == 2 && !identifier[0].empty() && !identifier[1].empty())
                 dependencies.emplace(QualifiedTableName{identifier[0], identifier[1]});
         }
 

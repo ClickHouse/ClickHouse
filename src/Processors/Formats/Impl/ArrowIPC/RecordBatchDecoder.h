@@ -151,7 +151,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
 
 /// Decodes a column the writer had no Arrow mapping for and wrote with `serializeBinary`, back into the type
 /// its `clickhouse.opaque` tag names. Returns null when the field is not one, or names a type other than
-/// `to_no_null`, leaving the bytes to be read as `String`.
+/// `to_no_null` (read as a stored type), leaving the bytes to be read as `String`.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ColumnString & str,
     const std::optional<NullMapView> & null_map,
@@ -164,9 +164,9 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
 /// nested field by the same rules, or a leaf the decoder converted comes back to a rewrite that
 /// cannot see it.
 
-/// Strips the outer `Nullable`/`LowCardinality` wrappers off a requested-type hint so the underlying
-/// type (number, Array, Tuple, Map) can be inspected: `removeLowCardinalityAndNullable` accepting an
-/// absent hint.
+/// Strips the outer `Nullable`/`LowCardinality` wrappers and `SimpleAggregateFunction` off a requested-type
+/// hint so the underlying type (number, Array, Tuple, Map) can be inspected; accepts an absent hint. The
+/// result may be a new type that `type` does not own.
 DataTypePtr stripHint(const DataTypePtr & type);
 
 /// The requested type hint for the element of an Array-like field, or null when the hint is not an Array.
@@ -348,10 +348,10 @@ private:
     /// lengths before decoding. Otherwise, skips unrequested values without reading their buffers.
     /// With `validate_lengths`, also collects the non-nullable fields with nulls into `undeclared_null_fields`.
     void advanceField(const ArrowField & field, bool validate_lengths = false);
-    /// Converts the buffers of `fields` in the current batch from big-endian to little-endian in place: walks
+    /// Converts the buffers of `fields` in the current batch to the byte order of the host in place: walks
     /// them in layout order with `advanceField`, which byte-swaps every buffer it passes, then rewinds the
-    /// cursors. `prepareBuffers` has already copied a big-endian batch's buffers into `decompressed_body`.
-    void convertBuffersFromBigEndian(const ArrowField * fields, size_t count);
+    /// cursors. `prepareBuffers` has already copied the buffers of such a batch into `decompressed_body`.
+    void convertBuffersToNativeEndian(const ArrowField * fields, size_t count);
     ColumnPtr decodeInner(
         const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path,
         size_t list_depth, const std::optional<NullMapView> & invisible_rows);
@@ -446,8 +446,7 @@ private:
     /// For BinaryView/Utf8View columns: the per-field count of variadic data buffers.
     VectorWithMemoryTracking<Int64> variadic_counts;
     size_t variadic_index = 0;
-    /// Set during `convertBuffersFromBigEndian`: `advanceField` byte-swaps the buffers it passes.
-    bool swap_from_big_endian = false;
+    bool swap_bytes = false;
     UnorderedSetWithMemoryTracking<const ArrowField *> undeclared_null_fields;
 };
 
