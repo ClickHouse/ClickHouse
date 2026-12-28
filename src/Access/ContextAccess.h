@@ -162,23 +162,19 @@ public:
     /// Throws READONLY if the current session is in readonly mode and so cannot change grants.
     void checkCanChangeGrants() const;
 
-    /// Whether the current user is allowed to know if there is a role, a user, or any of them with this name.
-    /// They are used before the name is resolved, so an error does not tell whether it exists. Add nothing to `used_privileges`.
+    /// Whether the current user is allowed to know if a role or a user with this name exists. Adds nothing to `used_privileges`.
     bool isRoleVisible(const String & role_name) const;
     bool isUserVisible(const String & user_name) const;
     bool isUserOrRoleVisible(const String & name) const;
 
-    /// Throws the same exception for a role that is not visible and for a role that does not exist.
     void checkRolesAreVisible(const Strings & role_names) const;
 
-    /// Whether the current user can grant anything in this session: an access right or a role.
     bool hasAnyGrantOrAdminOption() const;
 
-    /// Whether `GRANTEES` of the current user is not a finite list. `GRANTEES ANY EXCEPT ...` is not one: it allows a name that does not exist.
+    /// True for `GRANTEES ANY EXCEPT ...` too: it allows a name that does not exist.
     bool canGrantToAnyName() const;
 
-    /// Same as `checkGranteesAreAllowed`, but by names, and only for the names that are not visible to the current user:
-    /// throws the same exception for a name that is not in the list of `GRANTEES` and for a name that does not exist.
+    /// Same as `checkGranteesAreAllowed`, but by names: a name that is neither visible nor in `GRANTEES` gets the error of a missing one.
     void checkGranteesAreAllowedByNames(const Strings & names) const;
 
     /// Checks access of grants with parameter where a filter can be applied.

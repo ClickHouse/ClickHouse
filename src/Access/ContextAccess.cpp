@@ -1367,7 +1367,6 @@ bool ContextAccess::isUserOrRoleVisible(const String & name) const
     if (access_control->find<Role>(name))
         return isRoleVisible(name);
 
-    /// It is neither a user nor a role, and to know that both rights are needed.
     return isUserVisible(name) && isRoleVisible(name);
 }
 
@@ -1412,7 +1411,6 @@ void ContextAccess::checkGranteesAreAllowedByNames(const Strings & names) const
         if (isUserOrRoleVisible(name))
             continue;
 
-        /// The user is looked up first, as in `RolesOrUsersSet`.
         auto id = access_control->find<User>(name);
         if (!id)
             id = access_control->find<Role>(name);

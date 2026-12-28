@@ -123,8 +123,7 @@ namespace
         }
     }
 
-    /// Checks what does not need the ids of the roles and the grantees, so that a name that the current user cannot see gets the same
-    /// error whether it exists or not.
+    /// A name that the current user cannot see must get the same error whether it exists or not.
     void checkAccessBeforeResolvingNames(
         const ContextAccessWrapper & current_user_access,
         const ASTGrantQuery & query,
@@ -148,14 +147,12 @@ namespace
         if (!query.is_revoke)
             current_user_access.checkAdminOptionByNames(role_names);
 
-        /// Whoever can grant to anyone can find out if a user or a role exists by granting to that name, but a user with a list of
-        /// `GRANTEES` cannot find out about the names outside it. `REVOKE` does not require the grant option for a right that the
-        /// grantee does not have, so it is decided later, when the grantees are known.
+        /// Whoever can grant to anyone can find out if a name exists by granting to it.
+        /// `REVOKE` does not require the grant option for a right that the grantee does not have, so it is checked later.
         if (current_user_access.hasAnyGrantOrAdminOption())
         {
             if (!current_user_access.canGrantToAnyName())
             {
-                /// `ALL` always throws here, see `can_see_all_grantees`.
                 if (query.grantees->all)
                     current_user_access.checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
                 current_user_access.checkGranteesAreAllowedByNames(query.grantees->getNamesToResolve());
@@ -171,7 +168,7 @@ namespace
         current_user_access.checkGrantOption(elements_to_revoke);
         current_user_access.checkAdminOptionByNames(role_names);
 
-        /// The query requires nothing else, for example `GRANT USAGE` or `REVOKE ALL`. This always throws: with both rights every name is visible.
+        /// This always throws: with both rights every name is visible.
         current_user_access.checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
     }
 

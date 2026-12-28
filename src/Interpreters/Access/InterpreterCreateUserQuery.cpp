@@ -382,8 +382,7 @@ BlockIO InterpreterCreateUserQuery::execute()
     if (query.global_valid_until)
         global_valid_until = getValidUntilFromAST(query.global_valid_until, valid_until_context, query.global_valid_until_is_interval, valid_for_base_time);
 
-    /// Checks the admin option before the names are resolved if some of the roles are not visible to the current user,
-    /// so that the error does not tell whether they exist.
+    /// Must be called before the names are resolved: the error must not tell whether a hidden role exists.
     auto check_admin_option_for_hidden_roles = [&](const ASTRolesOrUsersSet & roles)
     {
         if (!std::ranges::all_of(roles.getNamesToResolve(), [&](const String & name) { return access->isRoleVisible(name); }))
