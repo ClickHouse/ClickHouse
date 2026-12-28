@@ -2517,12 +2517,13 @@ def test_cluster_function(started_cluster, storage_type):
                 f"SELECT count() FROM {table_function}"
             )
         )
-        assert "1\taa\n"
-        "2\tbb\n"
-        "3\tcc\n"
-        "4\taa\n"
-        "5\tbb\n" == instance.query(
-            f"SELECT * FROM {table_function} ORDER BY a"
+        assert (
+            "1\taa\n"
+            "2\tbb\n"
+            "3\tcc\n"
+            "4\taa\n"
+            "5\tbb\n"
+            == instance.query(f"SELECT * FROM {table_function} ORDER BY a")
         )
 
 
@@ -3517,7 +3518,9 @@ def list_delta_data_files(started_cluster, storage_type, path):
     return sorted(
         name
         for name in names
-        if name.endswith("parquet") and not name.endswith("snappy.parquet")
+        if name.endswith("parquet")
+        and not name.endswith("snappy.parquet")
+        and "_delta_log/" not in name
     )
 
 
@@ -3790,11 +3793,16 @@ def test_concurrent_queries(started_cluster, partitioned):
         assert "commit conflict at version" in e
 
     s3_objects = list(minio_client.list_objects(bucket, result_file, recursive=True))
+    object_names = {obj.object_name for obj in s3_objects}
+    assert f"{result_file}/_delta_log/00000000000000000010.checkpoint.parquet" in object_names, object_names
+    assert f"{result_file}/_delta_log/_last_checkpoint" in object_names, object_names
     file_names = []
     for obj in s3_objects:
         print(f"File: {obj.object_name}")
-        if obj.object_name.endswith("parquet") and not obj.object_name.endswith(
-            "snappy.parquet"
+        if (
+            obj.object_name.endswith("parquet")
+            and not obj.object_name.endswith("snappy.parquet")
+            and "_delta_log/" not in obj.object_name
         ):
             file_names.append(obj.object_name)
     if partitioned:

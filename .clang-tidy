@@ -21,8 +21,7 @@ Checks: [
 
   '-boost-use-ranges',
 
-  '-bugprone-assignment-in-if-condition', # alias of `bugprone-assignment-in-selection-statement`
-  '-bugprone-assignment-in-selection-statement',
+  '-bugprone-assignment-in-if-condition', # stricter than `bugprone-assignment-in-selection-statement` (which is enabled): also flags `if ((x = f()) != 0)`
   '-bugprone-branch-clone',
   '-bugprone-derived-method-shadowing-base-method',
   '-bugprone-easily-swappable-parameters',

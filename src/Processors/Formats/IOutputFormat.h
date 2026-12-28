@@ -93,6 +93,9 @@ public:
 
     void finalize();
 
+    /// `finalize` without taking `writing_mutex`, for a caller that is the only user of the format.
+    void finalizeUnlocked();
+
     virtual bool expectMaterializedColumns() const { return true; }
     virtual bool supportsSpecialSerializationKinds() const { return false; }
 
@@ -121,6 +124,8 @@ public:
     /// query-finish logging - so those trailing server logs are captured too. When deferred, the
     /// caller is responsible for calling `getFraming()->finalize()`.
     void deferFramingFinalize() { framing_finalize_deferred = true; }
+
+    bool isFinalized() const { return finalized; }
 
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }
@@ -174,8 +179,6 @@ protected:
             need_write_suffix = false;
         }
     }
-
-    void finalizeUnlocked();
 
     virtual void flushImpl();
 

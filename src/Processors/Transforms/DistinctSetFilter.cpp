@@ -282,7 +282,7 @@ namespace
 /// cancellation flag (`filterImpl`) discards the filter together with the rest of the chunk.
 /// The hashing state is built per polled batch, so whole-chunk key preparation (e.g. packing composite
 /// fixed-width keys) is bounded by the same number of rows as the row loop.
-template <typename Method>
+template <typename Method, typename State>
 size_t buildDistinctFilter(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -291,6 +291,7 @@ size_t buildDistinctFilter(
     const size_t rows,
     SetVariants & variants,
     const IColumn::Filter * mask,
+    bool asks_few_rows,
     const std::atomic<bool> * cancellation_flag)
 {
     if (mask)
@@ -304,9 +305,10 @@ size_t buildDistinctFilter(
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
-            ColumnsHashing::SubRangeState<typename Method::State> state(
+            ColumnsHashing::SubRangeState<State> state(
                 key_columns, key_sizes, /*context=*/ nullptr,
-                ColumnsHashing::RowRange{.begin = begin, .end = end, .skips_rows = true});
+                ColumnsHashing::RowRange{
+                    .begin = begin, .end = end, .skips_rows = true, .asks_few_rows = asks_few_rows});
             for (size_t i = begin; i < end; ++i)
             {
                 if (!(*mask)[i])
@@ -332,8 +334,10 @@ size_t buildDistinctFilter(
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
-            ColumnsHashing::SubRangeState<typename Method::State> state(
-                key_columns, key_sizes, /*context=*/ nullptr, ColumnsHashing::RowRange{.begin = begin, .end = end});
+            ColumnsHashing::SubRangeState<State> state(
+                key_columns, key_sizes, /*context=*/ nullptr,
+                ColumnsHashing::RowRange{
+                    .begin = begin, .end = end, .asks_few_rows = asks_few_rows});
             for (size_t i = begin; i < end; ++i)
             {
                 auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
@@ -740,8 +744,18 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
             processed_rows = buildDistinctFilterWithInsertionCheck(
                 method, column_ptrs, key_sizes, filter_values, num_rows, *data, *can_insert);
         else
-            processed_rows = buildDistinctFilter(
-                method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask, cancellation_flag);
+        {
+            using Method = std::decay_t<decltype(method)>;
+            ColumnsHashing::withStateForAskedRows<typename Method::State>(
+                num_rows,
+                mask != nullptr,
+                [&] { return countBytesInFilter(*mask); },
+                [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+                {
+                    processed_rows = buildDistinctFilter<Method, State>(
+                        method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask, asks_few_rows, cancellation_flag);
+                });
+        }
     });
 
     /// The bulk path abandons the rest of the chunk once it observes a cancellation. Its caller

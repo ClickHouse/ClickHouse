@@ -155,6 +155,15 @@ void ACLMap::addUsage(ACLId acl_id)
     numToAcl(acl_id).usage++;
 }
 
+void ACLMap::addUsage(ACLId acl_id, uint64_t count)
+{
+    if (acl_id == 0 || count == 0)
+        return;
+
+    std::shared_lock shared_lock(map_mutex);
+    numToAcl(acl_id).usage += count;
+}
+
 void ACLMap::removeUsage(ACLId acl_id)
 {
     if (acl_id == 0)

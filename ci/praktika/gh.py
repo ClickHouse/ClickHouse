@@ -1633,9 +1633,11 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
-    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
         """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
         the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
 
         Returns the unified diff as `diff` and the commits it is between: `head_sha`,
         `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
@@ -1643,11 +1645,14 @@ class GH:
         """
         if not repo:
             repo = _Environment.get().REPOSITORY
-        metadata = json.loads(
-            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
-        )
-        base_sha = metadata["base"]["sha"]
-        head_sha = head_sha or metadata["head"]["sha"]
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
         compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
@@ -1890,37 +1895,19 @@ class GH:
         return cls.do_command_with_retries(command)
 
     @classmethod
-    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False, admin=False):
-        """Merge PR #`pr`. With `admin`, merge right away with administrator
-        privileges: required checks are not awaited and the merge queue on the
-        base branch is bypassed. Only for automation that has already decided
-        the change must land immediately, such as reverting a broken merge.
-
-        `admin` never asks `gh` to delete the branch, whatever `keep_branch`
-        says, because `gh` refuses the two together -- see the comment below."""
+    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False):
         if not repo:
             repo = _Environment.get().REPOSITORY
         if not pr:
             pr = _Environment.get().PR_NUMBER
 
         extra_args = ""
-        # `gh` rejects `--delete-branch` outright whenever the base branch has a
-        # merge queue enabled -- "Cannot use `-d` or `--delete-branch` when merge
-        # queue enabled" -- and it rejects it even next to `--admin`, which is the
-        # flag that bypasses that very queue: the check looks at the branch setting
-        # and not at what the merge is about to do. Asking for both fails the merge
-        # itself, so an `admin` merge does not ask. Nothing is lost by that: the
-        # merge is immediate rather than queued, and GitHub removes the head branch
-        # on its own wherever the repository has `delete_branch_on_merge` set, which
-        # is where this is used.
-        if not keep_branch and not admin:
+        if not keep_branch:
             extra_args += " --delete-branch"
         if squash:
             extra_args += " --squash"
         else:
             extra_args += " --merge"
-        if admin:
-            extra_args += " --admin"
 
         cmd = f"gh pr merge {pr} --repo {repo} {extra_args}"
         return cls.do_command_with_retries(cmd)
@@ -2122,11 +2109,12 @@ class GH:
         info: str = ""
         comment: str = ""
         extra_links: List[tuple] = dataclasses.field(default_factory=list)
+        # Failed tests left out of `failed_results`.
+        not_shown: int = 0
 
         @classmethod
         def from_result(cls, result: Result, sha=""):
             MAX_TEST_CASES_PER_JOB = 10
-            MAX_JOBS_PER_SUMMARY = 10
 
             def flatten_results(results):
                 for r in results:
@@ -2215,19 +2203,13 @@ class GH:
                     if r.is_completed() and not r.is_ok()
                 ]
                 if len(failed_result.failed_results) > MAX_TEST_CASES_PER_JOB:
-                    remaining = (
+                    failed_result.not_shown = (
                         len(failed_result.failed_results) - MAX_TEST_CASES_PER_JOB
                     )
-                    note = f"{remaining} more test cases not shown"
                     failed_result.failed_results = failed_result.failed_results[
                         :MAX_TEST_CASES_PER_JOB
                     ]
-                    failed_result.failed_results.append(cls(name=note, status=""))
                 summary.failed_results.append(failed_result)
-            if len(summary.failed_results) > MAX_JOBS_PER_SUMMARY:
-                remaining = len(summary.failed_results) - MAX_JOBS_PER_SUMMARY
-                summary.failed_results = summary.failed_results[:MAX_JOBS_PER_SUMMARY]
-                print(f"NOTE: {remaining} more jobs not shown in PR comment")
             def _shared_job_label(names):
                 if len(names) == 1:
                     return names[0]
@@ -2276,62 +2258,107 @@ class GH:
                 return str(text).replace("|", "\\|").replace("#", "\\#")
 
             if self.status == Result.Status.OK:
-                symbol = "✅"  # Green check mark
+                badge = status_badge("ci-passed", "CI passed")
             elif self.status == Result.Status.FAIL:
-                symbol = "❌"  # Red cross mark
+                badge = status_badge("ci-failed", "CI failed")
             else:
-                symbol = "⏳"  # Hourglass (in progress)
+                badge = status_badge("ci-running", "CI running")
 
-            body = f"**Summary:** {symbol}\n"
-            # Render each extra_links group as a plain bullet under the Summary
+            # Jobs in the table: failed ones, and skipped ones that explain why.
+            shown = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
+            dropped = [r for r in self.failed_results if r.status == Result.Status.DROPPED]
+            n_failed = sum(r.status in (Result.Status.FAIL, Result.Status.ERROR) for r in shown)
+            counts = [f"{n} {what}" for n, what in ((n_failed, "failed"), (len(dropped), "skipped")) if n]
+            body = " · ".join([badge, *counts]) + "\n\n"
+            # Render each extra_links group as a plain bullet under the badge
             # line. Keeping the (un-bolded) job-name prefix tells the reader
             # which job(s) the labels came from without adding extra weight.
             for job_name, links_md in self.extra_links:
                 body += f"- {job_name}: {links_md}\n"
-            if self.failed_results:
-                # Blank line so the failure section isn't parsed as continuation
-                # of the Summary paragraph or the preceding bullet list.
+            if not ((pr_number or branch) and sha and workflow_name) and self.failed_results:
+                info = Info()
+                pr_number = info.pr_number
+                sha = info.sha
+                workflow_name = info.workflow_name
+                branch = info.git_branch
+
+            def short_name(name):
+                """`name` cut in the middle to `SUMMARY_TEST_NAME_LENGTH`, with the whole name on hover."""
+                if len(name) <= SUMMARY_TEST_NAME_LENGTH:
+                    return escape_pipes(name)
+                tail = (SUMMARY_TEST_NAME_LENGTH - 1) // 2
+                short = f"{name[:SUMMARY_TEST_NAME_LENGTH - 1 - tail]}…{name[-tail:]}"
+                # Only `|` is escaped: a backslash before `#` would show inside the HTML.
+                return f'<span title="{html.escape(name)}">{html.escape(short)}</span>'.replace("|", "\\|")
+
+            def job_url(job):
+                return Info.get_specific_report_url_static(pr_number, branch, sha, job.name, workflow_name)
+
+            if shown:
+                # Blank line so the table isn't parsed as continuation
+                # of the badge paragraph or the preceding bullet list.
                 body += "\n"
-                if len(self.failed_results) > 15:
-                    # Unindented + terminated with a blank line, otherwise the
-                    # 4-space indent turns this into an indented code block that
-                    # swallows the table that follows.
-                    body += f"*15 failures out of {len(self.failed_results)} shown*:\n\n"
-                    self.failed_results = self.failed_results[:15]
-                body += "|job_name|test_name|status|info|comment|\n"
-                body += "|:--|:--|:-:|:--|:--|\n"
-                if not ((pr_number or branch) and sha and workflow_name):
-                    info = Info()
-                    pr_number = info.pr_number
-                    sha = info.sha
-                    workflow_name = info.workflow_name
-                    branch = info.git_branch
-                for failed_result in self.failed_results:
-                    job_report_url = Info.get_specific_report_url_static(
-                        pr_number,
-                        branch,
-                        sha,
-                        failed_result.name,
-                        workflow_name,
-                    )
-                    body += "|[{}]({})|{}|{}|{}|{}|\n".format(
-                        failed_result.name,
-                        job_report_url,
-                        "",
-                        failed_result.status,
-                        failed_result.info or "",
-                        failed_result.comment or "",
-                    )
-                    if failed_result.failed_results:
-                        for sub_failed_result in failed_result.failed_results:
-                            body += "|{}|{}|{}|{}|{}|\n".format(
-                                "",
-                                escape_pipes(sub_failed_result.name),
-                                sub_failed_result.status,
-                                escape_pipes(sub_failed_result.info or ""),
-                                escape_pipes(sub_failed_result.comment or ""),
-                            )
+                # A job is shown in the row of its notes or of its first failed
+                # test; a status other than FAIL is named next to the test. Past the first
+                # failed tests of a job, one row counts the others.
+                body += "|Job|Test|Details|\n"
+                body += "|:--|:--|:--|\n"
+                for job in shown[:SUMMARY_JOBS]:
+                    rows = [
+                        (short_name(r.name), r.status, escape_pipes(r.info or ""), escape_pipes(r.comment or ""))
+                        for r in job.failed_results[:SUMMARY_TESTS_PER_JOB]
+                    ] or [("", job.status, job.info or "", job.comment or "")]
+                    more = len(job.failed_results[SUMMARY_TESTS_PER_JOB:]) + job.not_shown
+                    if more:
+                        rows.append((f"[+{more} more]({job_url(job)})", "", "", ""))
+                    job_cell = f"[{job.name}]({job_url(job)})"
+                    if job.failed_results:
+                        # The job's own status, and its notes, such as a known issue, in a row of their own.
+                        if job.status != Result.Status.FAIL:
+                            job_cell += f" `{job.status}`"
+                        notes = " ".join(x for x in (job.info or "", job.comment or "") if x)
+                        if notes:
+                            body += f"|{job_cell}||{notes}|\n"
+                            job_cell = ""
+                    for test, status, info, comment in rows:
+                        if status and status != Result.Status.FAIL:
+                            test = f"{test} `{status}`".strip()
+                        details = " ".join(x for x in (info, comment) if x)
+                        body += f"|{job_cell}|{test}|{details}|\n"
+                        job_cell = ""
+                if len(shown) > SUMMARY_JOBS:
+                    body += f"|+{len(shown) - SUMMARY_JOBS} more jobs|||\n"
+            if dropped:
+                # Names only: a dropped job has no report, and a link each would bloat the comment.
+                names = ", ".join(job.name for job in dropped)
+                body += f"\n<details><summary>Skipped · {len(dropped)}</summary>\n\n{names}\n\n</details>\n"
             return body
+
+
+# Jobs and failed tests per job that the PR comment summary shows, and the length of a shown test name;
+# the workflow and job reports list them all.
+SUMMARY_JOBS = 10
+SUMMARY_TESTS_PER_JOB = 3
+SUMMARY_TEST_NAME_LENGTH = 50
+
+
+def status_badge(name, alt):
+    """The `name` status badge of `Settings.GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
+    follow an HTML comment on the same line, where Markdown is not parsed."""
+    base = Settings.GH_STATUS_BADGE_URL
+    if not base:
+        return f"<b>{alt}</b>"
+    if "{ref}" in base:
+        # A PR that changes the badges shows its own: the main branch has them only once it is merged.
+        info = Info()
+        directory = base.split("{ref}/", 1)[1]
+        changed = any(f.startswith(f"{directory}/") for f in info.get_changed_files() or [])
+        base = base.replace("{ref}", info.sha if changed else Settings.MAIN_BRANCH)
+    return (
+        f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
+        f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
+    )
 
 
 class PR:

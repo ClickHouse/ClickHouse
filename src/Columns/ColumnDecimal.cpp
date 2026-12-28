@@ -167,7 +167,14 @@ void ColumnDecimal<T>::updateHashWithValue(size_t n, SipHash & hash) const
 template <is_decimal T>
 void ColumnDecimal<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        for (size_t i = begin; i < end; ++i)
+            updateHashWithValue(i, hash);
+    }
+    else
+        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a decimal value (seeded with `WEAK_HASH32_INITIAL_VALUE`).
@@ -648,9 +655,12 @@ ColumnPtr ColumnDecimal<T>::compress(bool force_compression) const
     return ColumnCompressed::create(data_size, compressed_size,
         [my_compressed = std::move(compressed), column_size = data_size, my_scale = this->scale]
         {
-            auto res = ColumnDecimal<T>::create(column_size, my_scale);
+            auto res = ColumnDecimal<T>::create(0, my_scale);
+            auto & res_data = res->getData();
+            res_data.reserve_exact(column_size + (ColumnCompressed::decompress_padding_bytes + sizeof(T) - 1) / sizeof(T));
+            res_data.resize(column_size);
             ColumnCompressed::decompressBuffer(
-                my_compressed->data(), res->getData().data(), my_compressed->size(), column_size * sizeof(T));
+                my_compressed->data(), res_data.data(), my_compressed->size(), column_size * sizeof(T));
             return res;
         });
 }

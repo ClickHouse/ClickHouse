@@ -17,6 +17,7 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -99,6 +100,17 @@ BlockIO InterpreterDeleteQuery::execute()
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
+
+    /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        {delete_query.predicate},
+        table_id,
+        delete_query.cluster.empty() ? table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{},
+        getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
@@ -129,7 +141,7 @@ BlockIO InterpreterDeleteQuery::execute()
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {.run_as_submitting_user = true}, std::move(guard));
     }
 
-    auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
     /// For DataLake tables with lazy initialization (e.g. from DatabaseDataLake / REST catalog),
     /// metadata is not loaded until the first access.  Initialize it now so that
     /// supportsDelete() and subsequent mutation checks see valid metadata.
@@ -147,7 +159,7 @@ BlockIO InterpreterDeleteQuery::execute()
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "DELETE ... ON CLUSTER is not supported on UNIQUE KEY tables");
 
         /// A lazy stand-in neither forwards `deleteByUniqueKey` nor shares its lock with the loaded table.
-        auto resolved_table_lock = resolved_table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+        auto resolved_table_lock = resolved_table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
         resolved_table->deleteByUniqueKey(query_ptr, getContext());
         return {};
     }
@@ -169,7 +181,11 @@ BlockIO InterpreterDeleteQuery::execute()
         mut_command.type = MutationCommand::Type::DELETE;
         auto alter_command = make_intrusive<ASTAlterCommand>();
         alter_command->type = ASTAlterCommand::DELETE;
-        alter_command->predicate = alter_command->children.emplace_back(delete_query.predicate->clone()).get();
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do.
+        ASTPtr predicate = delete_query.predicate->clone();
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        visitor.visit(predicate);
+        alter_command->predicate = alter_command->children.emplace_back(std::move(predicate)).get();
         mut_command.ast_text = alter_command->formatWithSecretsOneLine();
         mut_command.max_parser_depth = settings[Setting::max_parser_depth];
         mut_command.max_parser_backtracks = settings[Setting::max_parser_backtracks];

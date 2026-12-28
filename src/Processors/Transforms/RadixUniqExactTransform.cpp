@@ -42,6 +42,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 
@@ -464,6 +465,7 @@ public:
         size_t bucket_bits_,
         const StatsCollectingParams & stats_collecting_params_,
         std::optional<RadixUniqExactEntry> hint_,
+        size_t max_hint_bytes,
         const RadixUniqExactSpillParams & spill_params,
         bool pack_tuples_)
         : pack_tuples(pack_tuples_)
@@ -495,7 +497,7 @@ public:
         {
             stream.local_set.reset(INITIAL_LOCAL_SET_CAPACITY);
             if (hint)
-                startFromHint(stream);
+                startFromHint(stream, max_hint_bytes);
         }
     }
 
@@ -1124,7 +1126,7 @@ private:
 
     /// Starts the stream in the mode and with the budget that the statistics of a previous run tell (see the statistics in
     /// `RadixUniqExactTransform.h`).
-    void startFromHint(Stream & stream)
+    void startFromHint(Stream & stream, size_t max_hint_bytes)
     {
         /// Whether a stream ended in a set does not tell whether a set pays: a stream that started in it ends in it. With
         /// many streams, each one has few distinct keys, and a set from the start costs inserts that miss the cache, which
@@ -1142,12 +1144,14 @@ private:
         if (stream_distinct * 2 * sizeof(Key) <= MAX_LOCAL_SET_BYTES)
             return;
 
+        /// Keys with many repeats, or without the memory for all of them, are deduplicated as without the statistics.
+        if (hint->stream_keys > stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2
+            || hint->stream_keys * streams.size() * sizeof(Key) > max_hint_bytes)
+            return;
+
+        /// The other keys are not deduplicated until the stream grows to twice its previous size.
         switchToRouting(stream);
-        /// Mostly unique keys are not deduplicated until the stream grows to twice its previous size.
-        if (hint->stream_keys <= stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2)
-            stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
-        else
-            stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, stream_distinct * DEDUPLICATION_BUDGET_FACTOR);
+        stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
     }
 
     ALWAYS_INLINE void insert(Stream & stream, Key key)
@@ -1867,6 +1871,17 @@ size_t bucketBits(size_t num_streams, size_t key_size, const std::optional<Radix
     return std::clamp<size_t>(bits, MIN_BUCKET_BITS, MAX_BUCKET_BITS);
 }
 
+/// The memory that a state may take because of the statistics: half of what is available, as for the default spill threshold.
+size_t maxHintBytes(const RadixUniqExactSpillParams & spill_params)
+{
+    size_t max_bytes = std::numeric_limits<size_t>::max();
+    if (const auto available = getAvailableMemoryForSpilling())
+        max_bytes = *available / 2;
+    if (spill_params.max_bytes)
+        max_bytes = std::min(max_bytes, spill_params.max_bytes);
+    return max_bytes;
+}
+
 template <typename Key>
 RadixUniqExactStatePtr createState(
     size_t num_streams,
@@ -1875,6 +1890,7 @@ RadixUniqExactStatePtr createState(
     bool pack_tuples)
 {
     std::optional<RadixUniqExactEntry> hint;
+    const size_t max_hint_bytes = maxHintBytes(spill_params);
     if (stats_collecting_params.isCollectionAndUseEnabled())
     {
         hint = getHashTablesStatistics<RadixUniqExactEntry>().getSizeHint(stats_collecting_params);
@@ -1904,14 +1920,14 @@ RadixUniqExactStatePtr createState(
             hint.reset();
         }
 
-        /// The sets of the streams preallocated from the hint are allocated before a spill can free memory, so a query that
-        /// has to spill does not take them.
-        if (hint && spill_params.max_bytes && RadixUniqExactState<Key>::startSetBytes(*hint, num_streams) > spill_params.max_bytes)
+        /// The sets of the streams preallocated from the hint are allocated before a spill can free memory, so a query without
+        /// the memory for them does not take them.
+        if (hint && RadixUniqExactState<Key>::startSetBytes(*hint, num_streams) > max_hint_bytes)
             hint.reset();
     }
 
     return std::make_shared<RadixUniqExactState<Key>>(
-        num_streams, bucketBits(num_streams, sizeof(Key), hint), stats_collecting_params, hint, spill_params, pack_tuples);
+        num_streams, bucketBits(num_streams, sizeof(Key), hint), stats_collecting_params, hint, max_hint_bytes, spill_params, pack_tuples);
 }
 
 }

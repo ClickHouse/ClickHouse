@@ -214,6 +214,10 @@ DistributedSink::DistributedSink(
     , columns_to_send(columns_to_send_.begin(), columns_to_send_.end())
     , log(getLogger("DistributedSink"))
 {
+    /// A `Distributed` write starts a separate forwarded `INSERT`. Remote shards do not receive
+    /// `insert_source`, so clear it for local shards as well to keep attribution independent of locality.
+    context->setInsertSource(std::nullopt);
+
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_distributed_depth] && context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
@@ -1055,7 +1059,11 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             const std::string_view header = header_buf.stringView();
             writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
             writeStringBinary(header, out);
-            writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
+            /// The checksum is two little-endian numbers, as the checksum of a compressed block:
+            /// the file may be read on a platform with another byte order.
+            const auto header_checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
+            writeBinaryLittleEndian(header_checksum.low64, out);
+            writeBinaryLittleEndian(header_checksum.high64, out);
 
             stream.write(block);
 

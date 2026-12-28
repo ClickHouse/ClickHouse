@@ -254,6 +254,8 @@ void QueryOracle::backupRestoreSteps(
     const String tname = obj.getBaseName();
     const bool has_partitions = obj.isMergeTreeFamily() && fc.tableHasPartitions(false, dname, tname);
 
+    fc.logRestorePlan(rg, obj, sobject);
+
     bac->set_command(BackupRestore_BackupCommand_BACKUP);
     res->set_command(BackupRestore_BackupCommand_RESTORE);
 

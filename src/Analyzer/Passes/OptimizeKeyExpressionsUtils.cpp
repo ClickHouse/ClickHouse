@@ -16,6 +16,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -76,6 +77,11 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
 
 }
 
+bool equalKeysCanDiffer(const DataTypePtr & type)
+{
+    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
+}
+
 bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
 {
     auto * function = node->as<FunctionNode>();
@@ -103,6 +109,12 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         bool found = keys.contains(candidate);
 
+        /// Such a key does not determine a function of it: `0.` and `-0.` are one group, but `1 / x` of them differ.
+        const auto node_type = candidate->getNodeType();
+        if (found && (node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::FUNCTION)
+            && equalKeysCanDiffer(candidate->getResultType()))
+            found = false;
+
         /// A key reached through a non-deterministic function is not determined by the keys, so the
         /// expression is not a function of them (for example rand64(g) takes the key g but is random).
         if (found && !parents_are_only_deterministic)
@@ -110,7 +122,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         found_at_least_one_usage |= found;
 
-        switch (candidate->getNodeType())
+        switch (node_type)
         {
             case QueryTreeNodeType::FUNCTION:
             {

@@ -33,6 +33,7 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -683,6 +684,7 @@ static size_t addChildQueryGraph(
         /// A previous run's count, not necessarily this one's.
         stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
+        stats.estimate_assumes_unique_key = false;
     }
 
     if (!label.empty())
@@ -1211,7 +1213,7 @@ static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes
     return prefixes;
 }
 
-static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation)
+static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation, bool keep_sides)
 {
     const bool disjunctions_optimization_applied = query_graph_builder.disjunctions_optimization_applied;
 
@@ -1269,7 +1271,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .imprecise_estimate = rel.imprecise_estimate,
             .rows_exact = rel.rows_exact,
             .composite = rel.composite,
-            .column_stats = rel.column_stats};
+            .column_stats = rel.column_stats,
+            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key};
 
         if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
@@ -1303,6 +1306,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
     const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
+
+    std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
+    if (!join_swap_table && query_graph.relation_stats.size() == 2
+        && std::ranges::any_of(query_graph.relation_stats, [](const RelationStats & relation) { return relation.estimate_assumes_unique_key; }))
+        join_swap_table = false;
+    query_graph.join_swap_table = join_swap_table;
 
     auto optimized = optimizeJoinOrder(std::move(query_graph), optimization_settings);
     auto sequence = getJoinTreePostOrderSequence(optimized);
@@ -1435,8 +1444,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             auto lhs_estimation = entry->left->estimated_rows;
             auto rhs_estimation = entry->right->estimated_rows;
 
-            bool swap_on_sizes = optimization_settings.join_swap_table.has_value()
-                ? optimization_settings.join_swap_table.value()
+            bool swap_on_sizes = join_swap_table.has_value()
+                ? join_swap_table.value()
                 : entry->join_method == JoinMethod::Hash && lhs_estimation && rhs_estimation
                     && lhs_estimation.value() < rhs_estimation.value();
 
@@ -1462,6 +1471,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             if (join_operator.strictness != JoinStrictness::All && !suitable_swap_only_join)
                 flip_join = false;
 
+            /// A set-operation graph has only its two arms, and relation 0 is the first arm: put it on the left.
+            if (keep_sides)
+                flip_join = !left_rels.test(0);
+
             if (flip_join)
             {
                 /// For hash joins, we want to keep the smaller side on the right
@@ -1469,6 +1482,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 std::swap(left_child_node, right_child_node);
                 join_operator.kind = reverseJoinKind(join_operator.kind);
             }
+
+            const bool estimate_assumes_unique_key = joinEstimateAssumesUniqueKey(
+                entry->selectivity_assumes_unique_key, join_operator.kind, join_operator.strictness,
+                relation_infos[left_rels].estimate_assumes_unique_key, relation_infos[right_rels].estimate_assumes_unique_key);
 
             auto left_header_ptr = left_child_node->step->getOutputHeader();
             auto right_header_ptr = right_child_node->step->getOutputHeader();
@@ -1646,9 +1663,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 .estimated_rows = entry->estimated_rows,
                 .imprecise_estimate = imprecise_estimate,
                 .composite = true,
-                .column_stats = entry->column_stats};
+                .column_stats = entry->column_stats,
+                .estimate_assumes_unique_key = estimate_assumes_unique_key};
 
-            join_step->setOptimized(entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id);
+            join_step->setOptimized(
+                entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
+                estimate_assumes_unique_key);
 
             auto & new_node = nodes.emplace_back();
 
@@ -1905,6 +1925,18 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
     optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings);
 }
 
+/// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `IDataType::equals` says that
+/// they are different, and `equals` ignores the time zone of `DateTime`, `Bool` vs `UInt8` and the parameters of
+/// aggregate functions. A swapped join returns the columns of the second arm, so with such keys it keeps its sides.
+static bool keysHaveSameTypes(const JoinOperator & join_operator)
+{
+    return std::ranges::all_of(join_operator.expression, [](const JoinActionRef & key)
+    {
+        auto [op, left, right] = key.asBinaryPredicate();
+        return isSameType(*left.getNode()->result_type, *right.getNode()->result_type);
+    });
+}
+
 void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     for (auto * child : node.children)
@@ -1952,7 +1984,8 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     /// full graph size limit. The `ANY` strictness stays capped, as CD does not model it.
     const bool cd_reorders_top = reorder_semi_anti
         && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti || isFull(kind));
-    if ((isSwapOnlyJoinStrictness(strictness) || isSwapOnlyJoinKind(kind)) && query_graph_size_limit > 2 && !cd_reorders_top)
+    if ((set_operation != JoinSetOperation::None || isSwapOnlyJoinStrictness(strictness) || isSwapOnlyJoinKind(kind))
+        && query_graph_size_limit > 2 && !cd_reorders_top)
         /// Do not reorder joins, only allow swap
         query_graph_size_limit = 2;
 
@@ -1975,8 +2008,9 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     /// The step above `node` keeps the input header it took from this join.
     auto replaced_header = node.step->getOutputHeader();
 
+    const bool keep_sides = set_operation == JoinSetOperation::IntersectDistinct && !keysHaveSameTypes(join_operator);
     buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
-    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
+    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation, keep_sides);
 
     auto reordered_header = node.step->getOutputHeader();
     if (!blocksHaveEqualStructure(*replaced_header, *reordered_header))

@@ -11,6 +11,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -199,6 +201,21 @@ Int64 elementAsDateTime(const BSON::Element & value, const String & name)
     return value.getDateTime();
 }
 
+/// BSON dates are milliseconds since the epoch.
+constexpr UInt32 bson_datetime_scale = 3;
+
+DateTime64 elementAsDateTime64(const BSON::Element & value, UInt32 scale, const String & name)
+{
+    const DateTime64 milliseconds = elementAsDateTime(value, name);
+    DateTime64 result;
+    if (!tryConvertDecimals<DataTypeDateTime64, DataTypeDateTime64>(milliseconds, bson_datetime_scale, scale, result))
+        throw Exception(
+            ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+            "The date {} (milliseconds since the epoch) cannot be converted to the type DateTime64({}) of the column {}",
+            milliseconds.value, scale, name);
+    return result;
+}
+
 UUID elementAsUUID(const BSON::Element & value, const String & name)
 {
     if (value.type() != BSONType::BINARY)
@@ -306,8 +323,11 @@ Array elementAsArray(
                 arr.emplace_back(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
                 break;
             case TypeIndex::DateTime64:
-                arr.emplace_back(static_cast<Decimal64>(elementAsDateTime(value, name)));
+            {
+                const UInt32 scale = assert_cast<const DataTypeDateTime64 &>(*type).getScale();
+                arr.emplace_back(DecimalField<DateTime64>(elementAsDateTime64(value, scale, name), scale));
                 break;
+            }
             case TypeIndex::UUID:
                 arr.emplace_back(elementAsUUID(value, name));
                 break;
@@ -382,8 +402,11 @@ void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr 
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
             break;
         case TypeIndex::DateTime64:
-            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(elementAsDateTime(value, name));
+        {
+            auto & datetime_column = assert_cast<ColumnDecimal<DateTime64> &>(column);
+            datetime_column.insertValue(elementAsDateTime64(value, datetime_column.getScale(), name));
             break;
+        }
         case TypeIndex::UUID:
             assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
             break;
@@ -425,7 +448,7 @@ MongoDBSource::MongoDBSource(
     , db_json_format_settings{.json= {.max_depth = 0, .quote_64bit_integers = false}}
     , json_format_settings{db_json_format_settings, 0, true, true}
 {
-    for (const auto & idx : collections::range(0, sample_block.columns()))
+    for (auto idx : collections::range(0, sample_block.columns()))
     {
         auto & sample_column = sample_block.getByPosition(idx);
 

@@ -90,6 +90,8 @@ namespace Setting
     extern const SettingsSeconds max_execution_time;
     extern const SettingsSeconds max_execution_time_leaf;
     extern const SettingsUInt64 max_memory_usage_for_user;
+    extern const SettingsUInt64 max_result_bytes;
+    extern const SettingsUInt64 max_result_rows;
     extern const SettingsUInt64 max_skip_unavailable_shards_num;
     extern const SettingsFloat max_skip_unavailable_shards_ratio;
     extern const SettingsMaxThreads max_threads;
@@ -479,6 +481,13 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     /// inter-server `Settings` packet does not carry them; see `stripInitiatorOnlySettings`.
     stripInitiatorOnlySettings(new_settings);
 
+    /// Limits on the result apply only to the final result, which is produced on the initiator.
+    /// A shard may run the query up to `Complete` (e.g. for `INSERT SELECT`), and would apply them to its partial result.
+    new_settings[Setting::max_result_rows] = 0;
+    new_settings[Setting::max_result_bytes] = 0;
+    new_settings[Setting::max_result_rows].changed = false;
+    new_settings[Setting::max_result_bytes].changed = false;
+
     new_settings[Setting::run_query_in_background] = false;
 
     /// Setting additional_table_filters may be applied to Distributed table.
@@ -701,8 +710,8 @@ void executeQuery(
     if (!remote_shards.empty())
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
-        scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
+        /// Assign, not emplace: a stale `_shard_count` of an enclosing distributed query must not leak into this one.
+        scalars["_shard_count"] = Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}};
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();

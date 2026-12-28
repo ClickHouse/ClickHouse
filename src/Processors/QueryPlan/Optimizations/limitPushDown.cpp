@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
@@ -56,9 +57,16 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     if (!limit)
         return 0;
 
-    /// Skip LIMIT WITH TIES by now.
+    /// limit with ties stays, the sort below it only learns which rows it needs
     if (limit->withTies())
+    {
+        SortDescription description = limit->getTiesDescription();
+        QueryPlan::Node * sorting_node = child_node;
+        if (!limit->alwaysReadTillEnd() && peelPassThroughExpressions(sorting_node, description))
+            if (auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get()); sorting && sorting->getSortDescription() == description)
+                sorting->setLimitWithTies(limit->getLimitForSorting());
         return 0;
+    }
 
     /// Push LIMIT into each branch of UNION ALL.
     /// Each branch only needs to produce at most (limit + offset) rows,
@@ -203,9 +211,8 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     if (!expr_step || expr_node->children.size() != 1)
         return;
 
-    QueryPlan::Node * sort_node = expr_node->children.front();
-    auto * sort = typeid_cast<SortingStep *>(sort_node->step.get());
-    if (!sort || sort_node->children.size() != 1)
+    auto * sort = typeid_cast<SortingStep *>(expr_node->children.front()->step.get());
+    if (!sort)
         return;
 
     /// `arrayJoin` in the expression above sort changes row cardinality after the sort runs.
@@ -243,14 +250,6 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
 
     const UInt64 limit = push_down_limit ? getLimitAboveLimitBy(stack, *limit_by) : 0;
     sort->updateLimitByHint(limit_by->getColumns(), length, offset, limit, limit_by->alwaysReadTillEnd());
-
-    /// The pre-filter runs per stream, so the pipeline below the sort must keep several streams:
-    /// `PrefetchingConcatProcessor` would otherwise collapse a single-part filtered read into one
-    /// stream and serialize the `LIMIT BY` reduction. The opt-out is decided here, together with
-    /// the hint, because `optimizeReadInOrder` runs before this pass (it converts the sort to
-    /// `FinishSorting`) and therefore cannot see the hint.
-    if (sort->willAddPerStreamLimitBy())
-        preferMultipleStreamsForReadingBelow(sort_node->children.front());
 }
 
 }

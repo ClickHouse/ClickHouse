@@ -419,6 +419,10 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         in >> new_part_name;
         in >> "\nsource_shard: " >> source_shard;
     }
+    else
+    {
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown ReplicatedMergeTreeLogEntry type: '{}'", type_str);
+    }
 
     if (!trailing_newline_found)
         in >> "\n";

@@ -41,6 +41,9 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
 
         {"interface", getReportedClientInterfaceEnum(), "The interface which was used to send the query, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
         {"tls_sni", make_intrusive<DataTypeString>(), "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", make_intrusive<DataTypeString>(), "The TLS protocol version negotiated on the connection that this server received the query through, for example `TLSv1.3`. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Unlike `tls_sni`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_cipher", make_intrusive<DataTypeString>(), "The TLS cipher suite negotiated on the connection that this server received the query through, in the notation of OpenSSL, for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_group", make_intrusive<DataTypeString>(), "The group used for the key exchange of the TLS handshake on the connection that this server received the query through, in the notation of OpenSSL, for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
 
         {"os_user", make_intrusive<DataTypeString>(), "Operating system username who runs clickhouse-client."},
         {"client_hostname", make_intrusive<DataTypeString>(), "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
@@ -66,6 +69,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"read_rows", make_intrusive<DataTypeUInt64>(), "The number of rows read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"read_bytes", make_intrusive<DataTypeUInt64>(), "The number of uncompressed bytes read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"total_rows_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total number of rows that should be read. For distributed processing, on the requestor server, this is the total for all remote servers. It can be updated during request processing, when new sources to process become known."},
+        {"total_bytes_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total size in bytes of the data that should be read, as it is stored (the size of the data files of a table in object storage). It is 0 unless a source of the query reports it: reads of Delta Lake tables do (see the setting `delta_lake_report_scan_totals_upfront`), and so do remote servers for distributed processing. Use it for the progress of a query when `total_rows_approx` is not known. It counts whole files while `read_bytes` counts only the data of the columns that are read, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the files that the query has finished reading."},
         {"written_rows", make_intrusive<DataTypeUInt64>(), "The amount of rows written to the storage."},
         {"written_bytes", make_intrusive<DataTypeUInt64>(), "The amount of bytes written to the storage."},
         {"memory_usage", make_intrusive<DataTypeInt64>(), "Amount of RAM the query uses. It might not include some types of dedicated memory"},
@@ -118,6 +122,9 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
 
         res_columns[i++]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
         res_columns[i++]->insert(process.client_info.tls_sni);
+        res_columns[i++]->insert(process.client_info.tls_version);
+        res_columns[i++]->insert(process.client_info.tls_cipher);
+        res_columns[i++]->insert(process.client_info.tls_group);
 
         res_columns[i++]->insert(process.client_info.os_user);
         res_columns[i++]->insert(process.client_info.getClientHostName());
@@ -143,6 +150,7 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(process.read_rows);
         res_columns[i++]->insert(process.read_bytes);
         res_columns[i++]->insert(process.total_rows);
+        res_columns[i++]->insert(process.total_bytes);
         res_columns[i++]->insert(process.written_rows);
         res_columns[i++]->insert(process.written_bytes);
         res_columns[i++]->insert(process.memory_usage);

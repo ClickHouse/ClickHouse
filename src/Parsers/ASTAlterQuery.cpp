@@ -20,7 +20,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <base/scope_guard.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
@@ -53,6 +53,7 @@ void ASTAlterCommand::updateTreeHashImpl(SipHash & hash_state, bool ignore_alias
 
     hash_state.update(detach);
     hash_state.update(part);
+    hash_state.update(part_like);
     hash_state.update(clear_column);
     hash_state.update(clear_index);
     hash_state.update(clear_statistics);
@@ -143,6 +144,7 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
 
     w.writeBool("detach", detach);
     w.writeBool("part", part);
+    w.writeBool("part_like", part_like);
     w.writeBool("clear_column", clear_column);
     w.writeBool("clear_index", clear_index);
     w.writeBool("clear_statistics", clear_statistics);
@@ -226,6 +228,10 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
 
     detach = r.getBool("detach");
     part = r.getBool("part");
+    part_like = r.getBool("part_like");
+    if (part_like && (type != ASTAlterCommand::DROP_DETACHED_PARTITION || !part))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'part_like' is only valid for DROP DETACHED PART during AST JSON deserialization");
     clear_column = r.getBool("clear_column");
     clear_index = r.getBool("clear_index");
     clear_statistics = r.getBool("clear_statistics");
@@ -299,6 +305,12 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readExprChild("order_by", order_by);
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
+    /// Only `ParserCreateIndexQuery` sets `part_of_create_index_query`, and `ASTCreateIndexQuery::convertToASTAlterCommand`
+    /// clears it in the command it builds. The index of an `ADD INDEX` with the flag is stored without its name, so the
+    /// definition can parse back as another index: `ADD INDEX x x + y` is stored as `INDEX x + y`, an index `x` on `+y`.
+    if (index_decl && index_decl->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'part_of_create_index_query' is not allowed for the index of an ALTER command during AST JSON deserialization");
     readTypedChild.operator()<ASTIdentifier>("index", index);
     readTypedChild.operator()<ASTConstraintDeclaration>("constraint_decl", constraint_decl);
     readTypedChild.operator()<ASTIdentifier>("constraint", constraint);
@@ -962,8 +974,9 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     }
     else if (type == ASTAlterCommand::DROP_DETACHED_PARTITION)
     {
-        ostr << "DROP DETACHED" << (part ? " PART " : " PARTITION ")
-                     ;
+        ostr << "DROP DETACHED" << (part ? " PART " : " PARTITION ");
+        if (part_like)
+            ostr << "LIKE ";
         partition->format(ostr, settings, state, frame);
     }
     else if (type == ASTAlterCommand::FORGET_PARTITION)

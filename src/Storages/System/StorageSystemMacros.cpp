@@ -3,6 +3,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
+#include <Access/ContextAccess.h>
 #include <Common/Macros.h>
 #include <Interpreters/Context.h>
 #include <Storages/System/StorageSystemMacros.h>
@@ -20,14 +21,26 @@ ColumnsDescription StorageSystemMacros::getColumnsDescription()
     };
 }
 
-void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8> columns_mask) const
 {
     auto macros = context->getMacros();
+    Strings columns;
+    if (columns_mask[0])
+        columns.push_back("macro");
+    if (columns_mask[1] || columns.empty())
+        columns.push_back("substitution");
+    const bool can_read_all = context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", columns);
 
     for (const auto & macro : macros->getMacroMap())
     {
-        res_columns[0]->insert(macro.first);
-        res_columns[1]->insert(macro.second);
+        if (!can_read_all && !macros->isPublic(macro.first))
+            continue;
+
+        size_t res_index = 0;
+        if (columns_mask[0])
+            res_columns[res_index++]->insert(macro.first);
+        if (columns_mask[1])
+            res_columns[res_index++]->insert(macro.second);
     }
 }
 

@@ -1095,7 +1095,7 @@ void ColumnReplicated::takeExactDynamicStructureFrom(const IColumn & source)
 }
 
 
-void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -1106,7 +1106,7 @@ void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTrack
         else
             nested_source_columns.push_back(source_column);
     }
-    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns);
+    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 namespace
@@ -1289,15 +1289,7 @@ size_t getReferencedRowsBound(const ColumnReplicated & column)
         return span;
 
     /// the runs of equal indexes are exact for sorted indexes, as after a filtered ARRAY JOIN
-    const auto & indexes = column.getIndexes();
-    size_t runs = 1;
-    for (size_t row = 1, previous = indexes.getIndexAt(0); row < column.size() && runs < span; ++row)
-    {
-        size_t index = indexes.getIndexAt(row);
-        runs += index != previous;
-        previous = index;
-    }
-    return runs;
+    return column.getIndexes().countRuns(span);
 }
 
 }

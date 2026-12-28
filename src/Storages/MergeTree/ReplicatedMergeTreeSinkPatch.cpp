@@ -58,7 +58,13 @@ void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjecti
         auto deduplication_blocks_ids = getDeduplicationBlockIds(deduplication_hashes);
         try
         {
-            auto [conflicts, _] = commitPart(zookeeper, part, deduplication_hashes, deduplication_blocks_ids);
+            auto [conflicts, _] = commitPart(
+                zookeeper,
+                part,
+                deduplication_hashes,
+                deduplication_blocks_ids,
+                /*deduplication_cache_min_version=*/ 0,
+                &update_holder.partition_block_numbers);
             if (!conflicts.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Patch part {} was deduplicated. It's a bug", part->name);
 

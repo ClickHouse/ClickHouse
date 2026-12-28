@@ -247,7 +247,7 @@ DatabaseReplicated::DatabaseReplicated(
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
         fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
 
-    replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
+    replica_group_name = context_->getConfigRefSlow().getString("replica_group_name", "");
 
     if (!replica_group_name.empty() && database_name.starts_with(DatabaseReplicated::ALL_GROUPS_CLUSTER_PREFIX))
     {
@@ -1502,7 +1502,7 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     info.expanded_other = false;
     query_context->getMacros()->expand(maybe_replica, info);
     bool maybe_replica_macros = info.expanded_other;
-    bool enable_functional_tests_helper = getContext()->getConfigRef().has("_functional_tests_helper_database_replicated_replace_args_macros");
+    bool enable_functional_tests_helper = getContext()->getConfigRefSlow().has("_functional_tests_helper_database_replicated_replace_args_macros");
 
     if (maybe_shard_macros && maybe_replica_macros)
         return;
@@ -1760,8 +1760,12 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`.
-    if (!flags.internal)
+    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`. A query of `RESTORE` is
+    /// internal, but it creates what the user restores, so it is checked too: here, on the database that enqueues it, after
+    /// the restore replaced what it replaces by `Null`. `RestorerFromBackup::checkAccessForObjectsFoundInBackup` checks
+    /// the same rights before the restore, but the database can be replaced by a `Replicated` one after that check.
+    /// On a host of `RESTORE ... ON CLUSTER` these are the rights that the initiator checked, given to the host for the replay.
+    if (!flags.internal || flags.distributed_backup_restore)
         query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
     checkQueryValid(query, query_context);
@@ -1774,6 +1778,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
+    entry.setInitiatorUserIfRequired(query_context);
     String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags);
 
     Strings hosts_to_wait;
@@ -1849,6 +1854,57 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
     auto table_name_to_metadata = tryGetConsistentMetadataSnapshot(current_zookeeper, max_log_ptr, expected_max_log_ptr_czxid);
 
+    auto make_query_context = [this, current_zookeeper]()
+    {
+        auto query_context = Context::createCopy(getContext());
+        query_context->makeQueryContext();
+        query_context->setDDLOrOnClusterInternal(true);
+        query_context->setQueryKindReplicatedDatabaseInternal();
+        query_context->setCurrentDatabase(getDatabaseName());
+        query_context->setCurrentQueryId({});
+
+        /// The CREATE queries below come from metadata this database already stored, so they must be
+        /// accepted as they are: they re-derive tables that exist.
+        query_context->setRecoveryFromStoredMetadata(true);
+
+        /// We will execute some CREATE queries for recovery (not ATTACH queries),
+        /// so we need to allow experimental features that can be used in a CREATE query
+        enableAllExperimentalSettings(query_context);
+
+        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
+        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
+
+        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
+        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
+        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
+        /// Same for data_type_default_nullable.
+        query_context->setSetting("flatten_nested", false);
+        query_context->setSetting("data_type_default_nullable", false);
+
+        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
+        query_context->initZooKeeperMetadataTransaction(txn);
+        return query_context;
+    };
+
+    /// A failed `SYSTEM RESTART REPLICA` leaves its table detached, with the metadata file and data in place, so `CREATE` below
+    /// would refuse the name. Attach such tables back; they are compared with ZooKeeper below like any other local table.
+    /// A detached entry can outlive its metadata file (a table an earlier recovery moved to another database): skip it.
+    auto db_disk = getDisk();
+    for (auto detached_it = getDetachedTablesIterator(getContext(), {}, /*skip_not_loaded=*/false); detached_it->isValid(); detached_it->next())
+    {
+        if (detached_it->isPermanently() || !db_disk->existsFile(getObjectMetadataPath(detached_it->table())))
+            continue;
+
+        auto attach_query = make_intrusive<ASTCreateQuery>();
+        attach_query->attach = true;
+        attach_query->if_not_exists = true;
+        attach_query->setDatabase(getDatabaseName());
+        attach_query->setTable(detached_it->table());
+        LOG_INFO(log, "Will ATTACH TABLE {}, it is detached locally", backQuoteIfNeed(detached_it->table()));
+        auto attach_query_context = make_query_context();
+        InterpreterCreateQuery(attach_query, attach_query_context).execute();
+    }
+
     /// For ReplicatedMergeTree tables we can compare only UUIDs to ensure that it's the same table.
     /// Metadata can be different, it's handled on table replication level.
     /// KeeperMap tables are matched by UUID too: their data is stored in Keeper, so re-creating them would lose it.
@@ -1917,38 +1973,6 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             tables_to_detach.emplace_back(std::move(name));
         }
     }
-
-    auto make_query_context = [this, current_zookeeper]()
-    {
-        auto query_context = Context::createCopy(getContext());
-        query_context->makeQueryContext();
-        query_context->setDDLOrOnClusterInternal(true);
-        query_context->setQueryKindReplicatedDatabaseInternal();
-        query_context->setCurrentDatabase(getDatabaseName());
-        query_context->setCurrentQueryId({});
-
-        /// The CREATE queries below come from metadata this database already stored, so they must be
-        /// accepted as they are: they re-derive tables that exist.
-        query_context->setRecoveryFromStoredMetadata(true);
-
-        /// We will execute some CREATE queries for recovery (not ATTACH queries),
-        /// so we need to allow experimental features that can be used in a CREATE query
-        enableAllExperimentalSettings(query_context);
-
-        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
-        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
-
-        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
-        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
-        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
-        /// Same for data_type_default_nullable.
-        query_context->setSetting("flatten_nested", false);
-        query_context->setSetting("data_type_default_nullable", false);
-
-        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
-        query_context->initZooKeeperMetadataTransaction(txn);
-        return query_context;
-    };
 
     String db_name = getDatabaseName();
     String to_db_name = getDatabaseName() + BROKEN_TABLES_SUFFIX;
@@ -2074,7 +2098,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     /// 1) RENAME TABLE. There could be multiple pairs of tables (e.g. RENAME b TO c, a TO b, c TO d)
     /// But it is equal to multiple subsequent RENAMEs each of which operates only with two tables
     /// 2) EXCHANGE TABLE. This query swaps two names atomically and could not be represented with two separate RENAMEs
-    auto rename_table = [&](String from, String to)
+    auto rename_table = [&](const String & from, const String & to)
     {
         LOG_DEBUG(log, "Will RENAME TABLE {} TO {}", backQuoteIfNeed(from), backQuoteIfNeed(to));
         DDLGuardPtr table_guard = DatabaseCatalog::instance().getDDLGuard(db_name, std::min(from, to), this);
@@ -2767,7 +2791,13 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    current_zookeeper->set(replica_path, DROPPED_MARK, -1);
+    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then
+    if (current_zookeeper->trySet(replica_path, DROPPED_MARK, -1) == Coordination::Error::ZNONODE)
+    {
+        LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper, dropping the database only locally", replica_path, getDatabaseName());
+        DatabaseAtomic::drop(context_);
+        return;
+    }
     createEmptyLogEntry(current_zookeeper);
 
     DatabaseAtomic::drop(context_);
@@ -3066,9 +3096,13 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
-    DatabaseAtomic::detachTablePermanently(local_context, table_name);
+    if (txn && !local_context->isInternalSubquery())
+        txn->commit();      /// Commit point (a sort of) for Replicated database
+    /// Before the local detach: writing the detached flag can fail after the table has left the tables map.
     tables_metadata_digest = new_digest;
-    assertDigestInTransactionOrInline(local_context, txn);
+
+    DatabaseAtomic::detachTablePermanently(local_context, table_name);
+    assertDigest(local_context);
 }
 
 void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context, const String & table_name, const String & table_metadata_path, bool attach)

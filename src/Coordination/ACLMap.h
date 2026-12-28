@@ -74,6 +74,8 @@ public:
 
     /// Add/remove usage of some id. Used to remove unused ACLs.
     void addUsage(ACLId acl_id);
+    /// Add `count` usages of the id at once.
+    void addUsage(ACLId acl_id, uint64_t count);
     void removeUsage(ACLId acl_id);
 
     /// Remove all mappings whose usage counter is 0. Used after snapshot deserialization

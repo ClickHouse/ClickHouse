@@ -11,62 +11,64 @@ Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + (Projection + )))
-            JoinLogical (Shuffle HashJoin (by __table6.__table1.p_partkey)  swapped)
-              Expression ((Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection))))
-                Aggregating
-                  Expression ((Before GROUP BY + (WHERE + Renaming correlated columns to equivalent expressions in subquery)))
-                    JoinLogical (Broadcast HashJoin  swapped)
-                      Expression (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
-                        ShuffleExchange
-                          ReadFromMergeTree (ParallelRead default.partsupp)
-                      JoinLogical (Replicated  swapped)
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + (Projection + )))
+              JoinLogical (Shuffle HashJoin (by __table6.__table1.p_partkey)  swapped)
+                Expression ((Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection))))
+                  Aggregating
+                    Expression ((Before GROUP BY + (WHERE + Renaming correlated columns to equivalent expressions in subquery)))
+                      JoinLogical (Broadcast HashJoin  swapped)
+                        Expression (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.partsupp)
+                        JoinLogical (Replicated  swapped)
+                          Expression (Change column names to column identifiers)
+                            ReadFromMergeTree (ReplicatedRead default.supplier)
+                          JoinLogical (Replicated )
+                            Expression (Change column names to column identifiers)
+                              ReadFromMergeTree (ReplicatedRead default.nation)
+                            Expression (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
+                              ReadFromMergeTree (ReplicatedRead default.region)
+                ShuffleExchange
+                  JoinLogical (Shuffle HashJoin  swapped)
+                    ShuffleExchange
+                      JoinLogical (Broadcast HashJoin  swapped)
                         Expression (Change column names to column identifiers)
-                          ReadFromMergeTree (ReplicatedRead default.supplier)
+                          ReadFromMergeTree (ParallelRead default.partsupp)
+                        Expression ((WHERE + Change column names to column identifiers))
+                          ReadFromMergeTree (ReplicatedRead default.part)
+                    ShuffleExchange
+                      JoinLogical (Broadcast HashJoin  swapped)
+                        Expression (Change column names to column identifiers)
+                          ReadFromMergeTree (ParallelRead default.supplier)
                         JoinLogical (Replicated )
                           Expression (Change column names to column identifiers)
                             ReadFromMergeTree (ReplicatedRead default.nation)
-                          Expression (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
+                          Expression ((WHERE + Change column names to column identifiers))
                             ReadFromMergeTree (ReplicatedRead default.region)
-              ShuffleExchange
-                JoinLogical (Shuffle HashJoin  swapped)
-                  ShuffleExchange
-                    JoinLogical (Broadcast HashJoin  swapped)
-                      Expression (Change column names to column identifiers)
-                        ReadFromMergeTree (ParallelRead default.partsupp)
-                      Expression ((WHERE + Change column names to column identifiers))
-                        ReadFromMergeTree (ReplicatedRead default.part)
-                  ShuffleExchange
-                    JoinLogical (Broadcast HashJoin  swapped)
-                      Expression (Change column names to column identifiers)
-                        ReadFromMergeTree (ParallelRead default.supplier)
-                      JoinLogical (Replicated )
-                        Expression (Change column names to column identifiers)
-                          ReadFromMergeTree (ReplicatedRead default.nation)
-                        Expression ((WHERE + Change column names to column identifiers))
-                          ReadFromMergeTree (ReplicatedRead default.region)
 -- Q03
 Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + Projection))
-            Aggregating
-              Expression ((Before GROUP BY + WHERE))
-                JoinLogical (Shuffle HashJoin  swapped)
-                  Expression ((WHERE + Change column names to column identifiers))
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              Aggregating
+                Expression ((Before GROUP BY + WHERE))
+                  JoinLogical (Shuffle HashJoin  swapped)
+                    Expression ((WHERE + Change column names to column identifiers))
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.lineitem)
                     ShuffleExchange
-                      ReadFromMergeTree (ParallelRead default.lineitem)
-                  ShuffleExchange
-                    JoinLogical (Shuffle HashJoin  swapped)
-                      Expression ((WHERE + Change column names to column identifiers))
-                        ShuffleExchange
-                          ReadFromMergeTree (ParallelRead default.orders)
-                      Expression ((WHERE + Change column names to column identifiers))
-                        ShuffleExchange
-                          ReadFromMergeTree (ParallelRead default.customer)
+                      JoinLogical (Shuffle HashJoin  swapped)
+                        Expression ((WHERE + Change column names to column identifiers))
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.orders)
+                        Expression ((WHERE + Change column names to column identifiers))
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.customer)
 -- Q04
 Expression ((Project names + (Before ORDER BY + Projection)))
   Sorting
@@ -220,27 +222,28 @@ Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + Projection))
-            MergingAggregated
-              ShuffleExchange
-                Aggregating
-                  Expression ((Before GROUP BY + WHERE))
-                    JoinLogical (Shuffle HashJoin  swapped)
-                      Expression ((WHERE + Change column names to column identifiers))
-                        ShuffleExchange
-                          ReadFromMergeTree (ParallelRead default.lineitem)
-                      JoinLogical (Broadcast HashJoin )
-                        ShuffleExchange
-                          JoinLogical (Shuffle HashJoin )
-                            Expression (Change column names to column identifiers)
-                              ShuffleExchange
-                                ReadFromMergeTree (ParallelRead default.customer)
-                            Expression ((WHERE + Change column names to column identifiers))
-                              ShuffleExchange
-                                ReadFromMergeTree (ParallelRead default.orders)
-                        Expression (Change column names to column identifiers)
-                          ReadFromMergeTree (ReplicatedRead default.nation)
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              MergingAggregated
+                ShuffleExchange
+                  Aggregating
+                    Expression ((Before GROUP BY + WHERE))
+                      JoinLogical (Shuffle HashJoin  swapped)
+                        Expression ((WHERE + Change column names to column identifiers))
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.lineitem)
+                        JoinLogical (Broadcast HashJoin )
+                          ShuffleExchange
+                            JoinLogical (Shuffle HashJoin )
+                              Expression (Change column names to column identifiers)
+                                ShuffleExchange
+                                  ReadFromMergeTree (ParallelRead default.customer)
+                              Expression ((WHERE + Change column names to column identifiers))
+                                ShuffleExchange
+                                  ReadFromMergeTree (ParallelRead default.orders)
+                          Expression (Change column names to column identifiers)
+                            ReadFromMergeTree (ReplicatedRead default.nation)
 -- Q11
 Expression (Project names)
   GatherExchange
@@ -378,50 +381,52 @@ DelayedCreatingSets
     Limit (preliminary LIMIT)
       Limit (TopN merge Sorting for ORDER BY)
         GatherExchange
-          Sorting
-            Expression ((Before ORDER BY + Projection))
-              Aggregating
-                Expression ((Before GROUP BY + WHERE))
-                  JoinLogical (Shuffle HashJoin  swapped)
-                    Expression ((WHERE + Change column names to column identifiers))
+          Limit (local top-N)
+            Sorting
+              Expression ((Before ORDER BY + Projection))
+                Aggregating
+                  Expression ((Before GROUP BY + WHERE))
+                    JoinLogical (Shuffle HashJoin  swapped)
+                      Expression ((WHERE + Change column names to column identifiers))
+                        ShuffleExchange
+                          ReadFromMergeTree (ParallelRead default.lineitem)
                       ShuffleExchange
-                        ReadFromMergeTree (ParallelRead default.lineitem)
-                    ShuffleExchange
-                      JoinLogical (Shuffle HashJoin  swapped)
-                        Expression ((WHERE + Change column names to column identifiers))
-                          ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.orders)
-                        Expression (Change column names to column identifiers)
-                          ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.customer)
+                        JoinLogical (Shuffle HashJoin  swapped)
+                          Expression ((WHERE + Change column names to column identifiers))
+                            ShuffleExchange
+                              ReadFromMergeTree (ParallelRead default.orders)
+                          Expression (Change column names to column identifiers)
+                            ShuffleExchange
+                              ReadFromMergeTree (ParallelRead default.customer)
 -- Q18 rewrite_in_to_join
 Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + Projection))
-            Aggregating
-              Expression ((Before GROUP BY + WHERE))
-                JoinLogical (Shuffle HashJoin  swapped)
-                  Expression (Change column names to column identifiers)
-                    ShuffleExchange
-                      ReadFromMergeTree (ParallelRead default.lineitem)
-                  JoinLogical (Shuffle HashJoin )
-                    ShuffleExchange
-                      JoinLogical (Shuffle HashJoin  swapped)
-                        Expression (Change column names to column identifiers)
-                          ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.orders)
-                        Expression (Change column names to column identifiers)
-                          ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.customer)
-                    Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
-                      Filter (HAVING)
-                        Aggregating
-                          Expression ((Before GROUP BY + Change column names to column identifiers))
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              Aggregating
+                Expression ((Before GROUP BY + WHERE))
+                  JoinLogical (Shuffle HashJoin  swapped)
+                    Expression (Change column names to column identifiers)
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.lineitem)
+                    JoinLogical (Shuffle HashJoin )
+                      ShuffleExchange
+                        JoinLogical (Shuffle HashJoin  swapped)
+                          Expression (Change column names to column identifiers)
                             ShuffleExchange
-                              ReadFromMergeTree (ParallelRead default.lineitem)
+                              ReadFromMergeTree (ParallelRead default.orders)
+                          Expression (Change column names to column identifiers)
+                            ShuffleExchange
+                              ReadFromMergeTree (ParallelRead default.customer)
+                      Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
+                        Filter (HAVING)
+                          Aggregating
+                            Expression ((Before GROUP BY + Change column names to column identifiers))
+                              ShuffleExchange
+                                ReadFromMergeTree (ParallelRead default.lineitem)
 -- Q19
 Expression ((Project names + Projection))
   MergingAggregated

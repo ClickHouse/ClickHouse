@@ -674,15 +674,16 @@ private:
     template <typename T>
     void assignConcrete(T && x)
     {
-        using JustT = std::decay_t<T>;
-        chassert(which == TypeToEnum<JustT>::value);
-        if constexpr (is_stored_out_of_line<JustT>)
+        using UnqualifiedType = std::decay_t<T>;
+        chassert(which == TypeToEnum<UnqualifiedType>::value);
+        using StorageType = NearestFieldType<UnqualifiedType>;
+        if constexpr (is_stored_out_of_line<StorageType>)
         {
-            **reinterpret_cast<JustT **>(&storage) = std::forward<T>(x);
+            **reinterpret_cast<StorageType **>(&storage) = std::forward<T>(x);
         }
         else
         {
-            JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
+            StorageType * MAY_ALIAS ptr = reinterpret_cast<StorageType *>(&storage);
             *ptr = std::forward<T>(x);
         }
     }

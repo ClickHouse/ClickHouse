@@ -195,7 +195,7 @@ template <bool positive, ReturnMode return_mode, char... symbols>
             return find_first_symbols_sve2<positive, return_mode, symbols...>(pos, end);
 #endif
 
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
         UInt8x16 bytes = simdLoad16(pos);
 
@@ -221,7 +221,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     const char * pos = begin;
 
 #if defined(__SSE2__)
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
 
@@ -263,7 +263,7 @@ template <bool positive, char... symbols>
     if (maybe_negate<positive>(is_in<symbols...>(pos[-8]))) return pos - 8;
     pos -= 8;
 
-    for (; pos - 16 >= begin; pos -= 16)
+    for (; pos - begin >= 16; pos -= 16)
     {
         UInt8x16 bytes = simdLoad16(pos - 16);
 
@@ -274,10 +274,12 @@ template <bool positive, char... symbols>
             return pos - 1 - (__builtin_clzll(bit_mask) >> 2);
     }
 
-    --pos;
-    for (; pos >= begin; --pos)
+    while (pos > begin)
+    {
+        --pos;
         if (maybe_negate<positive>(is_in<symbols...>(*pos)))
             return pos;
+    }
 
     return nullptr;
 }
@@ -290,7 +292,7 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
     const char * pos = end;
 
 #if defined(__SSE2__)
-    for (; pos - 16 >= begin; pos -= 16)     /// Assuming the pointer cannot overflow. Assuming we can compare these pointers.
+    for (; pos - begin >= 16; pos -= 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos - 16));
 
@@ -310,10 +312,12 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
     }
 #endif
 
-    --pos;
-    for (; pos >= begin; --pos)
+    while (pos > begin)
+    {
+        --pos;
         if (maybe_negate<positive>(is_in<symbols...>(*pos)))
             return pos;
+    }
 
     return return_mode == ReturnMode::End ? end : nullptr;
 }
@@ -332,7 +336,7 @@ inline const char * find_first_symbols_sse42(const char * const begin, const cha
 
     __m128i set = _mm_setr_epi8(c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11, c12, c13, c14, c15, c16);
 
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
 

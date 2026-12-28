@@ -3,6 +3,8 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
@@ -12,9 +14,11 @@
 #include <Interpreters/castColumn.h>
 #include <Functions/IFunction.h>
 #include <Common/intExp.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Core/Defines.h>
 #include <cmath>
 #include <type_traits>
@@ -906,10 +910,50 @@ public:
         return true;
     }
 
-    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         if (isNaNField(left) || isNaNField(right))
             return {};
+
+        /** A signed integer is rounded in its own type, and with a negative scale the result can be outside of the
+          * type. Then it wraps around: `round(toInt8(-128), -1)` is 126, and `ceil(toInt8(121), -1)` is -126.
+          * So these functions are not monotonic over all the values of a signed integer, only away from its limits:
+          * `floor` away from the minimum, `ceil` away from the maximum, `round` away from both. `trunc` rounds
+          * towards zero, so its result is always in the type.
+          *
+          * The scale is not known here. For every scale, the result is in the type for the values up to the largest
+          * multiple of the largest power of ten of the type (100 for `Int8`, 30000 for `Int16`): it is a multiple
+          * of every smaller power of ten as well, and for a larger scale the result is zero.
+          *
+          * An unsigned integer does not wrap around: its result is the largest multiple of the scale instead.
+          */
+        const IDataType * nested_type = &type;
+        if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(nested_type))
+            nested_type = low_cardinality_type->getDictionaryType().get();
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(nested_type))
+            nested_type = nullable_type->getNestedType().get();
+
+        const WhichDataType which(*nested_type);
+        if (which.isInt() && rounding_mode != RoundingMode::Trunc)
+        {
+            if (!which.isNativeInt())
+                return {};
+
+            const Int64 max_value = std::numeric_limits<Int64>::max() >> (8 * (sizeof(Int64) - nested_type->getSizeOfValueInMemory()));
+            Int64 power_of_ten = 1;
+            while (power_of_ten <= max_value / 10)
+                power_of_ten *= 10;
+            const Int64 largest_multiple = max_value / power_of_ten * power_of_ten;
+
+            const bool can_wrap_at_minimum = rounding_mode != RoundingMode::Ceil;
+            const bool can_wrap_at_maximum = rounding_mode != RoundingMode::Floor;
+            if (can_wrap_at_minimum && (left.isNull() || !accurateLessOrEqual(Field(-largest_multiple), left)))
+                return {};
+            if (can_wrap_at_maximum && (right.isNull() || !accurateLessOrEqual(right, Field(largest_multiple))))
+                return {};
+            return { .is_monotonic = true };
+        }
+
         return { .is_monotonic = true, .is_always_monotonic = true };
     }
 };

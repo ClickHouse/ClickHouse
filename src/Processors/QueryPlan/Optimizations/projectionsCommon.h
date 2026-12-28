@@ -47,6 +47,9 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading);
 /// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
 bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal);
 
+/// Whether resolving the functions of `node` with `context` gives the types that `node` has.
+bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context);
+
 /// This is a common DAG which is a merge of DAGs from Filter and Expression steps chain.
 /// Additionally, for all the Filter steps, we collect filter conditions into filter_nodes.
 struct QueryDAG

@@ -2,7 +2,6 @@
 #include <string_view>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntryFromImmutableFile.h>
-#include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/BackupSettings.h>
 #include <Disks/IDiskTransaction.h>
 #include <Disks/SingleDiskVolume.h>
@@ -127,7 +126,8 @@ std::string DataPartStorageOnDiskBase::getParentDirectory() const
     return "";
 }
 
-std::optional<String> DataPartStorageOnDiskBase::getRelativePathForPrefix(LoggerPtr log, const String & prefix, bool detached, bool broken) const
+std::optional<String> DataPartStorageOnDiskBase::getRelativePathForPrefix(LoggerPtr log, const String & prefix, bool detached, bool broken,
+                                                                         const NameTakenChecker & name_taken_anywhere) const
 {
     chassert(!broken || detached);
     String res;
@@ -143,13 +143,21 @@ std::optional<String> DataPartStorageOnDiskBase::getRelativePathForPrefix(Logger
     {
         res = getPartDirForPrefix(prefix, detached, try_no);
 
-        if (!volume->getDisk()->existsDirectory(pathToGenericString(full_relative_path / res)))
+        bool taken_here = volume->getDisk()->existsDirectory(pathToGenericString(full_relative_path / res));
+        /// Our own disk is always probed, so the answer is only ever wider than that probe alone:
+        /// the predicate adds the other disks sharing this table-wide namespace.
+        bool taken = taken_here || (name_taken_anywhere && name_taken_anywhere(res));
+
+        if (!taken)
             return res;
 
         /// If part with compacted storage is broken then we probably
         /// cannot read the single file with data and check its content.
+        /// The content comparison can only read a directory on our own disk, so "is it taken here"
+        /// stays a narrower question than the "is the name free at all" decision above.
         if (broken
             && isFullPartStorage(*this)
+            && taken_here
             && looksLikeBrokenDetachedPartHasTheSameContent(res, original_checksums_content, original_files_list))
         {
             LOG_WARNING(log, "Directory {} (to detach to) already exists, "
@@ -160,6 +168,13 @@ std::optional<String> DataPartStorageOnDiskBase::getRelativePathForPrefix(Logger
 
         LOG_WARNING(log, "Directory {} (to detach to) already exists. Will detach to directory with '_tryN' suffix.", res);
     }
+
+    /// Returning a name we know is taken relies on the caller's own collision guard, and every such
+    /// guard only looks at our own disk. Fail closed instead, or a name taken on another disk would
+    /// produce a second directory under the same name in a table-wide namespace.
+    if (name_taken_anywhere)
+        throw Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS,
+                        "Cannot find a free directory name to detach to, last tried: {}", res);
 
     return res;
 }
@@ -448,6 +463,7 @@ void DataPartStorageOnDiskBase::backup(
     const String & path_in_backup,
     const BackupSettings & backup_settings,
     bool make_temporary_hard_links,
+    const std::shared_ptr<const void> & files_holder,
     BackupEntries & backup_entries,
     TemporaryFilesOnDisks * temp_dirs,
     bool is_projection_part,
@@ -497,15 +513,22 @@ void DataPartStorageOnDiskBase::backup(
 
     files_to_backup = getActualFileNamesOnDisk(files_to_backup);
 
-    bool copy_encrypted = !backup_settings.decrypt_files_from_encrypted_disks;
-    bool allow_checksums_from_remote_paths = backup_settings.allow_checksums_from_remote_paths;
+    /// The entries keep only the names of the files: they share the directory they read the files from, of the part or of
+    /// its hard links, and what keeps the files there.
+    chassert(!make_temporary_hard_links || !files_holder);
+    auto directory = std::make_shared<const BackupEntryFromImmutableFile::Directory>(
+        disk,
+        pathToGenericString(make_temporary_hard_links ? temp_part_dir : part_path_on_disk),
+        /* copy_encrypted_= */ !backup_settings.decrypt_files_from_encrypted_disks,
+        backup_settings.allow_checksums_from_remote_paths,
+        make_temporary_hard_links ? std::shared_ptr<const void>(temp_dir_owner) : files_holder);
 
     auto backup_file = [&](const String & filepath)
     {
         /// `filepath` is UTF-8, so it enters `fs::path` through `pathFromString`, and the path stays an `fs::path`
         /// until the `IDisk` boundaries: assigning a `String` to it would use the narrow (active code page)
         /// conversion on Windows.
-        fs::path filepath_on_disk = part_path_on_disk / pathFromString(filepath);
+        const fs::path filepath_on_disk = part_path_on_disk / pathFromString(filepath);
         auto filepath_in_backup = joinBackupPath(part_path_in_backup, filepath);
 
         if (is_projection_part && allow_backup_broken_projection && !disk->existsFile(pathToGenericString(filepath_on_disk)))
@@ -515,7 +538,6 @@ void DataPartStorageOnDiskBase::backup(
         {
             fs::path hardlink_filepath = temp_part_dir / pathFromString(filepath);
             disk->createHardLink(pathToGenericString(filepath_on_disk), pathToGenericString(hardlink_filepath));
-            filepath_on_disk = std::move(hardlink_filepath);
         }
 
         std::optional<UInt64> file_size;
@@ -528,13 +550,8 @@ void DataPartStorageOnDiskBase::backup(
             file_hash = it->second.file_hash;
         }
 
-        BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromImmutableFile>(
-            disk, pathToGenericString(filepath_on_disk), copy_encrypted, file_size, file_hash, allow_checksums_from_remote_paths);
-
-        if (temp_dir_owner)
-            backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-
-        backup_entries.emplace_back(filepath_in_backup, std::move(backup_entry));
+        backup_entries.emplace_back(
+            filepath_in_backup, std::make_shared<BackupEntryFromImmutableFile>(directory, filepath, file_size, file_hash));
     };
 
     auto * log = &Poco::Logger::get("DataPartStorageOnDiskBase::backup");

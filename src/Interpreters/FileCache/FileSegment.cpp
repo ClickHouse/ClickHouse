@@ -3,6 +3,7 @@
 #include <base/pathToString.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fcntl.h>
 #include <IO/ChainedBuffers.h>
@@ -70,6 +71,16 @@ namespace FailPoints
 String toString(FileSegmentKind kind)
 {
     return String(magic_enum::enum_name(kind));
+}
+
+bool isNoSpaceLeftOnDevice(int err)
+{
+#if defined(EDQUOT)
+    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
+    if (err == EDQUOT)
+        return true;
+#endif
+    return err == ENOSPC;
 }
 
 namespace
@@ -140,7 +151,7 @@ FileSegment::FileSegment(
     , is_temporary(settings.temporary)
     , size_in_filename(size_in_filename_)
     , download_state(download_state_)
-    , key_metadata(key_metadata_)
+    , key_metadata(std::move(key_metadata_))
     , queue_iterator(queue_iterator_)
     , cache(cache_)
 #ifdef DEBUG_OR_SANITIZER_BUILD
@@ -631,8 +642,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file, bool ke
     }
     catch (ErrnoException & e)
     {
-        const int code = e.getErrno();
-        const bool is_no_space_left_error = code == /* No space left on device */28 || code == /* Quota exceeded */122;
+        const bool is_no_space_left_error = isNoSpaceLeftOnDevice(e.getErrno());
 
         auto lk = lock();
 
@@ -851,8 +861,10 @@ bool FileSegment::reserve(
     /// This (resizable file segments) is allowed only for single threaded use of file segment.
     /// Currently it is used only for temporary files through cache.
     if (is_unbound && is_file_segment_size_exceeded)
-        /// Note: segment_range.right is inclusive.
-        segment_range.right = range().left + current_downloaded_size + size_to_reserve - 1;
+        /// The range must cover the whole reservation, not just the data written so far plus this request: a
+        /// reserve-ahead leaves reserved space unwritten, and `size_to_reserve` was reduced by it above, so growing
+        /// the range only by the data would leave `range().size() < reserved_size`. Note: `right` is inclusive.
+        segment_range.right = range().left + reserved_size + size_to_reserve - 1;
 
     /// if reserve_stat is not passed then use dummy stat and discard the result.
     FileCacheReserveStat dummy_stat;
@@ -1468,7 +1480,8 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
         {
             chassert(getDownloaderUnlocked(lock).empty());
             chassert(!fs::exists(pathFromString(getPath())));
-            chassert(!queue_iterator);
+            /// A temporary file may hold a reservation before its first write; its holder keeps it from eviction.
+            chassert(!queue_iterator || segment_kind == FileSegmentKind::Ephemeral);
             break;
         }
         case State::DOWNLOADED:
