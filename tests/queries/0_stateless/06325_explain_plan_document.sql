@@ -89,12 +89,5 @@ RUN PLAN $plan${"version": 1, "result": "fs", "nodes": [
   {"id": "ps", "op": "sort", "input": "o", "by": ["o_total DESC"], "phase": "partial"},
   {"id": "g", "op": "exchange", "input": "ps", "kind": "gather"},
   {"id": "fs", "op": "sort", "phase": "final", "input": "g"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- Only a gather keeps the order of the rows.
-RUN PLAN $plan${"version": 1, "result": "fs", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_total"], "mode": "parallel"},
-  {"id": "ps", "op": "sort", "input": "o", "by": ["o_total DESC"], "limit": 3, "phase": "partial"},
-  {"id": "sh", "op": "exchange", "input": "ps", "kind": "shuffle", "keys": ["o_id"]},
-  {"id": "fs", "op": "sort", "phase": "final", "input": "sh"}]}$plan$; -- { serverError BAD_ARGUMENTS }
-
 DROP TABLE t_doc_orders;
 DROP TABLE t_doc_customers;

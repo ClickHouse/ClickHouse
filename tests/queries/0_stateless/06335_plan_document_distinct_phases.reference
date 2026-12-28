@@ -5,16 +5,10 @@ Distinct (DISTINCT)
 └──Distinct (Preliminary DISTINCT)
    └──Expression
       └──ReadFromMergeTree (default.t_doc_events)
--- a final node is one step
-Output: e_kind
-
-Distinct (DISTINCT)
-└──Distinct (Preliminary DISTINCT)
-   └──Expression
-      └──ReadFromMergeTree (default.t_doc_events)
 k0
 k1
 k2
+-- there is no phase `final`: a node above partial nodes is a node without a phase
 -- partial nodes below a union, one final node above it: the plan of `UNION DISTINCT`
 k0
 k1

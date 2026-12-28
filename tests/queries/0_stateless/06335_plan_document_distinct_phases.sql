@@ -20,14 +20,16 @@ EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "d", "n
   {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"]},
   {"id": "d", "op": "distinct", "input": "e"}]}$plan$;
 
-SELECT '-- a final node is one step';
-EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "d", "nodes": [
-  {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"]},
-  {"id": "d", "op": "distinct", "input": "e"}]}$plan$;
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"]},
   {"id": "d", "op": "distinct", "input": "e"},
   {"id": "s", "op": "sort", "input": "d", "by": ["e_kind ASC"]}]}$plan$;
+
+SELECT '-- there is no phase `final`: a node above partial nodes is a node without a phase';
+RUN PLAN $plan${"version": 1, "result": "d", "nodes": [
+  {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"]},
+  {"id": "p", "op": "distinct", "input": "e", "phase": "partial"},
+  {"id": "d", "op": "distinct", "input": "p", "phase": "final"}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- partial nodes below a union, one final node above it: the plan of `UNION DISTINCT`';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [

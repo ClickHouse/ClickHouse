@@ -45,14 +45,13 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "a", "nodes": 
   {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS c"]}]}$plan$;
 
 SELECT '-- that document gives the rows of the plan';
-RUN PLAN $plan${"version": 1, "result": "project_8", "nodes": [
+RUN PLAN $plan${"version": 1, "result": "project_7", "nodes": [
   {"id": "read_1", "op": "read", "table": "t_doc_export_rows", "columns": ["n"]},
   {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "n < 5"},
   {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["n AS ln"]},
   {"id": "project_4", "op": "project", "input": "read_1", "columns": ["n AS rn"]},
-  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "kind": "inner", "on": "(ln % 1) = (rn % 1)"},
-  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["0 AS __join_result_dummy"]},
-  {"id": "aggregate_7", "op": "aggregate", "input": "project_6", "keys": [], "aggregates": ["count() AS count_1"]},
-  {"id": "project_8", "op": "project", "input": "aggregate_7", "columns": ["count_1 AS c"]}]}$plan$;
+  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "algorithm": "hash", "on": "(ln % 1) = (rn % 1)", "columns": ["ln"]},
+  {"id": "aggregate_6", "op": "aggregate", "input": "join_5", "aggregates": ["count() AS count_1"]},
+  {"id": "project_7", "op": "project", "input": "aggregate_6", "columns": ["count_1 AS c"]}]}$plan$;
 
 DROP TABLE t_doc_export_rows;

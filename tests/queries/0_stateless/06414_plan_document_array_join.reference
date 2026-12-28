@@ -73,7 +73,7 @@ Expression (Project names)
 -- a column that the input does not have
 -- a column that has no arrays
 -- the node needs the columns
--- a runtime filter on a column that keeps its values passes the node, then the same query
+-- a join above the node, then the same query
 1	t0	1
 2	t0	2
 2	t1	2

@@ -20,6 +20,8 @@ SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 -- With a limit of the groups, the optimizer keeps every aggregation on one node.
 SET max_rows_to_group_by = 0;
+-- The planning of a document sets it to 0.
+SET optimize_trivial_count_query = 1;
 -- With these settings a task makes a runtime filter for a join of its part of a plan.
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_algorithm = 'hash';
 
@@ -40,7 +42,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT '-- tasks ran; tasks that got a planning setting of the document; a task made a filter; the filter dropped rows';
 SELECT
     count() > 0,
-    countIf(mapContains(Settings, 'query_plan_filter_push_down')),
+    countIf(Settings['optimize_trivial_count_query'] = '0'),
     sum(ProfileEvents['RuntimeFiltersCreated']) > 0,
     sum(ProfileEvents['RuntimeFilterRowsPassed']) < sum(ProfileEvents['RuntimeFilterRowsChecked'])
 FROM system.query_log

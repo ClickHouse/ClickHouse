@@ -4,10 +4,10 @@
 -- a `left` join also returns the trades without a quote: the first quote after each trade, then the same query
 3000	655633	2497623
 3000	655633	2497623
--- the join makes a runtime filter from the symbols of the quotes, then the same query
+-- the quotes have only some of the symbols, then the same query
 735	212929	49170
 735	212929	49170
--- the filter of a join above goes through the join to its input 0, then the same query
+-- a join above the `asof` join, then the same query
 734	214347	48068
 734	214347	48068
 -- the document of a query
@@ -33,4 +33,3 @@
   {"id": "project_8", "op": "project", "input": "project_7", "columns": ["price_2 * qty AS multiply_1", "t_time - q_time_2 AS minus_1"]},
   {"id": "aggregate_9", "op": "aggregate", "input": "project_8", "aggregates": ["count() AS count_1", "sum(multiply_1) AS sum_1", "sum(minus_1) AS sum_2"]},
   {"id": "project_10", "op": "project", "input": "aggregate_9", "columns": ["count_1 AS trades", "sum_1 AS total", "sum_2 AS age"]}]}
--- with all trades on each node, each node would return the row of a trade

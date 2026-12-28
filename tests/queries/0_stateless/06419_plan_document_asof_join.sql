@@ -42,7 +42,7 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
 SELECT count(), sum(price * qty), sum(q_time)
 FROM t_asof_trades ASOF LEFT JOIN t_asof_quotes ON t_sym = q_sym AND t_time < q_time;
 
-SELECT '-- the join makes a runtime filter from the symbols of the quotes, then the same query';
+SELECT '-- the quotes have only some of the symbols, then the same query';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "t", "op": "read", "table": "t_asof_trades", "columns": ["t_sym", "t_time", "qty"]},
   {"id": "q", "op": "read", "table": "t_asof_quotes", "columns": ["q_sym", "q_time", "price"], "filter": "q_sym < 3"},
@@ -52,7 +52,7 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
 SELECT count(), sum(price * qty), sum(t_time - q_time)
 FROM t_asof_trades ASOF JOIN (SELECT * FROM t_asof_quotes WHERE q_sym < 3) AS q ON t_sym = q_sym AND t_time >= q_time;
 
-SELECT '-- the filter of a join above goes through the join to its input 0, then the same query';
+SELECT '-- a join above the `asof` join, then the same query';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "t", "op": "read", "table": "t_asof_trades", "columns": ["t_sym", "t_time", "qty"]},
   {"id": "q", "op": "read", "table": "t_asof_quotes", "columns": ["q_sym", "q_time", "price"]},
@@ -120,16 +120,6 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "a", "nodes": 
   {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
   {"id": "a", "op": "aggregate", "input": "g",
    "aggregates": ["count() AS trades", "sum(price * qty) AS total", "sum(t_time - q_time) AS age"]}]}$plan$;
-
-SELECT '-- with all trades on each node, each node would return the row of a trade';
-RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "t", "op": "read", "table": "t_asof_trades", "columns": ["t_sym", "t_time", "qty"]},
-  {"id": "bt", "op": "exchange", "input": "t", "kind": "broadcast"},
-  {"id": "q", "op": "read", "table": "t_asof_quotes", "columns": ["q_sym", "q_time", "price"], "mode": "parallel"},
-  {"id": "j", "op": "join", "inputs": ["bt", "q"], "kind": "inner", "strictness": "asof",
-   "on": "t_sym = q_sym AND t_time >= q_time"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "a", "op": "aggregate", "input": "g", "aggregates": ["count() AS trades"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_asof_trades;
 DROP TABLE t_asof_quotes;

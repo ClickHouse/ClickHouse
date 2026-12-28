@@ -45,4 +45,3 @@ GatherExchange (g)
   {"id": "read_1", "op": "read", "table": "default.t_doc_points", "columns": ["p_x", "p_value"], "filter": "(p_value % 300) = 7", "mode": "parallel"},
   {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["p_x DESC", "p_value ASC"]},
   {"id": "exchange_3", "op": "exchange", "input": "sort_2", "kind": "gather", "sorted_by": ["p_x DESC", "p_value ASC"]}]}
--- gathers with an order that are not correct

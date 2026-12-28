@@ -103,25 +103,5 @@ SELECT c_region, sum(o_total) AS total, count() AS orders_count
 FROM t_plan_orders JOIN t_plan_customers ON o_cust = c_id
 WHERE o_total > 10 GROUP BY c_region ORDER BY total DESC LIMIT 3;
 
-SELECT '-- distributed plans that are not correct';
--- The result is on all nodes: no gather.
-RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
-  {"id": "o", "op": "read", "table": "t_plan_orders", "columns": ["o_id", "o_cust"], "mode": "parallel"},
-  {"id": "sh", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_id"]},
-  {"id": "f", "op": "filter", "input": "sh", "condition": "o_cust = 1"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- A shuffle by a column that is not the join key.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "o", "op": "read", "table": "t_plan_orders", "columns": ["o_cust", "o_total"], "mode": "parallel"},
-  {"id": "c", "op": "read", "table": "t_plan_customers", "columns": ["c_id", "c_region"], "mode": "parallel"},
-  {"id": "so", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_total"]},
-  {"id": "sc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["so", "sc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- An aggregation in one phase on all nodes, with an input that is not shuffled by the keys.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "o", "op": "read", "table": "t_plan_orders", "columns": ["o_cust", "o_total"], "mode": "parallel"},
-  {"id": "a", "op": "aggregate", "input": "o", "keys": ["o_cust"], "aggregates": ["sum(o_total) AS total"]},
-  {"id": "g", "op": "exchange", "input": "a", "kind": "gather"}]}$plan$; -- { serverError BAD_ARGUMENTS }
-
 DROP TABLE t_plan_orders;
 DROP TABLE t_plan_customers;

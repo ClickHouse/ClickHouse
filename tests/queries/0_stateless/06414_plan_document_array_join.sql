@@ -93,7 +93,7 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_articles", "columns": ["a_id", "a_tags"]},
   {"id": "a", "op": "array_join", "input": "r", "columns": []}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
-SELECT '-- a runtime filter on a column that keeps its values passes the node, then the same query';
+SELECT '-- a join above the node, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_articles", "columns": ["a_id", "a_tags"]},
   {"id": "a", "op": "array_join", "input": "r", "columns": ["a_tags"]},

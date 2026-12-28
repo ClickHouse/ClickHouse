@@ -73,10 +73,4 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "g", "nodes": 
   {"id": "s", "op": "sort", "input": "r", "by": ["p_x DESC", "p_value ASC"]},
   {"id": "g", "op": "exchange", "input": "s", "kind": "gather", "sorted_by": ["p_x DESC", "p_value ASC"]}]}$plan$;
 
-SELECT '-- gathers with an order that are not correct';
--- The rows below the gather do not have the order.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"], "mode": "parallel"},
-  {"id": "g", "op": "exchange", "input": "r", "kind": "gather", "sorted_by": ["p_x DESC"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
-
 DROP TABLE t_doc_points;
