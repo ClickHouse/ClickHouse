@@ -2,6 +2,8 @@
 OK
 -- the condition next to it is estimated
 OK
+-- also next to several costly conditions
+OK
 -- the same for nested AND and OR
 OK
 OK

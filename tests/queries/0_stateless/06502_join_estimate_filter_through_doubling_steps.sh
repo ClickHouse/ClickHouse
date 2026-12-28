@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Random settings limits: use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_optimize_join_order_limit=(10, None); query_plan_optimize_join_order_randomize=(0, 0)
-# Every step uses the columns of the previous one 4 or 8 times, so a filter above N steps reads the table by 4^N or 8^N
-# paths. The estimate of a join input follows the filter through the steps, and must not visit every path.
+# Every step uses the columns of the previous one 2, 4 or 8 times, so a filter above N steps reads the table by 2^N, 4^N
+# or 8^N paths. The estimate of a join input follows the filter through the steps, and must not visit every path.
 # There are only 12 steps because a TSan build rejects about 25 nested subqueries as too deep recursion.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -18,7 +18,8 @@ $CLICKHOUSE_CLIENT -q "
 # A query over 12 steps that read `$1`. `$2` is what keeps the steps from being merged.
 function multiplying_steps()
 {
-    local query="SELECT k, b, b AS x0, b AS y0, b < 50000 AS p0, b > 70000 AS q0, materialize(1) AS t0, k = k AS r0, toString(b) AS s0 FROM $1"
+    local query="SELECT k, b, b AS x0, b AS y0, b < 50000 AS p0, b > 70000 AS q0, materialize(1) AS t0, k = k AS r0, toString(b) AS s0,
+        b AS d0, b + 1 AS e0 FROM $1"
     for i in {1..12}; do
         local j=$((i - 1))
         query="SELECT k, b,
@@ -28,7 +29,9 @@ function multiplying_steps()
             (q$j AND p$j) OR p$j OR q$j AS q$i,
             t$j AND t$j AND t$j AND t$j AS t$i,
             r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AS r$i,
-            arrayStringConcat(arrayMap(v -> concat(v, s$j, s$j, s$j, s$j, s$j, s$j, s$j, s$j), [''])) AS s$i
+            arrayStringConcat(arrayMap(v -> concat(v, s$j, s$j, s$j, s$j, s$j, s$j, s$j, s$j), [''])) AS s$i,
+            d$j + d$j AS d$i,
+            e$j + e$j AS e$i
             FROM ($query) $2"
     done
     echo "$query"
@@ -48,6 +51,8 @@ echo "-- a condition on a column used many times stays unknown"
 check_estimate "$steps" "x12 > 42" "rows BETWEEN 10000 AND 40000"
 echo "-- the condition next to it is estimated"
 check_estimate "$steps" "x12 > 42 AND b < 1000" "rows BETWEEN 100 AND 400"
+echo "-- also next to several costly conditions"
+check_estimate "$steps" "d12 > 42 AND e12 > 42 AND d12 != 100 AND e12 != 100 AND b < 1000" "rows BETWEEN 50 AND 200"
 echo "-- the same for nested AND and OR"
 check_estimate "$steps" "p12" "rows BETWEEN 1 AND 40000"
 check_estimate "$steps" "p12 AND b < 1000" "rows BETWEEN 1 AND 400"

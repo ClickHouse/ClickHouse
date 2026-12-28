@@ -876,7 +876,11 @@ void replaceCostlySubexpressions(ActionsDAG & dag)
         size_t tree_size = node->type == ActionsDAG::ActionType::ALIAS ? 0 : 1;
         for (const auto * child : node->children)
             tree_size += tree_sizes.at(child);
-        if (tree_size <= max_tree_size)
+        /// A single condition has a tenth of the limit of a combination, so a few costly ones do not take the others with them.
+        const auto function_name = node->type == ActionsDAG::ActionType::FUNCTION ? node->function_base->getName() : String{};
+        const bool combines_conditions = node->type == ActionsDAG::ActionType::ALIAS || function_name == "and" || function_name == "or"
+            || function_name == "not";
+        if (tree_size <= (combines_conditions ? max_tree_size : max_tree_size / 10))
             return tree_size;
         const auto & replacement = prunesNothingAtPlanTime(node, known) ? dag.addColumn(type->createColumnConst(0, 1u), type, "1")
                                                                        : dag.addInput({}, type);
