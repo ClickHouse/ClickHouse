@@ -28,3 +28,8 @@ SELECT cityHash64(number, CAST('{"a":-0.0}', 'JSON')) = cityHash64(toUInt64(0), 
 -- still other values: `0.` and `-0.` in `Tuple(DateTime, Float64)` in the shared variant of `Dynamic`.
 SELECT cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(tuple(toDateTime(0), 0.), 'Dynamic(max_types=0)')); -- { serverError NOT_AN_AGGREGATE }
 SELECT cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) = cityHash64(toUInt64(0), CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)'));
+
+-- `compareAt` is zero for all aggregate states, but the states of `minState(-0.)` and `minState(0.)` are other values.
+SELECT cityHash64(number, initializeAggregation('minState', -0.)) FROM numbers(1) GROUP BY cityHash64(number, initializeAggregation('minState', 0.)); -- { serverError NOT_AN_AGGREGATE }
+SELECT cityHash64(number, tuple(initializeAggregation('minState', -0.))) FROM numbers(1) GROUP BY cityHash64(number, tuple(initializeAggregation('minState', 0.))); -- { serverError NOT_AN_AGGREGATE }
+SELECT cityHash64(number, initializeAggregation('minState', -0.)) = cityHash64(toUInt64(0), initializeAggregation('minState', -0.)) FROM numbers(1) GROUP BY cityHash64(number, initializeAggregation('minState', -0.));

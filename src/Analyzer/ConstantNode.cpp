@@ -592,6 +592,12 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     if (const auto is_same_value = tryIsSameValue(column, *type, 0, rhs_column, *rhs_type, 0))
         return *is_same_value;
 
+    /// `tryIsSameValue` does not know for aggregate states with other serialized forms, e.g. of `minState(0.)` and `minState(-0.)`,
+    /// and `ColumnAggregateFunction::compareAt` is always zero. So these constants are not equal: a false result only makes
+    /// `GROUP BY` throw `NOT_AN_AGGREGATE`, and a true result for other states makes the planner throw `NOT_FOUND_COLUMN_IN_BLOCK`.
+    if (anyInTypeTree(*type, [](const IDataType & element) { return WhichDataType(element).isAggregateFunction(); }))
+        return false;
+
     return column.compareAt(0, 0, rhs_column, 1) == 0;
 }
 
