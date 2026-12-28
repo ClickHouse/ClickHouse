@@ -171,7 +171,7 @@ AggregateFunctionPtr createAggregateFunctionVarianceMatrix(
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Aggregate function {} requires at least one argument", name);
     for (const auto & argument_type : argument_types)
-        if (!isNativeNumber(argument_type))
+        if (!isNumber(argument_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} only supports numerical types", name);
 
     return std::make_shared<FunctionTemplate>(argument_types);
