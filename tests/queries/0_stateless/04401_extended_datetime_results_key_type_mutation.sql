@@ -9,6 +9,10 @@
 -- produces and aborting with e.g. 'Bad cast from ColumnVector<UInt32> to ColumnDecimal<DateTime64>'.
 -- See issue #109181.
 
+-- The key and index expressions below use the implicit time zone, and an index over them is not used
+-- by a session with another time zone.
+SET session_timezone = '';
+
 DROP TABLE IF EXISTS t0;
 
 -- Exact reproducer from the issue: the mutation triggered by CLEAR COLUMN must not abort.
