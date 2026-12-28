@@ -71,3 +71,23 @@ SETTINGS max_block_size = 300;
 
 DROP TABLE ml_models;
 DROP TABLE ml_features;
+
+-- Nullable training features must not change predictions for the same training rows.
+WITH
+    (SELECT stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(number % 2, toNullable(toFloat64(number))) FROM numbers(20)) AS nullable_model,
+    (SELECT stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(number % 2, toFloat64(number)) FROM numbers(20)) AS plain_model
+SELECT countIf(evalMLMethod(nullable_model, number) = evalMLMethod(plain_model, number))
+FROM numbers(4) SETTINGS max_threads = 1;
+
+-- A NULL training target skips that row. Exercise per-row model states and prediction offsets.
+SELECT countIf(evalMLMethod(nullable_model, g) = evalMLMethod(plain_model, g))
+FROM
+(
+    SELECT
+        number % 3 AS g,
+        stochasticLogisticRegressionState(0.01, 0., 1, 'SGD')(if(number < 3, NULL, if(number % 2, 1., -1.)), toFloat64(number)) AS nullable_model,
+        stochasticLogisticRegressionStateIf(0.01, 0., 1, 'SGD')(if(number % 2, 1., -1.), toFloat64(number), number >= 3) AS plain_model
+    FROM numbers(20)
+    GROUP BY g
+)
+SETTINGS max_threads = 1;
