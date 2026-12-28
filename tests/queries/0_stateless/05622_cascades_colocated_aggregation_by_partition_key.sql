@@ -50,6 +50,8 @@ INSERT INTO t_coloc_agg_replacing SELECT number, 2, number * 10 FROM numbers(400
 -- The hints claim big tables with many groups, so that a plan on 4 nodes is cheaper than a plan on one node.
 SET param__internal_join_table_stat_hints = '{"t_coloc_agg": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000, "tag": 4}}, "t_coloc_agg_monthly": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"day": 100000000}}, "t_coloc_agg_replacing": {"cardinality": 1000000000, "avg_row_bytes": 24, "distinct_keys": {"key": 100000000}}}';
 
+SET distributed_plan_use_partition_key_layout = 0;
+
 SELECT '-- 1. GROUP BY the key, the setting is off: an exchange below the aggregation';
 EXPLAIN SELECT key, count() AS c, sum(value) AS s FROM t_coloc_agg GROUP BY key ORDER BY s DESC, key LIMIT 3;
 

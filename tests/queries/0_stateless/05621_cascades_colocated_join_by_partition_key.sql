@@ -55,10 +55,13 @@ INSERT INTO t_coloc_groups_renamed SELECT * FROM t_coloc_groups;
 -- of the right side is expensive. The tables stay small to keep the test fast.
 SET param__internal_join_table_stat_hints = '{"t_coloc_events": {"cardinality": 1000000000, "avg_row_bytes": 40, "distinct_keys": {"key": 100000000, "seq": 10, "parent_seq": 10}}, "t_coloc_groups": {"cardinality": 100000000, "avg_row_bytes": 24, "distinct_keys": {"key": 100000000}}, "t_coloc_groups_renamed": {"cardinality": 100000000, "avg_row_bytes": 24, "distinct_keys": {"id": 100000000}}}';
 
+SET distributed_plan_use_partition_key_layout = 0;
+
 SELECT '-- 1. two tables, the setting is off: no co-located join';
 EXPLAIN SELECT count(), sum(e.value) FROM t_coloc_events AS e INNER JOIN t_coloc_groups AS g ON e.key = g.key;
 
-SET distributed_plan_use_partition_key_layout = 1;
+-- The setting is on by default.
+SET distributed_plan_use_partition_key_layout = DEFAULT;
 
 SELECT '-- 2. two tables, the setting is on: no exchange below the join';
 EXPLAIN SELECT count(), sum(e.value) FROM t_coloc_events AS e INNER JOIN t_coloc_groups AS g ON e.key = g.key;
