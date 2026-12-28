@@ -486,7 +486,7 @@ namespace adaptive_producer_detail
         size_t row = row_begin;
         if (tails.startBlock())
         {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.isAllocated() ? &adaptive.count_bins : nullptr;
+            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.holdsRowCounts() ? &adaptive.count_bins : nullptr;
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
             bool open = true;
@@ -911,6 +911,12 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         if (local_memory_tracker)
             local_scope.emplace(local_memory_tracker);
 
+#if USE_EMBEDDED_COMPILER
+        const bool use_compiled_functions = compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#else
+        const bool use_compiled_functions = false;
+#endif
+
         executeAggregateInstructions(
             aggregates_pool,
             row_begin,
@@ -921,7 +927,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             /*has_only_one_value_since_last_reset=*/false,
             /*all_keys_are_const=*/false,
             /*all_places_are_non_null=*/false,
-            /*use_compiled_functions=*/false);
+            use_compiled_functions);
     }
 }
 
