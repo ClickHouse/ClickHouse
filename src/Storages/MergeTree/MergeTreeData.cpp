@@ -7246,7 +7246,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
-    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
+    /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
+    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns.withEphemeralColumnsAsOrdinary());
     auto table_node = std::make_shared<TableNode>(storage, analysis_context);
 
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
@@ -9086,6 +9087,39 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         "You can add expressions that use only the newly added columns",
                         backQuoteIfNeed(command.column_name), backQuoteIfNeed(command.rename_to));
             }
+        }
+    }
+
+    /// The parts of a projection are sorted by its key and hold only the rows of its WHERE,
+    /// so an ALTER must not change the key or the WHERE of a projection it keeps.
+    if (!is_secondary_replay && old_metadata.columns != new_metadata.columns)
+    {
+        const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
+        for (const auto & projection : old_metadata.projections)
+        {
+            if (added_projections.contains(projection.name) || !new_metadata.projections.has(projection.name))
+                continue;
+
+            const auto old_expressions = projection.getKeyAndWhere(old_metadata, apply_context);
+            const auto new_expressions = projection.getKeyAndWhere(new_metadata, apply_context);
+            const auto is_changed = [](const ASTPtr & old_ast, const ASTPtr & new_ast)
+            {
+                return old_ast->getTreeHash(/*ignore_aliases=*/ true) != new_ast->getTreeHash(/*ignore_aliases=*/ true);
+            };
+
+            if (is_changed(old_expressions.key, new_expressions.key))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the sorting key of projection {} from {} to {}, "
+                    "while the existing parts of the projection are sorted by the old key. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.key->formatForErrorMessage(), new_expressions.key->formatForErrorMessage());
+
+            if (old_expressions.where && is_changed(old_expressions.where, new_expressions.where))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the WHERE of projection {} from {} to {}, "
+                    "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.where->formatForErrorMessage(), new_expressions.where->formatForErrorMessage());
         }
     }
 
