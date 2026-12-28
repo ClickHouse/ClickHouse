@@ -1350,7 +1350,8 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
             }
             catch (const DB::Exception &)
             {
-                if (buf.eof() || *buf.position() != '.')
+                /// A failed read cancels the buffer, and a canceled buffer cannot be read again.
+                if (buf.isCanceled() || buf.eof() || *buf.position() != '.')
                     throw;
             }
         }
@@ -1476,6 +1477,10 @@ inline ReturnType readTimeTextImpl(Time64 & time64, UInt32 scale, ReadBuffer & b
         }
         catch (const DB::Exception & e)
         {
+            /// A failed read cancels the buffer, and a canceled buffer cannot be read again.
+            if (buf.isCanceled())
+                throw;
+
             // Check if we can continue with fractional part parsing
             if (buf.eof() || *buf.position() != '.')
             {
