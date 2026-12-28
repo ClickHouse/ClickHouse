@@ -91,7 +91,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 actual_flags,
                 existing_memory,
                 buffer_alignment,
-                file_size,
+                /*file_size=*/ std::nullopt,
                 settings.local_throttler);
         }
         else if (settings.local_fs_settings.method == LocalFSReadMethod::pread || settings.local_fs_settings.method == LocalFSReadMethod::mmap)
@@ -102,7 +102,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 actual_flags,
                 existing_memory,
                 buffer_alignment,
-                file_size,
+                /*file_size=*/ std::nullopt,
                 settings.local_throttler);
         }
         else if (settings.local_fs_settings.method == LocalFSReadMethod::io_uring)
@@ -117,7 +117,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 actual_flags,
                 existing_memory,
                 buffer_alignment,
-                file_size,
+                /*file_size=*/ std::nullopt,
                 settings.local_throttler,
                 get_prefetches_log());
 #else
@@ -135,7 +135,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 actual_flags,
                 existing_memory,
                 buffer_alignment,
-                file_size,
+                /*file_size=*/ std::nullopt,
                 settings.local_throttler,
                 get_prefetches_log());
         }
@@ -150,7 +150,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 actual_flags,
                 existing_memory,
                 buffer_alignment,
-                file_size,
+                /*file_size=*/ std::nullopt,
                 settings.local_throttler,
                 get_prefetches_log());
         }
@@ -209,6 +209,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
             /// Fallback to cached IO if O_DIRECT is not supported.
             ProfileEvents::increment(ProfileEvents::CreatedReadBufferDirectIOFailed);
         }
+
+        if (res)
+            res->setEOFAtCurrentFileSize();
     }
 #endif
 

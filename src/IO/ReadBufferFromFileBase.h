@@ -61,6 +61,9 @@ public:
 
     std::optional<size_t> tryGetFileSize() override;
 
+    /// Ends the reads at the current size of the opened file. Needed for O_DIRECT: a read at EOF can fail with EINVAL (Linux before 5.10).
+    void setEOFAtCurrentFileSize() { file_size = tryGetFileSize(); }
+
     void setProgressCallback(ContextPtr context);
 
     /// Returns true if this file is on local filesystem, and getFileName() is its path.
