@@ -213,6 +213,9 @@ public:
     /// this plan from `places`.
     void addJoinRuntimeFilters(const QueryPlanOptimizationSettings & optimization_settings, JoinRuntimeFilterPlaces & places);
 
+    /// Moves conditions of the filters right above the reads to `PREWHERE`. A read that has a `PREWHERE` already keeps it.
+    void optimizePrewhereOfReads(const QueryPlanOptimizationSettings & optimization_settings);
+
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.
     void convertToDistributed(const QueryPlanOptimizationSettings & optimization_settings);

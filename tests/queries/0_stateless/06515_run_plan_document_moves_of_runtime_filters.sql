@@ -20,7 +20,8 @@ SET use_skip_indexes_on_data_read = 1, enable_join_runtime_filters_index_analysi
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 
 -- The printed plan depends on these settings.
-SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, query_plan_remove_unused_columns = 1;
+-- Without `PREWHERE` a runtime filter stays in a step above the read, where the printed plan shows it.
+SET optimize_move_to_prewhere = 0, query_plan_remove_unused_columns = 1;
 
 SELECT '-- below a `filter` node and an aggregation';
 EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [

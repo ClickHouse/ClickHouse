@@ -782,9 +782,8 @@ private:
         return name->second;
     }
 
-    /// A `read` node is a query of one table, so the server optimizes it as such a query: it moves conditions to
-    /// `PREWHERE` and selects the parts and the marks by the primary key. The marks are split between the nodes of a
-    /// cluster after that.
+    /// A `read` node is a query of one table, so the server optimizes it as such a query: it selects the parts and the marks
+    /// by the primary key. The marks are split between the nodes of a cluster after that.
     QueryPlan importRead(size_t index)
     {
         const auto & node = document.nodes[index];
@@ -825,6 +824,8 @@ private:
         settings.optimize_lazy_materialization = false;
         settings.optimize_lazy_final = false;
         settings.enable_parallel_replicas = false;
+        /// The runtime filters of the joins above the read can go to `PREWHERE` too, so it is chosen after they are added.
+        settings.optimize_prewhere = false;
         /// A direct read from a text index cannot be sent to another server.
         if (is_distributed)
             settings.direct_read_from_text_index = false;
@@ -2045,7 +2046,9 @@ private:
         places.only_below_exchanges = is_distributed;
         for (const auto & [join, index] : joins_with_stated_filters)
             places.places_of_joins.emplace(join, placesOfRuntimeFilter(document.nodes[index]));
-        plan.addJoinRuntimeFilters(QueryPlanOptimizationSettings(context), places);
+        const QueryPlanOptimizationSettings settings(context);
+        plan.addJoinRuntimeFilters(settings, places);
+        plan.optimizePrewhereOfReads(settings);
         std::erase_if(joins_with_stated_filters, [&](const auto & join) { return !places.places_of_joins.contains(join.first); });
     }
 

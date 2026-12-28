@@ -17,7 +17,8 @@ Expression (Project names)
                       Expression (Change column names to column identifiers)
                         ShuffleExchange (xc)
                           Expression
-                            ReadFromMergeTree (default.t_doc_customers)
+                            Filter
+                              ReadFromMergeTree (default.t_doc_customers)
 560	281280
 560	281280
 -- broadcast join: the server that runs the task adds the filter
@@ -37,7 +38,8 @@ Expression (Project names)
                     Expression (Change column names to column identifiers)
                       BroadcastExchange (xc)
                         Expression
-                          ReadFromMergeTree (default.t_doc_customers)
+                          Filter
+                            ReadFromMergeTree (default.t_doc_customers)
 560	281280
 560	281280
 -- the filters drop rows before they come to the join
@@ -66,7 +68,8 @@ Expression (Project names)
                               Expression (Change column names to column identifiers)
                                 ShuffleExchange (xc)
                                   Expression
-                                    ReadFromMergeTree (default.t_doc_customers)
+                                    Filter
+                                      ReadFromMergeTree (default.t_doc_customers)
                     BuildRuntimeFilter (Build runtime join filter on __table2.d_id)
                       Expression (Change column names to column identifiers)
                         ShuffleExchange (xd)

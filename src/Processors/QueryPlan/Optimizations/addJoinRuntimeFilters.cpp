@@ -269,7 +269,9 @@ private:
             {
                 auto * child = node->children.front();
                 /// Two filters at one place are one step: a read finds its key column only in the lowest filter above it.
-                const bool can_merge_filters = isRuntimeFilterOnly(*child);
+                /// The filter of a read takes the runtime filter too, so that all conditions can go to `PREWHERE`.
+                const bool can_merge_filters
+                    = isRuntimeFilterOnly(*child) || (isFilterOfRead(*child) && !has_come_to_place(*node));
                 /// The other uses of a shared subplan need the rows that this join does not need.
                 const bool is_exchange = dynamic_cast<const LogicalExchangeStep *>(child->step.get()) != nullptr;
                 const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get())

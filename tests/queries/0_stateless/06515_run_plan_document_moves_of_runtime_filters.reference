@@ -14,7 +14,7 @@ Expression (Project names)
                         Filter (WHERE)
                           Expression
                             Aggregating
-                              Expression
+                              Filter
                                 ReadFromMergeTree (default.rf_sales)
                     Expression (Right Pre Join Actions)
                       BuildRuntimeFilter (Build runtime join filter on __table2.d)

@@ -20,8 +20,7 @@ CreatingSets (Create sets before main query execution)
 │        └──Join (JOIN FillRightFirst)
 │           ├──Expression (Left Pre Join Actions)
 │           │  └──Filter
-│           │     └──Filter
-│           │        └──ReadFromMergeTree (default.t_set_orders)
+│           │     └──ReadFromMergeTree (default.t_set_orders)
 │           └──Expression (Right Pre Join Actions)
 │              └──BuildRuntimeFilter (Build runtime join filter on l_order)
 │                 └──Expression (Change column names to column identifiers)

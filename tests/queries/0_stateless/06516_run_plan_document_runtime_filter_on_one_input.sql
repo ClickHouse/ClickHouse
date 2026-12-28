@@ -1,5 +1,4 @@
 -- A runtime filter on the key of a lower join can work on both inputs of that join. A plan document can name only one of them.
--- The condition on `amount` keeps the runtime filter in a step above the read, where the printed plan shows it.
 
 DROP TABLE IF EXISTS rf_sales;
 DROP TABLE IF EXISTS rf_calendar;
@@ -15,18 +14,19 @@ SET allow_experimental_query_plan_document = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_algorithm = 'hash';
 -- The printed plans depend on these settings.
-SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, query_plan_remove_unused_columns = 1;
+-- Without `PREWHERE` a runtime filter stays in a step above the read, where the printed plan shows it.
+SET optimize_move_to_prewhere = 0, query_plan_remove_unused_columns = 1;
 
 SELECT '-- `sales`';
 EXPLAIN actions = 0, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
   {"id": "j_promo", "op": "join", "inputs": ["j_calendar", "promo"], "on": "day = p_day", "runtime_filters_at": ["sales"]},
   {"id": "r", "op": "aggregate", "input": "j_promo", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
@@ -35,14 +35,14 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 
 SELECT '-- `calendar`';
 EXPLAIN actions = 0, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
   {"id": "j_promo", "op": "join", "inputs": ["j_calendar", "promo"], "on": "day = p_day", "runtime_filters_at": ["calendar"]},
   {"id": "r", "op": "aggregate", "input": "j_promo", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
@@ -51,14 +51,14 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 
 SELECT '-- `sales`, `calendar`';
 EXPLAIN actions = 0, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
   {"id": "j_promo", "op": "join", "inputs": ["j_calendar", "promo"], "on": "day = p_day", "runtime_filters_at": ["sales", "calendar"]},
   {"id": "r", "op": "aggregate", "input": "j_promo", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "inner", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
@@ -67,14 +67,14 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 
 SELECT '-- one input of a `LEFT` join: the join with `promo` removes the rows that the filter does not';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "left", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
   {"id": "j_promo", "op": "join", "inputs": ["j_calendar", "promo"], "on": "day = p_day", "runtime_filters_at": ["sales"]},
   {"id": "r", "op": "aggregate", "input": "j_promo", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "filter": "amount > 0"},
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
   {"id": "calendar", "op": "read", "table": "rf_calendar", "columns": ["c_day"]},
   {"id": "j_calendar", "op": "join", "inputs": ["sales", "calendar"], "kind": "left", "on": "day = c_day", "runtime_filters_at": []},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},

@@ -26,6 +26,8 @@ SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 SET max_rows_to_group_by = 0;
 SET enable_join_runtime_filters = 1, distributed_plan_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
+-- Without `PREWHERE` a runtime filter stays in a step above the read, where the printed plan shows it.
+SET optimize_move_to_prewhere = 0;
 
 SELECT '-- the server chooses';
 EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [

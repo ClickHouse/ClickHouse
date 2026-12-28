@@ -430,6 +430,12 @@ bool optimizePrewhere(
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,
     const FindSingleNodeRead * find_single_node_read = nullptr);
+/// Calls `optimizePrewhere` for all reads of the plan.
+void optimizePrewhereOfReads(
+    const QueryPlanOptimizationSettings & optimization_settings,
+    QueryPlan::Node & root,
+    QueryPlan::Nodes & nodes,
+    const Optimization::ExtraSettings & extra_settings);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
