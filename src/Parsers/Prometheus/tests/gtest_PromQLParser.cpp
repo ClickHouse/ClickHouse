@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
-#include <Parsers/Prometheus/parseTimeSeriesTypes.h>
+#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 
 #include <chrono>
 #include <functional>
@@ -12,8 +12,17 @@
 #include <tuple>
 #include <utility>
 
+#include "config.h"
+
 using namespace DB;
 
+TEST(PromQLParser, TimeSeriesNumberFormatsRemainDecimal)
+{
+    EXPECT_EQ(parseTimeSeriesTimestamp(String{"0755"}, 3).value, 755000);
+    EXPECT_EQ(parseTimeSeriesDuration(String{"0755"}, 3).value, 755000);
+}
+
+#if USE_ANTLR4_GRAMMARS
 namespace
 {
     String parse(std::string_view input)
@@ -1490,13 +1499,6 @@ TEST(PromQLParser, OctalTimestampOverflow)
 }
 
 
-TEST(PromQLParser, TimeSeriesNumberFormatsRemainDecimal)
-{
-    EXPECT_EQ(parseTimeSeriesTimestamp(String{"0755"}, 3).value, 755000);
-    EXPECT_EQ(parseTimeSeriesDuration(String{"0755"}, 3).value, 755000);
-}
-
-
 TEST(PromQLParser, OctalRangesAndOffsets)
 {
     EXPECT_EQ(parse("up[0755]"), R"(
@@ -2441,3 +2443,5 @@ TEST(PromQLParser, ScalingWithManyScalarPositions)
     EXPECT_LT(together, 4 * separately) << "parsing the comment and the expression together took " << together
         << " ms, separately " << separately << " ms";
 }
+
+#endif
