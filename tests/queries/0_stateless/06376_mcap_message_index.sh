@@ -14,9 +14,10 @@ function check()
     local columns=$2
     local condition=$3
     echo "--- $columns WHERE $condition ---"
-    for use_message_index in 1 0; do
-        $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 --input_format_mcap_use_message_index "$use_message_index" -q "
-            SELECT groupArray(tuple($columns)) FROM (SELECT * REPLACE (toUnixTimestamp64Milli(log_time) - 1767225600000 AS log_time) FROM (SELECT $columns FROM $source WHERE $condition)) FORMAT TSV;
+    # The column `sequence` is not in the message index.
+    for use_message_index in "1" "NOT ignore(sequence)"; do
+        $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 -q "
+            SELECT groupArray(tuple($columns)) FROM (SELECT * REPLACE (toUnixTimestamp64Milli(log_time) - 1767225600000 AS log_time) FROM (SELECT $columns FROM $source WHERE ($condition) AND $use_message_index)) FORMAT TSV;
             SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'from the message index', sumIf(value, event = 'MCAPReadMessageIndexes'),
                 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"
     done

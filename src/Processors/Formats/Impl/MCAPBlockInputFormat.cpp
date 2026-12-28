@@ -64,6 +64,16 @@ static std::optional<UInt64> getNumMessages(const MCAPSummary & summary, const S
     return num_messages_of_topic;
 }
 
+static void addChannels(const MCAPSummary & summary, MCAPChannels & channels)
+{
+    for (const auto & [_, schema] : summary.schemas)
+        channels.addSchema(schema);
+    /// A channel without its schema has no messages, see `hasAllMCAPChunksAndChannels`.
+    for (const auto & [_, channel] : summary.channels)
+        if (channels.hasSchema(channel.schema_id))
+            channels.addChannel(channel);
+}
+
 void MCAPBlockInputFormat::open()
 {
     auto file = format_settings.seekable_read ? MCAPFile::tryOpen(*in) : std::nullopt;
@@ -80,7 +90,7 @@ void MCAPBlockInputFormat::open()
 
     const auto & header = getPort().getHeader();
     filter.emplace(header, format_settings, format_filter_info.get());
-    builder.emplace(header, channels, format_settings, format_filter_info.get());
+    builder.emplace(header, channels, format_settings);
 
     if (summary && !need_only_count && hasAllMCAPChunksAndChannels(*summary) && openParts(*file, *summary))
         return;
@@ -92,18 +102,13 @@ void MCAPBlockInputFormat::open()
 
 bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summary)
 {
-    for (const auto & [_, schema] : summary.schemas)
-        channels.addSchema(schema);
-    /// A channel without its schema has no messages, see `hasAllMCAPChunksAndChannels`.
-    for (const auto & [_, channel] : summary.channels)
-        if (channels.hasSchema(channel.schema_id))
-            channels.addChannel(channel);
+    addChannels(summary, channels);
     filter->update(channels);
 
     auto plan = planMCAPRead(
         summary,
         [&](const MCAPChunkIndex & chunk) { return filter->isChunkNeeded(chunk, channels); },
-        format_settings.mcap.use_message_index && builder->needsOnlyChannelAndLogTime(),
+        builder->needsOnlyChannelAndLogTime(),
         is_remote_fs);
     if (!plan)
         return false;
@@ -207,11 +212,7 @@ MCAPChannels MCAPSchemaReader::readChannels()
     if (auto file = format_settings.seekable_read ? MCAPFile::tryOpen(in) : std::nullopt)
     {
         const MCAPSummary summary = readMCAPSummary(*file, /* with_chunks = */ false, format_settings.mcap.allow_truncated_file);
-        for (const auto & [_, schema] : summary.schemas)
-            channels.addSchema(schema);
-        for (const auto & [_, channel] : summary.channels)
-            if (channels.hasSchema(channel.schema_id))
-                channels.addChannel(channel);
+        addChannels(summary, channels);
         if (summary.statistics && channels.size() >= summary.statistics->channel_count)
             return channels;
         file->rewind();
@@ -289,7 +290,6 @@ void registerInputFormatMCAP(FormatFactory & factory)
                 buf, std::make_shared<const Block>(sample), settings, is_remote_fs, std::move(parser_shared_resources), std::move(format_filter_info));
         });
     factory.markFormatSupportsSubsetOfColumns("MCAP");
-    factory.registerPrewhereSupportChecker("MCAP", [](const FormatSettings &) { return true; });
 
     factory.setDocumentation("MCAP", Documentation{
         .description = R"DOCS_MD(

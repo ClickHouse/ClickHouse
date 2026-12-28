@@ -63,6 +63,6 @@ Tuple(frame_id String, count Int32, big UInt64, negative Int64, value Float64, f
 base_link	9223372036854775808	RED	\N	[]	{}	\N	\N	\N	0
 base_link	9223372036854775809	GREEN	1.5	[0]	{'k0':0}	set	one	\N	3
 base_link	9223372036854775810	RED	1.5	[0,-1]	{'k0':0,'k1':1}	set	\N	5	5000
-=== a group and a MessageSet of proto2 are only in the JSON object ===
+=== a group and a MessageSet of proto2 are left out ===
 Tuple(id Nullable(Int32))	(5)
-{"id":5,"part":{"x":99},"set":{"[grouped":{"item]":{"x":7}}}}
+{"id":5}

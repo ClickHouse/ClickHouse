@@ -18,10 +18,9 @@ for threads in 1 4; do
             WHERE log_time BETWEEN '2026-01-01 00:00:00.100' AND '2026-01-01 00:00:00.900' AND data LIKE 'C%';
         SELECT count(), max(sequence) FROM (SELECT sequence FROM file('$DATA_DIR/many_chunks.mcap', MCAP) LIMIT 300);
         SELECT count(), cityHash64(groupArray((topic, log_time))) FROM file('$DATA_DIR/many_chunks.mcap', MCAP);
-        SELECT groupArray(sequence) FROM file('$DATA_DIR/messages_around_chunks.mcap', MCAP);
-        SELECT count(), max(rows) <= 100 FROM (SELECT blockSize() AS rows FROM file('$DATA_DIR/many_chunks.mcap', MCAP, 'sequence UInt32') SETTINGS input_format_mcap_max_block_size = 100)"
-    $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 --max_parsing_threads "$threads" --input_format_mcap_use_message_index 0 -q "
-        SELECT count() FROM file('$DATA_DIR/many_chunks.mcap', MCAP) WHERE log_time BETWEEN '2026-01-01 00:00:00.100' AND '2026-01-01 00:00:00.900';
+        SELECT groupArray(sequence) FROM file('$DATA_DIR/messages_around_chunks.mcap', MCAP)"
+    $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 --max_parsing_threads "$threads" -q "
+        SELECT count(sequence) FROM file('$DATA_DIR/many_chunks.mcap', MCAP) WHERE log_time BETWEEN '2026-01-01 00:00:00.100' AND '2026-01-01 00:00:00.900';
         SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events"
 done
 

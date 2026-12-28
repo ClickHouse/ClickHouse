@@ -43,13 +43,8 @@ $CLICKHOUSE_LOCAL -q "SELECT topic, toUnixTimestamp64Nano(log_time), sequence, h
 $CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/padded.mcap', MCAP) FORMAT TSV"
 $CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/empty.mcap', MCAP) FORMAT TSV"
 
-echo "--- blocks are limited by rows and by bytes ---"
-$CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count() FROM file('$DATA_DIR/zstd.mcap', MCAP) GROUP BY rows ORDER BY rows FORMAT TSV SETTINGS input_format_mcap_max_block_size = 8"
-$CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count(), sum(length(data)) FROM file('$DATA_DIR/large_messages.mcap', MCAP) GROUP BY rows FORMAT TSV SETTINGS input_format_mcap_prefer_block_bytes = 262144"
-$CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count() FROM file('$DATA_DIR/large_messages.mcap', MCAP, 'sequence UInt32') GROUP BY rows FORMAT TSV SETTINGS input_format_mcap_prefer_block_bytes = 262144"
-# The value of a schema is stored in every row of a String column, and once per block in a LowCardinality column.
-$CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count() FROM file('$DATA_DIR/zstd.mcap', MCAP, 'schema_data String') GROUP BY rows ORDER BY rows FORMAT TSV SETTINGS input_format_mcap_prefer_block_bytes = 100"
-$CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count() FROM file('$DATA_DIR/zstd.mcap', MCAP, 'schema_data LowCardinality(String)') GROUP BY rows ORDER BY rows FORMAT TSV SETTINGS input_format_mcap_prefer_block_bytes = 100"
+echo "--- blocks are limited by bytes ---"
+$CLICKHOUSE_LOCAL -q "SELECT max(blockSize()) <= 256, count(), sum(length(data)) FROM file('$DATA_DIR/many_chunks.mcap', MCAP) FORMAT TSV"
 
 echo "--- errors ---"
 function error()

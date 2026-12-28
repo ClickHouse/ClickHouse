@@ -6,18 +6,19 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DATA_DIR="$CUR_DIR/data_mcap"
 
-# Prints the rows for the condition and the numbers of chunks that were read and skipped, with the pushdown and without it.
+# Prints the rows for the condition, the numbers of chunks that were read and skipped, and the rows from a table with all the messages.
 # The rows are the same. The time of a row is in milliseconds from the first message.
 function check()
 {
     local source=$1
     local condition=$2
     echo "--- $condition ---"
-    for push_down in 1 0; do
-        $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_filter_push_down "$push_down" --input_format_mcap_use_message_index 0 -q "
-            SELECT groupArray((topic, toUnixTimestamp64Milli(log_time) - 1767225600000)) FROM (SELECT topic, log_time FROM $source WHERE $condition ORDER BY log_time) FORMAT TSV;
-            SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"
-    done
+    # The column `data` is not in the message indexes, so the chunks are read.
+    $CLICKHOUSE_LOCAL --session_timezone UTC -q "
+        SELECT groupArray((topic, toUnixTimestamp64Milli(log_time) - 1767225600000)) FROM (SELECT topic, log_time FROM $source WHERE ($condition) AND NOT ignore(data) ORDER BY log_time) FORMAT TSV;
+        SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV;
+        CREATE TABLE messages ENGINE = Memory AS SELECT * FROM $source;
+        SELECT groupArray((topic, toUnixTimestamp64Milli(log_time) - 1767225600000)) FROM (SELECT topic, log_time FROM messages WHERE $condition ORDER BY log_time) FORMAT TSV"
 }
 
 echo "=== a file of 7 chunks ==="
@@ -45,7 +46,7 @@ echo "=== the channel without messages is defined again after the chunk with its
 check "file('$DATA_DIR/repeated_channel.mcap', MCAP)" "log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018'"
 
 echo "=== other types of the columns: the condition on the time is not used ==="
-check "file('$DATA_DIR/zstd.mcap', MCAP, 'topic String, log_time DateTime64(3, \'UTC\')')" "topic = '/pose' AND log_time < '2026-01-01 00:00:00.006'"
+check "file('$DATA_DIR/zstd.mcap', MCAP, 'topic String, log_time DateTime64(3, \'UTC\'), data String')" "topic = '/pose' AND log_time < '2026-01-01 00:00:00.006'"
 
 echo "=== no index of chunks, no chunks: only the messages of other channels are skipped ==="
 check "file('$DATA_DIR/no_summary.mcap', MCAP)" "topic = '/imu' AND log_time < '2026-01-01 00:00:00.004'"
@@ -62,6 +63,6 @@ check "file('$DATA_DIR/messages_around_chunks.mcap', MCAP)" "log_time >= '2026-0
 check "file('$DATA_DIR/messages_around_chunks.mcap', MCAP)" "topic = '/camera'"
 
 echo "=== an input without seek ==="
-cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_use_message_index 0 --input-format MCAP --structure 'topic String, sequence UInt32, log_time DateTime64(9)' -q "
+cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --session_timezone UTC --input-format MCAP --structure 'topic String, sequence UInt32, log_time DateTime64(9)' -q "
     SELECT topic, sequence FROM table WHERE topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ORDER BY log_time FORMAT TSV;
     SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"

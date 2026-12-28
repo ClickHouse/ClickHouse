@@ -28,7 +28,7 @@ MCAPFilter::MCAPFilter(const Block & header, const FormatSettings & format_setti
     : topic(format_settings.mcap.topic)
     , cast_settings(getMCAPCastSettings(format_settings))
 {
-    if (!format_settings.mcap.filter_push_down || !filter_info || !filter_info->filter_actions_dag)
+    if (!filter_info || !filter_info->filter_actions_dag)
         return;
 
     initKeyCondition(header, *filter_info);

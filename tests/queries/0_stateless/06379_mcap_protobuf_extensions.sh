@@ -25,9 +25,5 @@ $CLICKHOUSE_LOCAL --print_pretty_type_names 0 --input_format_mcap_topic /extensi
     SELECT message FROM file('$DATA_DIR/protobuf_extensions.mcap', MCAP, 'sequence UInt32, message Tuple(\`[ext.number]\` String, name String, \`[ext.none]\` Int32, \`[ext.parts]\` Array(Tuple(a Int64)))') ORDER BY sequence;
     SELECT \`message.[ext.number]\` FROM file('$DATA_DIR/protobuf_extensions.mcap', MCAP, 'sequence UInt32, \`message.[ext.number]\` Int32') ORDER BY sequence"
 
-echo "=== the limit of the size of an array is also the limit of a repeated extension ==="
-$CLICKHOUSE_LOCAL --input_format_mcap_max_array_size_in_message 1 -q "
-    SELECT message FROM file('$DATA_DIR/protobuf_extensions.mcap', MCAP, 'message String, sequence UInt32') WHERE sequence = 1 FORMAT TSVRaw"
-
 echo "=== a chain of message types from the type of an extension that is too long ==="
 $CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/protobuf_extension_chain.mcap', MCAP) FORMAT Null" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'

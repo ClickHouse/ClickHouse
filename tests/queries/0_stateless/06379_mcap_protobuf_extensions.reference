@@ -1,9 +1,9 @@
 === the extensions of a proto2 schema as text ===
-{"name":"none"}
+{"name":"none","[ext.tags]":[],"[ext.parts]":[]}
 {"name":"all","part":{"a":1,"[ext.ratio]":0.5},"[ext.number]":7,"[ext.tags]":["x","y"],"[ext.detail]":{"a":2},"[ext.parts]":[{"a":3},{"a":4,"[ext.ratio]":1.5}]}
-{"name":"tags","[ext.tags]":["z"]}
+{"name":"tags","[ext.tags]":["z"],"[ext.parts]":[]}
 === the extensions as paths of the JSON type ===
-0	none	\N	\N	\N	\N
+0	none	\N	[]	\N	\N
 1	all	7	['x','y']	2	0.5
 2	tags	\N	['z']	\N	\N
 === the extensions as columns with types ===
@@ -20,7 +20,5 @@ Tuple(name Nullable(String), part Tuple(a Nullable(Int32), `[ext.ratio]` Nullabl
 0
 7
 0
-=== the limit of the size of an array is also the limit of a repeated extension ===
-{"name":"all","part":{"a":1,"[ext.ratio]":0.5},"[ext.number]":7,"[ext.tags]":null,"[ext.detail]":{"a":2},"[ext.parts]":null}
 === a chain of message types from the type of an extension that is too long ===
 TOO_DEEP_RECURSION

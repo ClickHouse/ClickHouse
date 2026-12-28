@@ -2,56 +2,34 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <Processors/Formats/Impl/MCAPJSONWriter.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
 
 #include <memory>
+#include <optional>
 
 namespace DB
 {
 
-class WriteBuffer;
 struct FormatSettings;
 
-/// The paths of the arrays that a decoder writes as null because of their size, for one message.
-/// A path has the names of the fields of the schema, so the same field of all the elements of an array has one path.
-class MCAPOmittedPaths
-{
-public:
-    void clear();
-    /// The fields that follow are the ones of the message in `field`, until `leave`. The name must live as long as the decoder.
-    void enter(std::string_view field) { nesting.push_back(field); }
-    void leave() { nesting.pop_back(); }
-    /// Without `field`, the path is the one of the message that was entered last.
-    void add(std::string_view field);
-
-    [[nodiscard]] const VectorWithMemoryTracking<String> & get() const { return paths; }
-
-private:
-    VectorWithMemoryTracking<String> paths;
-    VectorWithMemoryTracking<std::string_view> nesting;
-};
-
-/// Writes the messages of one channel as JSON objects.
-class IMCAPMessageDecoder
-{
-public:
-    virtual ~IMCAPMessageDecoder() = default;
-    /// Returns false and writes nothing if the message has no form as a JSON object. `omitted` can be null.
-    virtual bool decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths * omitted) = 0;
-};
-
-using MCAPMessageDecoderPtr = std::unique_ptr<IMCAPMessageDecoder>;
-
-/// Returns null if the message encoding of the channel or the encoding of its schema is not supported.
-/// An array of a message with more than `max_array_size` elements is written as null.
-MCAPMessageDecoderPtr createMCAPMessageDecoder(const MCAPChannel & channel, const MCAPSchema & schema, UInt64 max_array_size);
-
-/// A column that is made from the field `path` of messages, or from the whole messages if it is empty. The path has the names of
-/// the fields with dots between them. A field of the elements of an array has the path of the array before its name.
 struct MCAPMessageColumn
 {
+    enum class Kind : UInt8
+    {
+        /// The field `path` of the messages in the type `type`, or the whole messages if the path is empty. The path has the names
+        /// of the fields with dots between them. A field of the elements of an array has the path of the array before its name.
+        Field,
+        /// The messages as JSON objects, in the type Nullable(String).
+        JSON,
+        /// The paths of the arrays that `JSON` has as null because of their size, in the type Array(String).
+        OmittedPaths,
+    };
+
+    Kind kind = Kind::Field;
     String path;
     String name;
     DataTypePtr type;
@@ -59,22 +37,22 @@ struct MCAPMessageColumn
 
 using MCAPMessageColumns = VectorWithMemoryTracking<MCAPMessageColumn>;
 
-/// Decodes the messages of one channel into columns of the given types.
-class IMCAPTypedMessageDecoder
+class IMCAPMessageDecoder
 {
 public:
-    virtual ~IMCAPTypedMessageDecoder() = default;
+    virtual ~IMCAPMessageDecoder() = default;
     virtual void add(std::string_view data) = 0;
     /// The columns have the messages that were added after the last call.
     virtual Columns takeColumns() = 0;
 };
 
-using MCAPTypedMessageDecoderPtr = std::unique_ptr<IMCAPTypedMessageDecoder>;
+using MCAPMessageDecoderPtr = std::unique_ptr<IMCAPMessageDecoder>;
 
-/// Both return null if the encoding is not supported. `format_settings` has to outlive the decoder.
-MCAPTypedMessageDecoderPtr createMCAPTypedMessageDecoder(
+/// Without `MCAPMessageColumn::Kind::Field` in `columns` each message can be decoded, and the ones that are not supported are NULL.
+/// Otherwise the result is null if the encoding is not supported. `format_settings` has to outlive the decoder.
+MCAPMessageDecoderPtr createMCAPMessageDecoder(
     const MCAPChannel & channel, const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
-/// The type of the messages by the schema. It is a named tuple. It is also null if the schema does not tell the fields.
+/// The type of the messages by the schema. It is a named tuple. It is null if the schema does not tell the fields.
 DataTypePtr getMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings);
 
 /// The fields that are needed.
@@ -101,7 +79,7 @@ private:
 
 /// Decodes messages into a tuple of the needed fields that the schema has, in the types that follow from the schema.
 /// The columns are made from it. A field that a message does not have is NULL in it.
-class MCAPSchemaMessageDecoder : public IMCAPTypedMessageDecoder
+class MCAPSchemaMessageDecoder : public IMCAPMessageDecoder
 {
 public:
     void add(std::string_view data) final;
@@ -110,43 +88,51 @@ public:
 protected:
     MCAPSchemaMessageDecoder(MCAPMessageColumns columns_, const FormatSettings & format_settings);
 
-    /// A named tuple. It is null if there are no such fields.
-    DataTypePtr type;
+    /// Has to be called by the constructor. `type_` is a named tuple. It is null if there are no such fields.
+    /// The strings in `binary_fields`, which has their paths, are not text.
+    void setType(DataTypePtr type_, const NameSet & binary_fields);
 
 private:
     const MCAPMessageColumns columns;
+    bool has_fields = false;
+    bool has_json = false;
     RequestedTypeCastSettings cast_settings;
+
+    DataTypePtr type;
     MutableColumnPtr messages;
     size_t num_messages = 0;
 
+    std::optional<MCAPJSONWriter> json_writer;
+    MutableColumnPtr json;
+    MutableColumnPtr omitted_paths;
+    /// The positions in `messages` of the messages that are NULL.
+    PaddedPODArray<UInt8> null_map;
+
     /// A decoder can fill a column that is not of `type`, and then `finishMessages` converts it.
     virtual MutableColumnPtr createMessages();
-    virtual void readMessage(std::string_view data, IColumn & to) = 0;
+    /// Returns false if the encoding of the message is not supported.
+    virtual bool readMessage(std::string_view data, IColumn & to) = 0;
     [[nodiscard]] virtual ColumnPtr finishMessages(MutableColumnPtr read_messages) const;
+
+    void writeJSON(const ColumnPtr & finished);
+    [[nodiscard]] ColumnPtr makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & finished) const;
 };
+
+/// A schema is input data. It can have a chain of message types, and it can have one type in several fields, so a small schema can have
+/// a huge number of fields.
+constexpr size_t mcap_max_message_depth = 100;
+constexpr size_t mcap_max_message_fields = 10000;
 
 /// The parts of the functions above for each encoding. In the types that they return, all that a message can leave out is Nullable.
 
-MCAPMessageDecoderPtr createMCAPROS2MessageDecoder(const MCAPSchema & schema, UInt64 max_array_size);
-MCAPTypedMessageDecoderPtr
-createMCAPROS2TypedMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
+/// They return null if the schema has a type that is not supported.
+MCAPMessageDecoderPtr
+createMCAPROS2MessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
 DataTypePtr getMCAPROS2MessageType(const MCAPSchema & schema);
 
 /// They return null if ClickHouse is built without Protobuf.
-MCAPMessageDecoderPtr createMCAPProtobufMessageDecoder(const MCAPSchema & schema, UInt64 max_array_size);
-MCAPTypedMessageDecoderPtr
-createMCAPProtobufTypedMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
+MCAPMessageDecoderPtr
+createMCAPProtobufMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
 DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema);
-
-MCAPMessageDecoderPtr createMCAPJSONMessageDecoder();
-MCAPTypedMessageDecoderPtr createMCAPJSONTypedMessageDecoder(const MCAPMessageColumns & columns, const FormatSettings & format_settings);
-DataTypePtr getMCAPJSONMessageType(const MCAPSchema & schema);
-
-/// Replaces the bytes that are not valid UTF-8, because the JSON type takes only valid UTF-8.
-void writeMCAPJSONString(std::string_view value, WriteBuffer & out);
-
-/// Writes null for a NaN and for an infinity, which JSON does not have.
-void writeMCAPJSONFloat(Float32 value, WriteBuffer & out);
-void writeMCAPJSONFloat(Float64 value, WriteBuffer & out);
 
 }

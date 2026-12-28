@@ -274,8 +274,8 @@ with open(out / "nested_arrays.mcap", "wb") as f:
     for i, message in enumerate(
         [
             {"inner": inner(1, 1), "items": [inner(2, 0)], "bytes": bytes(2)},
-            {"inner": inner(5, 5), "items": [inner(1, 4), inner(4, 1), inner(4, 4)], "bytes": bytes(2)},
-            {"inner": inner(0, 0), "items": [inner(0, 0)] * 4, "bytes": bytes(9)},
+            {"inner": inner(5000, 5000), "items": [inner(1, 5000), inner(5000, 1), inner(5000, 5000)], "bytes": bytes(2)},
+            {"inner": inner(0, 0), "items": [inner(0, 0)] * 5000, "bytes": bytes(5000)},
         ]
     ):
         writer.write_message("/nested", nested, message, log_time=START + i, publish_time=START + i, sequence=i)
@@ -301,7 +301,7 @@ with open(out / "other_encodings.mcap", "wb") as f:
         writer.add_message(writer.register_channel(topic, encoding, schema), START + i, data, START + i, 0)
     writer.finish()
 
-# JSON messages for the columns that are made by the schema of a topic.
+# JSON messages with a JSON Schema and without it.
 STATE_SCHEMA = {
     "type": "object",
     "definitions": {"point": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}},
@@ -588,47 +588,19 @@ with open(out / "protobuf_repeated_map_key.mcap", "wb") as f:
     writer.start(profile="", library="clickhouse-test")
     schema = writer.register_schema("repeated.M", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
     payload = first.SerializeToString(deterministic=True) + second.SerializeToString(deterministic=True)
-    writer.add_message(writer.register_channel("/repeated", "protobuf", schema), START, payload, START, 0)
+    channel = writer.register_channel("/repeated", "protobuf", schema)
+    writer.add_message(channel, START, payload, START, 0)
+    # More entries than the limit of the size of an array.
+    first.numbers.pop("first")
+    first.parts.clear()
+    writer.add_message(channel, START + 1, first.SerializeToString() * 5000, START, 1)
     writer.finish()
 
-# What the generators of JSON Schemas write besides `type` and `properties`: parts of a type in `allOf`, a value that can be null in
-# `anyOf`, an enumeration in `oneOf`, unsigned integers, references with escaped names, a type inside of itself, names with dots.
-SHAPE_SCHEMA = {
-    "type": "object",
-    "allOf": [{"$ref": "#/$defs/Base"}],
-    "properties": {
-        "opacity": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-        "level": {"oneOf": [{"title": "LOW", "const": 0}, {"title": "HIGH", "const": 1}]},
-        "size": {"type": "integer", "minimum": 0},
-        "center": {"description": "a comment", "allOf": [{"$ref": "#/$defs/geometry~1Point"}]},
-        "anchor": {"anyOf": [{"$ref": "#/$defs/geometry~1Point"}, {"type": "null"}]},
-        "value": {"anyOf": [{"type": "number"}, {"type": "string"}]},
-        "children": {"type": "array", "items": {"$ref": "#"}},
-        "cpu": {"type": "number"},
-        "cpu.user": {"type": "number"},
-        "disk": {"type": "object", "properties": {"free": {"type": "number"}}},
-        "disk.used": {"type": "number"},
-    },
-    "required": ["opacity", "level", "size", "center", "value", "children", "cpu", "cpu.user", "disk.used"],
-    "$defs": {
-        "Base": {"type": "object", "properties": {"id": {"type": "integer"}, "tag": {"type": "string"}}, "required": ["id"]},
-        "geometry/Point": {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"]},
-    },
-}
-SHAPES = [
-    {"id": -1, "tag": "a", "opacity": 0.5, "level": 1, "size": 2**64 - 1, "center": {"x": 1}, "anchor": {"x": 2}, "value": 3.5,
-     "children": [{"id": 7}], "cpu": 10, "cpu.user": 20, "disk": {"free": 30}, "disk.used": 40},
-    {"id": 2, "opacity": None, "level": 0, "size": 0, "center": {"x": 3}, "anchor": None, "value": "text", "children": [], "cpu": 11, "cpu.user": 21,
-     "disk.used": 41},
-]
 SEPARATOR = b"=" * 80 + b"\n"
 
 with open(out / "schemas.mcap", "wb") as f:
     writer = Writer(f)
     writer.start(profile="", library="clickhouse-test")
-    shape = writer.register_channel("/shape", "json", writer.register_schema("Shape", "jsonschema", json.dumps(SHAPE_SCHEMA).encode()))
-    for i, message in enumerate(SHAPES):
-        writer.add_message(shape, START + i, json.dumps(message).encode(), START, i)
     # The definitions of both types are in the schema twice.
     point = b"MSG: test_msgs/Point\nint32 x\n"
     schema = b"Point point\n" + SEPARATOR + point + SEPARATOR + point + SEPARATOR + b"MSG: test_msgs/Repeated\nPoint point\n"
@@ -638,10 +610,6 @@ with open(out / "schemas.mcap", "wb") as f:
     schema = b"Nothing[] values\n" + SEPARATOR + b"MSG: test_msgs/Nothing\nuint8[0] x\n"
     channel = writer.register_channel("/no_bytes", "cdr", writer.register_schema("test_msgs/msg/NoBytes", "ros2msg", schema))
     writer.add_message(channel, START + 3, b"\x00\x01\x00\x00" + struct.pack("<I", 2**32 - 1), START, 0)
-    # Two fields with one path.
-    channel = writer.register_channel("/dots", "json", 0)
-    for i, message in enumerate([{"a.b": 20, "a": {"b": 10}}, {"a.b": 21}, {"a": {"b": 12}}]):
-        writer.add_message(channel, START + 4 + i, json.dumps(message).encode(), START, i)
     writer.finish()
 
 # A group of proto2, which is a message with its fields between two tags, and a MessageSet, which has an extension in such a group.

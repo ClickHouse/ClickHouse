@@ -98,16 +98,8 @@ example	0	0	010203	Example	{'foo':'bar'}
 example	2	1	010203	Example	{'foo':'bar'}
 10
 0
---- blocks are limited by rows and by bytes ---
-6	6
-8	24
-4	20	1310720
-20	20
-1	1
-2	2
-3	27
-4	4
-13	26
+--- blocks are limited by bytes ---
+1	1280	83886080
 --- errors ---
 THERE_IS_NO_COLUMN
 INCORRECT_DATA

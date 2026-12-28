@@ -60,36 +60,26 @@ message.last:          5
 /sample	2026-01-01 00:00:00.000000000	0	7	2026-01-01 00:00:00.000000005	[]	134
 /sample	2026-01-01 00:00:00.001000000	1	6	2026-01-01 00:00:01.000000005	[0]	5182
 /sample	2026-01-01 00:00:00.002000000	2	5	2026-01-01 00:00:02.000000005	[0,0.5]	200
-=== JSON: the type is made from the JSON Schema of the topic ===
-Tuple(id Int64, name String, active Bool, speed Nullable(Float64), position Tuple(x Float64, y Float64), target Tuple(x Nullable(Float64), y Nullable(Float64)), path Array(Tuple(x Float64, y Float64)), tags Array(String), extra Nullable(String), `limit.max` Nullable(Float64))
-{"message":{"id":1,"name":"one","active":true,"speed":1.5,"position":{"x":1,"y":2.5},"target":{"x":3,"y":4},"path":[{"x":0,"y":0},{"x":0.5,"y":-1}],"tags":["a","b"],"extra":"{\"k\":[1,null]}","limit.max":10}}
-{"message":{"id":2,"name":"two","active":false,"speed":null,"position":{"x":6,"y":7},"target":{"x":null,"y":null},"path":[],"tags":[],"extra":null,"limit.max":null}}
-2.5	3	[0,0.5]	{"k":[1,null]}
-7	\N	[]	\N
-Tuple(id Nullable(Int64), name Nullable(String), active Nullable(Bool), speed Nullable(Float64), position Tuple(x Nullable(Float64), y Nullable(Float64)), target Tuple(x Nullable(Float64), y Nullable(Float64)), path Array(Tuple(x Nullable(Float64), y Nullable(Float64))), tags Array(Nullable(String)), extra Nullable(String), `limit.max` Nullable(Float64))
-Tuple(id Int64, name String, active Bool, speed Float64, position Tuple(x Float64, y Float64), target Tuple(x Float64, y Float64), path Array(Tuple(x Float64, y Float64)), tags Array(String), extra String, `limit.max` Float64)
-=== a topic without a schema and a topic with two schemas have JSON ===
+=== JSON messages and a topic with two schemas have the type JSON ===
+Nullable(JSON)	/state	{"active":true,"extra":{"k":[1,null]},"id":1,"limit":{"max":10},"name":"one","path":[{"x":0,"y":0},{"x":0.5,"y":-1}],"position":{"x":1,"y":2.5},"speed":1.5,"tags":["a","b"],"target":{"x":3,"y":4}}
+Nullable(JSON)	/state	{"active":false,"id":2,"name":"two","path":[],"position":{"x":6,"y":7,"z":8},"tags":[]}
 Nullable(JSON)	/short	{"id":10,"position":{"x":0.25}}
 Nullable(JSON)	/short	{"id":11,"position":{"x":0.25}}
 Nullable(JSON)	/mixed	{"x":1,"y":2}
 Nullable(JSON)	/mixed	{"x":3,"y":4,"z":5}
-=== the type of the query for several topics and encodings ===
-/imu	(0,0,'')
-/pose	(0.5,1,'')
-/log	(0,NULL,'step 2')
-/imu	(-3,0.3,'')
-/pose	(2,4,'')
-/state	(1,('1',2.5),0)
-/short	(10,('0.25',NULL),0)
-/state	(2,('6',7),0)
-/short	(11,('0.25',NULL),0)
-/mixed	(NULL,('',NULL),1)
-/mixed	(NULL,('',NULL),3)
-/imu	0	0
-/pose	1	0
-/log	0	\N
-/imu	0.3	-3
-/pose	4	2
+=== the type of the query for several topics ===
+/sample	0	('',7,('2026-01-01 00:00:00.000000005'))
+/text	0	('line 0',NULL,('1970-01-01 00:00:00.000000000'))
+/sample	1	('',6,('2026-01-01 00:00:01.000000005'))
+/text	1	('line 1',NULL,('1970-01-01 00:00:00.000000000'))
+/sample	2	('',5,('2026-01-01 00:00:02.000000005'))
+/text	2	('line 2',NULL,('1970-01-01 00:00:00.000000000'))
+/sample	0	7	\N
+/text	0	0	line 0
+/sample	1	6	\N
+/text	1	0	line 1
+/sample	2	5	\N
+/text	2	0	line 2
 === conditions on the fields of a message ===
 2026-01-01 00:00:00.021000000	2.1
 2026-01-01 00:00:00.024000000	2.4
@@ -112,3 +102,7 @@ unchunked.mcap	10	145
 zstd.mcap	10	145
 0	0
 === errors ===
+=== a field of a value that is not a message ===
+1767225600
+1767225601
+1767225602

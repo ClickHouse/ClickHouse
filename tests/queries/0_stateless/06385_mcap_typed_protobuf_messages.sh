@@ -36,7 +36,7 @@ SELECT toTypeName(message) FROM file('$DATA_DIR/protobuf.mcap', MCAP) LIMIT 1 SE
 SELECT message.frame_id, message.big, message.color, message.origin.x, message.numbers, message.labels, message.note, message.text, message.code, length(message.data)
 FROM file('$DATA_DIR/protobuf.mcap', MCAP) ORDER BY sequence SETTINGS input_format_mcap_topic = '/sample';
 
-SELECT '=== a group and a MessageSet of proto2 are only in the JSON object ===';
+SELECT '=== a group and a MessageSet of proto2 are left out ===';
 SELECT toTypeName(message), message FROM file('$DATA_DIR/protobuf_group.mcap', MCAP) SETTINGS input_format_mcap_topic = '/group';
 SELECT message FROM file('$DATA_DIR/protobuf_group.mcap', MCAP);
 SELECT message FROM file('$DATA_DIR/protobuf_group.mcap', MCAP, 'message Tuple(part Tuple(x Int32))'); -- { serverError BAD_ARGUMENTS }

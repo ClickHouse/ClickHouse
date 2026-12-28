@@ -10,15 +10,15 @@ echo "=== ROS 2 messages with every kind of field, as text ==="
 $CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message String') WHERE topic = '/sample' FORMAT TSVRaw"
 
 echo "=== the fields as paths of the JSON type ==="
-$CLICKHOUSE_LOCAL -q "
-    SELECT sequence, message.header.frame_id, message.header.stamp.sec, message.big, message.name, message.origin.z, message.samples, message.image
+$CLICKHOUSE_LOCAL --session_timezone UTC -q "
+    SELECT sequence, message.header.frame_id, message.header.stamp, message.big, message.name, message.origin.z, message.samples, message.image
     FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
 
 echo "=== a path with its type in the structure, and a nested message as a whole ==="
 $CLICKHOUSE_LOCAL -q "
     SELECT toTypeName(message.origin.z), sum(message.origin.z), toTypeName(message.header.frame_id)
     FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message JSON(origin.z Float64)') WHERE topic = '/sample' FORMAT TSV"
-$CLICKHOUSE_LOCAL -q "SELECT message.^header FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence LIMIT 1 FORMAT TSVRaw"
+$CLICKHOUSE_LOCAL --session_timezone UTC -q "SELECT message.^header FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence LIMIT 1 FORMAT TSVRaw"
 
 echo "=== the types of the paths ==="
 $CLICKHOUSE_LOCAL -q "
@@ -36,11 +36,9 @@ for escape_dots in 0 1; do
 done
 
 echo "=== the limit of the size of an array ==="
-for limit in 5000 2; do
-    $CLICKHOUSE_LOCAL --input_format_mcap_max_array_size_in_message "$limit" -q "
-        SELECT sequence, length(message.image::Array(Nullable(Int64))), message.rgb, message.tags
-        FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
-done
+$CLICKHOUSE_LOCAL -q "
+    SELECT sequence, message.image, message.rgb, message.tags
+    FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
 
 echo "=== JSON messages and a ROS 2 message of one type ==="
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "

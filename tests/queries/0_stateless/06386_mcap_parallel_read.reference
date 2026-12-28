@@ -4,7 +4,6 @@
 300	299
 1280	15127936856265874922
 [0,1000000,2000000,3000000,4000000]
-1280	1
 801
 chunks read	51	pruned	29
 === max_parsing_threads = 4 ===
@@ -13,7 +12,6 @@ chunks read	51	pruned	29
 300	299
 1280	15127936856265874922
 [0,1000000,2000000,3000000,4000000]
-1280	1
 801
 chunks read	51	pruned	29
 === the summary section does not have the first chunk ===

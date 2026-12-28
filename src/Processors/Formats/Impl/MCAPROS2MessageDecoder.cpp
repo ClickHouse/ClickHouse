@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/PODArray.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
@@ -19,8 +20,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -33,6 +33,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -58,8 +60,6 @@ enum class ROS2Kind : UInt8
 struct ROS2Field
 {
     String name;
-    /// The name of the field as a JSON string with a colon after it.
-    String key;
     ROS2Kind kind = ROS2Kind::Message;
     /// For `ROS2Kind::Message`, the position of the type in `ROS2Messages`.
     size_t message = 0;
@@ -99,19 +99,10 @@ std::optional<ROS2Kind> tryGetROS2Primitive(std::string_view name)
     return {};
 }
 
-std::string_view trim(std::string_view value)
-{
-    while (!value.empty() && isWhitespaceASCII(value.front()))
-        value.remove_prefix(1);
-    while (!value.empty() && isWhitespaceASCII(value.back()))
-        value.remove_suffix(1);
-    return value;
-}
-
 /// Takes the characters up to the next whitespace.
 std::string_view takeToken(std::string_view & line)
 {
-    line = trim(line);
+    line = trimWhitespace(line);
     size_t size = 0;
     while (size < line.size() && !isWhitespaceASCII(line[size]))
         ++size;
@@ -150,7 +141,7 @@ public:
             std::string_view line = text.substr(0, line_size);
             text.remove_prefix(std::min(line_size + 1, text.size()));
 
-            line = trim(line.substr(0, line.find('#')));
+            line = trimWhitespace(line.substr(0, line.find('#')));
             if (line.empty())
                 continue;
 
@@ -162,7 +153,7 @@ public:
 
             if (line.starts_with("MSG:"))
             {
-                name = normalizeROS2TypeName(trim(line.substr(4)));
+                name = normalizeROS2TypeName(trimWhitespace(line.substr(4)));
                 is_repeated = !definitions[name].empty();
                 continue;
             }
@@ -172,7 +163,7 @@ public:
             if (field.empty() || name.empty())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the line '{}', which is not a field of a ROS 2 message", schema_name, type);
             /// A constant has `=` after its name.
-            if (is_repeated || field.contains('=') || trim(line).starts_with('='))
+            if (is_repeated || field.contains('=') || trimWhitespace(line).starts_with('='))
                 continue;
 
             definitions[name].emplace_back(type, field);
@@ -186,7 +177,7 @@ public:
         compile(root, open);
     }
 
-    [[nodiscard]] const ROS2Messages & getMessages() const { return messages; }
+    [[nodiscard]] ROS2Messages takeMessages() { return std::move(messages); }
 
     /// The layout of a `wstring` in CDR depends on the DDS implementation, so a schema with it is not decoded.
     [[nodiscard]] bool hasWideStrings() const { return has_wide_strings; }
@@ -197,8 +188,6 @@ private:
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, String>>> definitions;
     UnorderedMapWithMemoryTracking<String, size_t> positions;
     ROS2Messages messages;
-    /// The positions of the message types that take no bytes in a message.
-    UnorderedSetWithMemoryTracking<size_t> types_without_bytes;
     bool has_wide_strings = false;
 
     size_t compile(const String & name, UnorderedSetWithMemoryTracking<String> & open)
@@ -224,10 +213,6 @@ private:
         {
             ROS2Field field;
             field.name = field_name;
-            WriteBufferFromOwnString key;
-            writeMCAPJSONString(field_name, key);
-            writeChar(':', key);
-            field.key = key.str();
 
             std::string_view base = type;
             if (const size_t bracket = base.find('['); bracket != std::string_view::npos)
@@ -239,7 +224,7 @@ private:
                 if (!size.empty() && !size.starts_with("<="))
                 {
                     UInt32 fixed_size = 0;
-                    if (!tryParse(fixed_size, size))
+                    if (!tryParse(fixed_size, size) || fixed_size == 0)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the field '{}' with the array size '{}'", schema_name, field_name, size);
                     field.fixed_size = fixed_size;
                 }
@@ -267,21 +252,9 @@ private:
                 }
                 field.message = compile(type_name, open);
                 field.is_time = type_name == "builtin_interfaces/Time" && isTime(messages[field.message]);
-                /// The size of a message does not limit the number of such elements.
-                if (field.is_array && types_without_bytes.contains(field.message))
-                    throw Exception(ErrorCodes::INCORRECT_DATA,
-                        "The schema '{}' has the array '{}' of the message type '{}', which takes no bytes", schema_name, field_name, type_name);
             }
             message.push_back(std::move(field));
         }
-
-        /// A message type without fields takes one byte.
-        const bool takes_no_bytes = !message.empty() && std::ranges::all_of(message, [&](const ROS2Field & field)
-        {
-            return field.fixed_size == 0 || (field.kind == ROS2Kind::Message && types_without_bytes.contains(field.message));
-        });
-        if (takes_no_bytes)
-            types_without_bytes.insert(position);
 
         open.erase(name);
         messages[position] = std::move(message);
@@ -392,28 +365,26 @@ private:
     }
 };
 
-size_t getROS2PrimitiveSize(ROS2Kind kind)
+/// Calls `f` with a value of the type of the number.
+template <typename F>
+decltype(auto) callWithNumber(ROS2Kind kind, F && f)
 {
     switch (kind)
     {
+        case ROS2Kind::Int8: return f(Int8());
+        case ROS2Kind::UInt8: return f(UInt8());
+        case ROS2Kind::Int16: return f(Int16());
+        case ROS2Kind::UInt16: return f(UInt16());
+        case ROS2Kind::Int32: return f(Int32());
+        case ROS2Kind::UInt32: return f(UInt32());
+        case ROS2Kind::Int64: return f(Int64());
+        case ROS2Kind::UInt64: return f(UInt64());
+        case ROS2Kind::Float32: return f(Float32());
+        case ROS2Kind::Float64: return f(Float64());
         case ROS2Kind::Bool:
-        case ROS2Kind::Int8:
-        case ROS2Kind::UInt8:
-            return 1;
-        case ROS2Kind::Int16:
-        case ROS2Kind::UInt16:
-            return 2;
-        case ROS2Kind::Int32:
-        case ROS2Kind::UInt32:
-        case ROS2Kind::Float32:
-            return 4;
-        case ROS2Kind::Int64:
-        case ROS2Kind::UInt64:
-        case ROS2Kind::Float64:
-            return 8;
         case ROS2Kind::String:
         case ROS2Kind::Message:
-            return 0;
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A ROS 2 field is not a number");
     }
 }
 
@@ -450,8 +421,9 @@ void skipValues(const ROS2Messages & messages, const ROS2Field & field, UInt32 s
     if (size == 0)
         return;
 
-    if (const size_t value_size = getROS2PrimitiveSize(field.kind))
+    if (field.kind != ROS2Kind::String && field.kind != ROS2Kind::Message)
     {
+        const size_t value_size = field.kind == ROS2Kind::Bool ? 1 : callWithNumber(field.kind, [](auto number) { return sizeof(number); });
         reader.align(value_size);
         reader.skip(static_cast<UInt64>(size) * value_size);
         return;
@@ -481,134 +453,6 @@ void skipMessage(const ROS2Messages & messages, const ROS2Message & message, CDR
         skipField(messages, field, reader);
 }
 
-class MCAPROS2MessageDecoder final : public IMCAPMessageDecoder
-{
-public:
-    MCAPROS2MessageDecoder(ROS2Messages messages_, UInt64 max_array_size_)
-        : messages(std::move(messages_))
-        , max_array_size(max_array_size_)
-    {
-    }
-
-    bool decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths * omitted_) override
-    {
-        auto reader = tryReadEncapsulation(data);
-        if (!reader)
-            return false;
-
-        omitted = omitted_;
-        decodeMessage(messages.front(), *reader, out);
-        return true;
-    }
-
-private:
-    const ROS2Messages messages;
-    const UInt64 max_array_size;
-    /// The one of the message that `decode` works on.
-    MCAPOmittedPaths * omitted = nullptr;
-
-    void decodeMessage(const ROS2Message & message, CDRReader & reader, WriteBuffer & out) const
-    {
-        checkStackSize();
-
-        if (message.empty())
-        {
-            /// ROS 2 gives one byte to a message type without fields.
-            reader.skip(1);
-            writeCString("{}", out);
-            return;
-        }
-
-        char delimiter = '{';
-        for (const auto & field : message)
-        {
-            writeChar(delimiter, out);
-            delimiter = ',';
-            writeString(field.key, out);
-
-            if (!field.is_array)
-            {
-                decodeValue(field, reader, out);
-                continue;
-            }
-
-            const UInt32 size = getArraySize(field, reader);
-            if (size > max_array_size)
-            {
-                skipValues(messages, field, size, reader);
-                writeCString("null", out);
-                if (omitted)
-                    omitted->add(field.name);
-                continue;
-            }
-
-            writeChar('[', out);
-            for (UInt32 i = 0; i < size; ++i)
-            {
-                if (i != 0)
-                    writeChar(',', out);
-                decodeValue(field, reader, out);
-            }
-            writeChar(']', out);
-        }
-        writeChar('}', out);
-    }
-
-    void decodeValue(const ROS2Field & field, CDRReader & reader, WriteBuffer & out) const
-    {
-        switch (field.kind)
-        {
-            case ROS2Kind::Bool:
-            {
-                /// `writeCString` is a macro that evaluates its argument twice.
-                const bool value = reader.read<UInt8>();
-                writeCString(value ? "true" : "false", out);
-                break;
-            }
-            case ROS2Kind::Int8:
-                writeIntText(reader.read<Int8>(), out);
-                break;
-            case ROS2Kind::UInt8:
-                writeIntText(reader.read<UInt8>(), out);
-                break;
-            case ROS2Kind::Int16:
-                writeIntText(reader.read<Int16>(), out);
-                break;
-            case ROS2Kind::UInt16:
-                writeIntText(reader.read<UInt16>(), out);
-                break;
-            case ROS2Kind::Int32:
-                writeIntText(reader.read<Int32>(), out);
-                break;
-            case ROS2Kind::UInt32:
-                writeIntText(reader.read<UInt32>(), out);
-                break;
-            case ROS2Kind::Int64:
-                writeIntText(reader.read<Int64>(), out);
-                break;
-            case ROS2Kind::UInt64:
-                writeIntText(reader.read<UInt64>(), out);
-                break;
-            case ROS2Kind::Float32:
-                writeMCAPJSONFloat(reader.read<Float32>(), out);
-                break;
-            case ROS2Kind::Float64:
-                writeMCAPJSONFloat(reader.read<Float64>(), out);
-                break;
-            case ROS2Kind::String:
-                writeMCAPJSONString(reader.readString(), out);
-                break;
-            case ROS2Kind::Message:
-                if (omitted)
-                    omitted->enter(field.name);
-                decodeMessage(messages[field.message], reader, out);
-                if (omitted)
-                    omitted->leave();
-                break;
-        }
-    }
-};
-
 /// A field of a message type for the decoder into columns.
 struct ROS2TypedField
 {
@@ -623,9 +467,6 @@ struct ROS2TypedField
 
 using ROS2TypedFields = VectorWithMemoryTracking<ROS2TypedField>;
 
-/// A message type can have another one in several fields, so a small schema can have a huge number of fields.
-constexpr size_t max_num_fields = 10000;
-
 class ROS2TypeBuilder
 {
 public:
@@ -635,7 +476,9 @@ public:
     /// Returns null if there are none.
     DataTypePtr build(const ROS2Message & message, const MCAPFieldPaths & paths, ROS2TypedFields & fields)
     {
-        checkStackSize();
+        if (++depth > mcap_max_message_depth)
+            throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A ROS 2 schema has more than {} message types inside of each other", mcap_max_message_depth);
+        SCOPE_EXIT({ --depth; });
 
         Names names;
         DataTypes types;
@@ -661,38 +504,19 @@ public:
 private:
     const ROS2Messages & messages;
     size_t num_fields = 0;
+    size_t depth = 0;
 
     DataTypePtr getType(const ROS2Field & field, const MCAPFieldPaths & paths, ROS2TypedField & typed_field)
     {
         if (paths.empty())
             return nullptr;
-        if (++num_fields > max_num_fields)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the ROS 2 messages of a topic has more than {} fields", max_num_fields);
+        if (++num_fields > mcap_max_message_fields)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the ROS 2 messages of a topic has more than {} fields", mcap_max_message_fields);
 
         switch (field.kind)
         {
             case ROS2Kind::Bool:
                 return DataTypeFactory::instance().get("Bool");
-            case ROS2Kind::Int8:
-                return make_intrusive<DataTypeInt8>();
-            case ROS2Kind::UInt8:
-                return make_intrusive<DataTypeUInt8>();
-            case ROS2Kind::Int16:
-                return make_intrusive<DataTypeInt16>();
-            case ROS2Kind::UInt16:
-                return make_intrusive<DataTypeUInt16>();
-            case ROS2Kind::Int32:
-                return make_intrusive<DataTypeInt32>();
-            case ROS2Kind::UInt32:
-                return make_intrusive<DataTypeUInt32>();
-            case ROS2Kind::Int64:
-                return make_intrusive<DataTypeInt64>();
-            case ROS2Kind::UInt64:
-                return make_intrusive<DataTypeUInt64>();
-            case ROS2Kind::Float32:
-                return make_intrusive<DataTypeFloat32>();
-            case ROS2Kind::Float64:
-                return make_intrusive<DataTypeFloat64>();
             case ROS2Kind::String:
                 return make_intrusive<DataTypeString>();
             case ROS2Kind::Message:
@@ -702,19 +526,21 @@ private:
                     return make_intrusive<DataTypeDateTime64>(9);
                 }
                 return build(messages[field.message], paths, typed_field.fields);
+            default:
+                return callWithNumber(field.kind, [](auto number) -> DataTypePtr { return make_intrusive<DataTypeNumber<decltype(number)>>(); });
         }
     }
 };
 
 /// Appends messages to columns.
-class MCAPROS2TypedMessageDecoder final : public MCAPSchemaMessageDecoder
+class MCAPROS2MessageDecoder final : public MCAPSchemaMessageDecoder
 {
 public:
-    MCAPROS2TypedMessageDecoder(ROS2Messages messages_, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
+    MCAPROS2MessageDecoder(ROS2Messages messages_, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
         : MCAPSchemaMessageDecoder(columns, format_settings)
         , messages(std::move(messages_))
     {
-        type = ROS2TypeBuilder(messages).build(messages.front(), MCAPFieldPaths(columns), fields);
+        setType(ROS2TypeBuilder(messages).build(messages.front(), MCAPFieldPaths(columns), fields), /*binary_fields=*/ {});
         /// The end of a message after its last needed field is not read.
         while (!fields.empty() && !fields.back().is_needed)
             fields.pop_back();
@@ -724,14 +550,13 @@ private:
     const ROS2Messages messages;
     ROS2TypedFields fields;
 
-    void readMessage(std::string_view data, IColumn & to) override
+    bool readMessage(std::string_view data, IColumn & to) override
     {
         auto reader = tryReadEncapsulation(data);
         if (!reader)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "The message is in the CDR encoding {:02x}{:02x}, and only the plain CDR can be read into columns",
-                static_cast<unsigned char>(data[0]), static_cast<unsigned char>(data[1]));
+            return false;
         readFields(fields, *reader, assert_cast<ColumnTuple &>(to));
+        return true;
     }
 
     void readFields(const ROS2TypedFields & message_fields, CDRReader & reader, ColumnTuple & to) const
@@ -769,36 +594,6 @@ private:
                 for (UInt32 i = 0; i < size; ++i)
                     assert_cast<ColumnUInt8 &>(to).insertValue(reader.read<UInt8>() != 0);
                 break;
-            case ROS2Kind::Int8:
-                readNumbers<Int8>(size, reader, to);
-                break;
-            case ROS2Kind::UInt8:
-                readNumbers<UInt8>(size, reader, to);
-                break;
-            case ROS2Kind::Int16:
-                readNumbers<Int16>(size, reader, to);
-                break;
-            case ROS2Kind::UInt16:
-                readNumbers<UInt16>(size, reader, to);
-                break;
-            case ROS2Kind::Int32:
-                readNumbers<Int32>(size, reader, to);
-                break;
-            case ROS2Kind::UInt32:
-                readNumbers<UInt32>(size, reader, to);
-                break;
-            case ROS2Kind::Int64:
-                readNumbers<Int64>(size, reader, to);
-                break;
-            case ROS2Kind::UInt64:
-                readNumbers<UInt64>(size, reader, to);
-                break;
-            case ROS2Kind::Float32:
-                readNumbers<Float32>(size, reader, to);
-                break;
-            case ROS2Kind::Float64:
-                readNumbers<Float64>(size, reader, to);
-                break;
             case ROS2Kind::String:
                 for (UInt32 i = 0; i < size; ++i)
                 {
@@ -820,6 +615,9 @@ private:
                 for (UInt32 i = 0; i < size; ++i)
                     readFields(typed_field.fields, reader, assert_cast<ColumnTuple &>(to));
                 break;
+            default:
+                callWithNumber(typed_field.field->kind, [&](auto number) { readNumbers<decltype(number)>(size, reader, to); });
+                break;
         }
     }
 
@@ -836,30 +634,22 @@ private:
 
 }
 
-MCAPMessageDecoderPtr createMCAPROS2MessageDecoder(const MCAPSchema & schema, UInt64 max_array_size)
+MCAPMessageDecoderPtr
+createMCAPROS2MessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
 {
-    const ROS2Schema ros2_schema(schema);
+    ROS2Schema ros2_schema(schema);
     if (ros2_schema.hasWideStrings())
         return nullptr;
-    return std::make_unique<MCAPROS2MessageDecoder>(ros2_schema.getMessages(), max_array_size);
-}
-
-MCAPTypedMessageDecoderPtr
-createMCAPROS2TypedMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
-{
-    const ROS2Schema ros2_schema(schema);
-    if (ros2_schema.hasWideStrings())
-        return nullptr;
-    return std::make_unique<MCAPROS2TypedMessageDecoder>(ros2_schema.getMessages(), columns, format_settings);
+    return std::make_unique<MCAPROS2MessageDecoder>(ros2_schema.takeMessages(), columns, format_settings);
 }
 
 DataTypePtr getMCAPROS2MessageType(const MCAPSchema & schema)
 {
-    const ROS2Schema ros2_schema(schema);
+    ROS2Schema ros2_schema(schema);
     if (ros2_schema.hasWideStrings())
         return nullptr;
 
-    const auto & messages = ros2_schema.getMessages();
+    const ROS2Messages messages = ros2_schema.takeMessages();
     ROS2TypedFields fields;
     return ROS2TypeBuilder(messages).build(messages.front(), MCAPFieldPaths::all(), fields);
 }
