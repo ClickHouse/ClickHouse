@@ -1964,6 +1964,27 @@ def test_storage_read_api_pushdown():
     assert all(request["matched_rows"] == table_rows for request in requests)
     assert with_push_down == without_push_down
 
+    # A set of `Bool` converts the column to `Bool` and matches every nonzero value, so it is not sent as
+    # `i` IN (1), also when the type is `SimpleAggregateFunction(any, Bool)`. Only a set that is already built is
+    # sent: the condition on the primary key of `bq_storage_set` builds it.
+    node.query("DROP TABLE IF EXISTS bq_storage_set")
+    node.query("CREATE TABLE bq_storage_set (k UInt8) ENGINE = MergeTree ORDER BY k")
+    node.query("INSERT INTO bq_storage_set VALUES (1)")
+    for subquery, expected in (
+        ("SELECT 1", "`i` IN (1)"),
+        ("SELECT true", ""),
+        ("SELECT anySimpleState(true)", ""),
+    ):
+        query = (
+            f"SELECT i FROM {bq_storage('test_paging')} AS b CROSS JOIN bq_storage_set AS t "
+            f"WHERE b.i IN ({subquery}) AND t.k IN ({subquery}) ORDER BY i"
+        )
+        storage_mock.reset()
+        result = node.query(query, settings=STORAGE_READ)
+        assert storage_mock.create_requests[-1]["row_restriction"] == expected, subquery
+        assert result == node.query(query, settings=settings), subquery
+    node.query("DROP TABLE bq_storage_set")
+
     # A STRING with a collation is compared by the collation in BigQuery (`ci` holds 'Abc' and 'abc', which
     # are equal there), so a condition on it is not sent.
     storage_mock.reset()
