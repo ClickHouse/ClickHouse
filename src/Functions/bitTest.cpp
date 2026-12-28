@@ -40,7 +40,7 @@ struct BitTestImpl
         "(Integer, NativeInteger) -> UInt8";
 
     template <typename Result = ResultType>
-    static Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
+    static Result apply(A a, B b)
     {
         using AInteger = typename NumberTraits::ToInteger<A>::Type;
         using BInteger = typename NumberTraits::ToInteger<B>::Type;

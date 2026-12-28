@@ -1028,7 +1028,10 @@ void HashJoin::initRowStore(const Block & block)
             row_store_types.push_back(types[i]);
         }
         else
-            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns++});
+        {
+            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns});
+            ++remaining_columns;
+        }
     }
 
     RowDataStore::RowLayoutPtr layout = RowDataStore::computeLayout(row_store_columns, row_store_types);
@@ -2054,7 +2057,7 @@ void HashJoin::reuseJoinedData(const HashJoin & join)
         matched_rows_stats->prepareRightFlagsIfNeeded(data->build_streams.front().columns);
 }
 
-BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
+BlocksList HashJoin::releaseJoinedBlocks(bool restructure)
 {
     /// A set map stores the right blocks only for the algorithm that says it may take them. Asking
     /// for them without having said so would hand back an empty list and silently lose the right
