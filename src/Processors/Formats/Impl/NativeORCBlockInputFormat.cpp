@@ -2534,7 +2534,7 @@ static ColumnWithTypeAndName readCharColumn(
     ColumnPtr holder;
     const auto & strings = getStringColumnFromBatch(orc_column, holder);
     if (!fixed_type)
-        return {std::move(holder), make_intrusive<DataTypeString>(), column_name};
+        return {holder, make_intrusive<DataTypeString>(), column_name};
 
     const size_t fixed_len = fixed_type->getN();
     auto internal_type = make_intrusive<DataTypeFixedString>(fixed_len);
