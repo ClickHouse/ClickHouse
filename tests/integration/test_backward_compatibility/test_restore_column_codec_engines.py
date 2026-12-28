@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from helpers.cluster import CLICKHOUSE_CI_MIN_TESTED_VERSION, ClickHouseCluster
+from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -13,7 +13,7 @@ node = cluster.add_instance(
     "node",
     main_configs=["configs/backups.xml", "configs/encryption_codecs.xml"],
     image="clickhouse/clickhouse-server",
-    tag=CLICKHOUSE_CI_MIN_TESTED_VERSION,
+    tag="26.11",
     stay_alive=True,
     with_installed_binary=True,
 )
@@ -71,6 +71,12 @@ def test_restore_column_codecs_not_applied_by_engine(started_cluster):
     )
     old_aes_backup = backup_database("db_aes")
 
+    node.query("CREATE DATABASE db_first_aes")
+    node.query(
+        "CREATE TABLE db_first_aes.enc (k UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = StripeLog"
+    )
+    old_first_aes_backup = backup_database("db_first_aes")
+
     node.restart_with_latest_version()
 
     assert "RESTORED" in node.query(f"RESTORE DATABASE db AS r1 FROM {old_backup}")
@@ -99,11 +105,16 @@ def test_restore_column_codecs_not_applied_by_engine(started_cluster):
     check_restored_rows("r2")
 
     # The restored table would store new data unencrypted.
-    error = node.query_and_get_error(
-        f"RESTORE DATABASE db_aes AS r3 FROM {old_aes_backup}"
-    )
-    assert "ILLEGAL_COLUMN" in error
-    assert "AES_128_GCM_SIV" in error
+    # With `FirstApplicable`, only the offsets of a sparse column would be encrypted.
+    for database, backup in (
+        ("db_aes", old_aes_backup),
+        ("db_first_aes", old_first_aes_backup),
+    ):
+        error = node.query_and_get_error(
+            f"RESTORE DATABASE {database} AS r_{database} FROM {backup}"
+        )
+        assert "ILLEGAL_COLUMN" in error
+        assert "AES_128_GCM_SIV" in error
 
     assert "ILLEGAL_COLUMN" in node.query_and_get_error(
         "CREATE TABLE db.t_new (k UInt64 CODEC(ZSTD(1))) ENGINE = StripeLog"

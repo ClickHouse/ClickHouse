@@ -720,10 +720,11 @@ void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, con
         return;
     }
 
-    /// Older servers accepted these codecs and ignored them, so a backup can have them, and no setting could make it restorable.
+    /// Older servers accepted these codecs and ignored them, so a backup can have them. Only an encryption codec is refused: it would
+    /// not encrypt anything here. It counts also if a `MergeTree` table would use it only for the offsets of a sparse column.
     ColumnsDescription encrypted_columns;
     for (const auto & column : columns)
-        if (hasEncryptingCodec(column, /*current_default=*/ nullptr, /*may_be_sparse=*/ false))
+        if (hasEncryptingCodec(column, /*current_default=*/ nullptr, /*may_be_sparse=*/ true))
             encrypted_columns.add(column);
     checkColumnCodecsAreApplied(engine_name, encrypted_columns);
 }
