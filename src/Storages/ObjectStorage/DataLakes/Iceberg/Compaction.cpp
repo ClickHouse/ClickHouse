@@ -849,8 +849,29 @@ RewrittenDataFile rewriteDataFile(
 
     ExpressionActionsPtr schema_actions;
     if (source_schema_id != current_schema_id)
+    {
+        /// Compaction supports only format version 2, and Iceberg allows this promotion since version 3.
+        const auto source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(
+            schema_processor.getIcebergTableSchemaById(source_schema_id)->getArray(f_fields));
+        for (const auto & [field_id, type] : IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(current_schema_fields))
+        {
+            const auto source_type = source_types.find(field_id);
+            if (source_type != source_types.end() && source_type->second == f_date && (type == f_timestamp || type == f_timestamp_ns))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Cannot rewrite data file '{}': field {} has type {} in its schema {} and type {} in the current schema {}. "
+                    "Iceberg allows this promotion since format version 3",
+                    source->getPath(),
+                    field_id,
+                    source_type->second,
+                    source_schema_id,
+                    type,
+                    current_schema_id);
+        }
+
         if (auto dag = schema_processor.getSchemaTransformationDagByIds(source_schema_id, current_schema_id))
             schema_actions = std::make_shared<ExpressionActions>(dag->clone());
+    }
     if (schema_actions)
     {
         /// A type change that is not a valid promotion passes through unconverted, and the writer does not check the types.

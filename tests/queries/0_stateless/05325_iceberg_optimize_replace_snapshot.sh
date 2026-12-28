@@ -247,16 +247,21 @@ grep -oF 'has a negative record count' <<< "${ERR}" | head -n1
 echo "new versions: $(( $(latest_version "${T11}") - VERSION_BEFORE ))"
 
 echo '--- type change that is not a promotion'
-# Iceberg allows neither `long` -> `int` nor optional -> required. The current schema gets the change in column `c`.
+# Iceberg allows neither `long` -> `int` nor optional -> required, and `date` -> `timestamp` only since format version 3.
+# The current schema gets the change in column `c`.
 change_column() {
     python3 - "$(latest_metadata "$1")" "$2" "$3" <<'PY'
 import copy, json, sys
-path, key, value = sys.argv[1:]
+path, keys, value = sys.argv[1:]
 with open(path) as f:
     metadata = json.load(f)
 schema = copy.deepcopy(metadata["schemas"][-1])
 schema["schema-id"] += 1
-schema["fields"][1][key] = json.loads(value)
+holder = schema["fields"][1]
+*parents, key = keys.split("/")
+for parent in parents:
+    holder = holder[int(parent) if parent.isdigit() else parent]
+holder[key] = json.loads(value)
 metadata["schemas"].append(schema)
 metadata["current-schema-id"] = schema["schema-id"]
 with open(path, "w") as f:
@@ -282,6 +287,18 @@ ${CH} --query "INSERT INTO t13 VALUES (1, NULL), (2, 6)"
 ${CH} --query "ALTER TABLE t13 DELETE WHERE id = 2"
 change_column "${T13}" required true
 refused_optimize t13 "${T13}"
+T14="${BASE}/t14"
+${CH} --query "CREATE TABLE t14 (id Int32, c Date32) ENGINE = IcebergLocal('${T14}/', 'Parquet') SETTINGS iceberg_format_version = 2"
+${CH} --query "INSERT INTO t14 VALUES (1, '2024-06-15'), (2, '2024-06-16')"
+${CH} --query "ALTER TABLE t14 DELETE WHERE id = 2"
+change_column "${T14}" type '"timestamp"'
+refused_optimize t14 "${T14}"
+T15="${BASE}/t15"
+${CH} --query "CREATE TABLE t15 (id Int32, c Tuple(d Date32)) ENGINE = IcebergLocal('${T15}/', 'Parquet') SETTINGS iceberg_format_version = 2"
+${CH} --query "INSERT INTO t15 VALUES (1, tuple('2024-06-15')), (2, tuple('2024-06-16'))"
+${CH} --query "ALTER TABLE t15 DELETE WHERE id = 2"
+change_column "${T15}" type/fields/0/type '"timestamp"'
+refused_optimize t15 "${T15}"
 
 echo '--- equality deletes are refused'
 # The shared read-only fixture of 04613 (position and equality deletes; ClickHouse cannot write the latter).
@@ -299,5 +316,5 @@ ${EQ} --query "DROP TABLE t_eq"
 
 ${CH} --query "DROP TABLE t1_by_uuid"
 ${CH} --query "DROP TABLE t3_hinted"
-for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13; do ${CH} --query "DROP TABLE ${t}"; done
+for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14 t15; do ${CH} --query "DROP TABLE ${t}"; done
 rm -rf "${BASE}"

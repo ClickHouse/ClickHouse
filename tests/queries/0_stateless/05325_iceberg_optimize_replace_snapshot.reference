@@ -62,6 +62,10 @@ ICEBERG_SPECIFICATION_VIOLATION
 files unchanged: 1
 ICEBERG_SPECIFICATION_VIOLATION
 files unchanged: 1
+ICEBERG_SPECIFICATION_VIOLATION
+files unchanged: 1
+ICEBERG_SPECIFICATION_VIOLATION
+files unchanged: 1
 --- equality deletes are refused
 NOT_IMPLEMENTED
 does not support equality deletes
