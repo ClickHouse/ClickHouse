@@ -20,6 +20,8 @@ set(DBMS_FUNCTIONS
     checkHyperscanRegexp.cpp # checkHyperscanRegexp (Used by MultiMatchAnyImpl.h, multiMatchAny.cpp)
     CastOverloadResolver.cpp # createInternalCast (Used by WindowTransform.cpp, KeyCondition.cpp...)
     FunctionsConversion.cpp # createFunctionBaseCast (Used by CastOverloadResolver.cpp)
+    FunctionsConversionCastToDateTime.cpp
+    FunctionsConversionCastToNumber.cpp
     FunctionsConversion_impl00.cpp
     FunctionsConversion_impl01.cpp
     FunctionsConversion_impl02.cpp
@@ -152,10 +154,6 @@ endif()
 
 if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
-endif()
-
-if (TARGET ch_contrib::crc32-vpmsum)
-    list (APPEND PUBLIC_LIBS ch_contrib::crc32-vpmsum)
 endif()
 
 add_subdirectory(GatherUtils)

@@ -21,7 +21,7 @@
 #include <Poco/Logger.h>
 #include <Common/logger_useful.h>
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/algorithm/set_algorithm.hpp>
+#include <algorithm>
 #include <unordered_set>
 
 
@@ -1375,6 +1375,12 @@ void ContextAccess::checkAccessWithFilter(const ContextPtr & context, const Acce
 std::shared_ptr<const ContextAccessWrapper> ContextAccessWrapper::fromContext(const ContextPtr & context)
 {
     return context->getAccess();
+}
+
+void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std::string_view table) const
+{
+    if (!getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database, table))
+        checkAccess(AccessType::SELECT, database, table);
 }
 
 

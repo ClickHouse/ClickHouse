@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -132,9 +133,9 @@ public:
         /// `build_independent` leaves out what differs between two builds of the same query: the composed
         /// names of derived nodes and prepared-set values, and the index of the analyzer-generated table
         /// qualifier in an INPUT name. See the comment on the definition.
-        /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
-        /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
-        /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
+        /// `input_header`, when given, is the header the DAG reads: an INPUT found in it is then identified by
+        /// where it sits there instead of by its name, which tells `__table1.id` and `__table2.id` apart
+        /// although the qualifier index is erased. See `writeCacheKeyColumnName`.
         /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `for_autopr_plan_matching` and
         /// `folded_constants`.
         void updateHash(
@@ -212,7 +213,11 @@ public:
     [[nodiscard]] std::string dumpNames() const;
     [[nodiscard]] std::string dumpDAG() const;
 
+    /// The nodes by their index in the node list. For a DAG that `deserialize` returned, the index of a node
+    /// is its id in the serialized form.
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
+    /// The id of each node in the serialized form. `serialize` writes each node after its children, so the id
+    /// can differ from the index in the node list.
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
     /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.
@@ -299,8 +304,13 @@ public:
     /// keeping the INPUTs lets the columns keep flowing (needed at distributed stage boundaries).
     void project(const NamesWithAliases & projection, const UnorderedSetWithMemoryTracking<const Node *> & keep_inputs = {});
 
+    /// The column of a header that each input reads: entry `i` belongs to `getInputs()[i]`.
+    /// An input of an old plan can have no column in the header. It has no position, and nothing reads it.
+    using InputPositions = VectorWithMemoryTracking<std::optional<size_t>>;
+
     /// Add input for every column from sample_block which is not mapped to existing input.
-    void appendInputsForUnusedColumns(const Block & sample_block);
+    /// Returns the position that each input reads: the existing inputs by the rule of names, then the new inputs.
+    InputPositions appendInputsForUnusedColumns(const Block & sample_block);
 
     /// If column is not in outputs, try to find it in nodes and insert back into outputs.
     bool tryRestoreColumn(const std::string & column_name);
@@ -346,17 +356,18 @@ public:
     /// Returns count of removed nodes.
     size_t removeNodes(const UnorderedSetWithMemoryTracking<const Node *> & to_remove);
 
-    void removeAliasesForFilter(const std::string & filter_name);
+    void removeAliasesForFilter(const Node & filter_node);
 
     /// Fold a filter predicate that reaches a Const through `materialize`/`alias` wrappers.
     /// Limited to value-only predicate functions (equals/and/or/comparisons) so the result
     /// is safe to re-emit as a single Const COLUMN at the filter root - other outputs and
     /// representation-observing parents elsewhere in the DAG are never touched.
+    /// The filter column is the output at `filter_output`.
     /// A removed filter column is replaced by the constant. A kept one stays an output as it is, for whoever reads
     /// it, and the constant becomes a new output under a new name that clashes with no output and no column of
     /// `input_header`: the filter column from now on, which the filter removes. So the filter always reads the
     /// constant, and a kept predicate is an ordinary output that removing unused columns can drop.
-    void foldFilterPredicateThroughMaterialize(std::string & filter_column_name, bool & remove_filter_column, const Block & input_header);
+    void foldFilterPredicateThroughMaterialize(size_t & filter_output, bool & remove_filter_column, const Block & input_header);
 
     /// The constant that `foldFilterPredicateThroughMaterialize` would fold the predicate `node` to, or nullptr.
     static ColumnConstPtr tryFoldPredicateThroughMaterialize(const Node * node);
@@ -385,9 +396,16 @@ public:
     ///        c * d       e
     ///            \      /
     ///            c * d - e
+    ///
+    /// A node found in `substitutions` is computed as the node it maps to, which has the same value and can belong to
+    /// another DAG. The substitute is folded by the same rules, so every input it depends on must be in `new_inputs`.
+    ///
+    /// `folded_inputs`, when given, receives for each INPUT of the result the mapped node of `new_inputs` that it reads.
     static ActionsDAG foldActionsByProjection(
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
-        const NodeRawConstPtrs & required_outputs);
+        const NodeRawConstPtrs & required_outputs,
+        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions = {},
+        UnorderedMapWithMemoryTracking<const Node *, const Node *> * folded_inputs = nullptr);
 
     [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
     [[nodiscard]] bool hasArrayJoin() const noexcept;
@@ -398,14 +416,21 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
+    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
+    /// while constant folding turns it into a constant.
+    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
     /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
     /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
+    /// With `runtime_filters_read_value`, a JOIN runtime filter (`__applyFilter`) is not counted as such a function:
+    /// it is `!isDeterministic()` because the filter it looks up differs between executions of the plan, not because of what it reads from its key.
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const Node & root, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
 
@@ -453,6 +478,13 @@ public:
     /// In addition, check that result constants are constants according to DAG.
     /// In case if function return constant, but arguments are not constant, materialize it.
     [[nodiscard]] Block updateHeader(const Block & header) const;
+
+    /// The rule of names: the n-th input of a name reads the n-th column of that name.
+    [[nodiscard]] static InputPositions bindInputsByNames(const NodeRawConstPtrs & inputs, const Block & header);
+    [[nodiscard]] InputPositions bindInputsByNames(const Block & header) const { return bindInputsByNames(inputs, header); }
+
+    /// The same as `updateHeader(header)`, but each input reads the column at its position, whatever the names are.
+    [[nodiscard]] Block updateHeader(const Block & header, const InputPositions & input_positions) const;
 
     /// Match DAG inputs to header columns by name (left-to-right, handling duplicates),
     /// replicating the matching logic from updateHeader.
@@ -535,6 +567,14 @@ public:
     void mergeInplace(ActionsDAG && second);
     void mergeInplace(ActionsDAG && second, NodeMapping & inputs_map, bool remove_dangling_inputs);
 
+    /// Appends `second` after this DAG like `mergeInplace`, but compares no names of inputs and outputs.
+    /// The exception is an implied `indexHint` of `second`: it still reads the outputs of this DAG by name.
+    /// `substitutions` gives the node of this DAG that replaces an input of `second`.
+    /// The other inputs of `second` become inputs of this DAG, in their order.
+    /// The outputs become `new_outputs`; a replaced input there means its replacement.
+    /// The nodes of both DAGs keep their addresses. The replaced inputs are removed.
+    void splice(ActionsDAG && second, const NodeMapping & substitutions, NodeRawConstPtrs new_outputs);
+
     /// Merge current nodes with specified dag nodes.
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
     void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
@@ -557,7 +597,7 @@ public:
     ///   initial DAG    : (a, b, c, d, e) -> (w, x, y, z)  | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 3 4 5 6 w x y z
     ///   split (first)  : (a, c, d) -> (i, j, k, w, y)     | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 b 3 4 5 e 6 i j k w y
     ///   split (second) : (i, j, k, y, b, e) -> (x, y, z)  | 1 2 b 3 4 5 e 6 i j k w y  ->  1 2 3 4 5 6 w x y z
-    [[nodiscard]] SplitResult split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
+    [[nodiscard]] SplitResult split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
 
     /// Splits actions into two parts. Returned first half may be swapped with ARRAY JOIN.
     [[nodiscard]] SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;
@@ -616,9 +656,11 @@ public:
     /// To avoid it, add inputs from `all_inputs` list,
     /// so actions `x, y, z -> z > 0, x, y, z` -(remove filter)-> `x, y, z` will not change columns order.
     ///
+    /// @param filter_output - the index of the filter column in the outputs. The filter column stays an output
+    /// when the whole predicate is pushed; the caller removes it then, if its filter removes the column.
     /// @param index_hints - which `indexHint` conjuncts may be pushed.
     std::optional<ActionsForFilterPushDown> splitActionsForFilterPushDown(
-        const std::string & filter_name,
+        size_t filter_output,
         bool removes_filter,
         const Names & available_inputs,
         const ColumnsWithTypeAndName & all_inputs,
@@ -628,7 +670,7 @@ public:
     /// The same, for conjuncts the caller has chosen rather than those computable from some inputs. Each of
     /// `conjunctions_to_push` is one of the atoms `extractConjunctionAtoms` finds in the filter column.
     std::optional<ActionsForFilterPushDown> splitActionsForFilterPushDown(
-        const std::string & filter_name,
+        size_t filter_output,
         bool removes_filter,
         const NodeRawConstPtrs & conjunctions_to_push,
         const ColumnsWithTypeAndName & all_inputs);
@@ -637,7 +679,7 @@ public:
 
     /** Split actions for JOIN filter push down.
       *
-      * @param filter_name - name of filter node in current DAG.
+      * @param filter_output - the index of the filter column in the outputs of the current DAG.
       * @param removes_filter - if filter is removed after it is applied.
       * @param left_stream_available_columns_to_push_down - columns from left stream that are safe to use in push down conditions
       * to left stream.
@@ -660,7 +702,7 @@ public:
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
       */
     ActionsForJOINFilterPushDown splitActionsForJOINFilterPushDown(
-        const std::string & filter_name,
+        size_t filter_output,
         bool removes_filter,
         const Names & left_stream_available_columns_to_push_down,
         const Block & left_stream_header,
@@ -755,11 +797,17 @@ public:
      *   - remove_filter: whether the filter column should be removed from original DAG after evaluation
      *
      * If cloned_nodes_mapping is given, it is filled with a map from every node of the conjunction to its copy in the new actions.
+     *
+     * If source_inputs is given, it is the inputs of the DAG of the conjunction. The copy of the n-th input of a name
+     * then reads the n-th column of that name in all_inputs, also when the conjunction does not read the inputs
+     * before it. Returns nullopt when all_inputs has no such column. Without source_inputs, the copies of a name
+     * take the columns of that name in the order of the copies.
      */
     static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
         NodeRawConstPtrs conjunction,
         const ColumnsWithTypeAndName & all_inputs,
-        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
+        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr,
+        const NodeRawConstPtrs * source_inputs = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;
@@ -789,6 +837,7 @@ private:
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
 #endif
 
+    /// Leaves `rejected_conjunctions` in the predicate. Returns true when there are none: the whole predicate was split.
     bool removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter);
 };
 
@@ -797,6 +846,20 @@ struct ActionsDAG::SplitResult
     ActionsDAG first;
     ActionsDAG second;
     UnorderedMapWithMemoryTracking<const Node *, const Node *> split_nodes_mapping;
+
+    /// What an input of `second` reads.
+    struct SecondInputOrigin
+    {
+        /// An output of `first` at `index`, or the input of the split DAG at `index`, which `first` does not read.
+        bool is_first_output = false;
+        size_t index = 0;
+    };
+
+    /// For each input of `first`: the index of the input of the split DAG that it copies.
+    VectorWithMemoryTracking<size_t> first_input_origins;
+    /// For each input of `second`, as `split` returns them. A caller that changes the outputs of `first`
+    /// or the inputs of `second` afterwards translates the origins itself.
+    VectorWithMemoryTracking<SecondInputOrigin> second_input_origins;
 };
 
 struct ActionsDAG::SplitArrayJoinResult
@@ -804,6 +867,10 @@ struct ActionsDAG::SplitArrayJoinResult
     ActionsDAG before;                 /// computes the array argument under array_join_column_name, passes columns through
     ActionsDAG after;                  /// consumes array_join_column_name (element type) as input, produces the original outputs
     std::string array_join_column_name;
+
+    /// As in `SplitResult`, for the inputs of `before` and of `after`.
+    VectorWithMemoryTracking<size_t> before_input_origins;
+    VectorWithMemoryTracking<SplitResult::SecondInputOrigin> after_input_origins;
 };
 
 struct ActionsDAG::ActionsForFilterPushDown
@@ -811,7 +878,7 @@ struct ActionsDAG::ActionsForFilterPushDown
     ActionsDAG dag;
     size_t filter_pos;
     bool remove_filter;
-    /// Whether the filter becomes const after pushing down expressions
+    /// Whether the whole predicate was pushed down, so that the filter column passes every row.
     bool is_filter_const_after_push_down;
 };
 
@@ -821,7 +888,7 @@ struct ActionsDAG::ActionsForJOINFilterPushDown
     bool left_stream_filter_removes_filter;
     std::optional<ActionsDAG> right_stream_filter_to_push_down;
     bool right_stream_filter_removes_filter;
-    /// Whether the filter becomes const after pushing down all expressions
+    /// Whether the whole predicate was pushed down, so that the filter column passes every row.
     bool is_filter_const_after_all_push_downs;
 };
 
