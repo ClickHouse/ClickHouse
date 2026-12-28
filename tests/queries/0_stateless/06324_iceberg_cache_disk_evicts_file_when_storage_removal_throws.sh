@@ -15,8 +15,11 @@ mkdir -p "${WORK_DIR}"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 # Two cache layers over a local object storage. With `plain` metadata the path of the disk is the path of its objects.
+# The caches are in the directory of the test: `clickhouse-local --tmp` removes its own directory before it destroys the caches
+# and a debug or sanitizer build then aborts on the missing files.
 cat > "${WORK_DIR}/config.xml" <<EOF
 <clickhouse>
+    <filesystem_caches_path>${WORK_DIR}/caches/</filesystem_caches_path>
     <storage_configuration>
         <disks>
             <storage>
@@ -48,8 +51,10 @@ EOF
 # $1: table name, $2: statement run right before expire_snapshots.
 # The second snapshot drops partition 2, so expiring the first one deletes one data file, one manifest and one manifest list.
 # The pause makes the first snapshot older than the retention period.
+# Each case starts with empty caches.
 expire()
 {
+    rm -rf "${WORK_DIR}/caches"
     ${CLICKHOUSE_LOCAL} --config-file "${WORK_DIR}/config.xml" --allow_insert_into_iceberg=1 --allow_expire_snapshots=1 --enable_filesystem_cache_on_write_operations=1 -q "
         CREATE TABLE t (id Int64, p Int64) ENGINE = IcebergLocal('$1/') PARTITION BY p
             SETTINGS disk = 'outer_cache', allow_experimental_iceberg_compaction = 0;
