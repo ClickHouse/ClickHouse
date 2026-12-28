@@ -32,8 +32,8 @@ public:
     /// Waits for the jobs that run.
     ~MCAPPartsReader();
 
-    /// Returns false after the last block. A block can have no rows.
-    bool read(MCAPBlock & block);
+    /// Returns false after the last block. A block can have no rows. Adds the bytes of the file that were read for it to `num_bytes`.
+    bool read(Chunk & block, size_t & num_bytes);
 
 private:
     class PartReader;
@@ -80,8 +80,8 @@ private:
     bool makeBlocks(Task & task);
 
     /// Return false if the part has no more blocks.
-    bool takeBlock(Task & task, MCAPBlock & block);
-    bool makeBlock(Task & task, MCAPBlock & block);
+    bool takeBlock(Task & task, Chunk & block);
+    bool makeBlock(Task & task, Chunk & block);
 
     PartReaderPtr takeReader();
     void returnReader(PartReaderPtr reader, const MCAPPart & part);

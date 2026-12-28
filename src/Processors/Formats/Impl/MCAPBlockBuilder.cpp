@@ -114,8 +114,9 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
 {
     static constexpr std::string_view message_field_prefix = "message.";
 
-    for (const auto & column : header)
+    for (size_t position = 0; position < header.columns(); ++position)
     {
+        const auto & column = header.getByPosition(position);
         row_bytes += getMinBytesOfValue(column.type);
 
         const auto source = tryGetMCAPColumn(column.name);
@@ -126,17 +127,19 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
         {
             const String path = source ? String() : column.name.substr(message_field_prefix.size());
             message_columns.push_back({MCAPMessageColumn::Kind::Field, path, column.name, column.type});
+            message_column_positions.push_back(position);
             message_bytes_ratio += 1;
         }
         else if (source == MCAPColumn::Message || source == MCAPColumn::MessageOmittedPaths)
         {
             const auto kind = source == MCAPColumn::Message ? MCAPMessageColumn::Kind::JSON : MCAPMessageColumn::Kind::OmittedPaths;
             message_columns.push_back({kind, {}, column.name, column.type});
+            message_column_positions.push_back(position);
             message_bytes_ratio += json_bytes_ratio;
         }
         else
         {
-            columns.push_back({*source, column.name, column.type, nullptr});
+            columns.push_back({*source, position, nullptr});
             message_bytes_ratio += source == MCAPColumn::Data;
         }
     }
@@ -165,7 +168,7 @@ void MCAPBlockBuilder::update()
             continue;
 
         column.channel_values = createMCAPChannelColumn(column.source, channels, positions);
-        if (isCopiedToEveryRow(column.type))
+        if (isCopiedToEveryRow(header.getByPosition(column.position).type))
             for (size_t i = 0; i < channels.size(); ++i)
                 channel_bytes[i] += column.channel_values->byteSizeAt(i);
     }
@@ -184,34 +187,28 @@ size_t MCAPBlockBuilder::getBlockSize(std::span<const MCAPMessage> messages) con
     return max_rows;
 }
 
-MCAPBlock MCAPBlockBuilder::build(std::span<const MCAPMessage> & messages, Decoders & decoders) const
+Chunk MCAPBlockBuilder::build(std::span<const MCAPMessage> & messages, Decoders & decoders) const
 {
-    MCAPBlock block;
-    block.num_messages = getBlockSize(messages);
-    const auto block_messages = messages.first(block.num_messages);
-    messages = messages.subspan(block.num_messages);
+    const size_t num_rows = getBlockSize(messages);
+    const auto block_messages = messages.first(num_rows);
+    messages = messages.subspan(num_rows);
 
-    NamedColumns made_columns;
-    makeColumns(block_messages, made_columns);
+    Columns res(header.columns());
+    makeColumns(block_messages, res);
     if (!message_columns.empty())
-        makeMessageColumns(block_messages, decoders, made_columns);
-
-    Columns res;
-    res.reserve(header.columns());
-    for (const auto & column : header)
-        res.push_back(made_columns.at(column.name)->convertToFullColumnIfConst());
-    block.chunk = Chunk(std::move(res), block.num_messages);
-    return block;
+        makeMessageColumns(block_messages, decoders, res);
+    return Chunk(std::move(res), num_rows);
 }
 
-ColumnPtr MCAPBlockBuilder::castTo(const DataTypePtr & type, const String & name, const ColumnPtr & values, const DataTypePtr & values_type) const
+ColumnPtr MCAPBlockBuilder::castTo(size_t position, const ColumnPtr & values, const DataTypePtr & values_type) const
 {
-    ColumnWithTypeAndName res(values, values_type, name);
-    castColumnToRequestedType(res, type, getMCAPCastSettings(format_settings));
-    return res.column;
+    const auto & column = header.getByPosition(position);
+    ColumnWithTypeAndName res(values, values_type, column.name);
+    castColumnToRequestedType(res, column.type, getMCAPCastSettings(format_settings));
+    return res.column->convertToFullColumnIfConst();
 }
 
-void MCAPBlockBuilder::makeColumns(std::span<const MCAPMessage> messages, NamedColumns & res) const
+void MCAPBlockBuilder::makeColumns(std::span<const MCAPMessage> messages, Columns & res) const
 {
     ColumnPtr channel_indexes;
     for (const auto & column : columns)
@@ -237,11 +234,11 @@ void MCAPBlockBuilder::makeColumns(std::span<const MCAPMessage> messages, NamedC
                 values = column.channel_values->index(*channel_indexes, 0);
                 break;
         }
-        res[column.name] = castTo(column.type, column.name, values, getMCAPColumn(column.source).type);
+        res[column.position] = castTo(column.position, values, getMCAPColumn(column.source).type);
     }
 }
 
-void MCAPBlockBuilder::makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, NamedColumns & res) const
+void MCAPBlockBuilder::makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, Columns & res) const
 {
     static const DataTypePtr text_type = make_intrusive<DataTypeString>();
     static const DataTypePtr nullable_text_type = make_intrusive<DataTypeNullable>(text_type);
@@ -250,7 +247,8 @@ void MCAPBlockBuilder::makeMessageColumns(std::span<const MCAPMessage> messages,
     for (size_t i = 0; i < message_columns.size(); ++i)
     {
         const auto & column = message_columns[i];
-        ColumnPtr & values = res[column.name];
+        const size_t position = message_column_positions[i];
+        ColumnPtr & values = res[position];
         switch (column.kind)
         {
             case MCAPMessageColumn::Kind::Field:
@@ -260,13 +258,13 @@ void MCAPBlockBuilder::makeMessageColumns(std::span<const MCAPMessage> messages,
             {
                 const auto & text = assert_cast<const ColumnNullable &>(*decoded[i]);
                 if (isNullableOrLowCardinalityNullable(column.type))
-                    values = castTo(column.type, column.name, decoded[i], nullable_text_type);
+                    values = castTo(position, decoded[i], nullable_text_type);
                 else
-                    values = castTo(column.type, column.name, text.getNestedColumnPtr(), text_type);
+                    values = castTo(position, text.getNestedColumnPtr(), text_type);
                 break;
             }
             case MCAPMessageColumn::Kind::OmittedPaths:
-                values = castTo(column.type, column.name, decoded[i], getMCAPColumn(MCAPColumn::MessageOmittedPaths).type);
+                values = castTo(position, decoded[i], getMCAPColumn(MCAPColumn::MessageOmittedPaths).type);
                 break;
         }
     }

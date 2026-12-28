@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Chunk.h>
 #include <Processors/Formats/Impl/MCAPColumns.h>
@@ -13,14 +12,6 @@ namespace DB
 {
 
 class Block;
-
-/// A block of the format with what was read to make it.
-struct MCAPBlock
-{
-    Chunk chunk;
-    size_t num_messages = 0;
-    UInt64 num_bytes = 0;
-};
 
 /// Makes the blocks of the format from messages. Several threads can use one builder.
 class MCAPBlockBuilder
@@ -39,19 +30,17 @@ public:
     [[nodiscard]] bool needsOnlyChannelAndLogTime() const;
 
     /// Makes a block from the first messages and removes them from `messages`.
-    [[nodiscard]] MCAPBlock build(std::span<const MCAPMessage> & messages, Decoders & decoders) const;
+    [[nodiscard]] Chunk build(std::span<const MCAPMessage> & messages, Decoders & decoders) const;
 
 private:
     struct Column
     {
         MCAPColumn source{};
-        String name;
-        DataTypePtr type;
+        /// In the header.
+        size_t position = 0;
         /// For a property of a channel, its value for each channel in the type of the format.
         ColumnPtr channel_values;
     };
-
-    using NamedColumns = UnorderedMapWithMemoryTracking<String, ColumnPtr>;
 
     const Block & header;
     const MCAPChannels & channels;
@@ -59,6 +48,8 @@ private:
 
     VectorWithMemoryTracking<Column> columns;
     MCAPMessageColumns message_columns;
+    /// Of `message_columns` in the header.
+    VectorWithMemoryTracking<size_t> message_column_positions;
 
     /// The bytes that each row has whatever its message is.
     size_t row_bytes = 0;
@@ -71,11 +62,11 @@ private:
     /// The number of the messages, from the first one, that make one block.
     [[nodiscard]] size_t getBlockSize(std::span<const MCAPMessage> messages) const;
 
-    void makeColumns(std::span<const MCAPMessage> messages, NamedColumns & res) const;
-    void makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, NamedColumns & res) const;
+    void makeColumns(std::span<const MCAPMessage> messages, Columns & res) const;
+    void makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, Columns & res) const;
     /// Decodes the messages and puts the rows of different channels in the order of the messages.
     [[nodiscard]] Columns decode(std::span<const MCAPMessage> messages, Decoders & decoders) const;
-    [[nodiscard]] ColumnPtr castTo(const DataTypePtr & type, const String & name, const ColumnPtr & values, const DataTypePtr & values_type) const;
+    [[nodiscard]] ColumnPtr castTo(size_t position, const ColumnPtr & values, const DataTypePtr & values_type) const;
 };
 
 }

@@ -44,7 +44,7 @@ struct MCAPPartsReader::Task
     PartReaderPtr reader;
 
     /// Under `mutex`.
-    DequeWithMemoryTracking<MCAPBlock> blocks;
+    DequeWithMemoryTracking<Chunk> blocks;
     bool has_job = false;
     /// It needs no more jobs.
     bool is_finished = false;
@@ -80,7 +80,7 @@ public:
         rest = {messages.data(), messages.size()};
     }
 
-    bool read(MCAPBlock & block)
+    bool read(Chunk & block)
     {
         if (rest.empty())
             return false;
@@ -258,11 +258,11 @@ void MCAPPartsReader::runJob(Task & task)
 
 bool MCAPPartsReader::makeBlocks(Task & task)
 {
-    MCAPBlock block;
+    Chunk block;
     while (!isStopped() && makeBlock(task, block))
     {
         std::lock_guard lock(mutex);
-        num_bytes_in_blocks += block.chunk.allocatedBytes();
+        num_bytes_in_blocks += block.allocatedBytes();
         task.blocks.push_back(std::move(block));
         condvar.notify_one();
         if (areBlocksFull())
@@ -271,7 +271,7 @@ bool MCAPPartsReader::makeBlocks(Task & task)
     return true;
 }
 
-bool MCAPPartsReader::takeBlock(Task & task, MCAPBlock & block)
+bool MCAPPartsReader::takeBlock(Task & task, Chunk & block)
 {
     {
         std::unique_lock lock(mutex);
@@ -280,7 +280,7 @@ bool MCAPPartsReader::takeBlock(Task & task, MCAPBlock & block)
         {
             block = std::move(task.blocks.front());
             task.blocks.pop_front();
-            num_bytes_in_blocks -= block.chunk.allocatedBytes();
+            num_bytes_in_blocks -= block.allocatedBytes();
             return true;
         }
 
@@ -294,7 +294,7 @@ bool MCAPPartsReader::takeBlock(Task & task, MCAPBlock & block)
     return makeBlock(task, block);
 }
 
-bool MCAPPartsReader::makeBlock(Task & task, MCAPBlock & block)
+bool MCAPPartsReader::makeBlock(Task & task, Chunk & block)
 {
     if (!task.reader)
     {
@@ -308,7 +308,7 @@ bool MCAPPartsReader::makeBlock(Task & task, MCAPBlock & block)
     return false;
 }
 
-bool MCAPPartsReader::read(MCAPBlock & block)
+bool MCAPPartsReader::read(Chunk & block, size_t & num_bytes)
 {
     addTasks();
     if (tasks.empty())
@@ -316,12 +316,10 @@ bool MCAPPartsReader::read(MCAPBlock & block)
 
     Task & task = *tasks.front();
     const bool has_block = takeBlock(task, block);
-    if (!has_block)
-        block = {};
-    block.num_bytes = std::exchange(task.num_bytes, 0);
-
+    num_bytes += std::exchange(task.num_bytes, 0);
     if (!has_block)
     {
+        block = {};
         num_bytes_in_tasks -= task.part.uncompressed_size;
         tasks.pop_front();
     }

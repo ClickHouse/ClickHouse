@@ -130,15 +130,13 @@ bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summar
     return true;
 }
 
-bool MCAPBlockInputFormat::readBlockFromStart(MCAPBlock & block)
+bool MCAPBlockInputFormat::readBlockFromStart(Chunk & block)
 {
     if (!rest_messages.empty())
     {
         if (need_only_count)
         {
-            block = {};
-            block.chunk = getChunkForCount(rest_messages.size());
-            block.num_messages = rest_messages.size();
+            block = getChunkForCount(rest_messages.size());
             rest_messages = {};
         }
         else
@@ -157,13 +155,8 @@ bool MCAPBlockInputFormat::readBlockFromStart(MCAPBlock & block)
     builder->update();
     rest_messages = {messages.data(), messages.size()};
     block = {};
-    block.num_bytes = getDataOffsetMaybeCompressed(*in) - offset;
+    num_bytes_read += getDataOffsetMaybeCompressed(*in) - offset;
     return true;
-}
-
-bool MCAPBlockInputFormat::readBlock(MCAPBlock & block)
-{
-    return parts_reader ? parts_reader->read(block) : readBlockFromStart(block);
 }
 
 Chunk MCAPBlockInputFormat::read()
@@ -182,13 +175,14 @@ Chunk MCAPBlockInputFormat::read()
         return num_rows_read ? getChunkForCount(num_rows_read) : Chunk{};
     }
 
-    MCAPBlock block;
-    while (!isCancelled() && readBlock(block))
+    Chunk block;
+    while (!isCancelled() && (parts_reader ? parts_reader->read(block, num_bytes_read) : readBlockFromStart(block)))
     {
-        num_rows_read += block.num_messages;
-        num_bytes_read += block.num_bytes;
-        if (block.chunk.hasRows())
-            return std::move(block.chunk);
+        if (block.hasRows())
+        {
+            num_rows_read = block.getNumRows();
+            return block;
+        }
     }
     return {};
 }

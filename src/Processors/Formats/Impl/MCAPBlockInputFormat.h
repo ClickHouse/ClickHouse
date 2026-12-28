@@ -72,8 +72,8 @@ private:
     void open();
     /// Returns false if the file has to be read from its start.
     bool openParts(MCAPFile & file, const MCAPSummary & summary);
-    bool readBlock(MCAPBlock & block);
-    bool readBlockFromStart(MCAPBlock & block);
+    /// Returns false at the end of the file. A block can have no rows.
+    bool readBlockFromStart(Chunk & block);
 };
 
 class MCAPSchemaReader final : public ISchemaReader
