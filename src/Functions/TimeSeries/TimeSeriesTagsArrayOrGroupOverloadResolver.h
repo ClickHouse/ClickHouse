@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
@@ -32,10 +33,9 @@ public:
 
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_shared<TimeSeriesTagsArrayOrGroupOverloadResolver>(context); }
 
-    /// The tags collector is stored in the query context.
     explicit TimeSeriesTagsArrayOrGroupOverloadResolver(ContextPtr context)
         : function_with_tags_array(std::make_shared<Function>(/* has_group_argument = */ false))
-        , tags_collector(context->hasQueryContext() ? context->getQueryContext()->getTimeSeriesTagsCollector() : nullptr)
+        , context_in_query(context->hasQueryContext() ? context : nullptr)
     {
     }
 
@@ -73,10 +73,11 @@ private:
         if (!hasGroupArgument(arguments))
             return function_with_tags_array;
 
-        if (!tags_collector)
+        auto context = context_in_query.lock();
+        if (!context || !context->hasQueryContext())
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be used with a group of tags only in a query", name);
 
-        return std::make_shared<Function>(/* has_group_argument = */ true, tags_collector);
+        return std::make_shared<Function>(/* has_group_argument = */ true, TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context));
     }
 
     [[nodiscard]] static bool hasGroupArgument(const ColumnsWithTypeAndName & arguments)
@@ -90,8 +91,10 @@ private:
 
     const std::shared_ptr<Function> function_with_tags_array;
 
-    /// Null if there is no query context.
-    const std::shared_ptr<ContextTimeSeriesTagsCollector> tags_collector;
+    /// The tags collector is stored in the query context. It's taken only for a function accepting a group,
+    /// so a query passing only the tags themselves gets no tags collector.
+    /// The context the function was created with, empty if there is no query context.
+    const ContextWeakPtr context_in_query;
 };
 
 }
