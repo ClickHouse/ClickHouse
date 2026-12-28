@@ -1754,7 +1754,10 @@ static String getFuzzedTableName(const String & original_name, size_t index)
 String QueryFuzzer::nextFuzzedTableName(const String & full_name)
 {
     const auto original_name = getOriginalTableName(full_name);
-    return getFuzzedTableName(original_name, index_of_fuzzed_table[original_name]++);
+    size_t & next_index = index_of_fuzzed_table[original_name];
+    const size_t index = next_index;
+    ++next_index;
+    return getFuzzedTableName(original_name, index);
 }
 
 /// The `Shared` database and `Shared*MergeTree` engines exist only in the private build.
@@ -6187,7 +6190,8 @@ struct ScopedIncrement
 
 void QueryFuzzer::checkIterationLimit()
 {
-    if (++iteration_count > iteration_limit)
+    ++iteration_count;
+    if (iteration_count > iteration_limit)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "AST complexity limit exceeded while fuzzing ({})", iteration_count);
 }
 
@@ -6213,7 +6217,9 @@ ASTPtr QueryFuzzer::setIdentifierAliasOrNot(ASTPtr & exp)
         if (alias.empty() && fuzz_rand() % 50 == 0)
         {
             // Add alias to the expression to be used later on
-            const String next_alias = "alias" + std::to_string(alias_counter++);
+            const uint32_t alias_index = alias_counter;
+            ++alias_counter;
+            const String next_alias = "alias" + std::to_string(alias_index);
 
             walias->setAlias(next_alias);
         }
@@ -6762,7 +6768,9 @@ ASTPtr QueryFuzzer::addJoinClause()
         std::advance(rand_table, fuzz_rand() % table_like.size());
 
         const ASTPtr & input_table = rand_table->second;
-        const String next_alias = "alias" + std::to_string(alias_counter++);
+        const uint32_t alias_index = alias_counter;
+        ++alias_counter;
+        const String next_alias = "alias" + std::to_string(alias_index);
         const String old_alias = getOldALias(input_table);
 
         if (old_alias.empty() || fuzz_rand() % 2 == 0)
@@ -7850,12 +7858,14 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "readWKTPolygon",
              "readWKTMultiPolygon",
              "readWKTMultiPoint",
+             "readWKTGeometryCollection",
              "readWKBPoint",
              "readWKBLineString",
              "readWKBMultiLineString",
              "readWKBPolygon",
              "readWKBMultiPolygon",
-             "readWKBMultiPoint"},
+             "readWKBMultiPoint",
+             "readWKBGeometryCollection"},
             /// Polygon set operations (polygon, polygon → polygon), Cartesian ↔ Spherical pairs
             {"polygonsIntersectionCartesian",
              "polygonsIntersectionSpherical",
@@ -8450,11 +8460,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
             return cursor;
         };
-        /// WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setWatermark`
-        /// registers `expression` as a child of the ASTStreamSettings node, so any caller that
-        /// clears or replaces an existing watermark must erase that child itself first.
-        auto make_random_watermark = [&]() -> WatermarkSettingsPtr
+        /// WATERMARK FOR <col> AS <expr> | PROCTIME [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setTime`
+        /// registers `watermark_expression` as a child of the ASTStreamSettings node, so any caller that
+        /// clears or replaces existing time settings must erase that child itself first.
+        auto make_random_time_settings = [&]() -> TimeSettingsPtr
         {
+            if (fuzz_rand() % 4 == 0)
+            {
+                auto proctime = std::make_shared<TimeSettings>();
+                proctime->proctime = true;
+                if (fuzz_rand() % 2 == 0)
+                    proctime->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
+                return proctime;
+            }
             auto expr = getRandomColumnLike();
             if (!expr)
                 return nullptr;
@@ -8487,12 +8505,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 default:
                     break;
             }
-            auto watermark = std::make_shared<WatermarkSettings>();
-            watermark->time_attribute_column = getRandomColumnName();
-            watermark->expression = expr;
+            auto time_settings = std::make_shared<TimeSettings>();
+            time_settings->event_time_column = getRandomColumnName();
+            time_settings->watermark_expression = expr;
             if (fuzz_rand() % 2 == 0)
-                watermark->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
-            return watermark;
+                time_settings->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
+            return time_settings;
         };
         if (table_expr->stream_settings)
         {
@@ -8531,16 +8549,16 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// UNORDERED only relaxes intra-snapshot ordering, so toggling it is always safe
                 if (fuzz_rand() % 4 == 0)
                     stream.setUnordered(!stream.unordered);
-                if (stream.watermark && fuzz_rand() % 10 == 0)
+                if (stream.time && fuzz_rand() % 10 == 0)
                 {
                     auto & wch = stream.children;
-                    wch.erase(std::remove(wch.begin(), wch.end(), stream.watermark->expression), wch.end());
-                    stream.watermark.reset();
+                    wch.erase(std::remove(wch.begin(), wch.end(), stream.time->watermark_expression), wch.end());
+                    stream.time.reset();
                 }
-                else if (!stream.watermark && fuzz_rand() % 20 == 0)
+                else if (!stream.time && fuzz_rand() % 20 == 0)
                 {
-                    if (auto watermark = make_random_watermark())
-                        stream.setWatermark(watermark);
+                    if (auto time_settings = make_random_time_settings())
+                        stream.setTime(time_settings);
                 }
             }
         }
@@ -8555,8 +8573,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 stream_node->setCursor(buildCursorTree(make_random_cursor()));
             if (fuzz_rand() % 3 == 0)
             {
-                if (auto watermark = make_random_watermark())
-                    stream_node->setWatermark(watermark);
+                if (auto time_settings = make_random_time_settings())
+                    stream_node->setTime(time_settings);
             }
             table_expr->stream_settings = stream_node;
             table_expr->children.push_back(stream_node);
@@ -9550,7 +9568,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fuzzWindowDefinition(*def);
 
             auto elem = make_intrusive<ASTWindowListElement>();
-            elem->name = "w_fuzz_" + std::to_string(alias_counter++);
+            const uint32_t alias_index = alias_counter;
+            ++alias_counter;
+            elem->name = "w_fuzz_" + std::to_string(alias_index);
             elem->definition = def;
             elem->children.push_back(elem->definition);
 
@@ -11016,6 +11036,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 Type::CLEAR_ENCRYPTION_HEADERS_CACHE,
                 Type::CLEAR_PAIMON_METADATA_CACHE,
                 Type::CLEAR_PARQUET_METADATA_CACHE,
+                Type::CLEAR_VORTEX_METADATA_CACHE,
                 Type::CLEAR_POINT_IN_POLYGON_CACHE,
                 /// `CLEAR_{DISK_METADATA,DISTRIBUTED,FILESYSTEM,FORMAT_SCHEMA,QUERY,SCHEMA,VECTOR_SIMILARITY_INDEX}_CACHE`
                 /// are deliberately absent: they carry an operand this rotation would not preserve.
@@ -11218,6 +11239,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             show_tables->clusters = !show_tables->clusters;
         if (fuzz_rand() % 10 == 0)
             show_tables->dictionaries = !show_tables->dictionaries;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->views = !show_tables->views;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->materialized = !show_tables->materialized;
         if (fuzz_rand() % 10 == 0)
             show_tables->temporary = !show_tables->temporary;
         if (fuzz_rand() % 10 == 0)
@@ -11836,7 +11861,9 @@ ASTPtr QueryFuzzer::makeQueryParameter(const String & type, const String & value
     {
         if (param_counter >= max_query_parameters)
             return nullptr;
-        param_name = "fuzz_param_" + std::to_string(param_counter++);
+        const uint32_t param_index = param_counter;
+        ++param_counter;
+        param_name = "fuzz_param_" + std::to_string(param_index);
     } while (last_query_parameters.contains(param_name));
 
     last_query_parameters[param_name] = value;
