@@ -1,4 +1,6 @@
--- Tags: distributed
+-- Tags: distributed, no-random-detach
+-- no-random-detach: the background refresh of the refreshable materialized view reads `dist_with_view`, and fails
+--   with `UNKNOWN_TABLE` while the table is detached before a query
 
 -- With `parallel_distributed_insert_select = 2` the shards insert into the underlying table. An INSERT SELECT into a
 -- `Distributed` table must still push the rows to the materialized views that read from this `Distributed` table.

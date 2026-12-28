@@ -1,6 +1,8 @@
--- Tags: no-fasttest, no-distributed-cache
+-- Tags: no-fasttest, no-distributed-cache, no-random-detach
 -- no-fasttest: needs the S3 disk.
 -- no-distributed-cache: the distributed cache would serve the reads instead of the filesystem cache.
+-- no-random-detach: the test counts the bytes that merges and mutations write to the filesystem cache, and after
+--   a reattach the mutation also loads the reloaded part data that is not read by a merge, which writes to the cache
 
 -- Merges and mutations store the text index data that they miss in the filesystem cache only with `force_read_through_cache_for_merges`.
 -- The inserts do not write to the cache, so every range is a miss.
