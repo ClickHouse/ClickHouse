@@ -29,8 +29,7 @@ namespace ErrorCodes
 
 PasteJoinAlgorithm::PasteJoinAlgorithm(
     JoinPtr table_join_,
-    const SharedHeaders & input_headers,
-    [[maybe_unused]] size_t max_block_size_)
+    const SharedHeaders & input_headers)
     : table_join(table_join_)
     , log(getLogger("PasteJoinAlgorithm"))
 {
@@ -118,7 +117,6 @@ PasteJoinTransform::PasteJoinTransform(
         JoinPtr table_join,
         SharedHeaders & input_headers,
         SharedHeader output_header,
-        size_t max_block_size,
         UInt64 limit_hint_)
     : IMergingTransform<PasteJoinAlgorithm>(
         input_headers,
@@ -127,7 +125,7 @@ PasteJoinTransform::PasteJoinTransform(
         limit_hint_,
         /* always_read_till_end_= */ false,
         /* empty_chunk_on_finish_= */ true,
-        table_join, input_headers, max_block_size)
+        table_join, input_headers)
     , log(getLogger("PasteJoinTransform"))
 {
 }
