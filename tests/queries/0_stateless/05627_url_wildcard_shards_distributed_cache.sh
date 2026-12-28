@@ -92,7 +92,7 @@ done
 for i in 1 2; do
     ${CLICKHOUSE_CLIENT} --query_id "${CLICKHOUSE_TEST_UNIQUE_NAME}_${i}" --query "
         SELECT c FROM url('http://127.0.0.1:{${PORT1},${PORT2}}/d/*.tsv', TSV, 'c UInt64') ORDER BY c
-        SETTINGS allow_url_wildcard_from_index_pages = 1, table_engine_read_through_distributed_cache = 1,
+        SETTINGS table_engine_read_through_distributed_cache = 1,
             use_page_cache_for_object_storage = 0, http_max_tries = 1"
 done
 

@@ -46,6 +46,7 @@
 #include <Storages/MergeTree/MergeTreeSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Core/QueryPlanProtocolDefines.h>
@@ -203,6 +204,63 @@ bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
         grouping_sets_params,
         [](AggregatedDataVariants::Type type, bool has_nullable_key)
         { return has_nullable_key && AggregatedDataVariants::isKeysAndPackedString(type); });
+}
+
+AggregationMethods aggregationMethodsOf(const Aggregator::Params & params)
+{
+    return {
+        .hash_version = params.hash_version,
+        .enable_packed_string_keys = params.enable_packed_string_keys,
+        .enable_fixed_and_packed_string_keys = params.enable_fixed_and_packed_string_keys,
+    };
+}
+
+void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out)
+{
+    /// A reader at the gate of this format knows every hash version up to `AggregationHashVersion::Latest` of this
+    /// binary. A later hash version needs a gate of its own, and the writer must write a lower version to an older peer.
+    writeVarUInt(static_cast<UInt64>(methods.hash_version), out);
+
+    /// Bit layout: 1=enable_packed_string_keys, 2=enable_fixed_and_packed_string_keys.
+    UInt8 flags = 0;
+    if (methods.enable_packed_string_keys)
+        flags |= 1;
+    if (methods.enable_fixed_and_packed_string_keys)
+        flags |= 2;
+    writeIntBinary(flags, out);
+}
+
+AggregationMethods deserializeAggregationMethods(ReadBuffer & in)
+{
+    UInt64 hash_version = 0;
+    readVarUInt(hash_version, in);
+    if (hash_version > static_cast<UInt64>(AggregationHashVersion::Latest))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The aggregation hash version {} in a serialized query plan is above the latest known version {}",
+            hash_version, static_cast<UInt64>(AggregationHashVersion::Latest));
+
+    UInt8 flags = 0;
+    readIntBinary(flags, in);
+    if (flags & ~UInt8(3))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Unknown bits in the aggregation methods of a serialized query plan: {}", static_cast<UInt32>(flags));
+
+    return {
+        .hash_version = static_cast<AggregationHashVersion>(hash_version),
+        .enable_packed_string_keys = bool(flags & 1),
+        .enable_fixed_and_packed_string_keys = bool(flags & 2),
+    };
+}
+
+AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSettings & settings)
+{
+    return {
+        .hash_version = settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation]
+            ? AggregationHashVersion::NullableKeysAndPackedString
+            : AggregationHashVersion::Initial,
+        .enable_packed_string_keys = settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys = settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation],
+    };
 }
 
 bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
@@ -610,7 +668,9 @@ void AggregatingStep::buildRadixUniqExact(
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, stream++, key_position);
+        const size_t current_stream = stream;
+        ++stream;
+        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, current_stream, key_position);
     });
 
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
@@ -625,7 +685,10 @@ void AggregatingStep::buildRadixUniqExact(
 
         auto input = barrier->getInputs().begin();
         for (auto * port : ports)
-            connect(*port, *input++);
+        {
+            connect(*port, *input);
+            ++input;
+        }
 
         for (auto & output : barrier->getOutputs())
         {
@@ -770,6 +833,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
     if (params.keys.empty())
         params.stats_collecting_params.disable();
+
+    /// The planner can add a top-K heap after `setAggregationHashTableCacheKeys`. A heap or a zero
+    /// freeze threshold prevents relearning, so keep their thaw verdicts separate from runs that
+    /// can learn a new set of frequent keys.
+    if (params.adaptiveMayRelearn() && params.stats_collecting_params.isCollectionAndUseEnabled())
+        params.stats_collecting_params.setKey(sipHash64(params.stats_collecting_params.key));
 
     const auto & src_header = pipeline.getSharedHeader();
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
@@ -1150,6 +1219,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             size_t counter = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 /// We want to merge aggregated data in batches of size
                 /// not greater than 'aggregation_in_order_max_block_bytes'.
                 /// So, we reduce 'max_bytes' value for aggregation in 'merge_threads' times.
@@ -1161,7 +1232,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
-                    counter++,
+                    current_variant,
                     limit_hint,
                     limit_hint_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
@@ -1270,11 +1341,13 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 return std::make_shared<AggregatingTransform>(
                     header,
                     transform_params,
                     many_data,
-                    counter++,
+                    current_variant,
                     new_merge_threads,
                     new_temporary_data_merge_threads,
                     should_produce_results_in_order_of_bucket_number,
@@ -1590,8 +1663,10 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
 
         pipeline.addSimpleTransform([&](const SharedHeader & header)
         {
+            const size_t current_variant = counter;
+            ++counter;
             return std::make_shared<AggregatingTransform>(
-                header, transform_params, many_data, counter++, new_merge_threads, new_temporary_data_merge_threads);
+                header, transform_params, many_data, current_variant, new_merge_threads, new_temporary_data_merge_threads);
         });
     };
 
@@ -1673,6 +1748,11 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
 
+    /// From this version the step carries the hash version and the choice of the methods in its bytes (see
+    /// `serializeAggregationMethods`), and the settings below are not needed.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION)
+        return;
+
     /// The `String` values inside the keys are serialized in memory without a zero byte at the end. A peer that still
     /// has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from this name, and the plan
     /// default of the name is `true`: the layout with the byte. So `false` is written for every peer, and such a peer
@@ -1684,30 +1764,24 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (!params.enable_packed_string_keys)
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
 
-    /// The plan default of `enable_fixed_and_packed_string_keys_in_aggregation` is `false`: the
-    /// serialized method, which an initiator predating the setting uses for these keys. So a peer that
-    /// knows the name receives `true` whenever this step can choose the method, and aggregates as the
-    /// initiator does.
-    ///
-    /// A peer that predates the name always uses the serialized method for these keys, and its two-level
-    /// bucket numbering differs, so it must reject the plan instead of corrupting the distributed merge. A
-    /// peer below the setting's version throws on any unknown name. As with the packed-string-keys setting
-    /// above, it gets the name only when the plan can go two-level: with both thresholds at `0`, its
-    /// single-level blocks merge as a plain union by key, so the name stays off the wire. A peer at the
-    /// setting's version that does not know the name yet gets it whenever this step can choose the method,
-    /// and throws too, because the setting is `IMPORTANT`.
+    /// The plan default of `enable_fixed_and_packed_string_keys_in_aggregation` is `false`: the serialized method,
+    /// which an initiator predating the setting uses for these keys. Every supported peer knows the name, so it
+    /// receives `true` whenever this step can choose the method, and aggregates as the initiator does.
     if (params.enable_fixed_and_packed_string_keys
-        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
-            || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
 
-    /// The same for nullable keys, which the plan default `false` keeps on `nullable_prealloc_serialized`.
-    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
-        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING
-            || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
+    /// A peer below this version has `AggregationHashVersion::Initial`: it takes a serialized method for nullable keys,
+    /// which this server takes the methods of fixed-width keys and one `String` key for, and numbers the two-level
+    /// buckets differently. With both thresholds at `0` the peer produces only single-level blocks, and the server that
+    /// merges them splits them into buckets itself.
+    if (!final && params.hash_version >= AggregationHashVersion::NullableKeysAndPackedString
+        && params.enable_fixed_and_packed_string_keys
         && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
-        settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation] = true;
+    {
+        settings[QueryPlanSerializationSetting::group_by_two_level_threshold] = 0;
+        settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes] = 0;
+    }
 }
 
 void AggregatingStep::serialize(Serialization & ctx) const
@@ -1781,6 +1855,9 @@ void AggregatingStep::serialize(Serialization & ctx) const
             writeIntBinary(static_cast<Int8>(top_k.nulls_directions[i]), ctx.out);
         }
     }
+
+    if (ctx.step_version >= 2)
+        serializeAggregationMethods(aggregationMethodsOf(params), ctx.out);
 }
 
 QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
@@ -1816,9 +1893,9 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -1830,10 +1907,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
@@ -1936,6 +2013,14 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
     if (top_k && has_grouping_sets)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Top-K parameters on a grouping-sets aggregation in a serialized query plan");
 
+    /// The methods and the hash version, from the bytes of the step (version 2 and above) or else from the settings.
+    /// A plan without them comes from a peer below
+    /// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`. Such a peer may still send the
+    /// setting `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
+    const bool has_hash_version = ctx.step_version >= 2;
+    const AggregationMethods methods
+        = has_hash_version ? deserializeAggregationMethods(ctx.in) : aggregationMethodsFromSettings(ctx.settings);
+
     StatsCollectingParams stats_collecting_params(
         stats_key,
         ctx.settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation],
@@ -1950,7 +2035,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
     /// serialized key numbers the two-level buckets, so this server would number them differently from the initiator.
     /// With both thresholds at `0` the step produces only single-level blocks (see `serializeSettings`), and the
     /// server that merges them splits them into buckets itself.
-    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+    if (!has_hash_version && ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
         && aggregationCanUseSerializedKeys(input_header, keys, grouping_sets_params))
     {
         group_by_two_level_threshold = 0;
@@ -1984,8 +2069,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
-        ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation],
+        methods.enable_packed_string_keys,
+        methods.enable_fixed_and_packed_string_keys,
         ctx.settings[QueryPlanSerializationSetting::enable_adaptive_aggregator],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
@@ -1994,8 +2079,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
 
     params.top_k = std::move(top_k);
-    params.enable_nullable_fixed_and_packed_string_keys
-        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation];
+    params.hash_version = methods.hash_version;
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),
@@ -2081,6 +2165,13 @@ void AggregatingStep::setFinal(bool new_value)
     updateOutputHeader();
 }
 
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+{
+    params.aggregates[aggregate].function = std::move(function);
+    params.aggregates[aggregate].argument_names = std::move(argument_names);
+    updateOutputHeader();
+}
+
 void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
 {
     /// The sort descriptions are not rebased and could name dropped keys; the only caller
@@ -2096,7 +2187,11 @@ void registerAggregatingStep(QueryPlanStepRegistry & registry);
 void registerAggregatingStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `GROUP BY` top-K parameters. Every supported plan version writes it.
-    registry.registerStep("Aggregating", AggregatingStep::deserialize, {{1, 0}});
+    /// Version 2 carries the aggregation hash version and the choice of the methods (`serializeAggregationMethods`).
+    registry.registerStep(
+        "Aggregating",
+        AggregatingStep::deserialize,
+        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION}});
 }
 
 
