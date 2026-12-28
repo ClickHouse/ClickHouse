@@ -146,22 +146,54 @@ void StorageSystemDatabases::fillData(MutableColumns & res_columns, ContextPtr c
 
         size_t src_index = 0;
         size_t res_index = 0;
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database_name);
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database->getEngineName());
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(context->getPath() + database->getDataPath());
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database->getMetadataPath());
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database->getUUID());
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(getEngineFull(context, database));
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database->getDatabaseComment());
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(database->isExternal());
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database_name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database->getEngineName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(context->getPath() + database->getDataPath());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database->getMetadataPath());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database->getUUID());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(getEngineFull(context, database));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database->getDatabaseComment());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(database->isExternal());
+            ++res_index;
+        }
+        ++src_index;
    }
 }
 

@@ -488,7 +488,7 @@ std::string_view ColumnString::serializeValueIntoArena(size_t n, Arena & arena, 
 
     auto result_size = sizeof(string_size) + string_size;
     char * pos = arena.allocContinue(result_size, begin);
-    memcpy(pos, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(pos, string_size);
     memcpy(pos + sizeof(string_size), &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
         *(pos + sizeof(string_size) + string_size - 1) = 0;
@@ -501,7 +501,7 @@ ALWAYS_INLINE char * ColumnString::serializeValueIntoMemory(size_t n, char * mem
     size_t string_size = sizeAt(n) + serialize_string_with_zero_byte;
     size_t offset = offsetAt(n);
 
-    memcpy(memory, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(memory, string_size);
     memory += sizeof(string_size);
     memcpy(memory, &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
@@ -519,7 +519,7 @@ void ColumnString::batchSerializeValueIntoMemory(
         size_t string_size = sizeAt(start_row + i) + serialize_string_with_zero_byte;
         size_t offset = offsetAt(start_row + i);
 
-        memcpy(memories[i], &string_size, sizeof(string_size));
+        unalignedStoreLittleEndian<size_t>(memories[i], string_size);
         memories[i] += sizeof(string_size);
         memcpy(memories[i], &chars[offset], string_size - serialize_string_with_zero_byte);
         if (serialize_string_with_zero_byte)
@@ -995,7 +995,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         offsets_compressed_size,
         [my_offsets_compressed = offsets_compressed, source_offsets_elements, offsets_were_compressed]
         {
-            auto res = ColumnUInt64::create(source_offsets_elements);
+            auto res = ColumnUInt64::create();
+            res->getData().reserve_exact(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
+            res->getData().resize(source_offsets_elements);
             restoreOffsets(*my_offsets_compressed, offsets_were_compressed, res->getData());
             return res;
         });
@@ -1011,7 +1013,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         {
             auto res = ColumnString::create();
 
+            res->getChars().reserve(source_chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(source_chars_size);
+            res->getOffsets().reserve(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
             res->getOffsets().resize(source_offsets_elements);
 
             ColumnCompressed::decompressBuffer(
