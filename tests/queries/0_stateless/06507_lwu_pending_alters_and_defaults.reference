@@ -42,6 +42,30 @@ a default reads a subcolumn of a missing column that is patched
 100
 1	(5,'a')	6	11
 2	(2,'z')	100	102
+the default that replaces NULL is evaluated from the values at the time of the change of the type
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+1	10
+2	5
+3	20
+4	10
+1	40
+2	15
+3	50
+4	40
+1
+4
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+a subcolumn of the changed column
+1	2
+2	3
+1	xy	2	updated
+2	abc	3	updated
 v2
 an input that is missing in the part is patched
 0	0	5	6	1
@@ -86,6 +110,30 @@ a default reads a subcolumn of a missing column that is patched
 100
 1	(5,'a')	6	11
 2	(2,'z')	100	102
+the default that replaces NULL is evaluated from the values at the time of the change of the type
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+1	10
+2	5
+3	20
+4	10
+1	40
+2	15
+3	50
+4	40
+1
+4
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+a subcolumn of the changed column
+1	2
+2	3
+1	xy	2	updated
+2	abc	3	updated
 the default that replaces NULL reads another column
 a
 d0
@@ -103,3 +151,22 @@ overwritten values are not converted if the update reads a missing column
 105	5
 105	5	1	5
 105
+the default that replaces NULL does not depend on the later on-fly mutations
+1	10	110
+2	5	105
+10
+5
+110
+105
+1	10	110
+2	5	105
+updates of both kinds before and after the change of the type
+1	20	130
+2	5	10
+3	25	125
+20
+5
+25
+overwritten values of the changed column are not converted
+1	11	20
+2	11	20

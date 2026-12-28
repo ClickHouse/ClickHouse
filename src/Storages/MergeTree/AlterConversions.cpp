@@ -16,8 +16,10 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <queue>
 #include <ranges>
 
@@ -269,6 +271,7 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
     else if (command.type == READ_COLUMN)
     {
         ++number_of_alter_mutations;
+        modified_column = {command.column_name, command.mutation_version};
         addUpdatedColumns(command, all_updated_columns);
     }
     else if (command.type == UPDATE || command.type == DELETE)
@@ -407,13 +410,43 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
     return false;
 }
 
+NameSet AlterConversions::getUpdatedInputsOfModifiedColumn(
+    const IMergeTreeDataPartInfoForReader & part_info, const MutationChainForRead & chain, const StorageSnapshotPtr & storage_snapshot) const
+{
+    if (!modified_column || std::ranges::find(chain.read_columns, modified_column->name) == chain.read_columns.end())
+        return {};
+
+    const auto & name = modified_column->name;
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    if (!columns.hasPhysical(name) || !columns.getDefault(name))
+        return {};
+
+    /// The mutation does not write a column that the part lacks, so its `DEFAULT` is evaluated from the latest values,
+    /// unless the values of the column are omitted in the part or come from patches.
+    const auto type = columns.getPhysical(name).type;
+    auto type_in_part = tryGetStoredColumnType(part_info, *this, name, /*share_nested_offsets=*/ true);
+    const auto name_in_part = isColumnRenamed(name) ? getColumnOldName(name) : name;
+    if (const auto * omitted = part_info.getSerializationInfos().getMissingColumnInfo(name_in_part);
+        omitted && !type_in_part && !omitted->type_name.empty() && !isColumnDropped(name_in_part))
+        type_in_part = getStoredDataType(omitted->type_name);
+
+    if (!mayHaveNullsToFill(type, type_in_part ? type_in_part : type, this, name))
+        return {};
+
+    auto inputs = getColumnsRequiredForDefaults(part_info, storage_snapshot, {name});
+    if (chain.commands.empty() && std::ranges::none_of(inputs, [&](const auto & input) { return columns_updated_in_patches.contains(input); }))
+        return {};
+
+    return NameSet(inputs.begin(), inputs.end());
+}
+
 PrewhereExprSteps AlterConversions::getMutationSteps(
     const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
     const StorageSnapshotPtr & storage_snapshot,
     const ContextPtr & context) const
 {
-    if (mutation_commands.empty())
+    if (!mayHaveMutationSteps())
         return {};
 
     const auto & metadata_snapshot = storage_snapshot->metadata;
@@ -432,6 +465,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             derived_columns.insert(column);
     }
 
+    auto inputs_of_modified_column = getUpdatedInputsOfModifiedColumn(part_info, chain, storage_snapshot);
     auto actions_chain = getMutationActions(part_info, std::move(chain), metadata_snapshot, context);
 
     /// A mutation expression is evaluated with the sample factor its background materialization sees,
@@ -440,8 +474,44 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     const bool bind_sample_factor = metadata_snapshot->isVirtualColumn("_sample_factor");
 
     PrewhereExprSteps steps;
+
+    /// The reader evaluates the `DEFAULT` of the modified column when it reads the column on this step. The later steps get the result.
+    auto add_step_for_modified_column = [&]
+    {
+        const auto & columns = metadata_snapshot->getColumns();
+        const auto & name = modified_column->name;
+
+        ActionsDAG dag;
+        const auto & input = dag.addInput(name, columns.getPhysical(name).type);
+        dag.getOutputs().push_back(&dag.addAlias(input, name));
+
+        /// The derived columns that the `DEFAULT` reads are not passed on, see below.
+        derived_columns.erase(name);
+        for (const auto & column : inputs_of_modified_column)
+            if (derived_columns.contains(column))
+                dag.addInput(column, columns.getPhysical(column).type);
+        inputs_of_modified_column.clear();
+
+        PrewhereExprStep step
+        {
+            .type = PrewhereExprStep::Expression,
+            .actions = std::make_shared<ExpressionActions>(std::move(dag), settings),
+            .filter_column_name = "",
+            .remove_filter_column = false,
+            .need_filter = false,
+            .mutation_version = modified_column->mutation_version,
+            .is_mutation_step = true,
+        };
+        steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
+    };
+
     for (auto & actions : actions_chain)
     {
+        /// The actions without a version are applied after all mutations.
+        if (!inputs_of_modified_column.empty()
+            && (!actions.mutation_version || actions.mutation_version > modified_column->mutation_version))
+            add_step_for_modified_column();
+
         if (bind_sample_factor)
         {
             DataTypePtr type = make_intrusive<DataTypeFloat64>();
@@ -481,6 +551,9 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
 
         steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
     }
+
+    if (!inputs_of_modified_column.empty())
+        add_step_for_modified_column();
 
     return steps;
 }

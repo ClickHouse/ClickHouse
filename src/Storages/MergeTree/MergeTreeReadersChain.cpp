@@ -210,6 +210,14 @@ static const ActionsDAG::Node * tryGetUpdateOfAllRows(const ActionsDAG::Node * n
     return is_update_of_all_rows ? node : nullptr;
 }
 
+/// Whether a mutation step returns the column as it was read, see `AlterConversions::getMutationSteps`.
+static bool isPassedOn(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::INPUT
+        || (node.type == ActionsDAG::ActionType::ALIAS && node.children[0]->type == ActionsDAG::ActionType::INPUT
+            && node.children[0]->result_name == node.result_name);
+}
+
 /// For every reader, the columns (by names in storage) that an on-fly mutation overwrites in this or in a later step
 /// before anything reads them. The chain is walked backwards: a step overwrites its outputs and reads its inputs,
 /// so a column that is both read and overwritten by one step (`UPDATE col = f(col)`) is needed before that step.
@@ -240,7 +248,7 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
         {
             for (const auto * output : dag.getOutputs())
             {
-                if (output->type == ActionsDAG::ActionType::INPUT)
+                if (isPassedOn(*output))
                     continue;
 
                 columns.insert(get_name_in_storage(output->result_name));
@@ -251,9 +259,12 @@ static VectorWithMemoryTracking<NameSet> collectOverwrittenColumns(const RangeRe
 
         for (const auto & node : dag.getNodes())
         {
+            if (isPassedOn(node))
+                continue;
+
             const size_t num_read_arguments = updates_of_all_rows.contains(&node) ? 2 : node.children.size();
             for (size_t arg = 0; arg < num_read_arguments; ++arg)
-                if (node.children[arg]->type == ActionsDAG::ActionType::INPUT)
+                if (isPassedOn(*node.children[arg]))
                     columns.erase(get_name_in_storage(node.children[arg]->result_name));
         }
     };

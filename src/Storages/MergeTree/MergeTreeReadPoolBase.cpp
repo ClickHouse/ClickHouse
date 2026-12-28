@@ -470,7 +470,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
         read_task_info.mutation_steps.push_back(createLightweightDeleteStep(remove_filter_column));
     }
 
-    if (read_task_info.alter_conversions->hasMutations())
+    if (read_task_info.alter_conversions->mayHaveMutationSteps())
     {
         /// A direct read from a text index rewrites the search predicate into a column that the
         /// index reader produces instead of reading the column data. Such a column is not a column of

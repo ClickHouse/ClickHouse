@@ -87,6 +87,8 @@ public:
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
+    /// Whether `getMutationSteps` may return steps.
+    [[nodiscard]] bool mayHaveMutationSteps() const { return hasMutations() || (modified_column && hasPatches()); }
     [[nodiscard]] bool hasLightweightDelete() const;
     /// True if a pending ALTER DELETE filters out rows on read without touching any column.
     /// Such a delete is not reflected in all_updated_columns or _row_exists, so callers that
@@ -96,6 +98,7 @@ public:
 
     /// Returns prewhere expression steps to apply
     /// mutations that affect columns from @read_columns.
+    /// A pending ALTER MODIFY COLUMN is one of the steps if the values that it writes depend on its place among the updates.
     [[nodiscard]] PrewhereExprSteps getMutationSteps(
         const IMergeTreeDataPartInfoForReader & part_info,
         const NamesAndTypesList & read_columns,
@@ -121,6 +124,13 @@ private:
         const NamesAndTypesList & read_columns,
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context) const;
+
+    /// ALTER MODIFY COLUMN replaces the NULLs that the new type cannot hold by the `DEFAULT` as of the version of the ALTER.
+    /// Returns the columns that the `DEFAULT` reads if they may be updated on the fly before or after that, otherwise an empty set.
+    [[nodiscard]] NameSet getUpdatedInputsOfModifiedColumn(
+        const IMergeTreeDataPartInfoForReader & part_info,
+        const MutationChainForRead & chain,
+        const StorageSnapshotPtr & storage_snapshot) const;
 
     /// Returns a chain of actions that can be
     /// applied to block to execute mutation commands
@@ -159,6 +169,14 @@ private:
     /// Applying on-fly mutations is not supported
     /// in presence of more than one of such commands.
     size_t number_of_alter_mutations = 0;
+
+    /// The column of the pending ALTER MODIFY COLUMN. It cannot be renamed or dropped until the mutation is finished.
+    struct ModifiedColumn
+    {
+        String name;
+        std::optional<UInt64> mutation_version;
+    };
+    std::optional<ModifiedColumn> modified_column;
 
     /// Names of columns which are updated by mutation commands.
     /// Used to check dependencies for ALTERs, lightweight deletes and MATERIALIZED columns
