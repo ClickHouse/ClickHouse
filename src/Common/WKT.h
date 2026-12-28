@@ -29,24 +29,28 @@ inline bool isWKTSeparator(char ch)
 inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, bool allow_two_ordinate_measure)
 {
     size_t pos = 0;
-    auto skip_separators = [&]
+    auto skip_separators = [&](size_t & cursor)
     {
-        while (pos < wkt.size() && isWKTSeparator(wkt[pos]))
-            ++pos;
+        while (cursor < wkt.size() && isWKTSeparator(wkt[cursor]))
+            ++cursor;
     };
-    skip_separators();
-    const size_t keyword_start = pos;
-    while (pos < wkt.size() && !isWKTSeparator(wkt[pos]) && wkt[pos] != '(')
-        ++pos;
+    auto read_word = [&](size_t & cursor)
+    {
+        const size_t start = cursor;
+        while (cursor < wkt.size() && !isWKTSeparator(wkt[cursor]) && wkt[cursor] != '(')
+            ++cursor;
+        const auto word = wkt.substr(start, cursor - start);
+        skip_separators(cursor);
+        return word;
+    };
+    skip_separators(pos);
+    const auto keyword = read_word(pos);
     /// The members of a collection have their own keywords and tags, which are not handled here.
     /// A dimensioned collection is left to the 2D parser, which rejects it.
-    if (boost::iequals(wkt.substr(keyword_start, pos - keyword_start), "GEOMETRYCOLLECTION"))
+    if (boost::iequals(keyword, "GEOMETRYCOLLECTION"))
         return std::nullopt;
-    skip_separators();
     const size_t tag_start = pos;
-    while (pos < wkt.size() && !isWKTSeparator(wkt[pos]) && wkt[pos] != '(')
-        ++pos;
-    const auto tag = wkt.substr(tag_start, pos - tag_start);
+    const auto tag = read_word(pos);
     size_t dimensions = 0;
     const bool measure_only = boost::iequals(tag, "M");
     const bool measure_is_optional = measure_only && allow_two_ordinate_measure;
@@ -58,7 +62,6 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
         return std::nullopt;
 
     std::string result(wkt.substr(0, tag_start));
-    skip_separators();
     auto body = wkt.substr(pos);
     while (!body.empty() && isWKTSeparator(body.back()))
         body.remove_suffix(1);
@@ -68,6 +71,30 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
         return result;
     }
 
+    /// Repeated `M` tags belong to the legacy 2D syntax. A measure is allowed only with a single `M`.
+    if (measure_is_optional)
+    {
+        bool has_empty_tag = false;
+        size_t cursor = pos;
+        while (cursor < wkt.size() && wkt[cursor] != '(')
+        {
+            const auto next = read_word(cursor);
+            if (boost::iequals(next, "M"))
+            {
+                dimensions = 2;
+                pos = cursor;
+            }
+            else if (boost::iequals(next, "EMPTY"))
+                has_empty_tag = true;
+            else
+                break;
+        }
+        /// The 2D reader accepts `M` and `EMPTY` in any order and rejects trailing data.
+        if (dimensions == 2 && has_empty_tag)
+            return std::nullopt;
+    }
+
+    const size_t body_start = pos;
     while (pos < wkt.size())
     {
         const char ch = wkt[pos];
@@ -75,6 +102,16 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
         {
             result.push_back(ch);
             ++pos;
+            if (dimensions == 2 && (ch == '(' || ch == ','))
+            {
+                /// Prevent the 2D reader from filling in a missing point with zeros. Preserve empty lists.
+                const bool outer = pos == body_start + 1;
+                skip_separators(pos);
+                const bool empty_point = ch == '(' && pos < wkt.size() && wkt[pos] == ')'
+                    && (boost::iequals(keyword, "POINT") || (!outer && boost::iequals(keyword, "MULTIPOINT")));
+                if (empty_point || (pos < wkt.size() && wkt[pos] == ','))
+                    throw Exception(ErrorCodes::CANNOT_PARSE_TEXT, "Expected a pair of WKT coordinates");
+            }
             continue;
         }
 
@@ -93,7 +130,7 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
             if (ordinate == 1)
                 xy_end = pos;
             const size_t number_end = pos;
-            skip_separators();
+            skip_separators(pos);
             /// The legacy two-ordinate `M` syntax. The `Z` and `ZM` tags are not relaxed.
             if (ordinate == 1 && measure_is_optional && pos < wkt.size() && (wkt[pos] == ')' || wkt[pos] == ','))
                 break;
