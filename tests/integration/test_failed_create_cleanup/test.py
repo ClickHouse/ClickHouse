@@ -96,6 +96,11 @@ def get_inner_tables(db):
             1,
             id="refreshable_view",
         ),
+        pytest.param(
+            "MATERIALIZED VIEW {} ENGINE = MergeTree ORDER BY x SETTINGS table_readonly = 0 AS SELECT 1 AS x",
+            1,
+            id="view_with_table_readonly_off",
+        ),
         pytest.param("TABLE {} ENGINE = TimeSeries", 4, id="time_series"),
     ],
 )
@@ -125,6 +130,22 @@ def test_existing_iceberg_data_is_kept(started_cluster):
 
     node.query(create_query)
     assert node.query(f"SELECT count() FROM {db}.b") == "3\n"
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_inner_iceberg_table_is_kept(started_cluster):
+    db = create_database()
+    path = f"/var/lib/clickhouse/user_files/{db}"
+    old_file = f"{path}/data/old.parquet"
+    node.exec_in_container(
+        ["bash", "-c", f"mkdir -p {path}/data && echo old > {old_file}"]
+    )
+
+    create_query = f"CREATE MATERIALIZED VIEW {db}.mv (x Int32) ENGINE = IcebergLocal('{path}/') AS SELECT 1::Int32 AS x"
+    check_create_fails(db, "mv", create_query)
+    # Dropping the inner table could delete everything under its path.
+    assert len(get_inner_tables(db)) == 1
+    assert node.exec_in_container(["cat", old_file]) == "old\n"
     node.query(f"DROP DATABASE {db} SYNC")
 
 

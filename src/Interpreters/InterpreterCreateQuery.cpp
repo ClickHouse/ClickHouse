@@ -77,6 +77,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
 #include <Interpreters/Context.h>
@@ -198,6 +199,8 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
+    extern const MergeTreeSettingsBool table_disk;
+    extern const MergeTreeSettingsBool table_readonly;
 }
 
 namespace ServerSetting
@@ -3633,8 +3636,7 @@ void checkForUnsupportedColumns(
         type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
-            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
-            /// which dropping the refused storage can delete.
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data.
             if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
                 validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
@@ -3654,18 +3656,36 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-/// Such a table can be created over data or a Keeper replica that existed before it, and `drop` would delete that.
-bool canUseExistingData(const IStorage & storage, const ASTCreateQuery & create)
+/// The table or one of its inner tables can be created over data or a Keeper replica that existed before it,
+/// and `drop` would delete that.
+bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
 {
     if (storage.isDataLake() || storage.isStreamingStorage())
         return true;
 
-    auto has_setting = [](const ASTStorage * engine)
+    /// NOLINT(storage-cast): this query has just built the table and its inner tables, never a proxy.
+    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage))
     {
-        return engine && engine->settings && std::ranges::any_of(engine->settings->changes, [](const auto & change)
-            { return change.name == "table_disk" || change.name == "table_readonly" || change.name == "kafka_keeper_path"; });
-    };
-    return has_setting(create.storage) || (create.targets && std::ranges::any_of(create.targets->getInnerEngines(), has_setting));
+        const auto settings = merge_tree->getSettings();
+        return (*settings)[MergeTreeSetting::table_disk] || (*settings)[MergeTreeSetting::table_readonly];
+    }
+
+    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
+    {
+        const auto inner_table = view->tryGetTargetTable();
+        return inner_table && canUseExistingData(*inner_table, context);
+    }
+
+    if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
+        return std::ranges::any_of(StorageTimeSeries::getTargetKinds(), [&](auto kind)
+        {
+            if (!time_series->isInnerTable(kind))
+                return false;
+            const auto inner_table = time_series->tryGetTargetTable(kind, context);
+            return inner_table && canUseExistingData(*inner_table, context);
+        });
+
+    return false;
 }
 
 /// Drops what the constructor of `storage` has created, like `DROP TABLE` does.
@@ -3687,7 +3707,7 @@ void rollbackFailedCreate(
         if (database && database->isTableExist(create.getTable(), context))
             return;
 
-        if (canUseExistingData(storage, create))
+        if (canUseExistingData(storage, context))
         {
             /// The harmless part of `drop`. The override of a view would also look up its target table.
             const auto metadata_handle = storage.IStorage::getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
