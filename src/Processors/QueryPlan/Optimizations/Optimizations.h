@@ -19,6 +19,10 @@ class AggregatingStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+struct MergeTreeSettings;
+
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -154,6 +158,10 @@ size_t tryReplaceAlwaysTrueFilter(QueryPlan::Node * node, QueryPlan::Nodes &, co
 /// Replace chain `FilterStep -> FilterStep` to single FilterStep
 /// Note: this breaks short-circuit logic, so it is disabled for now.
 size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
+
+/// Remove a redundant call from nested calls of an idempotent function or an involution: `lower(lower(x))` -> `lower(x)`,
+/// `reverse(reverse(x))` -> `x`.
+size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
 
 /// Move FilterStep down if possible.
 /// May split FilterStep and push down only part of it.
@@ -330,6 +338,7 @@ inline const auto & getOptimizations()
         {tryMergeExpressions, "mergeExpressions", &QueryPlanOptimizationSettings::merge_expressions},
         {tryReplaceAlwaysTrueFilter, "replaceAlwaysTrueFilter", &QueryPlanOptimizationSettings::replace_always_true_filter},
         {tryMergeFilters, "mergeFilters", &QueryPlanOptimizationSettings::merge_filters},
+        {trySimplifyNestedFunctions, "simplifyNestedFunctions", &QueryPlanOptimizationSettings::simplify_nested_functions},
         {tryPushDownFilter, "pushDownFilter", &QueryPlanOptimizationSettings::filter_push_down},
         {tryFuseFilterIntoArrayJoin, "fuseFilterIntoArrayJoin", &QueryPlanOptimizationSettings::fuse_filter_into_array_join},
         {tryConvertOuterJoinToInnerJoin, "convertOuterJoinToInnerJoin", &QueryPlanOptimizationSettings::convert_outer_join_to_inner_join},
@@ -388,6 +397,9 @@ void processAndOptimizeIndexFunctions(
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings,
     bool stream_reads);
+/// Applies the text index tokenizers, preprocessors and postprocessors to the text-search functions of `dag`. Outputs keep their names.
+void applyTextIndexTransforms(
+    ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
