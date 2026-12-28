@@ -130,7 +130,7 @@ protected:
 
         UInt64 num_rows = result_columns.empty() ? 0 : result_columns.front()->size();
         if (!result_columns.empty())
-            fillVirtualColumns(result_columns, num_rows);
+            fillVirtualColumns();
 
         return Chunk(std::move(result_columns), num_rows);
     }
@@ -201,7 +201,7 @@ private:
             result_columns.emplace_back(castColumn(res.getByName(col.name), col.type));
     }
 
-    void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+    void fillVirtualColumns() const
     {
         if (!virtual_columns.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
