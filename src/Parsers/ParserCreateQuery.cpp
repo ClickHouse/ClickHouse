@@ -3084,7 +3084,7 @@ This codec is experimental and requires `SET enable_misa77_codec = 1` to use. Th
 
 <ExperimentalBadge/>
 
-`PIVCO[(level)]` — [PIVCO-Huffman compression algorithm](https://github.com/spiraldb/pivco) with configurable `level`. Possible levels: \[1, 3\]. Default level: 2.
+`PIVCO[(level)]` — [PIVCO-Huffman compression algorithm](https://arxiv.org/abs/2606.05765), implemented by the library [`pivco`](https://github.com/spiraldb/pivco), with configurable `level`. Possible levels: \[1, 3\]. Default level: 2.
 
 `PIVCO` is an entropy coder: it gives short codes to the bytes that occur often. It does not search for repeated sequences, as `LZ4` and `ZSTD` do. The codes are stored in a layout that is made for decoding with vector instructions.
 
@@ -3101,14 +3101,14 @@ For other columns, and as one codec for a whole table, use `LZ4` or `ZSTD`. The 
 
 | Codec | Compression ratio | Compression speed | Decompression speed |
 |---|---:|---:|---:|
-| `LZ4` | 4.03 | 975 | 5021 |
-| `ZSTD(1)` | 6.16 | 554 | 1893 |
-| `MinLZ(5)` | 5.98 | 566 | 2771 |
-| `PIVCO(1)` | 2.60 | 708 | 3908 |
-| `PIVCO(2)` | 2.80 | 681 | 3489 |
-| `PIVCO(3)` | 2.86 | 681 | 2637 |
+| `LZ4` | 4.03 | 999 | 5067 |
+| `ZSTD(1)` | 6.16 | 554 | 1917 |
+| `MinLZ(5)` | 5.98 | 588 | 2833 |
+| `PIVCO(1)` | 2.60 | 805 | 4190 |
+| `PIVCO(2)` | 2.80 | 772 | 3709 |
+| `PIVCO(3)` | 2.86 | 790 | 2817 |
 
-The speed on aarch64 and with AVX-512 is not measured.
+The speed on aarch64 and on CPUs with AVX-512 VBMI2 is not measured. The library has separate code for them.
 
 <Note>
 This codec is experimental and requires `SET enable_pivco_codec = 1` to use. The `pivco` library does not promise a stable format of the compressed data yet.
