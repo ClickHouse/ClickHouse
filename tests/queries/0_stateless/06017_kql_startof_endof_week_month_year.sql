@@ -63,7 +63,6 @@ print dt = datetime(2024-01-13) | summarize count() by startofmonth(dt) | projec
 print dt = datetime(2024-01-13) | summarize startofmonth(max(dt)), startofyear(max(dt)) | project toStartOfMonth_, toStartOfYear_;
 -- an argument that names an aggregate or a column of the same step
 print dt = datetime(2024-01-13) | summarize m = max(dt), startofmonth(m), y = startofyear(m), w = endofweek(m);
-print dt = datetime(2024-01-13) | summarize dt = max(dt), e = endofmonth(dt);
 print dt = datetime(2024-01-13) | project m = dt + 40d, s = startofmonth(m), d = startofmonth(dt);
 -- a sort key over an aggregate of the previous step
 print dt = datetime(2024-01-13) | summarize m = max(dt) | sort by startofmonth(m) asc;

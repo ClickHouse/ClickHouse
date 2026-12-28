@@ -19,8 +19,6 @@
 
 #include <fmt/format.h>
 
-#include <set>
-
 
 namespace DB
 {
@@ -118,56 +116,6 @@ ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
     if (!parameter || !parameter->name().starts_with("kql_toStartOf"))
         return expression;
     return makeASTFunction(parameter->name().substr(4), array->arguments->children[0]);
-}
-
-void replaceIdentifier(ASTPtr & node, const String & name, const ASTPtr & replacement)
-{
-    if (const auto * identifier = node->as<ASTIdentifier>(); identifier && identifier->name() == name)
-    {
-        node = replacement->clone();
-        return;
-    }
-    for (auto & child : node->children)
-        replaceIdentifier(child, name, replacement);
-}
-
-/// The lambda of a period function is a large part of its cost per row, so over a bare column it is replaced
-/// by its body. Not over one of the `aliases` of the same select: an alias can stand for an aggregate, and
-/// then the time zone that the body takes from it does not fold into a constant.
-void inlinePeriodColumns(ASTPtr & node, const std::set<String> & aliases)
-{
-    if (node->as<ASTSubquery>())
-        return;
-    for (auto & child : node->children)
-        inlinePeriodColumns(child, aliases);
-
-    const auto * element = node->as<ASTFunction>();
-    const ASTPtr period = unwrapPeriodFunction(node);
-    if (!element || element->name != "arrayElement" || period == node)
-        return;
-    const ASTPtr column = period->as<ASTFunction>()->arguments->children[0];
-    const auto * identifier = column->as<ASTIdentifier>();
-    if (!identifier || aliases.contains(identifier->name_parts.front()))
-        return;
-
-    const auto * map = element->arguments->children[0]->as<ASTFunction>();
-    ASTPtr body = map->arguments->children[0]->as<ASTFunction>()->arguments->children[1];
-    replaceIdentifier(body, "kql_" + period->as<ASTFunction>()->name, column);
-    body->setAlias(node->tryGetAlias());
-    node = body;
-}
-
-/// The same for the columns of one select, which can name each other.
-void inlinePeriodColumns(ASTs & columns)
-{
-    for (size_t i = 0; i < columns.size(); ++i)
-    {
-        std::set<String> aliases;
-        for (size_t j = 0; j < columns.size(); ++j)
-            if (j != i)
-                aliases.insert(columns[j]->tryGetAlias());
-        inlinePeriodColumns(columns[i], aliases);
-    }
 }
 
 /// Kusto's default name for an aggregate result: `count()` becomes `count_`,
@@ -271,8 +219,6 @@ public:
     {
         if (stage > Stage::Where)
             nest();
-        predicate = predicate->clone();
-        inlinePeriodColumns(predicate, {});
 
         if (ASTPtr existing = select->where())
             predicate = makeASTFunction("and", existing, predicate);
@@ -285,7 +231,6 @@ public:
     {
         if (stage >= Stage::Project)
             nest();
-        inlinePeriodColumns(columns);
         select->setExpression(ASTSelectQuery::Expression::SELECT, expressionList(std::move(columns)));
         select->distinct = distinct;
         stage = Stage::Project;
@@ -295,7 +240,6 @@ public:
     {
         if (stage >= Stage::Aggregate)
             nest();
-        inlinePeriodColumns(columns);
         select->setExpression(ASTSelectQuery::Expression::SELECT, expressionList(std::move(columns)));
         if (!group_by.empty())
             select->setExpression(ASTSelectQuery::Expression::GROUP_BY, expressionList(std::move(group_by)));
