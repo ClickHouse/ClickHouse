@@ -333,6 +333,9 @@ private:
         bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
+    /// Validates the target that a retry of a request for `bucket` to the redirect target `uri` is sent to,
+    /// against `RemoteHostFilter`. Throws `UNACCEPTABLE_URL`.
+    void checkURIForBucket(const String & bucket, const S3::URI & uri, const String & region_override) const;
 
     /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
     std::optional<S3::URI> getURIForRequest(const Request & request) const;

@@ -146,7 +146,7 @@ struct Request
     const String & getRegionOverride() const { return region_override; }
     void overrideRegion(std::string_view region) const { region_override = region; }
 
-    void overrideURI(S3::URI uri) const { uri_override = std::move(uri); }
+    void overrideURI(S3::URI uri) { uri_override = std::move(uri); }
     const std::optional<S3::URI> & getURIOverride() const { return uri_override; }
 
     void setApiMode(ApiMode api_mode_) const { api_mode = api_mode_; }
@@ -183,7 +183,7 @@ struct Request
 protected:
     AWS::HTTPHeaders additional_headers;
     mutable String region_override;
-    mutable std::optional<S3::URI> uri_override;
+    std::optional<S3::URI> uri_override;
     mutable ApiMode api_mode{ApiMode::AWS};
     bool is_s3express_bucket = false;
     RequestChecksum::Algorithm upload_checksum_algorithm = RequestChecksum::Algorithm::MD5;

@@ -1598,15 +1598,6 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
 
     bool found_new_endpoint = false;
-    // if we found correct endpoint after 301 responses, update the cache for future requests
-    SCOPE_EXIT(
-        if (found_new_endpoint)
-        {
-            auto uri_override = request.getURIOverride();
-            chassert(uri_override.has_value());
-            updateURIForBucket(bucket, std::move(*uri_override));
-        }
-    );
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
@@ -1619,7 +1610,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         auto result = request_fn(request);
         if (result)
+        {
+            if (found_new_endpoint)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         CurrentThread::checkIfNotCancelled();
 
@@ -1679,7 +1678,16 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         /// In that case, we need to update the region and try again
         bool is_illegal_constraint_exception = error.code == "IllegalLocationConstraintException";
         if (error.http_status != Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY && !is_illegal_constraint_exception)
+        {
+            /// Zero status: the request was not made or there was no response, so the endpoint is not proven.
+            if (found_new_endpoint && error.http_status != 0)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
@@ -1701,8 +1709,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (!new_uri)
             return result;
 
-        if (initial_endpoint.size() > 11 && initial_endpoint.substr(11) == "amazonaws.com") // Check if user didn't mention any region
+        if (Poco::URI(initial_endpoint.c_str()).getHost() == "s3.amazonaws.com") // Check if user didn't mention any region
             new_uri->addRegionToURI(request.getRegionOverride());
+
+        if (!is_illegal_constraint_exception)
+        {
+            /// The addressing style of the retry is not necessarily the one of the redirect target (e.g. path-style
+            /// for a bucket name that is not a valid host label), so resolve the target of the actual retry and validate that.
+            checkURIForBucket(bucket, *new_uri, request.getRegionOverride());
+        }
 
         const auto & current_uri_override = request.getURIOverride();
         /// we already tried with this URI
@@ -2023,6 +2038,20 @@ std::optional<S3::URI> Client::getURIForBucket(std::string_view bucket) const
     return std::nullopt;
 }
 
+void Client::checkURIForBucket(const String & bucket, const S3::URI & uri, const String & region_override) const
+{
+    Poco::URI endpoint_uri(uri.endpoint);
+    if (client_configuration.remote_host_filter.isBucketAllowed(endpoint_uri.getHost(), endpoint_uri.getPort(), bucket))
+        return;
+
+    auto target = resolveRequestTarget(bucket, region_override, &uri, /*without_s3express_session*/ false);
+    /// The retry fails the same resolution of the target before sending anything.
+    if (!target)
+        return;
+
+    client_configuration.remote_host_filter.checkURL(Poco::URI(target->getURL()));
+}
+
 void Client::updateURIForBucket(std::string_view bucket, S3::URI new_uri) const
 {
     std::lock_guard lock(cache->uri_cache_mutex);
@@ -2091,7 +2120,8 @@ void ClientCacheRegistry::unregisterClient(ClientCache * client)
     auto it = client_caches.find(client);
     if (it == client_caches.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't unregister S3 client, either it was already unregistered or not registered at all");
-    if (--it->second.second == 0)
+    --it->second.second;
+    if (it->second.second == 0)
         client_caches.erase(it);
 }
 

@@ -369,7 +369,8 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
     size_t requests = 0;
     client->get_object_fn = [&](const DB::S3::GetObjectRequest &) -> DB::S3::Outcome<DB::S3::GetObjectResult>
     {
-        const bool is_first = requests++ == 0;
+        const bool is_first = requests == 0;
+        ++requests;
         if (!is_first)
             retry_request_sent = true;
 

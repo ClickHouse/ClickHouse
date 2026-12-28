@@ -67,7 +67,12 @@ namespace MockS3
 class Sequencer
 {
 public:
-    size_t next() { return counter++; }
+    size_t next()
+    {
+        const size_t res = counter;
+        ++counter;
+        return res;
+    }
     std::string next_id()
     {
         std::stringstream ss;
@@ -683,7 +688,9 @@ struct CompleteMPUInvalidPartOnceIngection : InjectionModel
 
     std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(const DB::S3::CompleteMultipartUploadRequest & /*request*/) override
     {
-        if (calls++ >= fail_times)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls >= fail_times)
             return std::nullopt;
         return std::unexpected(makeError(
             DB::S3::ErrorType::UNKNOWN,
@@ -731,7 +738,9 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.if_none_match);
         seen_if_match.emplace_back(request.if_match);
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         if (store_first_attempt)
@@ -771,7 +780,9 @@ struct PutObjectLostResponseThenOverwriteRefused : InjectionModel
         const std::string data = readRequestBody(request.body, request.content_length);
         EXPECT_TRUE(request.body->eof());
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         store->GetBucketStore(request.bucket).PutObject(request.key, data, metadata, getContentTypeOfData(request.content_type));
@@ -839,7 +850,9 @@ struct CompleteMPULostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.if_none_match);
         seen_if_match.emplace_back(request.if_match);
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         std::vector<std::string> etags;
