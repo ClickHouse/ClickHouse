@@ -120,7 +120,8 @@ protected:
     /// Copies a file of the backup to the disk and returns what the disk has.
     String copyToDisk(const BackupStreamReader & backup, const String & file_name)
     {
-        const String path = "file_" + std::to_string(num_copied_files++);
+        const String path = "file_" + std::to_string(num_copied_files);
+        ++num_copied_files;
         const size_t size = backup.copyFileToDisk(file_name, disk, path, WriteMode::Rewrite, /* sync= */ false);
         auto in = disk->readFile(path, {});
         String contents = readAll(*in);

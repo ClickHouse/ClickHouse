@@ -657,8 +657,14 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 if (s_from.ignore(pos, expected))
                 {
                     /// `ATTACH PARTITION ... FROM remote` can also refer to a local table named `remote`.
-                    auto next = pos;
-                    if (pos->type == TokenType::BareWord && (++next)->type == TokenType::OpeningRoundBracket)
+                    bool is_function_call = false;
+                    if (pos->type == TokenType::BareWord)
+                    {
+                        auto next = pos;
+                        ++next;
+                        is_function_call = next->type == TokenType::OpeningRoundBracket;
+                    }
+                    if (is_function_call)
                     {
                         const std::string_view name(pos->begin, pos->end);
                         if (name != "remote" && name != "remoteSecure")
