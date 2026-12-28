@@ -557,7 +557,7 @@ StringValueFiltersPtr MergeTreeSelectProcessor::getStringValueFilters(
 /// Keep the existing restrictions for dynamic filters and other index reads.
 static bool canCachePrewhereMarks(const MergeTreeReadTask & task, bool filters_by_threshold, const MergeTreeReaderSettings & settings)
 {
-    return (!filters_by_threshold && settings.query_condition_cache_top_k_salt)
+    return (!filters_by_threshold && settings.query_condition_cache_top_k_salt && task.canCacheReadGranulesForTopK())
         || !task.readersChainCanSkipMarksBeforePrewhere(filters_by_threshold);
 }
 

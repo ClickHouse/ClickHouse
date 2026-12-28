@@ -570,6 +570,12 @@ bool MergeTreeReadTask::readersChainCanSkipMarksBeforePrewhere(bool prewhere_fil
                                                : readers.prepared_index->canSkipAnyMark();
 }
 
+bool MergeTreeReadTask::canCacheReadGranulesForTopK() const
+{
+    /// `initializeReadersChain` creates the prepared reader as a `MergeTreeReaderIndex`.
+    return readers.prepared_index && static_cast<const MergeTreeReaderIndex &>(*readers.prepared_index).canCacheReadGranulesForTopK();
+}
+
 bool MergeTreeReadTask::appliesMutationsBeforePrewhere() const
 {
     /// On-fly mutations (lightweight UPDATE/DELETE) and patch parts are spliced into the readers
