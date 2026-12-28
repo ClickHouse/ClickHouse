@@ -78,8 +78,18 @@ void protectMemoryRegion(void * addr, size_t len, int prot);
 [[noreturn]] void throw_alloc_error(); /// NOLINT
 
 /// The values of the guards before and after an array, see `PODArrayBase::left_guard_size`.
-inline constexpr UInt64 left_guard = 0xC2B2AE3D27D4EB4FULL;
-inline constexpr UInt64 right_guard = 0x9E3779B97F4A7C15ULL;
+/// The constants are XOR-ed with an address in the executable, which ASLR changes in every run, so that data
+/// written over a guard cannot restore it by knowing the constant. An address is below 2^48, so the top 16 bits
+/// of the constant stay: the value is never zero and never a valid pointer.
+inline UInt64 leftGuard()
+{
+    return 0xC2B2AE3D27D4EB4FULL ^ reinterpret_cast<UInt64>(&empty_pod_array);
+}
+
+inline UInt64 rightGuard()
+{
+    return 0x9E3779B97F4A7C15ULL ^ reinterpret_cast<UInt64>(&empty_pod_array);
+}
 
 /// The guard before the beginning or after the end of an array is damaged: something wrote outside of the array.
 [[noreturn]] void guardFailed(bool is_left, size_t bytes, size_t element_size);
@@ -164,23 +174,32 @@ protected:
     static void writeGuardWords(char * start, const char * end_of_storage)
     {
         if constexpr (left_guard_size > 0)
-            memcpy(start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
+        {
+            const UInt64 guard = PODArrayDetails::leftGuard();
+            memcpy(start - left_zero_size - left_guard_size, &guard, sizeof(guard));
+        }
 
         if constexpr (right_guard_size > 0)
-            memcpy(rightGuardPosition(start, end_of_storage), &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
+        {
+            const UInt64 guard = PODArrayDetails::rightGuard();
+            memcpy(rightGuardPosition(start, end_of_storage), &guard, sizeof(guard));
+        }
     }
 
     void writeRightGuard() const
     {
         if constexpr (right_guard_size > 0)
-            memcpy(rightGuardPosition(), &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
+        {
+            const UInt64 guard = PODArrayDetails::rightGuard();
+            memcpy(rightGuardPosition(), &guard, sizeof(guard));
+        }
     }
 
     /// Before the capacity grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
     void clearRightGuard() const
     {
         if constexpr (right_guard_size > 0)
-            memset(rightGuardPosition(), 0, sizeof(PODArrayDetails::right_guard));
+            memset(rightGuardPosition(), 0, sizeof(UInt64));
     }
 
     /// For storage that is accessible as a whole.
@@ -198,7 +217,7 @@ protected:
         {
             UInt64 guard = 0;
             memcpy(&guard, c_start - left_zero_size - left_guard_size, sizeof(guard));
-            if (unlikely(guard != PODArrayDetails::left_guard))
+            if (unlikely(guard != PODArrayDetails::leftGuard()))
                 PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
         }
 
@@ -206,7 +225,7 @@ protected:
         {
             UInt64 guard = 0;
             memcpy(&guard, rightGuardPosition(), sizeof(guard));
-            if (unlikely(guard != PODArrayDetails::right_guard))
+            if (unlikely(guard != PODArrayDetails::rightGuard()))
                 PODArrayDetails::guardFailed(false, allocated_bytes(), ELEMENT_SIZE);
         }
     }

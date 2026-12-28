@@ -777,7 +777,7 @@ TEST(Common, PODArrayElementMinusOneZeroedOnGrowth)
 
     const char * element_minus_one = reinterpret_cast<const char *>(arr.data()) - sizeof(ItemWithSize<16>);
     for (size_t i = 0; i < sizeof(ItemWithSize<16>); ++i)
-        EXPECT_EQ(element_minus_one[i], 0) << i;
+        EXPECT_EQ(element_minus_one[i], 0) << "byte " << i;
 }
 
 TEST(CommonDeathTest, PODArrayLeftGuard)
@@ -832,6 +832,7 @@ TEST(CommonDeathTest, PODArrayLeftGuard)
             volatile UInt8 * data = arr.data();
             data[-2] = 1;
             arr.resize(100000);
+            /// `_exit` skips the destructor, which would find the guard too.
             _exit(0);
         },
         "the guard before the beginning of a PODArray is damaged");
@@ -886,6 +887,7 @@ TEST(CommonDeathTest, PODArrayGuardsOfInlineArray)
 #endif
 
     /// The inline storage is left behind when the array is moved or swapped, so its guards are checked then.
+    /// `_exit` skips the destructors, which would find the guard too.
     EXPECT_DEATH(
         {
             Array arr;
