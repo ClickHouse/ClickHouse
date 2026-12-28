@@ -17,9 +17,11 @@ public:
     static const Block virtuals_sample_block;
 
     /// `source_metadata_snapshot_` must be the metadata `columns` were built from.
+    /// `source_table_id_` is the name the query found `source_table_` by.
     StorageMergeTreeIndex(
         const StorageID & table_id_,
         const StoragePtr & source_table_,
+        const StorageID & source_table_id_,
         const StorageMetadataPtr & source_metadata_snapshot_,
         const ColumnsDescription & columns,
         bool with_marks_,
@@ -43,6 +45,7 @@ private:
     friend class ReadFromMergeTreeIndex;
 
     StoragePtr source_table;
+    StorageID source_table_id;
     bool with_marks;
     bool with_minmax;
 

@@ -1,0 +1,6 @@
+Merge over a MergeTree table, EXCHANGE TABLES of the child during the query
+0	500
+Merge over a MergeTree and a Distributed table, EXCHANGE TABLES of the child during the query
+0	500
+Read after the exchanges
+0	500

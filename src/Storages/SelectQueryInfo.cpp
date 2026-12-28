@@ -1,4 +1,5 @@
 #include <Interpreters/Set.h>
+#include <Storages/IStorage.h>
 #include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Planner/PlannerContext.h>
@@ -10,9 +11,27 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 SelectQueryInfo::SelectQueryInfo()
     : prepared_sets(std::make_shared<PreparedSets>())
 {}
+
+StorageID SelectQueryInfo::getStorageIDFor(const IStorage & storage) const
+{
+    auto current_id = storage.getStorageID();
+    if (storage_id.empty())
+        return current_id;
+
+    if (storage_id.hasUUID() && current_id.hasUUID() && storage_id.uuid != current_id.uuid)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The name {} of the read does not belong to the table {}",
+            storage_id.getNameForLogs(), current_id.getNameForLogs());
+
+    return storage_id;
+}
 
 bool SelectQueryInfo::isFinal() const
 {

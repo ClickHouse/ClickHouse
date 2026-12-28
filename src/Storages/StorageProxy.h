@@ -29,7 +29,10 @@ public:
 
     bool isRemote() const override { return getNested()->isRemote(); }
     bool readRequiresAnalyzedQuery() const override { return getNested()->readRequiresAnalyzedQuery(); }
-    std::vector<StoragePtr> getUnderlyingStorages() const override { return getNested()->getUnderlyingStorages(); }
+    std::vector<UnderlyingStorage> getUnderlyingStorages(const ContextPtr & context) const override
+    {
+        return getNested()->getUnderlyingStorages(context);
+    }
     bool isView() const override { return getNested()->isView(); }
     bool supportsTruncate() const override { return getNested()->supportsTruncate(); }
     bool supportsSampling() const override { return getNested()->supportsSampling(); }

@@ -32,6 +32,8 @@ void StorageFromMergeTreeDataPart::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    /// The read step reads the data of the table the parts belong to. This storage has a UUID of its own.
+    query_info.storage_id = storage.getStorageID();
     query_plan.addStep(MergeTreeDataSelectExecutor(storage).readFromParts(
         std::make_shared<RangesInDataParts>(parts),
         mutations_snapshot,
