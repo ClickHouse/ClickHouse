@@ -228,13 +228,13 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    const auto time_to_next_event = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextProctimeWatermark() : read_state.calculateTimeToNextIdle();
+    const auto time_to_idle_timeout = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextProctimeWatermark() : read_state.calculateTimeToNextIdle();
     const auto time_to_query_finish = read_budget.getRemainingTimeMs();
 
-    if (time_to_next_event && time_to_query_finish)
-        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_next_event, *time_to_query_finish)};
-    else if (time_to_next_event.has_value())
-        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_next_event};
+    if (time_to_idle_timeout && time_to_query_finish)
+        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_idle_timeout, *time_to_query_finish)};
+    else if (time_to_idle_timeout.has_value())
+        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_idle_timeout};
     else if (time_to_query_finish.has_value())
         return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_query_finish};
     else
