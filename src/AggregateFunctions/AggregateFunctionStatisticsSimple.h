@@ -183,8 +183,8 @@ public:
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
                         flags, row_begin, row_end, /*add_if_zero=*/false);
                 else
-                    data.addManyConditional(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), flags, row_begin, row_end, /*add_if_zero=*/false);
+                    data.template addManyConditional<T1, false>(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), flags, row_begin, row_end);
             }
             else
             {
@@ -229,8 +229,8 @@ public:
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data() + row_begin,
                         final_flags.get(), 0, span, /*add_if_zero=*/false);
                 else
-                    data.addManyConditional(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin, final_flags.get(), 0, span, /*add_if_zero=*/false);
+                    data.template addManyConditional<T1, false>(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin, final_flags.get(), 0, span);
             }
             else
             {
@@ -240,8 +240,8 @@ public:
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
                         null_map, row_begin, row_end, /*add_if_zero=*/true);
                 else
-                    data.addManyConditional(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), null_map, row_begin, row_end, /*add_if_zero=*/true);
+                    data.template addManyConditional<T1, true>(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), null_map, row_begin, row_end);
             }
         }
     }

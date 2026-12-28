@@ -133,9 +133,9 @@ struct VarMoments
 
     MULTITARGET_FUNCTION_X86_V4(
     MULTITARGET_FUNCTION_HEADER(
-    template <typename Value>
+    template <typename Value, bool add_if_zero>
     void NO_INLINE
-    ), addManyConditionalImpl, MULTITARGET_FUNCTION_BODY((const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end, bool add_if_zero) /// NOLINT
+    ), addManyConditionalImpl, MULTITARGET_FUNCTION_BODY((const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end) /// NOLINT
     {
         T partials[_level + 1][unroll_count]{};
         size_t i = row_begin;
@@ -161,18 +161,18 @@ struct VarMoments
     })
     )
 
-    template <typename Value>
-    void addManyConditional(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end, bool add_if_zero)
+    template <typename Value, bool add_if_zero>
+    void addManyConditional(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end)
     {
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
-            addManyConditionalImpl_x86_64_v4(ptr, condition_map, row_begin, row_end, add_if_zero);
+            addManyConditionalImpl_x86_64_v4<Value, add_if_zero>(ptr, condition_map, row_begin, row_end);
             return;
         }
 #endif
 
-        addManyConditionalImpl(ptr, condition_map, row_begin, row_end, add_if_zero);
+        addManyConditionalImpl<Value, add_if_zero>(ptr, condition_map, row_begin, row_end);
     }
 
     void merge(const VarMoments & rhs)
