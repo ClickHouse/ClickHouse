@@ -163,7 +163,8 @@ void CPULeaseAllocation::RequestChain::finishKeepingEarliest(size_t consuming)
     for (size_t i = 1; i < consuming; ++i)
     {
         std::swap(it->max_consumed, max_consumed);
-        if (++it == requests.end())
+        ++it;
+        if (it == requests.end())
             it = requests.begin();
     }
 }
@@ -490,14 +491,7 @@ bool CPULeaseAllocation::parkLease(Lease & lease)
 
     // Return surplus quanta to the scheduler now instead of waiting for consume() of another thread.
     // Their unconsumed CPU time stays in `requested_ns` for `schedule()` to reuse.
-    while (allocated > effectiveMaxSlots())
-    {
-        requests.finishKeepingEarliest(allocated);
-        --allocated;
-        --granted;
-        if (granted == 0 && !exception) // only on the transition to non-acquirable, not every decrement
-            acquirable.store(false, std::memory_order_relaxed);
-    }
+    finishSurplusRequests();
 
     // A preempted thread can run on the parked thread's slot
     resumePreempted();
@@ -558,6 +552,18 @@ void CPULeaseAllocation::unparkLease(Lease & lease)
     }
 }
 
+void CPULeaseAllocation::finishSurplusRequests()
+{
+    while (allocated > effectiveMaxSlots())
+    {
+        requests.finishKeepingEarliest(allocated);
+        --allocated;
+        --granted;
+        if (granted == 0 && !exception) // only on the transition to non-acquirable, not every decrement
+            acquirable.store(false, std::memory_order_relaxed);
+    }
+}
+
 void CPULeaseAllocation::failed(const std::exception_ptr & ptr)
 {
     // This code runs in the scheduler thread, so we have to keep it fast and simple
@@ -611,6 +617,9 @@ void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
     } while (!schedule(lock));
 
     resumePreempted();
+
+    if (allParked())
+        finishSurplusRequests();
 }
 
 void CPULeaseAllocation::setMax(SlotCount new_max)

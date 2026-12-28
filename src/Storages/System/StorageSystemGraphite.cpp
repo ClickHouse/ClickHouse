@@ -119,31 +119,51 @@ void StorageSystemGraphite::fillData(MutableColumns & res_columns, ContextPtr co
                 for (const auto & retention : pattern.retentions)
                 {
                     size_t i = 0;
-                    res_columns[i++]->insert(config.first);
-                    res_columns[i++]->insert(rule_type);
-                    res_columns[i++]->insert(regexp);
-                    res_columns[i++]->insert(function);
-                    res_columns[i++]->insert(retention.age);
-                    res_columns[i++]->insert(retention.precision);
-                    res_columns[i++]->insert(priority);
-                    res_columns[i++]->insert(is_default);
-                    res_columns[i++]->insert(config.second.databases);
-                    res_columns[i++]->insert(config.second.tables);
+                    res_columns[i]->insert(config.first);
+                    ++i;
+                    res_columns[i]->insert(rule_type);
+                    ++i;
+                    res_columns[i]->insert(regexp);
+                    ++i;
+                    res_columns[i]->insert(function);
+                    ++i;
+                    res_columns[i]->insert(retention.age);
+                    ++i;
+                    res_columns[i]->insert(retention.precision);
+                    ++i;
+                    res_columns[i]->insert(priority);
+                    ++i;
+                    res_columns[i]->insert(is_default);
+                    ++i;
+                    res_columns[i]->insert(config.second.databases);
+                    ++i;
+                    res_columns[i]->insert(config.second.tables);
+                    ++i;
                 }
             }
             else
             {
                 size_t i = 0;
-                res_columns[i++]->insert(config.first);
-                res_columns[i++]->insert(rule_type);
-                res_columns[i++]->insert(regexp);
-                res_columns[i++]->insert(function);
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insert(priority);
-                res_columns[i++]->insert(is_default);
-                res_columns[i++]->insert(config.second.databases);
-                res_columns[i++]->insert(config.second.tables);
+                res_columns[i]->insert(config.first);
+                ++i;
+                res_columns[i]->insert(rule_type);
+                ++i;
+                res_columns[i]->insert(regexp);
+                ++i;
+                res_columns[i]->insert(function);
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insert(priority);
+                ++i;
+                res_columns[i]->insert(is_default);
+                ++i;
+                res_columns[i]->insert(config.second.databases);
+                ++i;
+                res_columns[i]->insert(config.second.tables);
+                ++i;
             }
         }
     }
