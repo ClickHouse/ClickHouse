@@ -871,9 +871,9 @@ Overrides the `FORMAT` of the query for both input and output. Wins over the for
 
 <BetaBadge/>
 
-<SettingsInfoBlock type="String" default_value="None" />
+<SettingsInfoBlock type="FramingOutputFormat" default_value="None" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "None"},{"label": "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "None"},{"label": "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}]}, {"id": "row-2","items": [{"label": "26.8"},{"label": "None"},{"label": "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}]}]}/>
 
 Allows to multiplex different parts of the query response in a single stream: chunks of data, totals and extremes, progress packets, profile events (metrics), and server logs - everything that the native protocol supports.
 
@@ -1261,6 +1261,19 @@ Enabling it automatically adjusts settings that control features not supported b
 
 When creating a `Merge` table without an explicit schema or when using the `merge` table function, infer schema as a union of not more than the specified number of matching tables.
 If there is a larger number of tables, the schema will be inferred from the first specified number of tables.
+
+## minmax_index_bulk_filtering_min_granules {#minmax_index_bulk_filtering_min_granules}
+
+<SettingsInfoBlock type="UInt64" default_value="1024" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1024"},{"label": "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}]}]}/>
+
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](/reference/settings/session-settings/use#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
 
 ## mongodb_throw_on_unsupported_query {#mongodb_throw_on_unsupported_query}
 
@@ -2075,9 +2088,9 @@ The maximum size of the set in the right-hand side of the `IN` operator for whic
 
 ## stop_refreshable_materialized_views_on_startup {#stop_refreshable_materialized_views_on_startup}
 
-<ExperimentalBadge/>
-
 <SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The setting is no longer experimental. The default is unchanged."}]}]}/>
 
 On server startup, prevent scheduling of refreshable materialized views, as if with SYSTEM STOP VIEWS. You can manually start them with `SYSTEM START VIEWS` or `SYSTEM START VIEW <name>` afterwards. Also applies to newly created views. Has no effect on non-refreshable materialized views.
 
@@ -2372,6 +2385,14 @@ Scheduling priority of the query within its workload, used by the `priority` wor
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "New setting."}]}]}/>
 
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
+
+## ytsaurus_check_table_schema {#ytsaurus_check_table_schema}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting."}]}]}/>
+
+Enable schema compatibility checks for ytsaurus table function.
 
 ## zstd_window_log_max {#zstd_window_log_max}
 

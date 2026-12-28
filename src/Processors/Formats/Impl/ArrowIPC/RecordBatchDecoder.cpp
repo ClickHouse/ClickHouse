@@ -36,6 +36,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FloatUtils.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/transformEndianness.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
@@ -360,6 +361,34 @@ const DictionaryRegistry::Dictionary & DictionaryRegistry::get(Int64 id, const D
     return use_it->second;
 }
 
+namespace
+{
+
+/// Big integers are stored as their little-endian bytes in binary fields, whatever the byte order of the file.
+void convertBigIntegersFromLittleEndian(IColumn & column)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        auto convert = [&]<typename T>()
+        {
+            for (auto & value : assert_cast<ColumnVector<T> &>(column).getData())
+                transformEndianness<std::endian::native, std::endian::little>(value);
+        };
+        switch (column.getDataType())
+        {
+            case TypeIndex::Int128: convert.template operator()<Int128>(); break;
+            case TypeIndex::UInt128: convert.template operator()<UInt128>(); break;
+            case TypeIndex::Int256: convert.template operator()<Int256>(); break;
+            case TypeIndex::UInt256: convert.template operator()<UInt256>(); break;
+            case TypeIndex::Int512: convert.template operator()<Int512>(); break;
+            case TypeIndex::UInt512: convert.template operator()<UInt512>(); break;
+            default: break;
+        }
+    }
+}
+
+}
+
 MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const std::optional<NullMapView> & null_map, const DataTypePtr & to_no_null)
 {
     const size_t width = rawByteWidth(WhichDataType(to_no_null));
@@ -387,6 +416,7 @@ MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const std::opti
         const auto ref = str.getDataAt(i);
         out->insertData(ref.data(), ref.size());
     }
+    convertBigIntegersFromLittleEndian(*out);
     return out;
 }
 
@@ -411,13 +441,13 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
         auto out = ColumnVector<UUID>::create(rows);
         for (size_t i = 0; i < rows; ++i)
         {
-            auto * dst = reinterpret_cast<uint8_t *>(&out->getData()[i]);
-            memcpy(dst, &fixed.getChars()[i * 16], 16);
-            std::reverse(dst, dst + 8);
-            std::reverse(dst + 8, dst + 16);
+            const auto * src = &fixed.getChars()[i * 16];
+            UUID & value = out->getData()[i];
+            UUIDHelpers::getHighBytes(value) = unalignedLoadBigEndian<UInt64>(src);
+            UUIDHelpers::getLowBytes(value) = unalignedLoadBigEndian<UInt64>(src + 8);
             /// The `UUID2` in-memory layout keeps the two halves in canonical order (swapped relative to `UUID`).
             if (which.isUUID2())
-                out->getData()[i] = UUIDHelpers::swapHalves(out->getData()[i]);
+                value = UUIDHelpers::swapHalves(value);
         }
         return out;
     }
@@ -439,6 +469,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
         case TypeIndex::UInt512: copy(assert_cast<ColumnVector<UInt512> &>(*out).getData()); break;
         default: copy(assert_cast<ColumnVector<UInt256> &>(*out).getData()); break;
     }
+    convertBigIntegersFromLittleEndian(*out);
     return out;
 }
 
@@ -815,7 +846,7 @@ size_t requiredBytes(size_t count, size_t elem_size)
     return bytes;
 }
 
-/// How `convertBuffersFromBigEndian` turns the elements of a big-endian buffer into the little-endian
+/// How `convertBuffersToNativeEndian` turns the elements of a buffer in the other byte order into the
 /// layout the decoder reads.
 enum class ByteSwap
 {
@@ -837,9 +868,9 @@ void reverseBytes(char * value, size_t size)
     std::reverse(value, value + size);
 }
 
-/// Byte-swaps every complete `width`-byte element of `slice` in place. A big-endian batch's buffers live in
+/// Byte-swaps every complete `width`-byte element of `slice` in place. The buffers of a batch to convert live in
 /// the decoder's `decompressed_body` (see `prepareBuffers`), so the slice is writable.
-void swapFromBigEndian(const RecordBatchDecoder::Slice & slice, size_t width, ByteSwap swap)
+void swapBytes(const RecordBatchDecoder::Slice & slice, size_t width, ByteSwap swap)
 {
     if (swap == ByteSwap::None || width <= 1 || slice.length <= 0)
         return;
@@ -868,7 +899,7 @@ void swapFromBigEndian(const RecordBatchDecoder::Slice & slice, size_t width, By
                 reverseBytes(value, sizeof(Int32));
                 /// Longer values are stored out of line: the prefix stays as bytes, the buffer index and
                 /// the offset are integers.
-                if (unalignedLoadLittleEndian<Int32>(value) > 12)
+                if (unalignedLoad<Int32>(value) > 12)
                 {
                     reverseBytes(value + 8, sizeof(Int32));
                     reverseBytes(value + 12, sizeof(Int32));
@@ -930,9 +961,10 @@ void fillFixed(
     {
         /// Decimal stored wider in Arrow than in ClickHouse: take the low bytes of each value.
         chassert(arrow_value_size > sizeof(V));
+        const size_t low_bytes_offset = std::endian::native == std::endian::big ? arrow_value_size - sizeof(V) : 0;
         auto * dst = reinterpret_cast<char *>(data.data());
         for (size_t i = 0; i < rows; ++i)
-            memcpy(dst + i * sizeof(V), values.ptr + i * arrow_value_size, sizeof(V));
+            memcpy(dst + i * sizeof(V), values.ptr + i * arrow_value_size + low_bytes_offset, sizeof(V));
     }
     defaultInvisibleFixed(reinterpret_cast<char *>(data.data()), sizeof(V), rows, invisible_rows);
 }
@@ -1366,7 +1398,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
             const size_t n = static_cast<size_t>(type.byte_width);
             if (isUUIDField(field))
             {
-                /// 16 bytes per value, with the two 64-bit halves byte-reversed (matches the writer).
+                /// 16 bytes per value, in the order of the text form (matches the writer).
                 /// A field flagged as the correctly-sorting `UUID2` decodes into the `UUID2` in-memory
                 /// layout, which keeps the two halves in canonical order (swapped relative to `UUID`).
                 const bool is_uuid2 = isUUID2Field(field);
@@ -1374,18 +1406,17 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 data.resize(rows);
                 for (size_t i = 0; i < rows; ++i)
                 {
-                    auto * dst = reinterpret_cast<uint8_t *>(&data[i]);
                     /// The bytes of an invisible slot are undefined; a self-describing `uuid` extension
                     /// field decodes straight into `UUID` here, with no later rewrite that could default
                     /// them, so they must not be copied at all.
                     if (isInvisible(invisible_rows, i))
                     {
-                        memset(dst, 0, 16);
+                        data[i] = UUID{};
                         continue;
                     }
-                    memcpy(dst, values.ptr + i * 16, 16);
-                    std::reverse(dst, dst + 8);
-                    std::reverse(dst + 8, dst + 16);
+                    const char * src = values.ptr + i * 16;
+                    UUIDHelpers::getHighBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src);
+                    UUIDHelpers::getLowBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src + 8);
                     if (is_uuid2)
                         data[i] = UUIDHelpers::swapHalves(data[i]);
                 }
@@ -2364,8 +2395,8 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
         const Slice buffer = nextBuffer();
         if (validate_lengths)
             checkBufferSize(buffer, requiredBytes(count, width), what);
-        if (swap_from_big_endian)
-            swapFromBigEndian(buffer, width, swap);
+        if (swap_bytes)
+            swapBytes(buffer, width, swap);
     };
     auto consume_validity = [&]
     {
@@ -2384,7 +2415,7 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
     if (field.dictionary)
     {
         consume_validity();
-        const size_t width = validate_lengths || swap_from_big_endian ? dictionaryIndexByteWidth(field.dictionary->index_bit_width) : 0;
+        const size_t width = validate_lengths || swap_bytes ? dictionaryIndexByteWidth(field.dictionary->index_bit_width) : 0;
         consume_buffer(rows, width, "dictionary indices");
         return;
     }
@@ -2529,10 +2560,10 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
     }
 }
 
-void RecordBatchDecoder::convertBuffersFromBigEndian(const ArrowField * fields, size_t count)
+void RecordBatchDecoder::convertBuffersToNativeEndian(const ArrowField * fields, size_t count)
 {
-    swap_from_big_endian = true;
-    SCOPE_EXIT({ swap_from_big_endian = false; });
+    swap_bytes = true;
+    SCOPE_EXIT({ swap_bytes = false; });
     for (size_t i = 0; i < count; ++i)
         advanceField(fields[i]);
     node_index = 0;
@@ -2547,8 +2578,8 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     const VectorWithMemoryTracking<char> * reachable_buffers)
 {
     beginBatch(batch, body, reachable_buffers, target_types_);
-    if (!schema.little_endian)
-        convertBuffersFromBigEndian(schema.fields.data(), schema.fields.size());
+    if (!schema.isNativeEndian())
+        convertBuffersToNativeEndian(schema.fields.data(), schema.fields.size());
 
     DecodedColumns result;
     result.reserve(schema.fields.size());
@@ -2576,8 +2607,8 @@ DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
 {
     beginBatch(batch, body, /*reachable_buffers=*/nullptr, target_types_);
-    if (!schema.little_endian)
-        convertBuffersFromBigEndian(&value_field, 1);
+    if (!schema.isNativeEndian())
+        convertBuffersToNativeEndian(&value_field, 1);
     expectNextNodeLength(static_cast<size_t>(batch.length()), fmt::format("column '{}'", value_field.name));
     /// The values decode as a field with this use would decode them inline.
     decoding_below_union = use.position.below_union;
@@ -2786,10 +2817,10 @@ void RecordBatchDecoder::prepareBuffers(const flatbuf::RecordBatch & batch, cons
             buffer_slices.push_back(Slice{ptr, buffer->length()});
             total_buffer_bytes += static_cast<size_t>(buffer->length());
         }
-        /// `convertBuffersFromBigEndian` byte-swaps a big-endian batch in place, and the body belongs to the
+        /// `convertBuffersToNativeEndian` byte-swaps the batch in place, and the body belongs to the
         /// caller. Copy the whole body once (copying each buffer could multiply the size when malformed
         /// buffers overlap) and point the slices into the copy; offsets keep their 8-byte alignment.
-        if (!schema.little_endian)
+        if (!schema.isNativeEndian())
         {
             decompressed_body.assign(body.begin(), body.end());
             for (Slice & slice : buffer_slices)

@@ -43,6 +43,7 @@
 #include <Common/DateLUT.h>
 #include <base/arithmeticOverflow.h>
 #include <base/extended_types.h>
+#include <base/unaligned.h>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1057,8 +1058,7 @@ private:
             length = end - pos;
         length = std::min(length, sizeof(CodePoint));
 
-        CodePoint res = 0;
-        memcpy(&res, pos, length);
+        CodePoint res = unalignedLoadLittleEndian<CodePoint>(pos, length);
         pos += length;
         return res;
     }
@@ -1074,7 +1074,7 @@ private:
         if (static_cast<size_t>(end - pos) < length)
             return false;
 
-        memcpy(pos, &code, length);
+        unalignedStoreLittleEndian<CodePoint>(pos, code, length);
         pos += length;
         return true;
     }

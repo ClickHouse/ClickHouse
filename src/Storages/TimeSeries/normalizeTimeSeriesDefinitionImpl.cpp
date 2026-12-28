@@ -23,6 +23,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/hasNullable.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageFactory.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -1798,13 +1799,15 @@ namespace
 
     /// Adds missing required columns to an inner table's column list, building them in canonical order.
     /// Existing columns are taken from `inner_table_columns`; missing columns are created with the given type.
+    /// `generate_codecs` is false if the inner engine doesn't apply column codecs.
     /// Returns true if the column list was modified.
     bool normalizeInnerColumns(
         ASTColumns & inner_table_columns,
         ViewTarget::Kind inner_table_kind,
         const TimeSeriesSettings & time_series_settings,
         const ResolvedTimeSeriesTypes & resolved_types,
-        const StorageID & table_id)
+        const StorageID & table_id,
+        bool generate_codecs)
     {
         /// Build a map of the existing inner columns by name.
         std::map<String, ASTPtr> original;
@@ -1891,9 +1894,11 @@ namespace
                 }
 
                 /// Generated `timestamp` and `value` columns get the generated codecs, explicitly declared columns keep the user's codecs.
-                if (auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type)))
+                auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type));
+                if (timestamp_decl && generate_codecs)
                     timestamp_decl->setCodec(getDefaultTimestampCodec());
-                if (auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type)))
+                auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type));
+                if (value_decl && generate_codecs)
                     value_decl->setCodec(getDefaultValueCodec(time_series_settings));
 
                 break;
@@ -3455,7 +3460,15 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 auto inner_columns = create_query.getTargetInnerColumns(kind)
                     ? boost::static_pointer_cast<ASTColumns>(create_query.getTargetInnerColumns(kind)->clone())
                     : make_intrusive<ASTColumns>();
-                bool inner_columns_changed = normalizeInnerColumns(*inner_columns, kind, settings, resolved_types, table_id);
+                /// A generated inner engine is of the MergeTree family.
+                bool generate_codecs = true;
+                if (const auto * declared_inner_engine = create_query.getTargetInnerEngine(kind); declared_inner_engine && declared_inner_engine->engine)
+                {
+                    const auto & storages = StorageFactory::instance().getAllStorages();
+                    auto it = storages.find(declared_inner_engine->engine->name);
+                    generate_codecs = (it == storages.end()) || it->second.features.applies_column_codecs;
+                }
+                bool inner_columns_changed = normalizeInnerColumns(*inner_columns, kind, settings, resolved_types, table_id, generate_codecs);
                 /// A bare `UUID` left after the materialization above is a historical type (generated from a `UUID1` id
                 /// or copied from the `AS <other_table>` clause), pin its name so that a second pass doesn't flip it.
                 if (materialize_uuid2 && inner_columns->columns)
