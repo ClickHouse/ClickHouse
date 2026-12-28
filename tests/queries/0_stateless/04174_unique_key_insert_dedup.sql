@@ -7,7 +7,7 @@
 
 SET enable_unique_key = 1;
 
--- 1. ignore: red if a declined INSERT still commits its block allocation
+-- 1. ignore: red if a declined INSERT stays in the dedup log
 -- (`after_reinsert` 0).
 DROP TABLE IF EXISTS uk_ignore_dedup;
 CREATE TABLE uk_ignore_dedup (id UInt32, v String)
@@ -28,7 +28,7 @@ SELECT 'after_reinsert', count(), countIf(v = 'b') FROM uk_ignore_dedup;
 
 DROP TABLE uk_ignore_dedup;
 
--- 2. abort: red if the probe runs before the dedup check (a replay throws), or if an aborted
+-- 2. abort: red if a conflict is refused before the dedup check (a replay throws), or if an aborted
 -- block stays registered (its byte-identical retry succeeds).
 SET async_insert = 0;
 
