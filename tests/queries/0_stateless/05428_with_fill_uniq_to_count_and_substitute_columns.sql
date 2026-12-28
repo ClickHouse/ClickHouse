@@ -87,6 +87,7 @@ SELECT a AS x, a AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH 
 SELECT c AS x, c + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY 1 WITH FILL FROM 5 TO 9, y;
 SELECT a + 1 AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 6 TO 10;
 SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY x, k WITH FILL FROM 0 TO 4;
+SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY (x, 1), k WITH FILL FROM 0 TO 4;
 SELECT x FROM (SELECT k, a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9);
 SELECT a FROM remote('127.0.0.1', currentDatabase(), t_with_fill_remote)
 WHERE a + 6 IN (SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9) ORDER BY a;
@@ -103,6 +104,7 @@ SELECT 'constraint substitution, the equal columns are filled differently';
 SELECT a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY a WITH FILL INTERPOLATE (b AS b + 100);
 SELECT k, a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL INTERPOLATE (a AS a + 100, b AS b + 1000);
 SELECT a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WITH FILL;
+SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY (b, 1), k WITH FILL FROM 0 TO 4;
 SELECT k, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL, a INTERPOLATE;
 
 SELECT 'constraint substitution, query-based parallel replicas';

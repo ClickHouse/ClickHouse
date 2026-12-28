@@ -606,7 +606,15 @@ QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getFilledExpressions(const QueryNo
 
     QueryTreeNodePtrWithLocalHashIgnoreAliasesSet filled_expressions;
     for (const auto & node : sort_nodes)
-        filled_expressions.emplace(node->as<const SortNode &>().getExpression());
+    {
+        const auto & expression = node->as<const SortNode &>().getExpression();
+        filled_expressions.emplace(expression);
+
+        /// `OrderByTupleEliminationPass` can replace a tuple with its elements.
+        if (const auto * function = expression->as<FunctionNode>(); function && function->getFunctionName() == "tuple")
+            for (const auto & element : function->getArguments().getNodes())
+                filled_expressions.emplace(element);
+    }
 
     if (query_node.hasInterpolate())
         for (const auto & node : query_node.getInterpolate()->as<const ListNode &>().getNodes())
