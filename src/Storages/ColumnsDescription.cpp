@@ -2060,7 +2060,7 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
 }
 }
 
-void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns, bool share_nested_offsets)
+void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
 {
     /// Do not execute the default expressions as they might be heavy, e.g.: access remote servers, etc.
     validateColumnsDefaultsAndGetSampleBlockImpl(
@@ -2070,7 +2070,7 @@ void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList &
         /*get_sample_block=*/false,
         insert_time_default_columns,
         /*reject_always_failing_defaults=*/false,
-        share_nested_offsets);
+        /*share_nested_offsets=*/true);
 }
 
 Block validateColumnsDefaultsAndGetSampleBlock(

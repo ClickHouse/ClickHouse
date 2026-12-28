@@ -879,7 +879,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     LoadingStrictnessLevel mode,
     bool is_restore_from_backup,
     bool check_defaults_over_virtual_columns,
-    bool reject_always_failing_defaults)
+    bool reject_always_failing_defaults,
+    bool share_nested_offsets)
 {
     if (!columns_list.columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column list is empty");
@@ -909,6 +910,11 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     bool pin_current_state_version = mode == LoadingStrictnessLevel::CREATE
         && !already_normalized_on_initiator
         && !is_restore_from_backup;
+
+    const bool flatten_nested = mode == LoadingStrictnessLevel::CREATE
+        && !already_normalized_on_initiator
+        && !is_restore_from_backup
+        && context_->getSettingsRef()[Setting::flatten_nested];
 
     for (const auto & ast : columns_ast.children)
     {
@@ -946,18 +952,30 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         NameSet insert_time_default_columns;
         if (check_defaults_over_virtual_columns)
             insert_time_default_columns = default_expr_info.insert_time_default_columns;
+
+        /// Before `flattenNested`, `n Nested(...)` is one column, and a default could read it as such.
+        auto stored_columns = column_names_and_types;
+        if (flatten_nested && !share_nested_offsets)
+        {
+            ColumnsDescription flattened_columns(column_names_and_types);
+            flattened_columns.flattenNested();
+            stored_columns = flattened_columns.getAll();
+        }
+
         defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(
             default_expr_info.expr_list,
-            column_names_and_types,
+            stored_columns,
             context_,
             insert_time_default_columns,
-            reject_always_failing_defaults);
+            reject_always_failing_defaults,
+            share_nested_offsets);
     }
 
     bool skip_checks = !isFreshDefinition(mode);
     CodecValidationSettings codec_validation_settings = getCodecValidationSettings(context_, mode);
 
     ColumnsDescription res;
+    res.setSharesNestedOffsets(share_nested_offsets);
     auto name_type_it = column_names_and_types.begin();
     for (auto ast_it = columns_ast.children.begin(); ast_it != columns_ast.children.end(); ++ast_it, ++name_type_it)
     {
@@ -1040,8 +1058,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         res.add(std::move(column));
     }
 
-    if (mode == LoadingStrictnessLevel::CREATE && !already_normalized_on_initiator
-        && !is_restore_from_backup && context_->getSettingsRef()[Setting::flatten_nested])
+    if (flatten_nested)
         res.flattenNested();
 
     if (res.getAllPhysical().empty())
@@ -1508,6 +1525,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
+    const bool share_nested_offsets = MergeTreeSettings::sharesNestedOffsets(create.storage, getContext());
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
@@ -1590,7 +1608,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 mode,
                 is_restore_from_backup,
                 /*check_defaults_over_virtual_columns=*/defaults_are_computed,
-                reject_always_failing_defaults && defaults_are_computed);
+                reject_always_failing_defaults && defaults_are_computed,
+                share_nested_offsets);
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
@@ -1652,6 +1671,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         as_storage_lock = as_storage->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
+        properties.columns.setSharesNestedOffsets(share_nested_offsets);
         properties.columns_copied_from_as_table = true;
 
         /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
@@ -1829,7 +1849,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 mode,
                 is_restore_from_backup,
                 /*check_defaults_over_virtual_columns=*/true,
-                reject_always_failing_defaults);
+                reject_always_failing_defaults,
+                share_nested_offsets);
         }
 
         if (create.is_clone_as)
@@ -3678,41 +3699,11 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-/// A column default must not name `n` when the storage keeps the `n.*` arrays independent.
-void validateDefaultsWithStorageNestedOffsets(const IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context)
-{
-    /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
-    /// A table function is executed on first use, not by CREATE.
-    if (mode == LoadingStrictnessLevel::RESTORE || isReplayedTableDefinition(mode, create, context) || context->getParentTable()
-        || create.as_table_function || !create.columns_list || !create.columns_list->columns)
-        return;
-
-    const auto metadata = storage.getInMemoryMetadataPtr(context, false);
-    DefaultExpressionsInfo default_expr_info;
-    default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
-    for (const auto & ast : create.columns_list->columns->children)
-    {
-        const auto & col_decl = ast->as<ASTColumnDeclaration &>();
-        if (!col_decl.getDefaultExpression())
-            continue;
-        if (const auto * column = metadata->columns.tryGet(col_decl.name))
-            getDefaultExpressionInfoInto(col_decl, column->type, default_expr_info);
-    }
-
-    if (default_expr_info.expr_list->children.empty() || storage.sharesNestedOffsets())
-        return;
-
-    validateColumnsDefaults(
-        default_expr_info.expr_list, metadata->columns.getAll(), context, /*insert_time_default_columns=*/ {},
-        /*share_nested_offsets=*/ false);
-}
-
 void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
     checkForUnsupportedColumns(storage, create, mode, context, is_temporary);
-    validateDefaultsWithStorageNestedOffsets(storage, create, mode, context);
 }
 catch (...)
 {

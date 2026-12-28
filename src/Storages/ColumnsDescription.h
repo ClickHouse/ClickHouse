@@ -430,7 +430,7 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// With `reject_always_failing_defaults`, `validateColumnsDefaultsAndGetSampleBlock` also rejects the defaults that fail
 /// every time they are computed.
 /// `share_nested_offsets` is `ColumnsDescription::sharesNestedOffsets` of the table.
-void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool share_nested_offsets = true);
+void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
 Block validateColumnsDefaultsAndGetSampleBlock(
     ASTPtr default_expr_list,
     const NamesAndTypesList & all_columns,
