@@ -255,6 +255,10 @@ void addRequiredSelectForSamplingKey(
         return;
     }
 
+    /// A subcolumn is checked as its column: a grant on the column does not cover the name of the subcolumn.
+    for (auto & name : columns)
+        name = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)->getNameInStorage();
+
     std::ranges::sort(columns);
     required_access.emplace_back(
         AccessType::SELECT, database, table,
