@@ -410,6 +410,9 @@ public:
 
     [[nodiscard]] bool hasMonotonicFunctionsChain() const;
 
+    /// Whether every element of the tuple on the left side of `IN` is a key column.
+    [[nodiscard]] bool hasAllKeys() const { return has_all_keys; }
+
     [[nodiscard]] BoolMask checkInRange(const Ranges & key_ranges, const DataTypes & data_types, size_t first_function_number, bool single_point = false) const;
 
     /// Optimized overload. Instead of all/prefix of key columns, any subsequence of key column information (in order) can be given.

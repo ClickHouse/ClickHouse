@@ -1,0 +1,80 @@
+-- The generic exclusion search checks the marks of small ranges with loops over the native values of the index.
+-- The search with a limit of steps does not, so both must select the same marks.
+
+-- The keys must be ascending: a condition on a descending key is checked range by range.
+SET force_primary_key_reverse_order = 0;
+SET use_lightweight_primary_key_index_analysis = 1, use_partition_minmax_for_primary_key_pruning = 1;
+SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SET merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0, merge_tree_coarse_index_granularity = 8;
+SET merge_tree_generic_exclusion_search_max_steps = 0;
+
+DROP TABLE IF EXISTS t_pk_native;
+DROP TABLE IF EXISTS t_pk_native_narrow;
+DROP TABLE IF EXISTS t_pk_native_null;
+
+CREATE TABLE t_pk_native (a UInt8, b Int64, c Date)
+ENGINE = MergeTree ORDER BY (a, b, c)
+SETTINGS index_granularity = 4, add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_temporal_columns = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
+
+-- `b` has the limits of its type, where an open end of a range must not overflow.
+INSERT INTO t_pk_native
+SELECT
+    number % 3,
+    multiIf(number % 97 = 0, -9223372036854775808, number % 97 = 1, 9223372036854775807, intDiv(number, 60) - 50),
+    toDate('2026-01-01') + cityHash64(number) % 40
+FROM numbers(12000)
+SETTINGS max_insert_threads = 1;
+
+-- The number of the condition, whether the (exact) count is right, the selected marks, whether both searches select them.
+{% for condition in [
+    "b < -9223372036854775807",
+    "b >= 9223372036854775807",
+    "b NOT IN (1, 2, 3)",
+    "c IN ('2026-01-05', '2026-02-20') OR b = 5",
+    "NOT (b < 100 OR c > '2026-01-10')",
+] -%}
+SELECT {{ loop.index }},
+    (SELECT count() FROM t_pk_native WHERE {{ condition }})
+        = (SELECT count() FROM t_pk_native WHERE {{ condition }} SETTINGS use_primary_key = 0, optimize_use_implicit_projections = 0),
+    (SELECT sum(arraySum(range -> range.2 - range.1, ranges)) FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_pk_native, {{ condition }})),
+    (SELECT groupArray(ranges) FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_pk_native, {{ condition }}))
+        = (SELECT groupArray(ranges) FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_pk_native, {{ condition }})
+            SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000);
+{% endfor %}
+-- `a` and `b` have the limits of a narrow type, and the value at the end of the last mark is unknown.
+CREATE TABLE t_pk_native_narrow (a UInt8, b UInt8, c UInt8)
+ENGINE = MergeTree ORDER BY (a, b, c)
+SETTINGS index_granularity = 4, write_final_mark = 0, add_minmax_index_for_numeric_columns = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
+
+INSERT INTO t_pk_native_narrow VALUES
+    (0, 5, 1), (0, 6, 1), (0, 6, 2), (0, 6, 3), (0, 7, 1), (0, 7, 2), (0, 7, 3), (0, 7, 4),
+    (0, 255, 1), (0, 255, 2), (0, 255, 3), (0, 255, 4), (1, 0, 1), (1, 0, 2), (1, 0, 3), (1, 0, 4),
+    (2, 10, 1), (2, 10, 2), (2, 10, 3), (2, 10, 4);
+
+-- A set with equal elements, a set with a boundary at the limit of the type, a comparison folded to a constant.
+{% for condition in [
+    "NOT has([5, 5, 7], b)",
+    "a < 5 AND b IN (5, 10)",
+    "a = 0.5 OR b = 7",
+] -%}
+SELECT {{ loop.index }},
+    (SELECT count() FROM t_pk_native_narrow WHERE {{ condition }}),
+    (SELECT groupArray(ranges) FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_pk_native_narrow, {{ condition }})),
+    (SELECT groupArray(ranges) FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_pk_native_narrow, {{ condition }})
+        SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000)
+SETTINGS optimize_rewrite_has_to_in = 0;
+{% endfor %}
+-- `b` is not loaded, only its bounds in the partition are known. A `NULL` in it does not match, so no range is exact.
+CREATE TABLE t_pk_native_null (a UInt64, b Nullable(Int32))
+ENGINE = MergeTree PARTITION BY ifNull(b, 0) < 1000 ORDER BY (a, b)
+SETTINGS index_granularity = 4, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.1;
+
+INSERT INTO t_pk_native_null SELECT number, if(number % 5 = 0, NULL, number % 50) FROM numbers(1000);
+
+SELECT count() FROM t_pk_native_null WHERE a != 500 AND b >= 0;
+
+DROP TABLE t_pk_native;
+DROP TABLE t_pk_native_narrow;
+DROP TABLE t_pk_native_null;

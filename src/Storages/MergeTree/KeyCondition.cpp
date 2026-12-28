@@ -8259,6 +8259,13 @@ static BoolMask forAnyHyperrectangle(
     return result;
 }
 
+/// Whether the range has two integer ends and no integer between them, like `(5, 6)`.
+static bool isEmptyIntegerRange(const Range & range)
+{
+    const auto type = range.left.getType();
+    return (type == Field::Types::UInt64 || type == Field::Types::Int64) && range.right.getType() == type && range.empty();
+}
+
 /** For the range between tuples, determined by sparse_left_keys, left_bounded, sparse_right_keys, right_bounded,
   * invoke the callback on every hyperrectangle composing this range (see the description above),
   * and returns the OR of the callback results (meaning if callback returned true on any part of the range).
@@ -8425,7 +8432,11 @@ static BoolMask forAnySparseHyperrectangle(
         sparse_hyperrectangle[sparse_pos] = universe(sparse_pos, key_index);
     }
 
-    auto result = BoolMask::combine(initial_mask, callback(sparse_hyperrectangle));
+    /// Between two adjacent integers there are no values, so there are no rows in the hyperrectangle. The atoms cannot tell:
+    /// `NOT IN` can be true in an empty range.
+    const bool is_empty = is_key_col_used
+        && isEmptyIntegerRange(sparse_hyperrectangle[static_cast<size_t>(key_col_to_sparse_pos[prefix_size])]);
+    auto result = is_empty ? initial_mask : BoolMask::combine(initial_mask, callback(sparse_hyperrectangle));
 
     /// isComplete() means that both `can_be_true` = true and ``can_be_false` = true. No `result = BoolMask::combine(result, ...)`
     /// can change `result` anymore. So, there is no need to continue.

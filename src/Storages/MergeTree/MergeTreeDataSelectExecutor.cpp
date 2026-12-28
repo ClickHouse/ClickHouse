@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/GenericExclusionSearch.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/KeyConditionOnMarks.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -3398,17 +3399,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         GenericExclusionSearchResult search_result;
         std::list<KeyCondition> substituted_conditions;
 
-        if (exact_ranges)
-        {
-            search_result = genericExclusionSearch(
-                part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
-                search_settings,
-                /*collect_exact_ranges=*/ true);
-
-            *exact_ranges = std::move(search_result.exact_ranges);
-        }
-        else
+        if (!exact_ranges)
         {
             /// Without exact ranges only `can_be_true` matters, so the atoms that cannot be evaluated may be assumed true.
             /// Then a range where no subrange can be excluded is certainly true, and the search does not split it.
@@ -3429,13 +3420,67 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                 auto substituted = checked_total_offset_condition->createWithUnknownAtomsAssumedTrue();
                 checked_total_offset_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
-
-            search_result = genericExclusionSearch(
-                part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
-                search_settings,
-                /*collect_exact_ranges=*/ false);
         }
+
+        /// Checks single marks with loops over the native values of the index if the condition allows it.
+        MarksCheck marks_check;
+        std::optional<KeyConditionOnMarks> key_condition_on_marks;
+        if (use_sparse_pk_representation && key_condition_useful && sparse_keys_size != 0
+            && !part_offset_condition_useful && !total_offset_condition_useful)
+        {
+            marks_check.max_marks = KeyConditionOnMarks::max_marks;
+            marks_check.check = [&](const MarkRange & range, UInt8 * can_be_true, UInt8 * can_be_false)
+            {
+                /// Created here, because the search of many parts ends before the first such check.
+                if (!key_condition_on_marks)
+                {
+                    Columns loaded_columns;
+                    loaded_columns.reserve(num_used_prefix_key_columns_loaded_in_memory);
+                    for (size_t i = 0; i < num_used_prefix_key_columns_loaded_in_memory; ++i)
+                        loaded_columns.push_back((*index_columns)[i].column);
+
+                    key_condition_on_marks = KeyConditionOnMarks::tryCreate(
+                        *checked_key_condition, std::move(loaded_columns), used_key_indices, primary_key.data_types, index_bounds);
+                    if (!key_condition_on_marks)
+                        return false;
+                }
+
+                /// The value at the end of the last mark is unknown.
+                const size_t end = std::min(range.end, marks_count - 1);
+                key_condition_on_marks->check(
+                    range.begin, end - range.begin, /*need_can_be_false=*/ exact_ranges != nullptr, can_be_true, can_be_false);
+                if (end != range.end)
+                {
+                    const BoolMask mask = check_in_range(MarkRange(end, range.end), BoolMask());
+                    can_be_true[end - range.begin] = mask.can_be_true;
+                    can_be_false[end - range.begin] = mask.can_be_false;
+                }
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+                for (size_t mark = range.begin; mark < end; ++mark)
+                {
+                    const BoolMask expected = check_in_range(MarkRange(mark, mark + 1), BoolMask());
+                    const BoolMask actual(can_be_true[mark - range.begin], can_be_false[mark - range.begin]);
+                    if (actual.can_be_true != expected.can_be_true || (exact_ranges && actual.can_be_false != expected.can_be_false))
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "KeyConditionOnMarks differs from KeyCondition: ({}, {}) instead of ({}, {}) for mark {} of part {}, condition: {}",
+                            actual.can_be_true, actual.can_be_false, expected.can_be_true, expected.can_be_false,
+                            mark, part_name, checked_key_condition->toString());
+                }
+#endif
+                return true;
+            };
+        }
+
+        search_result = genericExclusionSearch(
+            part_ranges,
+            [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+            search_settings,
+            /*collect_exact_ranges=*/ exact_ranges != nullptr,
+            marks_check);
+
+        if (exact_ranges)
+            *exact_ranges = std::move(search_result.exact_ranges);
 
         res = std::move(search_result.ranges);
         res.search_algorithm = MarkRanges::SearchAlgorithm::GenericExclusionSearch;

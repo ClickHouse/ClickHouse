@@ -1,0 +1,19 @@
+<test>
+    <!-- The generic exclusion search over a condition that the second key column decides, so it goes down to single marks.
+         The table has 1 million marks, and the queries only analyze the index. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>CREATE TABLE pk_native_values (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 16, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1, add_minmax_index_for_numeric_columns = 0</create_query>
+    <fill_query>INSERT INTO pk_native_values SELECT intDiv(number, 160), cityHash64(number) % 1000000 FROM numbers(16000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE pk_native_values FINAL</fill_query>
+
+    <query>EXPLAIN indexes = 1 SELECT sum(b) FROM pk_native_values WHERE b = 777 FORMAT Null</query>
+    <query>EXPLAIN indexes = 1 SELECT sum(b) FROM pk_native_values WHERE b &lt; 500000 FORMAT Null</query>
+    <query>EXPLAIN indexes = 1 SELECT sum(b) FROM pk_native_values WHERE b IN (SELECT number * 9973 FROM numbers(100)) FORMAT Null</query>
+    <query>EXPLAIN indexes = 1 SELECT sum(b) FROM pk_native_values WHERE b IN (SELECT intHash64(number) % 4000000000 FROM numbers(1000000)) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS pk_native_values</drop_query>
+</test>
