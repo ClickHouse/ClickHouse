@@ -15,10 +15,14 @@ trap 'rm -rf "$dir"' EXIT
 binary=$(realpath "$CLICKHOUSE_BINARY")
 ln "$binary" "$dir/clickhouse" 2>/dev/null || cp "$binary" "$dir/clickhouse"
 
+# Root reads any file unless it drops the capabilities that bypass file permissions.
+DROP_CAPS=()
+[ "$(id -u)" -eq 0 ] && DROP_CAPS=(setpriv "--bounding-set=-dac_override,-dac_read_search" "--inh-caps=-dac_override,-dac_read_search")
+
 function check_symbols()
 {
-    "$dir/clickhouse" local --tmp --query "
-        SELECT '$1', count() FROM (SELECT symbol FROM system.symbols LIMIT 1)
+    "${DROP_CAPS[@]}" "$dir/clickhouse" local --tmp --query "
+        SELECT '$1', count() FROM (SELECT symbol FROM system.symbols WHERE symbol LIKE '%StorageSystemSymbols%' LIMIT 1)
         SETTINGS allow_introspection_functions = 1"
 }
 
@@ -26,7 +30,7 @@ ln -s clickhouse.debug "$dir/clickhouse.debug"
 check_symbols 'symlink loop'
 rm "$dir/clickhouse.debug"
 
-# For root the file is readable, but its build id is different, so it is not used either.
-cp "$(type -P true)" "$dir/clickhouse.debug"
+# If this file could be read, the query would fail, because it is not an ELF file.
+echo 'not an ELF file' > "$dir/clickhouse.debug"
 chmod 000 "$dir/clickhouse.debug"
 check_symbols 'no permission to read'
