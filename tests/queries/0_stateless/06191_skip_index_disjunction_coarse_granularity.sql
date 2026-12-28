@@ -54,9 +54,9 @@ SELECT 't_g4 pk and or', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_g4 W
 -- `ix` is evaluated in batches or granule by granule. Ranges are merged over short gaps, which restores the marks that
 -- `ix` excludes, so only the recorded results can exclude them in the end.
 SELECT 't_bulk batches', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_bulk WHERE x = 1 AND (y = 1 OR z = 1))
-SETTINGS secondary_indexes_enable_bulk_filtering = 1, use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0, merge_tree_min_rows_for_seek = 1000000;
+SETTINGS secondary_indexes_enable_bulk_filtering = 1, use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0, merge_tree_min_rows_for_seek = 1000000, log_comment = '06191_batches';
 SELECT 't_bulk granules', marks FROM (EXPLAIN ESTIMATE SELECT count() FROM t_bulk WHERE x = 1 AND (y = 1 OR z = 1))
-SETTINGS use_minmax_index_bulk_filtering = 0, merge_tree_min_rows_for_seek = 1000000;
+SETTINGS use_minmax_index_bulk_filtering = 0, merge_tree_min_rows_for_seek = 1000000, log_comment = '06191_granules';
 
 SELECT count() FROM t_g4 WHERE x = 1 OR y = 1;
 SELECT count() FROM t_mixed WHERE x = 1 OR y = 1;
@@ -72,6 +72,9 @@ SELECT count() FROM t_g4 WHERE id >= 32065 AND (x = 1 OR y = 1);
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_rows FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment IN ('06191_t_g4', '06191_t_mixed')
+ORDER BY log_comment;
+SELECT log_comment, ProfileEvents['IndexBulkFilteringEvaluatedGranules'] FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment IN ('06191_batches', '06191_granules')
 ORDER BY log_comment;
 
 SELECT 'Full scan';
