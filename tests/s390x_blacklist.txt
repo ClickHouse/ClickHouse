@@ -398,7 +398,6 @@
 05046_minmax_index_nested_bool
 05047_lwu_patch_part_packed_storage_read
 05050_parameterized_view_distributed_param_types
-05054_adaptive_codec_float_alp
 05054_deduplicated_rows_need_query_determinism
 05055_adaptive_codec_untyped_substreams
 05055_array_intersect_nullable_argument_mix
@@ -703,7 +702,7 @@
 06254_negative_limit_by_adjacent_groups
 4060_row_policy_projection_not_found_column
 
-    Byte order of lengths, levels, dictionary indexes and values in `Parquet` and of string offsets in `Arrow`.
+    Byte order of lengths, levels, dictionary indexes and values in `Parquet`.
 02149_schema_inference_create_table_syntax
 02155_multiple_inserts_for_formats_with_suffix
 02245_parquet_always_null_type
@@ -818,7 +817,6 @@
 05998_parquet_skip_prewhere_for_matching_row_groups
 06016_parquet_skip_prewhere_columns_cache
 06041_parquet_prewhere_read_rows
-06057_arrow_nested_geo_case_insensitive_matching
 06134_lazy_materialization_global_row_index_column
 06155_key_condition_byte_prefix
 
@@ -909,6 +907,10 @@
 05633_ssd_cache_dictionary_record_bounds
 05775_ssd_cache_dictionary_without_attributes
 06168_ssd_cache_dictionary_drop_removes_file
+
+    `trace_log` is not symbolized in these jobs (see `ci/jobs/fast_test_qemu.py`).
+03150_trace_log_add_build_id
+03150_trace_log_source_lines
 
     The tools of the run are the native ones from the packages: no debug info, no `lexer_test`.
 02420_stracktrace_debug_symbols
