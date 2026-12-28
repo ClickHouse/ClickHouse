@@ -39,8 +39,9 @@ SELECT g.id, y.addk FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT
 SELECT g.id, y.neg FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT SEMI JOIN t AS y ON g.id = y.id ORDER BY ALL SETTINGS join_use_nulls = 1;
 
 SELECT 'PREWHERE';
-SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 < 20 ORDER BY ALL;
-SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g GLOBAL LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 < 20 ORDER BY ALL;
+-- `PREWHERE` filters `t` before the JOIN: the row with id 1 is gone, so no row of `l` has a match.
+SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 > 11 ORDER BY ALL;
+SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g GLOBAL LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 > 11 ORDER BY ALL;
 
 SELECT 'two such tables in the subquery of a GLOBAL JOIN';
 SELECT g.id, q.p1, q.p2 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g GLOBAL LEFT JOIN

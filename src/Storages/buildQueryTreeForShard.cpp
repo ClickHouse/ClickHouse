@@ -30,6 +30,7 @@
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -232,7 +233,7 @@ void inlineAliasColumnsImpl(QueryTreeNodePtr & node)
 }
 
 /// Tables that an outer JOIN fills with default values or NULLs for the rows without a match, with their places in the join tree.
-using PaddedTables = std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr *>;
+using PaddedTables = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr *>;
 
 void collectPaddedTables(QueryTreeNodePtr & join_tree_node, bool is_padded, PaddedTables & padded_tables)
 {
@@ -276,7 +277,7 @@ bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNo
     auto prewhere = std::exchange(query_node.getPrewhere(), nullptr);
     const auto prewhere_table_expression = getPrewhereTableExpression(prewhere);
 
-    std::unordered_map<const IQueryTreeNode *, QueryTreeNodes> source_to_columns;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodes> source_to_columns;
     traverseQueryTree(
         query_tree,
         [&](const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) { return !isAliasColumnOfPaddedTable(parent, padded_tables); },
@@ -304,7 +305,7 @@ bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNo
             = table_node ? table_node->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
 
         NamesAndTypes columns;
-        std::unordered_map<String, QueryTreeNodePtr> name_to_alias_body;
+        UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> name_to_alias_body;
         for (const auto & node : column_nodes)
         {
             const auto & column_node = node->as<ColumnNode &>();
