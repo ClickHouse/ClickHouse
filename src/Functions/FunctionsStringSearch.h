@@ -75,6 +75,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 enum class ExecutionErrorPolicy : uint8_t
@@ -198,14 +199,24 @@ private:
     };
 
     ArgumentOrder argument_order = ArgumentOrder::HaystackNeedle;
-    /// Whether a non-string haystack of a LIKE-family function (`like`, `notLike`, `ilike`, `notILike`)
-    /// is cast to `String`, see the setting `allow_implicit_string_conversion_in_like`.
-    bool convert_haystack_to_string = false;
+    bool allow_implicit_string_conversion = false;
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
     /// Whether `match` may use the bit stream matcher, see `getRegexpBitstreamMatcher`.
     bool regexp_jit_bitstream = false;
+
+    /// The signature of `LIKE` accepts `Any` regardless of the setting. Enforce strict mode during type analysis.
+    void checkHaystackType(const DataTypePtr & type) const
+    {
+        if constexpr (ImplIsLike<Impl>::value)
+        {
+            if (!allow_implicit_string_conversion && !isStringOrFixedString(type) && !isEnum(type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of first argument of function {} with allow_implicit_string_conversion_in_like = 0. "
+                    "Expected String, FixedString or Enum", type->getName(), getName());
+        }
+    }
 
 public:
     static constexpr auto name = Impl::name;
@@ -220,7 +231,7 @@ public:
                 argument_order = ArgumentOrder::NeedleHaystack;
         }
         if constexpr (ImplIsLike<Impl>::value)
-            convert_haystack_to_string = context && context->getSettingsRef()[Setting::allow_implicit_string_conversion_in_like];
+            allow_implicit_string_conversion = context && context->getSettingsRef()[Setting::allow_implicit_string_conversion_in_like];
 
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
@@ -271,11 +282,7 @@ public:
         const String ret = (execution_error_policy == ExecutionErrorPolicy::Null)
             ? ("Nullable(" + elem + ")")
             : elem;
-        /// With `allow_implicit_string_conversion_in_like`, the LIKE-family functions also accept a haystack
-        /// of other types that have a textual representation; it is cast to `String` in `executeImpl`.
-        const String haystack_types = convert_haystack_to_string
-            ? "StringOrFixedString | Enum | Number | Date | Date32 | DateTime | DateTime64 | Time | Time64 | UUID | IPv4 | IPv6"
-            : "StringOrFixedString | Enum";
+        const String haystack_types = ImplIsLike<Impl>::value ? "Any" : "StringOrFixedString | Enum";
         const String haystack = (argument_order == ArgumentOrder::HaystackNeedle)
             ? haystack_types + ", String"
             : "String, " + haystack_types;
@@ -287,6 +294,20 @@ public:
             return "(" + haystack + ", [UInt]) -> " + ret;
         else
             return "(" + haystack + ") -> " + ret;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        auto result_type = IFunction::getReturnTypeImpl(arguments);
+        checkHaystackType(arguments[0]);
+        return result_type;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto result_type = IFunction::getReturnTypeImpl(arguments);
+        checkHaystackType(arguments[0].type);
+        return result_type;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -362,7 +383,8 @@ public:
         PaddedPODArray<UInt32> enum_value_to_index;
         ColumnPtr enum_source_column;
 
-        if (isEnum(haystack_argument.type))
+        const WhichDataType haystack_type(haystack_argument.type);
+        if (haystack_type.isEnum())
         {
             /// The ESCAPE rewrite below preserves the constness of the needle,
             /// so the decision can be made on the original needle column.
@@ -427,15 +449,10 @@ public:
                         try_transform(*enum16, col_enum16->getData());
                 }
             }
+        }
 
-            if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
-        }
-        else if constexpr (ImplIsLike<Impl>::value)
-        {
-            if (convert_haystack_to_string && !isStringOrFixedString(*haystack_argument.type))
-                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
-        }
+        if (!enum_needs_transform && !haystack_type.isStringOrFixedString())
+            column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
 
         ColumnPtr column_needle_rewritten;
 

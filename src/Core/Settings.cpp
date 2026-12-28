@@ -1856,16 +1856,15 @@ The table below shows the behavior of this setting for various date-time functio
 | `timeSlot` | Returns `DateTime`<br/>*Note: Wrong results for values outside 1970-2106 range* | Returns `DateTime` for `DateTime` input<br/>Returns `DateTime64` for `DateTime64` input |
 )", 0) \
     DECLARE(Bool, allow_implicit_string_conversion_in_like, true, R"(
-When enabled, the haystack (left operand) of `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` expressions is automatically
-cast to `String` when it is not already a string type. Supported types: numeric (`Int*`, `UInt*`, `Float*`, `Decimal*`),
-`Date`, `Date32`, `DateTime`, `DateTime64`, `Time`, `Time64`, `UUID`, `IPv4`, and `IPv6`. `Enum` is supported regardless of this setting.
+When enabled, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` automatically cast a non-string left operand to `String` before matching.
+The pattern must still be a `String`.
 
-This allows expressions such as:
+For example, the following query matches numbers whose string representation starts with `4`.
 ```sql
 SELECT number FROM system.numbers WHERE number LIKE '4%' LIMIT 5;
 ```
 
-Disable this setting to restore the previous behavior where non-string haystacks were rejected with an error.
+When disabled, the left operand must be a `String`, `FixedString`, or `Enum`.
 )", 0, \
         {"27.1", false, true, "Auto-cast non-string haystack to String in LIKE/ILIKE expressions."}) \
     DECLARE(Bool, to_start_of_interval_preserves_argument_type, true, R"(

@@ -60,16 +60,25 @@ SELECT count() FROM numbers(100) WHERE number LIKE '5%';
 -- Empty pattern (matches nothing for a non-empty string)
 SELECT like(42, '');
 
--- Setting disabled: should error
+-- Strict mode keeps the same signature but rejects implicit casts during analysis.
 SET allow_implicit_string_conversion_in_like = 0;
+SELECT DISTINCT signature FROM system.functions WHERE name IN ('like', 'ilike', 'notLike', 'notILike');
 SELECT like(1, '1%');  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
+SELECT [number] ILIKE '%' FROM numbers(0);  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
+SELECT 'abc' LIKE 'a%', toFixedString('abc', 3) NOT LIKE 'b%', CAST('abc' AS Enum8('abc' = 1)) ILIKE 'A%';
 
--- Re-enable and confirm it works again
 SET allow_implicit_string_conversion_in_like = 1;
+SELECT DISTINCT signature FROM system.functions WHERE name IN ('like', 'ilike', 'notLike', 'notILike');
 SELECT like(1, '1%');
 
--- Array should always error regardless of setting
-SELECT like([1, 2, 3], '1%');  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
+-- Match the string representation of the whole value, including delimiters.
+SELECT [1, 2, 3] LIKE '[1,%]', (1, 'abc') ILIKE '%ABC%', map('k', 42) NOT LIKE 'k%';
+SELECT count() FROM numbers(20) WHERE [number] NOT ILIKE '[1%]';
+
+-- Only the haystack of the `LIKE` family accepts implicit conversion.
+SELECT like('1', 1);  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
+SELECT match([1], '1');  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
+SELECT similarTo([1], '1');  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
 
 -- String/FixedString still work (no regression)
 SELECT like('hello', 'hell%');
