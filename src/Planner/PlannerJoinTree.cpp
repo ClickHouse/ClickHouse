@@ -3949,8 +3949,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// so that filters are pushed down to it.
     if (prepared_join.storage_key_value && !isJoinAlgorithmEnabled(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
-    /// The prebuilt hash table has only the stored columns, so a right side that also reads ALIAS or
-    /// virtual columns is joined as a stream.
+    /// The prebuilt hash table has only the stored columns, not the ALIAS and virtual ones.
     if (prepared_join.storage_join)
     {
         const auto metadata = prepared_join.storage_join->getInMemoryMetadataPtr(query_context, false);
