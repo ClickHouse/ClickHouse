@@ -54,7 +54,7 @@ namespace
 
 /// `as<ASTSelectQuery>()` is an exact typeid check, so a derived or nested child of
 /// `list_of_selects` (interpreter passes substitute both) would be skipped and its query
-/// parameters lost. The last branch is the general answer; the first two only keep the memo.
+/// parameters lost.
 
 bool childHasQueryParameters(const ASTPtr & child)
 {
@@ -252,20 +252,10 @@ bool ASTSelectWithUnionQuery::hasNonDefaultUnionMode() const
 
 bool ASTSelectWithUnionQuery::hasQueryParameters() const
 {
-    if (!has_query_parameters.has_value())
-    {
-        for (const auto & child : list_of_selects->children)
-        {
-            if (childHasQueryParameters(child))
-            {
-                has_query_parameters = true;
-                return has_query_parameters.value();
-            }
-        }
-        has_query_parameters = false;
-    }
-
-    return  has_query_parameters.value();
+    for (const auto & child : list_of_selects->children)
+        if (childHasQueryParameters(child))
+            return true;
+    return false;
 }
 
 NameToNameMap ASTSelectWithUnionQuery::getQueryParameters() const
@@ -399,6 +389,31 @@ void ASTSelectWithUnionQuery::readJSON(const Poco::JSON::Object & json)
     /// through the shared helper so the validation of their interdependencies stays in one place
     /// instead of diverging from `ASTQueryWithOutput::readOutputOptionsJSON`.
     readOutputOptionsJSON(r);
+}
+
+ASTPtr makeASTUnionAll(ASTs && selects)
+{
+    chassert(!selects.empty());
+
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    list_of_selects->children.reserve(selects.size());
+
+    for (auto & select : selects)
+    {
+        const auto * select_with_union = select->as<ASTSelectWithUnionQuery>();
+        if (select_with_union && (select_with_union->list_of_selects->children.size() == 1))
+            list_of_selects->children.push_back(select_with_union->list_of_selects->children.front());
+        else
+            list_of_selects->children.push_back(std::move(select));
+    }
+
+    auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    union_query->union_mode = SelectUnionMode::UNION_ALL;
+    union_query->is_normalized = true;
+    union_query->list_of_selects = list_of_selects;
+    union_query->children.push_back(std::move(list_of_selects));
+
+    return union_query;
 }
 
 }
