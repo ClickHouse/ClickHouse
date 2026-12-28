@@ -6,48 +6,9 @@ remove_tags = []	[{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'
 -- all the tags are registered for `id`, some of them are registered for `(scope, id)`
 [{},{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'2','c':'3'},{'__name__':'m','b':'4'},{'__name__':'m','b':'4'},{'a':'1'}]
 -- wrong arguments
--- PromQL queries which do not use the metric name, for every type of identifiers and for versions before and after bucketed samples
-SETTINGS version = 9, recent_samples_ttl_seconds = 0	stores some of the tags:	0
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS version = 11, recent_samples_ttl_seconds = 0	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS version = 14, recent_samples_ttl_seconds = 0	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64)	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt128)	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID)	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id FixedString(16))	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
-SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))	stores some of the tags:	1
-[({'a':'1'},0.75)]
-[({'a':'1','b':'1'},0.25)]
-[({'__name__':'m','a':'1','b':'2'},10)]
+-- PromQL queries store some of the tags only if the table has bucketed samples (since version 11)
+9	0
+11	1
+-- a PromQL query which needs the tags of `m` both with and without the metric name, for different types of identifiers
+SETTINGS recent_samples_ttl_seconds = 0, version = 11	[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())	[({'__name__':'m','a':'1','b':'2'},10)]

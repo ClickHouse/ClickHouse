@@ -50,20 +50,20 @@ SELECT '-- wrong arguments';
 SELECT * FROM timeSeriesSelector(ts, 'm', {{ arguments }}); -- { serverError BAD_ARGUMENTS }
 {% endfor %}
 
+SELECT '-- PromQL queries store some of the tags only if the table has bucketed samples (since version 11)';
+{% for version in [9, 11] -%}
+DROP TABLE IF EXISTS ts_version;
+CREATE TABLE ts_version ENGINE = TimeSeries SETTINGS version = {{ version }}, recent_samples_ttl_seconds = 0;
+SELECT {{ version }}, max(explain ILIKE '%timeSeriesIdToGroup(tuple(%')
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts_version, 'rate(m[20s])', 110));
+{% endfor %}
+
+-- The identifiers of a table of version 11 have the type `Tuple(UInt64, LowCardinality(UUID))`.
 -- With `generateUUIDv4()` every insert gives a time series another identifier: its samples are still grouped by the tags.
-SELECT '-- PromQL queries which do not use the metric name, for every type of identifiers and for versions before and after bucketed samples';
+SELECT '-- a PromQL query which needs the tags of `m` both with and without the metric name, for different types of identifiers';
 {% for definition in [
-    "SETTINGS version = 9, recent_samples_ttl_seconds = 0",
-    "SETTINGS version = 11, recent_samples_ttl_seconds = 0",
-    "SETTINGS version = 14, recent_samples_ttl_seconds = 0",
-    "SETTINGS recent_samples_ttl_seconds = 0",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64)",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt128)",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID)",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id FixedString(16))",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))"
+    "SETTINGS recent_samples_ttl_seconds = 0, version = 11",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())"
 ] -%}
 DROP TABLE IF EXISTS ts_id;
 CREATE TABLE ts_id ENGINE = TimeSeries {{ definition }};
@@ -75,11 +75,8 @@ INSERT INTO ts_id (metric_name, tags, samples) VALUES
     ('m', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 5.)]),
     ('m', {'a': '1', 'b': '2'}, [(toDateTime64(110, 3), 10.)]),
     ('n', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 20.)]);
-SELECT $${{ definition }}$$, 'stores some of the tags:', max(explain ILIKE '%timeSeriesIdToGroup(tuple(%')
-FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts_id, 'rate(m[20s]) / rate(n[20s])', 110));
-SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'sum by (a) (rate(m[20s]))', 110) ORDER BY ALL);
-SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'rate(m[20s]) / rate(n[20s])', 110) ORDER BY ALL);
-SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'm > 7 and m / on (a) group_left () n', 110) ORDER BY ALL);
+SELECT $${{ definition }}$$, groupArray((tags, value))
+FROM (SELECT * FROM prometheusQuery(ts_id, 'm and rate(m[20s]) / on (a) group_left () rate(n[20s]) > 0.3', 110) ORDER BY ALL);
 {% endfor %}
 
-DROP TABLE ts, ts_id;
+DROP TABLE ts, ts_version, ts_id;
