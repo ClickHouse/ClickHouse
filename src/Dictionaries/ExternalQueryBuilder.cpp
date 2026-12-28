@@ -1,7 +1,9 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
 
+#include <Columns/ColumnArray.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -542,6 +544,35 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     }
     else if (non_null_clickhouse_key && isArray(type) && anyInTypeTree(type, needsNumberQuoting))
     {
+        /// A CAST per row exceeds max_ast_elements for a normal block of keys.
+        /// Keep arrays of wide numbers literal and let IN convert each quoted
+        /// element to its declared type, preserving NULLs and empty arrays.
+        const auto & nested = assert_cast<const DataTypeArray &>(type).getNestedType();
+        const auto * array = typeid_cast<const ColumnArray *>(&column);
+        if (array && needsNumberQuoting(removeNullable(*nested)))
+        {
+            const auto & data = array->getData();
+            const auto serialization = nested->getDefaultSerialization();
+            const size_t begin = array->getOffset(row);
+            const size_t end = begin + array->getSize(row);
+            writeChar('[', out);
+            for (size_t i = begin; i < end; ++i)
+            {
+                if (i != begin)
+                    writeString(", ", out);
+                if (data.isNullAt(i))
+                    writeString("NULL", out);
+                else
+                {
+                    writeChar('\'', out);
+                    serialization->serializeText(data, i, out, format_settings);
+                    writeChar('\'', out);
+                }
+            }
+            writeChar(']', out);
+            return;
+        }
+
         /// `IN` cannot convert a string to an array implicitly. Parse the elements directly as their declared types.
         WriteBufferFromOwnString value;
         key_description.type_serialization->serializeText(column, row, value, format_settings);
