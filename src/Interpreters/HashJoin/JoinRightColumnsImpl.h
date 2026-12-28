@@ -270,6 +270,15 @@ public:
         AddedColumns & added_columns = data.added_columns;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                kept = matched_count;
+                row_count = matched_count;
+                matches = matched_count;
+            }
+        }
 
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
@@ -303,6 +312,12 @@ private:
     /// one disjunct to `LeftBlockState::probe_hit_rate_sink`, which decides from them whether to build the join Bloom filter.
     /// `addMatchesOfDisjuncts` does not, because only a join with one `ON` disjunct leaves a Bloom filter to the join.
 
+    /// Without default rows or replication, a join that always filters keeps one row ref per match,
+    /// so `kept`, `row_count`, and `matches` all equal `matched_count` and can be derived in `finish()`.
+    static constexpr bool kept_rows_are_matched_rows = Handling::filters_always && Handling::adds_row_ref
+        && Handling::on_match != OnMatch::AllRowsOfKey && !Handling::add_missing && !Handling::keeps_rows_without_match
+        && !Handling::need_replication;
+
     /// A default row advances the replication offset just like a match.
     static constexpr bool output_shows_found_keys
         = (Handling::filters_always && Handling::sets_filter_on_match)
@@ -323,6 +338,20 @@ private:
 
     ALWAYS_INLINE void addMatch(size_t i, MatchWord word)
     {
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
+                    word = RowRefList::fromWord(word).firstWord();
+                kept_words[matched_count] = word;
+            }
+            filter[i] = 1;
+            matched[matched_count] = i;
+            ++matched_count;
+            return;
+        }
+
         if (Handling::sets_filter_on_match && needFilter())
         {
             filter[i] = 1;
@@ -992,7 +1021,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
 
-    if (added.additional_filter_expression)
+    if (added.mixed_condition)
     {
         if constexpr (Features::is_maps_all)
         {
