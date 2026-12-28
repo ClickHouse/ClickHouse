@@ -10,10 +10,26 @@ full ATTACH
 ACCESS_DENIED
 Iceberg sorting key
 ACCESS_DENIED
+unqualified name
+ACCESS_DENIED
+ACCESS_DENIED
+name that depends on the context
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+branch that depends on the context
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
 tables created without the grant
 0
 with the grant
 column_canary_1.csv	1
 column_canary_2.csv	2
+allowed branches
+branches_one.csv	1
+branches_canary_2.csv	2
 stored definition loads without the grant
 1

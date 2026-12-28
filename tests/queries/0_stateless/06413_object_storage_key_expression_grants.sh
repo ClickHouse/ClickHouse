@@ -16,7 +16,7 @@ dict_value="dictGet('$db.dict', 'val'"
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user"
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user; DROP DICTIONARY IF EXISTS default.dict_$db"
     rm -rf "${iceberg_path:?}"
 }
 trap cleanup EXIT
@@ -37,7 +37,7 @@ $CLICKHOUSE_CLIENT -q "
 
 function run_as_user()
 {
-    $CLICKHOUSE_CLIENT --user "$user" --password "" -q "$1" 2>&1 | grep -oE "ACCESS_DENIED|CANNOT_PARSE_TEXT|canary_[0-9]" | sort -u
+    $CLICKHOUSE_CLIENT --user "$user" --password "" -q "$1" 2>&1 | grep -oE "ACCESS_DENIED|BAD_ARGUMENTS|CANNOT_PARSE_TEXT|canary_[0-9]" | sort -u
 }
 
 echo "constant key"
@@ -64,6 +64,37 @@ echo "Iceberg sorting key"
 run_as_user "CREATE TABLE t_iceberg (id Int64) ENGINE = IcebergLocal('$iceberg_path/')
     ORDER BY toUInt64($dict_value, toUInt64(1)))"
 
+# The key is evaluated later without the user and with the default database of the server.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE public (id UInt64, val String) ENGINE = Memory;
+    INSERT INTO public VALUES (1, '7');
+    CREATE DICTIONARY allowed (id UInt64, val String) PRIMARY KEY id
+        SOURCE(CLICKHOUSE(DB '$db' TABLE 'public')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE DICTIONARY default.dict_$db (id UInt64, val String) PRIMARY KEY id
+        SOURCE(CLICKHOUSE(DB '$db' TABLE 'secret')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE DICTIONARY dict_$db (id UInt64, val String) PRIMARY KEY id
+        SOURCE(CLICKHOUSE(DB '$db' TABLE 'public')) LAYOUT(FLAT()) LIFETIME(0);
+    GRANT dictGet ON $db.allowed TO $user;
+    GRANT dictGet ON $db.dict_$db TO $user;
+"
+
+function check_key()
+{
+    run_as_user "CREATE TABLE t_key (id UInt64) ENGINE = S3('$url/key_{_partition_id}.csv', NOSIGN, 'CSV') PARTITION BY $1"
+    run_as_user "CREATE TABLE t_key (id Int64) ENGINE = IcebergLocal('$iceberg_path/') ORDER BY $1"
+}
+
+echo "unqualified name"
+check_key "toUInt64(dictGet('dict_$db', 'val', toUInt64(1)))"
+
+echo "name that depends on the context"
+check_key "toUInt64(dictGet(if(currentUser() = '$user', '$db.allowed', '$db.dict'), 'val', toUInt64(1)))"
+
+echo "branch that depends on the context"
+check_key "if(currentUser() = '$user', 1, toUInt64($dict_value, toUInt64(1))))"
+check_key "multiIf(currentUser() = '$user', 1, toUInt64($dict_value, toUInt64(1))))"
+check_key "arraySum(arrayMap(x -> if(currentUser() = '$user', 1, toUInt64($dict_value, x))), [toUInt64(1)]))"
+
 echo "tables created without the grant"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = '$db' AND name LIKE 't\_%'"
 
@@ -74,6 +105,14 @@ $CLICKHOUSE_CLIENT --user "$user" --password "" -q "
         PARTITION BY $dict_value, id);
     INSERT INTO t_column SETTINGS s3_truncate_on_insert = 1 VALUES (1), (2);
     SELECT _file, id FROM s3('$url/column_*.csv', NOSIGN, 'CSV', 'id UInt64') ORDER BY id;
+"
+
+echo "allowed branches"
+$CLICKHOUSE_CLIENT --user "$user" --password "" -q "
+    CREATE TABLE t_branches (id UInt64) ENGINE = S3('$url/branches_{_partition_id}.csv', NOSIGN, 'CSV')
+        PARTITION BY if(id = 1, 'one', $dict_value, id));
+    INSERT INTO t_branches SETTINGS s3_truncate_on_insert = 1 VALUES (1), (2);
+    SELECT _file, id FROM s3('$url/branches_*.csv', NOSIGN, 'CSV', 'id UInt64') ORDER BY id;
 "
 
 echo "stored definition loads without the grant"
