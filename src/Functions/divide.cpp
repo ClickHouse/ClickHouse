@@ -116,6 +116,11 @@ public:
     {
         return implementation->isNameInsensitive();
     }
+    bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const override
+    {
+        return implementation->hasSameResultFor(arguments, other_arguments, other_result_type);
+    }
     bool hasInformationAboutMonotonicity() const override
     {
         return implementation->hasInformationAboutMonotonicity();

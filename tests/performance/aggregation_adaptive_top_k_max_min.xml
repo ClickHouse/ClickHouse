@@ -1,0 +1,15 @@
+<test>
+    <!-- `ORDER BY max(x) DESC LIMIT n` and `min(x) ASC`: the adaptive aggregator bounds each bin of the key's hash by
+         the largest value of its rows and skips merging the bins that cannot reach the top n. The `URL` query reads
+         `hits_10m_single`, whose `URL` column stays in the page cache between runs. The last query runs without the
+         adaptive aggregator, with a limit above the groups of each bucket, which convert without a selection. -->
+    <query>SELECT UserID, max(EventTime) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, min(EventTime) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m ASC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, max(EventTime) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 1000 FORMAT Null</query>
+    <query>SELECT UserID, max(EventTime) AS m, count() AS c FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, max(toDateTime64(EventTime, 3)) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT WatchID, max(EventTime) AS m FROM hits_100m_single GROUP BY WatchID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT URL, max(EventTime) AS m FROM hits_10m_single GROUP BY URL ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT number % 10000000 AS k, max(intHash32(number)) AS m FROM numbers_mt(20000000) GROUP BY k ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT number % 1000000 AS k, max(intHash64(number)) AS m FROM numbers(5000000) GROUP BY k ORDER BY m DESC LIMIT 10000 SETTINGS max_threads = 1, enable_adaptive_aggregator = 0, group_by_two_level_threshold = 1000, group_by_two_level_threshold_bytes = 0 FORMAT Null</query>
+</test>
