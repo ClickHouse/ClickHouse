@@ -11,7 +11,7 @@ f_scalar_not_null="f_watermark_scalar_not_null_${CLICKHOUSE_DATABASE}"
 f_in="f_watermark_in_${CLICKHOUSE_DATABASE}"
 f_array_join="f_watermark_array_join_${CLICKHOUSE_DATABASE}"
 
-$CLICKHOUSE_CLIENT --enable_streaming_queries 1 --multiquery --query "
+$CLICKHOUSE_CLIENT --enable_streaming_queries 1 --force_primary_key_reverse_order 0 --multiquery --query "
 CREATE TABLE t (ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY ts
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 INSERT INTO t VALUES ('2025-01-01 00:00:10', 1), ('2025-01-01 00:00:20', 2);

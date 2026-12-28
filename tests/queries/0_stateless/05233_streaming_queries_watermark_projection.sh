@@ -12,6 +12,7 @@ SET automatic_parallel_replicas_mode = 0;
 SET enable_analyzer = 1;
 SET mutations_sync = 2;
 SET optimize_use_projections = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_streaming_watermark_projection;
 

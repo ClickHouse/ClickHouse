@@ -1,6 +1,7 @@
 -- Tags: no-parallel-replicas
 
 SET enable_streaming_queries = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_streaming_watermark_constant_set;
 CREATE TABLE t_streaming_watermark_constant_set (ts DateTime, x UInt64, s LowCardinality(String))

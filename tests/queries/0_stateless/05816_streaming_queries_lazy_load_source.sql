@@ -4,6 +4,7 @@
 -- A `STREAM` query and an incremental refresh work on a `MergeTree` table that has not been loaded yet.
 
 SET enable_streaming_queries = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
