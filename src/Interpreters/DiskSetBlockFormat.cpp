@@ -169,7 +169,7 @@ void DiskSetBlockFormat<Key>::Decoder::decodePackedGaps(size_t payload_bytes, Re
 
     offsets.resize(keys.size() - 1); /// One offset per key but the first, which comes from the directory
     [[maybe_unused]] const size_t decoded_bytes
-        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), offsets_delta, offsets.data());
+        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), PFor::decodeModeOf(offsets_delta), offsets.data());
     chassert(decoded_bytes == payload_bytes);
 
     keys[0] = first_key;

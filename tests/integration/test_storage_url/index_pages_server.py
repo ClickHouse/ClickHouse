@@ -600,6 +600,32 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
+    def do_POST(self):
+        # The `DIRECT` and `CACHE` layouts of an `HTTP` dictionary send the requested keys in the request body.
+        self._read_body()
+        path = urlparse(self.path).path
+        self._record_request("POST", path)
+        if path != "/data/dictionary/data.tsv":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = DATA_PARTS[path].encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self):
+        # ClickHouse sends the body with chunked transfer encoding (`ReadWriteBufferFromHTTP::prepareRequest`).
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip(), 16)
+                self.rfile.read(size + 2)
+                if size == 0:
+                    return
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
     def _send_html(self, body):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")

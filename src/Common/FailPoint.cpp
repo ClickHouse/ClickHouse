@@ -125,6 +125,7 @@ static struct InitFiu
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
     ONCE(object_storage_queue_fail_tags_fetch) \
+    ONCE(object_storage_queue_fail_register_once) \
     ONCE(distributed_cache_fail_continue_request) \
     ONCE(distributed_cache_temp_drop_publication_response) \
     ONCE(distributed_cache_temp_fail_owner_handoff) \
@@ -151,6 +152,7 @@ static struct InitFiu
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
@@ -321,6 +323,7 @@ static struct InitFiu
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \
     REGULAR(output_format_sleep_on_progress) \
+    PAUSEABLE_ONCE(output_format_pause_before_epilogue) \
     ONCE(smt_commit_exception_before_op) \
     ONCE(disk_object_storage_fail_commit_metadata_transaction) \
     ONCE(disk_object_storage_fail_precommit_metadata_transaction) \
@@ -349,6 +352,7 @@ static struct InitFiu
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
     ONCE(backup_from_snapshot_fail_before_manifest_init) \
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
+    ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
@@ -357,6 +361,7 @@ static struct InitFiu
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
     ONCE(backup_coordination_finish_zk_fail_before_op) \
+    REGULAR(backup_coordination_prepare_memory_limit_exceeded) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \
@@ -365,9 +370,11 @@ static struct InitFiu
     PAUSEABLE(backup_from_snapshot_pause_before_holder_multi) \
     PAUSEABLE(backup_from_snapshot_pause_before_mount_parent_removal) \
     PAUSEABLE(backup_from_snapshot_pause_before_collecting_snapshot_file) \
+    PAUSEABLE_ONCE(backup_pause_before_writing_file) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     REGULAR(backups_hold_registration_until_ddl_worker_stops) \
     PAUSEABLE_ONCE(restore_pause_before_publishing_final_progress) \

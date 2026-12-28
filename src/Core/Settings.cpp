@@ -1243,6 +1243,7 @@ Move more conditions from WHERE to PREWHERE and do reads from disk and filtering
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
+The conditions on the primary key columns that follow a range on an earlier primary key column are ordered by cost like the other conditions. If one of them reads a primary key column that can have wide values, such as `String`, the cost uses the uncompressed size of all such columns.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
@@ -4900,7 +4901,7 @@ Read more about [memory overcommit](/concepts/features/configuration/settings/me
 Used in workload scheduling. The minimum amount of RAM reserved to be used for running a query on a single server. Reservation is made through the WORKLOAD hierarchy using the value of a `workload` query setting.
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
-This setting takes effect only if MEMORY RESERVATION resource is created.
+This setting takes effect only if MEMORY RESERVATION resource is created. `BACKUP` and `RESTORE` queries never reserve memory.
 )", EXPERIMENTAL, \
         {"26.7", 0, 0, "New setting to reserve memory for specific workload before starting a query."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
@@ -9197,6 +9198,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+Since version 27.1, filters are not applied inside a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
+
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
 
 <Warning>
@@ -10178,7 +10181,7 @@ Simple expressions using primary keys are preferred.
 If the setting is used on a cluster that consists of a single shard with multiple replicas, those replicas will be converted into virtual shards.
 Otherwise, it will behave same as for `SAMPLE` key, it will use multiple replicas of each shard.
 
-The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it.
+The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it. Since version 27.1, the same holds for a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
 )", BETA) \
     DECLARE(UInt64, parallel_replicas_custom_key_range_lower, 0, R"(
 Allows the filter type `range` to split the work evenly between replicas based on the custom range `[parallel_replicas_custom_key_range_lower, INT_MAX]`.
@@ -10296,12 +10299,16 @@ What a `SQL SECURITY DEFINER` or `NONE` view that hides rows from the user who r
 Possible values:
 - `opaque` — Nothing. The view is read in full, and the conditions of the query are applied to its result.
 - `key_lookup` — The conditions of the form `column = constant` and `column IN (constants)`, if `column` is a column of the primary key or of the partition key of the `MergeTree` table the view reads. They are applied inside the view.
+- `transparent` — Everything. The view is read as before 26.10: the conditions of the query, `ORDER BY ... LIMIT` and other optimizations reach into the view, and `EXPLAIN` shows its plan. This is the value with `compatibility` set to a version before 26.10, so a server that pins `compatibility` keeps the performance it had before the upgrade.
+
+With `transparent`, an expression in the conditions of the query can be evaluated on the rows the view hides, and reveal them, for example through an exception message. Do not use it for views that hide rows from users who can write their own queries.
 
 `key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
 
-The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+The value that the user who reads the view sets is ignored, and so is the `compatibility` of that user. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view, and only the `compatibility` set there selects `transparent`. A value set explicitly there wins over `compatibility`: with `compatibility = '26.8'` and `sql_security_view_isolation = 'opaque'`, the views stay sealed.
 )", 0, \
-        {"26.11", "opaque", "opaque", "New setting"}) \
+        {"26.11", "opaque", "opaque", "Added the value `transparent`, which reads the views as before 26.10. The setting itself is available since 26.10.26 and 26.11.14."}, \
+        {"26.10", "transparent", "opaque", "Views with `SQL SECURITY DEFINER` or `NONE` that hide rows are sealed since 26.10. With `compatibility` before 26.10 they are read as before, so that existing deployments keep their performance."}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.

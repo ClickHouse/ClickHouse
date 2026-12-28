@@ -4,6 +4,7 @@
 #if USE_AWS_S3
 
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/ThreadStatus.h>
@@ -13,11 +14,12 @@
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Interpreters/Context.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/LimitSeekableReadBuffer.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3Common.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/ReadBufferFromString.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/StdStreamFromReadBuffer.h>
 #include <IO/ReadBufferFromS3.h>
 
@@ -275,6 +277,9 @@ namespace
         {
             /// Keep the retries of this cleanup when the query or merge is cancelled. The in-flight parts are already waited for.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+            /// The upload may be aborted because a part did not fit in the memory limit, and the memory can still be at
+            /// that limit: do not let it interrupt the cleanup, which would leave the uploaded parts in the bucket.
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
             LOG_TRACE(log, "Aborting multipart upload. Bucket: {}, Key: {}, Upload_id: {}", dest_bucket, dest_key, multipart_upload_id);
             S3::AbortMultipartUploadRequest abort_request;
@@ -952,6 +957,21 @@ namespace
 }
 
 
+namespace
+{
+    /// Reads from the memory it owns. Like `ReadBufferFromOwnString`, but the data is in a `Memory`, which is allocated
+    /// with a check of the memory limit, while a `String` is allocated with `operator new`, which by default is not.
+    class ReadBufferFromOwnMemory : private Memory<>, public ReadBufferFromMemory
+    {
+    public:
+        explicit ReadBufferFromOwnMemory(Memory<> && memory_)
+            : Memory<>(std::move(memory_)), ReadBufferFromMemory(Memory<>::data(), Memory<>::size())
+        {
+        }
+    };
+}
+
+
 std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
     const CreateReadBuffer & create_read_buffer, size_t offset, size_t size)
 {
@@ -959,14 +979,18 @@ std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
     /// the read from the write: a source read failure happens here and is contained, while the
     /// upload body has no failable inner source buffer, so the SDK can rewind and resend it on a
     /// retry without re-reading the (possibly broken) source.
-    String part_data;
-    part_data.resize(size);
+    ///
+    /// Many bodies are in memory at once: up to `max_inflight_parts_for_one_file` for every file that is being copied,
+    /// and a backup copies many files in parallel. So the memory of a body is allocated with a check of the memory
+    /// limit: at the limit the upload fails with `MEMORY_LIMIT_EXCEEDED` instead of the server growing past it.
+    /// It is allocated before the source is opened, so a refused allocation leaves nothing to undo.
+    Memory<> part_data(size);
 
     LimitSeekableReadBuffer read_buffer(create_read_buffer(), offset, size);
     read_buffer.readStrict(part_data.data(), size);
 
     return std::make_unique<StdStreamFromReadBuffer>(
-        std::make_unique<ReadBufferFromOwnString>(std::move(part_data)), size);
+        std::make_unique<ReadBufferFromOwnMemory>(std::move(part_data)), size);
 }
 
 

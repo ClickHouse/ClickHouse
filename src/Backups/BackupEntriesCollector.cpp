@@ -1121,6 +1121,7 @@ void BackupEntriesCollector::addBackupEntryUnlocked(const String & file_name, Ba
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding backup entries is not allowed");
     backup_entries.emplace_back(file_name, backup_entry);
+    BackupUtils::checkMemoryLimitPeriodically(backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntry(const String & file_name, BackupEntryPtr backup_entry)
@@ -1135,12 +1136,16 @@ void BackupEntriesCollector::addBackupEntry(const std::pair<String, BackupEntryP
     addBackupEntryUnlocked(backup_entry.first, backup_entry.second);
 }
 
+/// `addBackupEntries` is called per part of a table, so the entries are appended with `insert`, which grows the vector
+/// geometrically. `insertAtEnd` reserves the exact size, which reallocates the whole vector on every call.
 void BackupEntriesCollector::addBackupEntries(const BackupEntries & backup_entries_)
 {
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
-    insertAtEnd(backup_entries, backup_entries_);
+    size_t num_entries_before = backup_entries.size();
+    backup_entries.insert(backup_entries.end(), backup_entries_.begin(), backup_entries_.end());
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
@@ -1148,7 +1153,10 @@ void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
-    insertAtEnd(backup_entries, std::move(backup_entries_));
+    size_t num_entries_before = backup_entries.size();
+    backup_entries.insert(
+        backup_entries.end(), std::make_move_iterator(backup_entries_.begin()), std::make_move_iterator(backup_entries_.end()));
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addPostTask(std::function<void()> task)
@@ -1157,6 +1165,14 @@ void BackupEntriesCollector::addPostTask(std::function<void()> task)
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of post tasks is not allowed");
     post_tasks.push(std::move(task));
+}
+
+void BackupEntriesCollector::countBackupEntriesHeldByPostTask(size_t num_entries)
+{
+    std::lock_guard lock(mutex);
+    size_t num_entries_before = num_backup_entries_held_by_post_tasks;
+    num_backup_entries_held_by_post_tasks += num_entries;
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, num_backup_entries_held_by_post_tasks);
 }
 
 /// Runs all the tasks added with addPostCollectingTask().

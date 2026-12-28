@@ -31,6 +31,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
 namespace ErrorCodes
@@ -238,11 +239,16 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replica_offset");
     }
 
+    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
+    changed_settings.removeSettings({"url_base", "s3_base"});
+
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");
 
     if (sql_security_type == SQLSecurityType::NONE)
     {
+        /// The profile of a `NONE` view decides how it is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
@@ -288,6 +294,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             }
         }
 
+        /// The definer decides how the view is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
         new_context->setSetting("allow_ddl", 1);

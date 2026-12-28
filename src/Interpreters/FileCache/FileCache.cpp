@@ -1,3 +1,4 @@
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -245,6 +246,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -258,6 +265,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -309,6 +317,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -446,8 +455,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     if (settings[FileCacheSetting::idle_client_ttl_sec].changed && idle_client_ttl_sec.load() > 0 && !is_overcommit_policy)
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
-
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -1697,36 +1704,37 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
@@ -1815,6 +1823,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
@@ -3073,6 +3090,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
         if (prev_limits.max_elements != main_priority->getElementsLimit(cache_lock))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
+
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
 
     SizeLimits result_limits;
     bool modified_size_limit = false;

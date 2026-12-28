@@ -18,6 +18,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -368,6 +369,20 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
     auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
     return policy && policy->isBackupMetadataOnly();
+}
+
+static constexpr size_t check_memory_limit_interval = 1000;
+
+void checkMemoryLimitPeriodically(size_t num_files)
+{
+    if (num_files % check_memory_limit_interval == 0)
+        CurrentMemoryTracker::check();
+}
+
+void checkMemoryLimitPeriodically(size_t num_files_before, size_t num_files_after)
+{
+    if (num_files_before / check_memory_limit_interval != num_files_after / check_memory_limit_interval)
+        CurrentMemoryTracker::check();
 }
 
 }
