@@ -1,5 +1,6 @@
 #include <Parsers/ASTIndexDeclaration.h>
 
+#include <Poco/String.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
@@ -52,8 +53,12 @@ bool leadingParenClosesEarly(std::string_view str)
         }
         if (c == '(')
             ++depth;
-        else if (c == ')' && --depth == 0)
-            return i + 1 != str.size();
+        else if (c == ')')
+        {
+            --depth;
+            if (depth == 0)
+                return i + 1 != str.size();
+        }
     }
     return false;
 }
@@ -222,14 +227,19 @@ void ASTIndexDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & 
 
 UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<ASTFunction> & type, const ASTPtr & granularity)
 {
+    /// Match the type name case-insensitively: it is lowercased everywhere downstream
+    /// (`IndicesDescription::getIndexFromAST`), so an uppercase `TEXT`/`VECTOR_SIMILARITY` must get the
+    /// same default granularity as the lowercase spelling.
+    const String type_name = type ? Poco::toLower(type->name) : String{};
+
     /// Text index is always built for the whole part and granularity is ignored.
-    if (type && type->name == "text")
+    if (type_name == "text")
         return ASTIndexDeclaration::DEFAULT_TEXT_INDEX_GRANULARITY;
 
     if (granularity)
         return granularity->as<ASTLiteral &>().value.safeGet<UInt64>();
 
-    if (type && type->name == "vector_similarity")
+    if (type_name == "vector_similarity")
         return ASTIndexDeclaration::DEFAULT_VECTOR_SIMILARITY_INDEX_GRANULARITY;
 
     return ASTIndexDeclaration::DEFAULT_INDEX_GRANULARITY;

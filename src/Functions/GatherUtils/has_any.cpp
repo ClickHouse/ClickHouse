@@ -1,6 +1,7 @@
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/Selectors.h>
 #include <Functions/GatherUtils/Algorithms.h>
+#include <Functions/GatherUtils/sliceHasConstArrayLookup.h>
 #include <Columns/ColumnString.h>
 #include <Common/HashTable/HashSet.h>
 #include <base/memcmpSmall.h>
@@ -34,19 +35,30 @@ bool needleSetPaysOff(const ColumnString & needle_column, const GenericArraySlic
     return true;
 }
 
-void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::Offsets & offsets,
+[[nodiscard]] std::string_view stringAt(ColumnString::CharsView chars, ColumnString::OffsetsView offsets, size_t i)
+{
+    const ssize_t pos = static_cast<ssize_t>(i);
+    return {reinterpret_cast<const char *>(&chars[offsets[pos - 1]]), offsets[pos] - offsets[pos - 1]};
+}
+
+void hasAnyStringByComparison(const ColumnString & haystack, ColumnArray::OffsetsView offsets,
     const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t size)
 {
+    const auto haystack_chars = haystack.getChars();
+    const auto haystack_offsets = haystack.getOffsets();
+    const auto needle_chars = needle_column.getChars();
+    const auto needle_offsets = needle_column.getOffsets();
+
     size_t prev_offset = 0;
     for (size_t row = 0; row < size; ++row)
     {
         UInt8 found = 0;
         for (size_t i = needles.begin; i < needles.begin + needles.size && !found; ++i)
         {
-            const std::string_view needle = needle_column.getDataAt(i);
+            const std::string_view needle = stringAt(needle_chars, needle_offsets, i);
             for (size_t j = prev_offset; j < offsets[row]; ++j)
             {
-                const std::string_view element = haystack.getDataAt(j);
+                const std::string_view element = stringAt(haystack_chars, haystack_offsets, j);
                 if (memequalSmallAllowOverflow15(element.data(), element.size(), needle.data(), needle.size()))
                 {
                     found = 1;
@@ -84,6 +96,8 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         needle_set.insert(needle);
     }
 
+    const auto haystack_chars = haystack->getChars();
+    const auto haystack_offsets = haystack->getOffsets();
     const auto & offsets = first.offsets;
     size_t prev_offset = 0;
     for (size_t row = 0; row < size; ++row)
@@ -91,7 +105,7 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         UInt8 found = 0;
         for (size_t j = prev_offset; j < offsets[row]; ++j)
         {
-            const std::string_view element = haystack->getDataAt(j);
+            const std::string_view element = stringAt(haystack_chars, haystack_offsets, j);
             if (element.size() <= max_needle_size && needle_lengths[element.size()] && needle_set.has(element))
             {
                 found = 1;
@@ -145,6 +159,10 @@ struct ArrayHasAnySelectArraySourcePair : public ArraySourcePairSelector<ArrayHa
                                  UInt8 * result, size_t size)
     {
         using SourceType = typename std::decay_t<Source>;
+
+        if (ConstArrayLookup::tryExecute<ArraySearchType::Any>(
+                first, is_first_const, is_first_nullable, second, is_second_const, is_second_nullable, result, size))
+            return;
 
         if (is_first_nullable)
         {

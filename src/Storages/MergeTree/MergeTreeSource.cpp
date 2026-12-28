@@ -39,7 +39,7 @@ struct MergeTreeSource::AsyncReadingState
         void setException(std::exception_ptr exception_)
         {
             chassert(stage == Stage::InProgress);
-            exception = exception_;
+            exception = std::move(exception_);
             finish();
         }
 
@@ -157,6 +157,14 @@ std::span<ISpillable * const> MergeTreeSource::getSpillables()
 std::string MergeTreeSource::getName() const
 {
     return processor->getName();
+}
+
+void MergeTreeSource::cancel(CancelReason reason) noexcept
+{
+    if (reason == CancelReason::PartialResult && keep_reading_on_partial_result)
+        return;
+
+    ISource::cancel(reason);
 }
 
 void MergeTreeSource::onCancel() noexcept

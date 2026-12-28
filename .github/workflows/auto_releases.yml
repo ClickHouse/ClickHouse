@@ -3,7 +3,7 @@
 name: AutoReleases
 on:
   schedule:
-    - cron: 45 11 * * *
+    - cron: 45 5 * * *
   workflow_dispatch:
     inputs:
       dry-run:
@@ -60,7 +60,8 @@ jobs:
 
   autoreleaseinfo:
     runs-on: [self-hosted, arm-small]
-    needs: [config_workflow]
+    needs:
+    - config_workflow
     name: "AutoReleaseInfo"
     timeout-minutes: 785
     outputs:

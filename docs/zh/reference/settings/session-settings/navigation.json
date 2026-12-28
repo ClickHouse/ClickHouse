@@ -1,6 +1,7 @@
 {
+  "group": "Session Settings",
+  "root": "zh/reference/settings/session-settings",
   "directory": "none",
-  "group": "会话设置",
   "pages": [
     "zh/reference/settings/session-settings/additional",
     "zh/reference/settings/session-settings/aggregate",
@@ -28,6 +29,7 @@
     "zh/reference/settings/session-settings/azure-sdk",
     "zh/reference/settings/session-settings/azure-upload",
     "zh/reference/settings/session-settings/backup-restore",
+    "zh/reference/settings/session-settings/bigquery",
     "zh/reference/settings/session-settings/cast",
     "zh/reference/settings/session-settings/cast-string",
     "zh/reference/settings/session-settings/check",
@@ -167,6 +169,7 @@
     "zh/reference/settings/session-settings/mysql-map",
     "zh/reference/settings/session-settings/network",
     "zh/reference/settings/session-settings/number-of",
+    "zh/reference/settings/session-settings/obfuscate-markov",
     "zh/reference/settings/session-settings/odbc-bridge",
     "zh/reference/settings/session-settings/opentelemetry-start",
     "zh/reference/settings/session-settings/opentelemetry-trace",
@@ -262,6 +265,5 @@
     "zh/reference/settings/session-settings/weight-lowering",
     "zh/reference/settings/session-settings/write-through-distributed-cache",
     "zh/reference/settings/session-settings/other"
-  ],
-  "root": "zh/reference/settings/session-settings"
+  ]
 }

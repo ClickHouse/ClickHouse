@@ -7,16 +7,12 @@
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/URI.h>
 
 #if USE_JEMALLOC
 #include <Common/Jemalloc.h>
 #include <Common/filesystemHelpers.h>
 #include <Processors/Sources/JemallocProfileSource.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <base/scope_guard.h>
@@ -99,17 +95,9 @@ try
     auto raw_file = std::string(Jemalloc::flushProfile("/tmp/jemalloc_keeper"));
     SCOPE_EXIT({ FS::tryDelete(raw_file, getLogger("KeeperJemallocProfileHandler")); });
 
-    std::string output;
-
-    if (format == "collapsed")
-    {
-        output = symbolizeJemallocHeapProfileToString(raw_file, JemallocProfileFormat::Collapsed, /* symbolize_with_inline= */ false);
-    }
-    else
-    {
-        ReadBufferFromFile in(raw_file);
-        readStringUntilEOF(output, in);
-    }
+    /// The dump itself has runtime addresses and the memory map, so even `raw` goes through `JemallocProfileSource`.
+    const auto output_format = format == "collapsed" ? JemallocProfileFormat::Collapsed : JemallocProfileFormat::Raw;
+    std::string output = symbolizeJemallocHeapProfileToString(raw_file, output_format, /* symbolize_with_inline= */ false);
 
     setResponseDefaultHeaders(response);
     response.setContentType("text/plain; charset=UTF-8");
@@ -233,15 +221,12 @@ try
     if (errors.size() > 0)
         json.set("errors", errors);
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
+    const String str = Poco::JSON::Stringifier::stringify(json);
 
     setResponseDefaultHeaders(response);
     response.setContentType("application/json");
     response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_OK);
     auto wb = WriteBufferFromHTTPServerResponse(response, request.getMethod() == HTTPRequest::HTTP_HEAD);
-    auto str = oss.str();
     wb.write(str.data(), str.size());
     wb.finalize();
 }

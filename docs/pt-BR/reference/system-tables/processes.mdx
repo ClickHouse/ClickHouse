@@ -3,7 +3,7 @@ description: 'Tabela de sistema usada para implementar a consulta `SHOW PROCESSL
 keywords: ['tabela de sistema', 'processos']
 slug: /operations/system-tables/processes
 title: 'system.processes'
-doc_type: 'referência'
+doc_type: 'reference'
 ---
 
 import SystemTableCloud from '/snippets/pt-BR/_system_table_cloud.mdx';
@@ -28,6 +28,7 @@ Esta tabela de sistema é usada para implementar a consulta `SHOW PROCESSLIST`.
 * `initial_address` ([IPv6](/pt-BR/reference/data-types/ipv6)) — Endereço IP de onde a consulta inicial na mesma cadeia de consultas foi iniciada.
 * `initial_port` ([UInt16](/pt-BR/reference/data-types/int-uint)) — Porta do cliente de onde a consulta inicial na mesma cadeia de consultas foi iniciada.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/pt-BR/reference/data-types/enum)) — A interface usada para enviar a consulta, conforme informado pelo cliente. `Unknown` se a interface informada não for reconhecida por este servidor.
+* `tls_sni` ([String](/pt-BR/reference/data-types/string)) — O nome do servidor solicitado pelo cliente na extensão Server Name Indication (SNI) do handshake TLS. Mostra qual nome do host o cliente usou para acessar o servidor. Para uma consulta distribuída, é o valor da consulta inicial. Vazio se a conexão não for segura ou se o cliente não tiver enviado SNI.
 * `os_user` ([String](/pt-BR/reference/data-types/string)) — Nome de usuário do sistema operacional que executa o clickhouse-client.
 * `client_hostname` ([String](/pt-BR/reference/data-types/string)) — Hostname da máquina cliente em que o clickhouse-client ou outro cliente TCP é executado.
 * `client_name` ([String](/pt-BR/reference/data-types/string)) — Nome do clickhouse-client ou de outro cliente TCP.
@@ -37,6 +38,7 @@ Esta tabela de sistema é usada para implementar a consulta `SHOW PROCESSLIST`.
 * `client_version_minor` ([UInt64](/pt-BR/reference/data-types/int-uint)) — Versão secundária do clickhouse-client ou de outro cliente TCP.
 * `client_version_patch` ([UInt64](/pt-BR/reference/data-types/int-uint)) — Componente de patch da versão do clickhouse-client ou de outro cliente TCP.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/pt-BR/reference/data-types/enum)) — Método HTTP que iniciou a consulta. `UNKNOWN` se a consulta não chegou por HTTP ou se o método informado não for reconhecido por este servidor.
+* `http_host` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP `Host` enviado na consulta HTTP. Mostra qual nome de host (e, possivelmente, porta) o cliente usou para acessar o servidor. Vazio se a consulta não chegou por HTTP.
 * `http_user_agent` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP UserAgent enviado na consulta HTTP.
 * `http_referer` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP Referer enviado na consulta HTTP (contém um endereço absoluto ou parcial da página que fez a consulta).
 * `forwarded_for` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP X-Forwarded-For enviado na consulta HTTP.
@@ -52,6 +54,7 @@ Esta tabela de sistema é usada para implementar a consulta `SHOW PROCESSLIST`.
 * `written_bytes` ([UInt64](/pt-BR/reference/data-types/int-uint)) — O número de bytes gravados no armazenamento.
 * `memory_usage` ([Int64](/pt-BR/reference/data-types/int-uint)) — Quantidade de RAM usada pela consulta. Pode não incluir alguns tipos de memória dedicada.
 * `peak_memory_usage` ([Int64](/pt-BR/reference/data-types/int-uint)) — O pico atual de uso de memória.
+* `spillable_memory_bytes` ([Int64](/pt-BR/reference/data-types/int-uint)) — A quantidade atual de memória passível de spill.
 * `query` ([String](/pt-BR/reference/data-types/string)) — O texto da consulta. Para INSERT, não inclui os dados a serem inseridos.
 * `normalized_query_hash` ([UInt64](/pt-BR/reference/data-types/int-uint)) — Um valor de hash numérico, idêntico para consultas que diferem apenas pelos valores dos literais.
 * `query_kind` ([String](/pt-BR/reference/data-types/string)) — O tipo da consulta: SELECT, INSERT etc.
