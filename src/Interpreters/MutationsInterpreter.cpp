@@ -981,7 +981,7 @@ static void validateUpdateColumns(
     }
     else if (auto key_value_storage = castStorage<IKeyValueEntity>(source.getStorage(), DeferredTable::Load))
     {
-        /// Such a storage writes a row under its new key and keeps the row under the old one.
+        /// An update in such a storage does not remove the row under the old key.
         const auto primary_key = key_value_storage->getPrimaryKey();
         key_storage_columns.insert(primary_key.begin(), primary_key.end());
     }
