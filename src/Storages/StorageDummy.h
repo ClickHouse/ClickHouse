@@ -15,8 +15,7 @@ public:
         const StorageID & table_id_,
         const ColumnsDescription & columns_,
         const StorageSnapshotPtr & original_storage_snapshot_ = nullptr,
-        bool supports_replication_ = false,
-        bool share_nested_offsets_ = true);
+        bool supports_replication_ = false);
 
     std::string getName() const override { return "StorageDummy"; }
 

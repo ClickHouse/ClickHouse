@@ -832,6 +832,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     else
         columns = args.columns;
 
+    columns.setSharesNestedOffsets(MergeTreeSettings::sharesNestedOffsets(args.storage_def, context));
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
 

@@ -139,10 +139,16 @@ public:
     /// Mutable cache members (`get_cache_mutex`, `get_cache`) are non-copyable; define
     /// explicit copy / move. Copy discards the cache (it's reproducible); move steals it,
     /// because the cache content is consistent with the columns being transferred.
-    ColumnsDescription(const ColumnsDescription & other) : IHints<>(other), columns(other.columns), subcolumns(other.subcolumns) {}
+    ColumnsDescription(const ColumnsDescription & other)
+        : IHints<>(other), columns(other.columns), subcolumns(other.subcolumns), share_nested_offsets(other.share_nested_offsets) {}
     /// Not noexcept: moving a `boost::multi_index_container` allocates the header of the new container, which can throw.
     ColumnsDescription(ColumnsDescription && other) /// NOLINT(hicpp-noexcept-move,performance-noexcept-move-constructor)
-        : columns(std::move(other.columns)), subcolumns(std::move(other.subcolumns)), get_cache(std::move(other.get_cache)) {}
+        : columns(std::move(other.columns))
+        , subcolumns(std::move(other.subcolumns))
+        , share_nested_offsets(other.share_nested_offsets)
+        , get_cache(std::move(other.get_cache))
+    {
+    }
     ColumnsDescription & operator=(const ColumnsDescription & other);
     ColumnsDescription & operator=(ColumnsDescription && other) noexcept;
 
@@ -326,6 +332,9 @@ public:
         return columns.empty();
     }
 
+    bool sharesNestedOffsets() const { return share_nested_offsets; }
+    void setSharesNestedOffsets(bool share_nested_offsets_) { share_nested_offsets = share_nested_offsets_; }
+
     VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 
     /// Keep the sequence of columns and allow to lookup by name.
@@ -352,6 +361,10 @@ private:
     ///
     /// While nested columns have form like foo.bar
     SubcolumnsContainter subcolumns;
+
+    /// False for a `MergeTree` table with `share_nested_offsets = 0`: `n.a` and `n.b` are independent columns there.
+    /// Set by the table, neither serialized nor compared.
+    bool share_nested_offsets = true;
 
     void modifyColumnOrder(const String & column_name, const String & after_column, bool first);
     void addSubcolumnsToList(NamesAndTypesList & source_list, const GetColumnsOptions & options) const;
@@ -416,7 +429,7 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// from the expression; their expressions must not reference virtual columns.
 /// With `reject_always_failing_defaults`, `validateColumnsDefaultsAndGetSampleBlock` also rejects the defaults that fail
 /// every time they are computed.
-/// share_nested_offsets = false: the table keeps `n.*` arrays independent, so `n` does not resolve.
+/// `share_nested_offsets` is `ColumnsDescription::sharesNestedOffsets` of the table.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool share_nested_offsets = true);
 Block validateColumnsDefaultsAndGetSampleBlock(
     ASTPtr default_expr_list,

@@ -294,6 +294,7 @@ ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & ot
     {
         columns = other.columns;
         subcolumns = other.subcolumns;
+        share_nested_offsets = other.share_nested_offsets;
         invalidateGetCache();
     }
     return *this;
@@ -305,6 +306,7 @@ ColumnsDescription & ColumnsDescription::operator=(ColumnsDescription && other) 
     {
         columns = std::move(other.columns);
         subcolumns = std::move(other.subcolumns);
+        share_nested_offsets = other.share_nested_offsets;
         /// Steal the cache from `other`: it is consistent with the columns we just moved.
         /// Lock `*this` only; `other` is moved-from and has no concurrent users by contract.
         std::lock_guard lock(get_cache_mutex);
@@ -1945,7 +1947,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     detectRecursiveDefaultCycles(default_expr_list, default_column_names);
 
     ColumnsDescription fake_column_descriptions(all_columns);
-    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions, nullptr, false, share_nested_offsets);
+    fake_column_descriptions.setSharesNestedOffsets(share_nested_offsets);
+    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
 
     GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
