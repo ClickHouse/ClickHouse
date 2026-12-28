@@ -3751,7 +3751,7 @@ SELECT * FROM mv;
 
 When the same statement changes the SQL security with `MODIFY SQL SECURITY`, these grants are required for the new SQL security instead of the old one.
 
-For a materialized view with a `TO` table, the new query is checked against the columns of that table, so the statement also requires `SHOW COLUMNS` on it. Any grant on the columns of a table, such as `INSERT`, includes it.
+Since version 27.1, the new query of a materialized view with a `TO` table is checked against the columns of that table, so the statement also requires `SHOW COLUMNS` on it. Any grant on the columns of a table, such as `INSERT`, includes it.
 
 If the `TO` table is an `Alias`, the statement requires `SHOW COLUMNS` on every table the alias resolves through. If the view is altered through an `Alias`, it also requires `ALTER` on every table that alias resolves through.
 
