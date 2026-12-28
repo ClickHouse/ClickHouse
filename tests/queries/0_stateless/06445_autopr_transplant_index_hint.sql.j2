@@ -50,6 +50,18 @@ WHERE (indexHint(if(swap, o.k >= '03', o.k < '05')) AND o.k < '08')
 SETTINGS log_comment = 'swap_{{ i }}';
 {% endfor %}
 
+-- One hint node used in several places: once `if` is folded, `hint_a` is used twice and `hint_b` once, or the other way
+-- round. Not folded to `hint_b`, the query reads every row; folded to it, the 9700 rows from `0300` and at most a
+-- granule more.
+{% for i in range(16) -%}
+WITH cityHash64(generateRandomStructure()) % 2 = 1 AS to_b, indexHint(o.k < '05') AS hint_a, indexHint(o.k >= '03') AS hint_b
+SELECT if(to_b, count() BETWEEN 9700 AND 9827, count() = 10000)
+FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
+JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
+WHERE (hint_a AND o.k < '00') OR (if(to_b, hint_b, hint_a) AND o.k < '08') OR (hint_b AND o.k >= '02')
+SETTINGS log_comment = 'shared_{{ i }}';
+{% endfor %}
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -59,7 +71,7 @@ SELECT splitByChar('_', log_comment)[1] AS group, sum(ProfileEvents['AutoParalle
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%')
+  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%')
   AND query_id = initial_query_id
 GROUP BY group
 ORDER BY group;

@@ -673,26 +673,30 @@ FindSingleNodeReadByOccurrence makeSingleNodeReadFinder(QueryPlan::Node & single
 
 using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree *, UnorderedSetWithMemoryTracking<UInt128>>;
 
-/// The hash of a condition, as index analysis reads it. The predicate of an `indexHint` is in the hint's own DAG, not
-/// among the children of its node, and a build-independent hash leaves it out (see `ActionsDAG::Node::updateHash`).
-/// So the predicate of each hint is hashed in the order the walk meets the hints, which is the same for two conditions
-/// whose hashes without the hints are equal: a hint keeps its place, as in `indexHint(a) AND x OR indexHint(b) AND y`.
+/// The hash of a condition, as index analysis reads it: built like `ActionsDAG::Node::updateHash`, except that the node
+/// of an `indexHint` hashes its predicate too. That predicate is in the hint's own DAG, not among the children of its
+/// node, and a build-independent hash leaves it out (see `ActionsDAG::Node::updateHash`).
 UInt128 hashCondition(const ActionsDAG::Node & condition)
 {
-    SipHash hash;
-    /// With the values of large constants: each analysis folds a constant on its own, so the columns
-    /// holding them differ even when the values are equal. This runs only once the plan was chosen.
-    condition.updateHash(
-        hash,
-        /*build_independent=*/true,
-        /*input_header=*/nullptr,
-        /*with_variable_size_constant_values=*/true,
-        /*for_autopr_plan_matching=*/true);
-
-    visitReachableNodes(
+    std::unordered_map<const ActionsDAG::Node *, UInt128> hashes;
+    computeForNodes(
         {&condition},
+        hashes,
         [&](const ActionsDAG::Node * node)
         {
+            SipHash hash;
+            /// With the values of large constants: each analysis folds a constant on its own, so the columns
+            /// holding them differ even when the values are equal. This runs only once the plan was chosen.
+            node->updateOwnHash(
+                hash,
+                /*build_independent=*/true,
+                /*input_header=*/nullptr,
+                /*with_variable_size_constant_values=*/true,
+                /*for_autopr_plan_matching=*/true);
+            hash.update(node->children.size());
+            for (const auto * child : node->children)
+                hash.update(hashes.at(child));
+
             if (node->type == ActionsDAG::ActionType::FUNCTION)
             {
                 if (const auto * index_hint = FunctionIndexHint::tryGet(node->function_base))
@@ -700,16 +704,12 @@ UInt128 hashCondition(const ActionsDAG::Node & condition)
                     const auto & hint_predicates = index_hint->getActions().getOutputs();
                     hash.update(hint_predicates.size());
                     for (const auto * hint_predicate : hint_predicates)
-                    {
-                        const auto hint_hash = hashCondition(*hint_predicate);
-                        hash.update(hint_hash.items[0]);
-                        hash.update(hint_hash.items[1]);
-                    }
+                        hash.update(hashCondition(*hint_predicate));
                 }
             }
-            return VisitResult::Continue;
+            return hash.get128();
         });
-    return hash.get128();
+    return hashes.at(&condition);
 }
 
 /// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
