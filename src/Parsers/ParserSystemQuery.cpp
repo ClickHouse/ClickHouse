@@ -243,12 +243,12 @@ enum class SystemQueryTargetType : uint8_t
         }
         else
             return false;
-
-        if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
-            res->with_tables = true;
     }
     else
         res->is_drop_whole_replica = true;
+
+    if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
+        res->with_tables = true;
 
     return true;
 }
@@ -833,19 +833,25 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                 return false;
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
-            /// SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster] [FOR TABLE [db.]table]
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
 
+            const bool prewarm = res->type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE;
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {
-                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
+                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected)
+                    || !parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
                     return false;
-                if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+
+                if (prewarm && ParserKeyword{Keyword::INDEX}.ignore(pos, expected)
+                    && !ParserIdentifier{}.parse(pos, res->index, expected))
                     return false;
             }
+            else if (prewarm)
+                return false;
             break;
         }
         case Type::CLEAR_FILESYSTEM_CACHE:
@@ -1256,6 +1262,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         res->children.push_back(res->database);
     if (res->table)
         res->children.push_back(res->table);
+    if (res->index)
+        res->children.push_back(res->index);
     if (res->query_settings)
         res->children.push_back(res->query_settings);
 
@@ -1437,6 +1445,20 @@ With `FOR TABLE`, only the cache entries of the given `MergeTree` table are remo
 
 Requires the `SYSTEM DROP VECTOR SIMILARITY INDEX CACHE` privilege for all or a single table.
 
+## SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE {#prewarm-vector-similarity-index-cache}
+
+Loads HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache) before the first search.
+Use `INDEX` to preload a single index.
+
+Prewarming stops when the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its capacity or its entry limit.
+Loads already in progress can exceed the threshold and evict cached granules.
+
+Requires the `SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE` privilege on the table.
+
+```sql
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
+```
+
 ## SYSTEM CLEAR|DROP CONNECTIONS CACHE {#drop-connections-cache}
 
 Clears the cache of HTTP connection pools used for outgoing connections.
@@ -1529,15 +1551,26 @@ The fourth one is useful to remove metadata of dead replica when all other repli
 
 ## SYSTEM DROP DATABASE REPLICA {#drop-database-replica}
 
-Dead replicas of `Replicated` databases can be dropped using following syntax:
+Removes an inactive replica of a `Replicated` database from Keeper.
 
 ```sql
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM DATABASE database;
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'];
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPATH '/path/to/table/in/zk';
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name']
+    [FROM DATABASE database | FROM ZKPATH '/path/to/database/in/zk'] [WITH TABLES];
 ```
 
-Similar to `SYSTEM DROP REPLICA`, but removes the `Replicated` database replica path from ZooKeeper when there's no database to run `DROP DATABASE`. Please note that it does not remove `ReplicatedMergeTree` replicas (so you may need `SYSTEM DROP REPLICA` as well). Shard and replica names are the names that were specified in `Replicated` engine arguments when creating the database. Also, these names can be obtained from `database_shard_name` and `database_replica_name` columns in `system.clusters`. If the `FROM SHARD` clause is missing, then `replica_name` must be a full replica name in `shard_name|replica_name` format.
+Use `FROM DATABASE` to name a local database or `FROM ZKPATH` to specify its Keeper path when the database is no longer available locally.
+If you omit both clauses, the command applies to all `Replicated` databases on the server.
+
+Use the shard and replica names from the `Replicated` engine arguments or the `database_shard_name` and `database_replica_name` columns of `system.clusters`.
+If you omit `FROM SHARD`, specify the full replica name as `shard_name|replica_name`.
+
+By default, the command leaves `ReplicatedMergeTree` table replicas in Keeper.
+Add `WITH TABLES` to remove table replicas whose name matches the replica name as written in the query.
+For example, the following command removes table replicas named `r1` from `db` and then removes the database replica `s1|r1`.
+
+```sql
+SYSTEM DROP DATABASE REPLICA 'r1' FROM SHARD 's1' FROM DATABASE db WITH TABLES;
+```
 
 ## SYSTEM CLEAR|DROP UNCOMPRESSED CACHE {#drop-uncompressed-cache}
 
@@ -2675,8 +2708,9 @@ SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
 SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...] [WITH TABLES]
 SYSTEM FLUSH LOGS [table [, ...]]
 SYSTEM FLUSH ASYNC INSERT QUEUE [[db.]table [, ...]]
 SYSTEM FLUSH DISTRIBUTED [db.]name

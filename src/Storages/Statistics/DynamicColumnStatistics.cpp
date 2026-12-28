@@ -34,13 +34,13 @@ void DynamicColumnStatistics::serializeBody(WriteBuffer & buf, StatisticsFileVer
         return;
 
     /// Statistics built for an older version have no types: an empty incomplete list says that.
-    writeIntBinary(static_cast<UInt8>(has_types_statistics && complete), buf);
+    writeBinaryLittleEndian(static_cast<UInt8>(has_types_statistics && complete), buf);
     writeVarUInt(types_statistics.size(), buf);
     for (const auto & [type_name, type_stats] : types_statistics)
     {
         writeStringBinary(type_name, buf);
         writeVarUInt(type_stats->rows, buf);
-        writeIntBinary(type_stats->getStatTypesMask(), buf);
+        writeBinaryLittleEndian(type_stats->getStatTypesMask(), buf);
         type_stats->serializeStats(buf, version);
     }
 }
@@ -55,7 +55,7 @@ bool DynamicColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVe
         return true;
 
     UInt8 is_complete = 0;
-    readIntBinary(is_complete, buf);
+    readBinaryLittleEndian(is_complete, buf);
     complete = is_complete != 0;
 
     UInt64 num_types = 0;
@@ -70,7 +70,7 @@ bool DynamicColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVe
         auto type_stats = std::make_shared<ColumnStatistics>(type_desc);
         readVarUInt(type_stats->rows, buf);
         UInt64 stat_types_mask = 0;
-        readIntBinary(stat_types_mask, buf);
+        readBinaryLittleEndian(stat_types_mask, buf);
 
         /// A type unknown to this version: its statistics are skipped, and its values are not counted.
         if (!type_desc.data_type)
@@ -80,7 +80,7 @@ bool DynamicColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVe
                 if (!(stat_types_mask & (1ULL << bit)))
                     continue;
                 UInt64 stat_size = 0;
-                readIntBinary(stat_size, buf);
+                readBinaryLittleEndian(stat_size, buf);
                 buf.ignore(stat_size);
             }
             complete = false;

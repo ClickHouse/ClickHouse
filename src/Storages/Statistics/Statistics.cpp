@@ -34,6 +34,8 @@
 #include <Common/logger_useful.h>
 #include <Common/ServerOwnedMemory.h>
 
+#include <bit>
+
 #include "config.h" /// USE_DATASKETCHES
 
 namespace DB
@@ -117,7 +119,7 @@ void StatisticsUtils::serializeBounds(const Field & min, const Field & max, cons
         mask |= BoundsMask::HasMin;
     if (!max.isNull())
         mask |= BoundsMask::HasMax;
-    writeIntBinary(mask, buf);
+    writeBinaryLittleEndian(mask, buf);
 
     const auto serialization = data_type.getDefaultSerialization();
     const auto settings = getBoundsFormatSettings();
@@ -130,7 +132,7 @@ void StatisticsUtils::serializeBounds(const Field & min, const Field & max, cons
 void StatisticsUtils::deserializeBounds(Field & min, Field & max, const IDataType & data_type, ReadBuffer & buf)
 {
     UInt8 mask = 0;
-    readIntBinary(mask, buf);
+    readBinaryLittleEndian(mask, buf);
     if (mask & ~(BoundsMask::HasMin | BoundsMask::HasMax))
         throw Exception(
             ErrorCodes::ILLEGAL_STATISTICS,
@@ -750,14 +752,25 @@ void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion versio
     if (version < StatisticsFileVersion::V4 || version > StatisticsFileVersion::V6)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write statistics file of version {}", static_cast<UInt16>(version));
 
-    writeIntBinary(version, buf);
+    writeBinaryLittleEndian(static_cast<UInt16>(version), buf);
     serializeBody(buf, version);
 }
 
 ColumnStatisticsPtr ColumnStatistics::deserialize(ReadBuffer & buf, const DataTypePtr & data_type)
 {
     UInt16 version_raw{};
-    readIntBinary(version_raw, buf);
+    readBinaryLittleEndian(version_raw, buf);
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        /// Old s390x files contain native-order counters and aggregate states. The statistics are
+        /// optional, so ignore them like statistics for a stale column type until rematerialized.
+        const auto old_version = static_cast<StatisticsFileVersion>(std::byteswap(version_raw));
+        if (old_version >= StatisticsFileVersion::V1 && old_version <= StatisticsFileVersion::V5)
+        {
+            LOG_TRACE(getLogger("ColumnStatistics"), "Skipping legacy big-endian statistics until rematerialized");
+            return nullptr;
+        }
+    }
     const auto version = static_cast<StatisticsFileVersion>(version_raw);
 
     if (version < StatisticsFileVersion::V1 || version > StatisticsFileVersion::V6)
@@ -785,11 +798,11 @@ void ColumnStatistics::serializeBody(WriteBuffer & buf, StatisticsFileVersion ve
     ///       UInt64  stat_size
     ///       <stat_size> bytes of per-statistics payload
     /// The per-stat size prefix lets a reader skip statistics types it doesn't recognize.
-    writeIntBinary(getStatTypesMask(), buf);
+    writeBinaryLittleEndian(getStatTypesMask(), buf);
     writeStringBinary(stats_desc.data_type->getName(), buf);
 
     /// As the column row count is always useful, save it in any case
-    writeIntBinary(rows, buf);
+    writeBinaryLittleEndian(rows, buf);
 
     serializeStats(buf, version);
 }
@@ -803,7 +816,7 @@ void ColumnStatistics::serializeStats(WriteBuffer & buf, StatisticsFileVersion v
     {
         if (std::optional<UInt64> serialized_size = stat_ptr->getSerializedSize(version))
         {
-            writeIntBinary(*serialized_size, buf);
+            writeBinaryLittleEndian(*serialized_size, buf);
 
             const auto count_before = buf.count();
             stat_ptr->serialize(buf, version);
@@ -822,7 +835,7 @@ void ColumnStatistics::serializeStats(WriteBuffer & buf, StatisticsFileVersion v
         stat_ptr->serialize(temp_buf, version);
         temp_buf.finalize();
 
-        writeIntBinary(static_cast<UInt64>(temp_data.size()), buf);
+        writeBinaryLittleEndian(static_cast<UInt64>(temp_data.size()), buf);
         buf.write(temp_data.data(), temp_data.size());
     }
 }
@@ -847,7 +860,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::createBasicFromSummary(
 bool ColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVersion version)
 {
     UInt64 stat_types_mask = 0;
-    readIntBinary(stat_types_mask, buf);
+    readBinaryLittleEndian(stat_types_mask, buf);
 
     const auto & factory = MergeTreeStatisticsFactory::instance();
     const auto & data_type = stats_desc.data_type;
@@ -879,7 +892,7 @@ bool ColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVersion v
             }
         }
 
-        readIntBinary(rows, buf);
+        readBinaryLittleEndian(rows, buf);
         deserializeStats(buf, version, stat_types_mask);
         return true;
     }
@@ -893,7 +906,7 @@ bool ColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVersion v
     }
     stats_desc.types_to_desc = factory.get(stat_types, data_type);
     stats = factory.get(stats_desc)->stats;
-    readIntBinary(rows, buf);
+    readBinaryLittleEndian(rows, buf);
 
     for (const auto & [_, desc] : stats)
         desc->deserialize(buf, version);
@@ -911,7 +924,7 @@ void ColumnStatistics::deserializeStats(ReadBuffer & buf, StatisticsFileVersion 
             continue;
 
         UInt64 stat_size = 0;
-        readIntBinary(stat_size, buf);
+        readBinaryLittleEndian(stat_size, buf);
 
         /// A statistics type of a newer version. The statistics of the types of a `Dynamic` column follow, so it is
         /// skipped by its size.
