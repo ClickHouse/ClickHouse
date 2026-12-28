@@ -123,6 +123,7 @@ private:
         friend class CPULeaseAllocation;
         CPULeaseAllocationPtr parent; // Hold allocation to enforce destruction order
         UInt64 last_report_ns = 0; // Last time when the slot was renewed or started
+        UInt64 consumer_thread_id = 0; // The thread that runs on the slot, 0 before startConsumption()
     };
 
     /// Represents a resource request for a cpu slot.
