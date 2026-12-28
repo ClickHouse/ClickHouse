@@ -1620,11 +1620,11 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
     };
 
     /// The input to the codec is the serialized little-endian stream on all hosts.
-    std::array<UInt64, 64> u64_nb16;
-    std::array<UInt64, 64> u64_nb20;
-    std::array<UInt64, 64> u64_nb64;
-    std::array<Int64, 64> i64_sign;
-    std::array<UInt32, 64> u32_nb16;
+    std::array<UInt64, 64> u64_nb16{};
+    std::array<UInt64, 64> u64_nb20{};
+    std::array<UInt64, 64> u64_nb64{};
+    std::array<Int64, 64> i64_sign{};
+    std::array<UInt32, 64> u32_nb16{};
     for (size_t i = 0; i < 64; ++i)
     {
         unalignedStoreLittleEndian<UInt64>(&u64_nb16[i], i * 613 + 7);
