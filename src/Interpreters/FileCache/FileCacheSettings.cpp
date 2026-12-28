@@ -108,15 +108,13 @@ bool FileCacheSettings::operator==(const FileCacheSettings & settings) const noe
 {
     /// Compare the values of all settings. The comparison of `BaseSettings` looks only at the changed ones,
     /// so an implicit default would not be equal to the same value set explicitly.
-    const auto left = impl->all();
-    const auto right = settings.impl->all();
-
-    auto r = right.begin();
-    for (const auto & l : left)
+    const auto other_settings = settings.impl->all();
+    auto other_setting = other_settings.begin();
+    for (const auto & setting : impl->all())
     {
-        if (l != *r)
+        if (setting != *other_setting)
             return false;
-        ++r;
+        ++other_setting;
     }
     return true;
 }
