@@ -275,6 +275,17 @@ TEST_P(ReadPipelineExecutorLocalFileTest, MissingFile)
     check(removed_pipeline);
 }
 
+TEST_P(ReadPipelineExecutorLocalFileTest, NotRegularFileFallsBack)
+{
+    fs::create_symlink("/dev/null", root / "a");
+
+    ReadPipeline pipeline;
+    disk->prepareRead("a", getSettings(), /*read_hint=*/ {}, pipeline);
+    auto buf = pipeline.build();
+    EXPECT_EQ(dynamic_cast<PipelineReadBuffer *>(buf.get()), nullptr);
+    EXPECT_TRUE(buf->eof());
+}
+
 /// The key of the page cache has the version of the file that `prepareRead` saw.
 TEST_P(ReadPipelineExecutorLocalFileTest, PageCacheIsNotUsedForReplacedFile)
 {

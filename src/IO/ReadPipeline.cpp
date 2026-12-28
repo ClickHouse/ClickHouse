@@ -249,6 +249,13 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     bool use_memory_cache = memory_cache && memory_cache->page_cache_settings.cache;
     if (const auto * local_src = std::get_if<LocalFileSource>(&source->source))
     {
+        /// The executor needs the size of the file and positional reads, a pipe has neither.
+        if (!local_src->version)
+        {
+            LOG_DEBUG(log, "use_reader_executor: falling back to the legacy read path (not a regular file)");
+            return nullptr;
+        }
+
         LOG_DEBUG(log, "build: using ReaderExecutor for local file, {} objects, path={}",
             objects.size(), local_src->path);
         auto local_reader = std::make_shared<LocalSourceReader>(settings);

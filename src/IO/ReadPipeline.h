@@ -113,7 +113,7 @@ public:
     void setSource(ObjectStoragePtr storage, StoredObjects objects, const ReadSettings & read_settings, std::optional<size_t> read_hint = {});
 
     /// Set source from a local file path.
-    /// @param version  The version of the file that the key of the memory cache is made of.
+    /// @param version  The version of the file that the key of the memory cache is made of. Not set if it is not a regular file.
     void setLocalFileSource(
         String path,
         StoredObjects objects,
