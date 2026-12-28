@@ -36,4 +36,33 @@ $CLICKHOUSE_CLIENT --user $user -m -q "SELECT id FROM join_table; -- { serverErr
 $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table', 'payload', 1); -- { serverError ACCESS_DENIED }"
 
 
+# `joinGet` through an `Alias` needs the same access as a read through it: on the alias and on the `Join` table.
+$CLICKHOUSE_CLIENT -m -q "
+DROP TABLE IF EXISTS join_table_alias;
+CREATE TABLE join_table_alias ENGINE = Alias('join_table');
+REVOKE ALL ON *.* FROM $user;
+GRANT SELECT ON $db.join_table_alias TO $user;
+"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'secret', 1); -- { serverError ACCESS_DENIED }"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet(join_table_alias, 'secret', 1); -- { serverError ACCESS_DENIED }"
+
+$CLICKHOUSE_CLIENT -m -q "REVOKE SELECT ON $db.join_table_alias FROM $user; GRANT SELECT ON $db.join_table TO $user;"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'secret', 1); -- { serverError ACCESS_DENIED }"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet(join_table_alias, 'secret', 1); -- { serverError ACCESS_DENIED }"
+
+$CLICKHOUSE_CLIENT -m -q "GRANT SELECT ON $db.join_table_alias TO $user"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'secret', 1), joinGetOrNull(join_table_alias, 'secret', 1)"
+
+for table in join_table_alias join_table; do
+    $CLICKHOUSE_CLIENT -m -q "REVOKE SELECT(secret) ON $db.$table FROM $user;"
+    $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'secret', 1); -- { serverError ACCESS_DENIED }"
+    $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'payload', 1)"
+    $CLICKHOUSE_CLIENT -m -q "GRANT SELECT ON $db.$table TO $user"
+done
+
+$CLICKHOUSE_CLIENT -m -q "REVOKE SELECT(id) ON $db.join_table_alias FROM $user;"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'payload', 1); -- { serverError ACCESS_DENIED }"
+
+$CLICKHOUSE_CLIENT -m -q "DROP TABLE join_table_alias"
+
 $CLICKHOUSE_CLIENT -m -q "DROP USER $user"

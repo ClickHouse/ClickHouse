@@ -4,6 +4,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Access/Common/AccessType.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <optional>
 
 namespace DB
@@ -50,6 +51,12 @@ public:
     /// Get the target storage this alias points to
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
     StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
+
+    /// The table at the end of the chain of aliases that starts at `storage` (`storage` itself if it is not an `Alias`), or
+    /// nullptr for a cyclic chain. With a `query_context`, `SHOW_TABLES` is checked on each target before its lookup, as in
+    /// `read`. The caller checks its access to the aliases, returned in `alias_ids`.
+    static StoragePtr resolveChain(
+        StoragePtr storage, const ContextPtr & query_context, VectorWithMemoryTracking<StorageID> * alias_ids = nullptr);
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
