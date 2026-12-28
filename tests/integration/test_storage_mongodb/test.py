@@ -1394,16 +1394,17 @@ def test_where_string_reader_javascript_and_keys(mongo_reader_table, column_type
         "notEmpty(s)",
         "s = ''",
     ):
-        query = f"SELECT id FROM {{}} WHERE {predicate} ORDER BY id"
-        expected = node.query(query.format(reference))
+        expected = node.query(
+            f"SELECT id FROM {reference} WHERE {predicate} ORDER BY id"
+        )
         for source in sources:
             assert (
                 node.query(
-                    query.format(source),
+                    f"SELECT id FROM {source} WHERE {predicate} ORDER BY id",
                     settings={"mongodb_throw_on_unsupported_query": 1},
                 )
                 == expected
-            ), (query, source)
+            ), (predicate, source)
     assert node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {reference} WHERE s = 'a' ORDER BY id)") == "[1,6]\n"
 
 
