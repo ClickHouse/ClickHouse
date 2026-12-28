@@ -26,13 +26,16 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageDummy.h>
@@ -112,6 +115,49 @@ namespace MergeTreeSetting
 
 namespace
 {
+
+/// The `ALIAS` columns that the expressions evaluated on insert (`DEFAULT`, `MATERIALIZED`, `EPHEMERAL`) use, directly or
+/// through other `ALIAS` columns. Such an `ALIAS` is expanded on insert, where the `EPHEMERAL` columns are visible, while
+/// on read a name of an `EPHEMERAL` column in it means the stored subcolumn of the same name. The names are matched
+/// without analysis, so the result can have extra columns.
+NameSet getAliasesUsedOnInsert(const ColumnsDescription & columns)
+{
+    NameSet aliases;
+    for (const auto & column : columns)
+        if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression)
+            aliases.insert(column.name);
+
+    NameSet result;
+    if (aliases.empty())
+        return result;
+
+    VectorWithMemoryTracking<const IAST *> to_visit;
+    for (const auto & column : columns)
+        if (column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.expression)
+            to_visit.push_back(column.default_desc.expression.get());
+
+    while (!to_visit.empty())
+    {
+        const IAST * expression = to_visit.back();
+        to_visit.pop_back();
+        IdentifierNameSet identifiers;
+        expression->collectIdentifierNames(identifiers);
+        for (const auto & identifier : identifiers)
+        {
+            for (const auto & alias : aliases)
+            {
+                if (result.contains(alias))
+                    continue;
+                if (identifier == alias || (identifier.size() > alias.size() && identifier.starts_with(alias) && identifier[alias.size()] == '.'))
+                {
+                    result.insert(alias);
+                    to_visit.push_back(columns.get(alias).default_desc.expression.get());
+                }
+            }
+        }
+    }
+    return result;
+}
 
 /// Whether the two names name one setting: a `MergeTree` or a `DataLakeStorageSettings` setting can have several names.
 bool isSameSetting(const String & left, const String & right)
@@ -1415,14 +1461,52 @@ void AlterCommand::apply(
     {
         if (should_skip_column_operation(column_name))
             return;
+        /// A query that runs again a DDL that its initiator has committed does not check it: the initiator has accepted the
+        /// query, maybe with a version that did not have the check, and the replica has to store the same expressions as the
+        /// initiator.
+        const bool is_secondary_replay = isSecondaryDDLReplay(context);
+
+        /// An `ALIAS` is evaluated on read, where `EPHEMERAL` columns are not visible: if a stored subcolumn has the name of the
+        /// renamed `EPHEMERAL` column, the name in an `ALIAS` means this subcolumn, which the rename does not change. But an
+        /// `ALIAS` used by an expression evaluated on insert means the `EPHEMERAL` column there, and a rename cannot keep both.
+        bool skip_aliases = false;
+        if (metadata.columns.has(column_name) && metadata.columns.get(column_name).default_desc.kind == ColumnDefaultKind::Ephemeral)
+        {
+            auto readable = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
+            skip_aliases = readable && readable->isSubcolumn();
+        }
+        if (skip_aliases)
+        {
+            RenameColumnData check_data{column_name, rename_to};
+            for (const auto & alias : getAliasesUsedOnInsert(metadata.columns))
+            {
+                auto expression = metadata.columns.get(alias).default_desc.expression->clone();
+                const auto hash_before = expression->getTreeHash(/*ignore_aliases=*/ false);
+                RenameColumnVisitor(check_data).visit(expression);
+                if (expression->getTreeHash(/*ignore_aliases=*/ false) == hash_before)
+                    continue;
+
+                /// The initiator of a committed query that is run again has accepted the rename, so it is a version without
+                /// this check, which renames the name in all `ALIAS` columns. The replica has to make the same expressions.
+                if (is_secondary_replay)
+                {
+                    skip_aliases = false;
+                    break;
+                }
+
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot rename column {} to {}: the ALIAS column {} uses this name and an expression evaluated on insert "
+                    "uses the ALIAS column. On read the name means the subcolumn {}, on insert it means the EPHEMERAL column, "
+                    "and the rename cannot keep both",
+                    backQuote(column_name), backQuote(rename_to), backQuote(alias), backQuote(column_name));
+            }
+        }
+
         metadata.columns.rename(column_name, rename_to);
         RenameColumnData rename_data{column_name, rename_to};
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
 
-        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
-        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
-        /// that did not have the check, and the replica has to store the same expressions as the initiator.
-        const bool is_secondary_replay = isSecondaryDDLReplay(context);
+        /// A rename that changes what a name inside a lambda refers to is refused, unless it is a secondary replay.
         auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
@@ -1430,7 +1514,7 @@ void AlterCommand::apply(
             else
                 renameColumnInStoredExpression(expression, data, is_ttl);
         };
-        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay, skip_aliases);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
@@ -1991,6 +2075,33 @@ NameSet AlterCommands::getAddedIndexNames(const IndicesDescription & existing) c
     return added;
 }
 
+NameSet AlterCommands::getAddedProjectionNames(const ProjectionsDescription & existing) const
+{
+    NameSet present;
+    for (const auto & projection : existing)
+        present.insert(projection.name);
+
+    NameSet added;
+    for (const AlterCommand & command : *this)
+    {
+        if (command.ignore)
+            continue;
+
+        if (command.type == AlterCommand::ADD_PROJECTION)
+        {
+            /// Otherwise `AlterCommand::apply` either skips it, with `IF NOT EXISTS`, or throws.
+            if (present.insert(command.projection_name).second)
+                added.insert(command.projection_name);
+        }
+        else if (command.type == AlterCommand::DROP_PROJECTION && !command.partition && !command.clear)
+        {
+            present.erase(command.projection_name);
+            added.erase(command.projection_name);
+        }
+    }
+    return added;
+}
+
 void AlterCommands::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
@@ -2482,6 +2593,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    auto check_codec_is_applied = [&](const AlterCommand & command)
+    {
+        if (isSecondaryDDLReplay(context))
+            return;
+        /// An `Alias` forwards the ALTER to the last table of its chain.
+        StoragePtr storage = table;
+        if (const auto * alias = table->as<StorageAlias>())
+        {
+            const auto [target_database, target_table] = alias->getTargetChain().back();
+            storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
+        }
+        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+    };
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
+    DataTypeValidationSettings type_name_depth_settings;
+    type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];
@@ -2558,6 +2687,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             if (command.codec)
             {
+                check_codec_is_applied(command);
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
@@ -2574,13 +2704,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 column.default_desc.kind = command.default_kind;
             }
 
-            /// Advance the working snapshot with the exact columns apply() would materialize
+            /// Advance the working snapshot with the exact columns, defaults included, that `apply` would materialize
             /// (flatten_nested expansion), not a synthetic top-level `n`, so a later command in the
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
             for (auto & col : columnsAddedByAlter(all_columns, column, context, command.if_not_exists, share_nested))
             {
                 if (col.default_desc.expression)
                     new_default_columns.insert(col.name);
+                validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
             }
         }
@@ -2623,6 +2754,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized);
                 if (all_columns.hasAlias(column_name) && !becomes_physical)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot specify codec for column type ALIAS");
+                check_codec_is_applied(command);
                 /// The type is optional here, and a codec can resolve differently per type, so
                 /// validate against the type the column will have, as `apply` does.
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
@@ -2667,6 +2799,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateDataType(command.data_type, type_name_depth_settings);
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
@@ -2753,32 +2886,76 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
-                        /// Types only: aliases are not expanded, as each one is checked on its own.
-                        auto dummy_storage
-                            = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(all_columns.getAll()));
-                        auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
+                        /// The analyzer expands an `ALIAS`: one set by this `ALTER` can read a column that a later command adds.
+                        ColumnsDescription checked_columns = all_columns;
+                        for (const auto & checked_column : all_columns)
+                            if (new_default_columns.contains(checked_column.name) && checked_column.default_desc.kind == ColumnDefaultKind::Alias)
+                                checked_columns.modify(checked_column.name, [](ColumnDescription & description) { description.default_desc = {}; });
+                        /// An expression evaluated on insert (`DEFAULT`, `MATERIALIZED`) can read `EPHEMERAL` columns. An `ALIAS` is
+                        /// evaluated on read, where a name of an `EPHEMERAL` column means the stored subcolumn of the same name. If
+                        /// there is no such subcolumn, the name can only mean the `EPHEMERAL` column, which the `ALIAS` depends on.
+                        auto insert_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, checked_columns.withEphemeralColumnsAsOrdinary());
+                        auto insert_table_expression = std::make_shared<TableNode>(insert_storage, execution_context);
+                        ColumnsDescription read_columns = checked_columns;
+                        for (const auto & ephemeral : checked_columns.getEphemeral())
+                        {
+                            auto readable = checked_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, ephemeral.name);
+                            if (!readable || !readable->isSubcolumn())
+                                read_columns.modify(ephemeral.name, [](ColumnDescription & description) { description.default_desc = {}; });
+                        }
+                        auto read_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, read_columns);
+                        auto read_table_expression = std::make_shared<TableNode>(read_storage, execution_context);
+                        auto get_selected_columns = [&](const ASTPtr & ast, const std::shared_ptr<TableNode> & table_expression_node)
+                        {
+                            auto expression = buildQueryTree(ast->clone(), execution_context);
+                            QueryAnalyzer analyzer(true);
+                            analyzer.resolve(expression, table_expression_node, execution_context);
+                            GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
+                            auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
+                            collectSetsAndSourceColumns(expression, planner_context);
+                            Names result;
+                            if (const auto * table_expression = planner_context->getTableExpressionDataOrNull(table_expression_node))
+                                result = table_expression->getSelectedColumnsNames();
+                            return result;
+                        };
                         for (const ColumnDescription & column : all_columns)
                         {
                             /// The final check resolves new defaults against the columns that this `ALTER` leaves.
                             if (new_default_columns.contains(column.name))
                                 continue;
 
-                            if (const auto & default_expression = column.default_desc.expression)
+                            const auto & default_expression = column.default_desc.expression;
+                            if (!default_expression)
+                                continue;
+
+                            const bool is_alias = column.default_desc.kind == ColumnDefaultKind::Alias;
+                            const auto & table_expression_node = is_alias ? read_table_expression : insert_table_expression;
+                            /// An `ALIAS` used by an expression evaluated on insert is expanded there, with the `EPHEMERAL` columns
+                            /// visible: follow such `ALIAS` columns and analyze them in the same way.
+                            VectorWithMemoryTracking<ASTPtr> to_analyze{default_expression};
+                            NameSet followed_aliases;
+                            while (!to_analyze.empty())
                             {
-                                auto expression = buildQueryTree(default_expression->clone(), execution_context);
-                                QueryAnalyzer analyzer(true);
-                                analyzer.resolve(expression, fake_table_expression, execution_context);
-                                GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
-                                auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
-                                collectSetsAndSourceColumns(expression, planner_context);
-                                if (const auto * table_expression = planner_context->getTableExpressionDataOrNull(fake_table_expression))
+                                auto ast = to_analyze.back();
+                                to_analyze.pop_back();
+                                for (const auto & selected_column : get_selected_columns(ast, table_expression_node))
                                 {
-                                    for (const auto & selected_column : table_expression->getSelectedColumnsNames())
-                                    {
-                                        auto column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, selected_column);
-                                        if (column_name_and_type && column_name_and_type->getNameInStorage() == command.column_name)
-                                            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
-                                    }
+                                    /// For an `ALIAS`, a stored subcolumn takes precedence over an `EPHEMERAL` column of the same name.
+                                    std::optional<NameAndTypePair> column_name_and_type;
+                                    if (is_alias)
+                                        column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, selected_column);
+                                    if (!column_name_and_type)
+                                        column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, selected_column);
+                                    if (!column_name_and_type)
+                                        continue;
+                                    const auto name_in_storage = column_name_and_type->getNameInStorage();
+                                    if (name_in_storage == command.column_name)
+                                        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
+                                    if (is_alias || !followed_aliases.insert(name_in_storage).second)
+                                        continue;
+                                    const auto & used_column = checked_columns.get(name_in_storage);
+                                    if (used_column.default_desc.kind == ColumnDefaultKind::Alias && used_column.default_desc.expression)
+                                        to_analyze.push_back(used_column.default_desc.expression);
                                 }
                             }
                         }
