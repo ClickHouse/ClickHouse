@@ -8,6 +8,7 @@
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/IFileCachePriority.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -117,7 +118,7 @@ namespace DB
         String user_id;
     };
 
-    using FileSegmentSummaryInfoList = std::vector<FileSegmentSummaryInfo>;
+    using FileSegmentSummaryInfoList = VectorWithMemoryTracking<FileSegmentSummaryInfo>;
 
     /// The state of the walk over the queues in `IFileCachePriority::observeFilesystemCache`, shared by all sub-queues.
     /// Under the priority lock, the walk only copies queue entries; their file segments are read after it is released.

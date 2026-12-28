@@ -2906,12 +2906,11 @@ FileSegmentSummaryInfoList FileCache::observeFilesystemCache(
             getName(),
             limit);
 
-    const size_t requested = std::min<UInt64>(query_max_elements, elements_count);
-    if (requested > limit)
+    if (query_max_elements > limit && elements_count > limit)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Requested {} file segments from the filesystem cache '{}', which is more than its `max_observed_elements` ({})",
-            requested,
+            query_max_elements,
             getName(),
             limit);
 

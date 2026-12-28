@@ -16,7 +16,7 @@
 #include <mutex>
 #include <thread>
 
-#include <magic_enum.hpp>
+#include <base/EnumReflection.h>
 
 #include <Core/ServerUUID.h>
 #include <Common/ThreadStatus.h>
@@ -5269,7 +5269,8 @@ try
 
     /// LRU
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), make_settings("observe_lru", FileCachePolicy::LRU, false));
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), make_settings("observe_lru", FileCachePolicy::LRU, false));
         cache.initialize();
         const auto key = FileCacheKey::fromPath("observe_lru_key");
 
@@ -5326,7 +5327,8 @@ try
     {
         auto settings = make_settings("observe_lru_limit", FileCachePolicy::LRU, false);
         settings[FileCacheSetting::max_observed_elements] = 2;
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), settings);
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), settings);
         cache.initialize();
         const auto key = FileCacheKey::fromPath("observe_lru_limit_key");
 
@@ -5346,7 +5348,8 @@ try
 
     /// SLRU
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), make_settings("observe_slru", FileCachePolicy::SLRU, false));
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), make_settings("observe_slru", FileCachePolicy::SLRU, false));
         cache.initialize();
         const auto key = FileCacheKey::fromPath("observe_slru_key");
 
@@ -5401,7 +5404,8 @@ try
 
     /// SplitFileCachePriority (with LRU sub-queues)
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), make_settings("observe_split", FileCachePolicy::LRU, true));
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), make_settings("observe_split", FileCachePolicy::LRU, true));
         cache.initialize();
         const auto data_key = FileCacheKey::fromPath("observe_split_data_key");
         const auto system_key = FileCacheKey::fromPath("observe_split_system_key");
@@ -5455,7 +5459,8 @@ try
 
     /// SplitFileCachePriority with SLRU sub-queues: both the split and the SLRU queue are reported.
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), make_settings("observe_split_slru", FileCachePolicy::SLRU, true));
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), make_settings("observe_split_slru", FileCachePolicy::SLRU, true));
         cache.initialize();
         const auto data_key = FileCacheKey::fromPath("observe_split_slru_data_key");
         const auto system_key = FileCacheKey::fromPath("observe_split_slru_system_key");

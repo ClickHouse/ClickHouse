@@ -16,9 +16,8 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageSnapshot.h>
+#include <base/EnumReflection.h>
 #include <Common/assert_cast.h>
-
-#include <magic_enum.hpp>
 
 #include <optional>
 
@@ -161,20 +160,20 @@ StorageFilesystemCache::StorageFilesystemCache(
 ColumnsDescription StorageFilesystemCache::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"priority_rank", std::make_shared<DataTypeUInt64>(),
+        {"priority_rank", make_intrusive<DataTypeUInt64>(),
          "1-based position of the segment in the output for 'hottest' and 'coldest', i.e. the priority order. "
          "For 'random': distinct, but in no particular order."},
-        {"path", std::make_shared<DataTypeString>(), "The file of the segment on disk, including the `_<size>` suffix of downloaded segments."},
-        {"key", std::make_shared<DataTypeString>(), "Cache key."},
-        {"offset", std::make_shared<DataTypeUInt64>(), "Offset of the segment in the source file."},
-        {"size", std::make_shared<DataTypeUInt64>(), "Size of the segment as accounted by the cache."},
-        {"state", std::make_shared<DataTypeString>(), "Download state of the segment, e.g. `DOWNLOADED`."},
-        {"split_queue", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"path", make_intrusive<DataTypeString>(), "The file of the segment on disk, including the `_<size>` suffix of downloaded segments."},
+        {"key", make_intrusive<DataTypeString>(), "Cache key."},
+        {"offset", make_intrusive<DataTypeUInt64>(), "Offset of the segment in the source file."},
+        {"size", make_intrusive<DataTypeUInt64>(), "Size of the segment as accounted by the cache."},
+        {"state", make_intrusive<DataTypeString>(), "Download state of the segment, e.g. `DOWNLOADED`."},
+        {"split_queue", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
          "The queue of the segment in a cache with `use_split_cache`: `Data` or `System`, the same as `system.filesystem_cache.segment_type`. "
          "`NULL` if the cache is not split."},
-        {"slru_queue", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"slru_queue", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
          "The queue of the segment in a cache with the SLRU policy: `Protected` or `Probationary`. `NULL` if the policy is not SLRU."},
-        {"user_id", std::make_shared<DataTypeString>(), "Owner of the key."},
+        {"user_id", make_intrusive<DataTypeString>(), "Owner of the key."},
     };
 }
 

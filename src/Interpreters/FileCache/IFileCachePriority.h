@@ -7,6 +7,7 @@
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCachePrioritySettings.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <chrono>
@@ -295,13 +296,11 @@ public:
     };
 
     /// Returns the file segments of the queue, selected by their priority.
-    /// It copies the selected queue entries under the priority lock first, and reads their file segments,
-    /// which needs the key locks, after it is released.
     /// `query_max_elements`: Upper bound on returned rows
     /// `query_max_total_size`: upper bound on the sum of size of returned rows; the entry that would cross the bound is not returned.
     /// `query_order`: Defines the order on returned rows
     /// `cancellation_flag`: if not `nullptr`, the walk stops once it is set, and the result is incomplete.
-    std::vector<FileSegmentSummaryInfo> observeFilesystemCache(
+    VectorWithMemoryTracking<FileSegmentSummaryInfo> observeFilesystemCache(
         UInt64 query_max_elements,
         UInt64 query_max_total_size,
         IterationOrder query_order,

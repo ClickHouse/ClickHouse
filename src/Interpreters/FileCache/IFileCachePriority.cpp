@@ -9,11 +9,11 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace ProfileEvents
 {
@@ -227,7 +227,7 @@ IFileCachePriority::observeFilesystemCache(
     FileSegmentSummaryInfoList result;
     result.reserve(walk.entries.size());
     /// Deduplicate SLRU entries that could be moved
-    std::unordered_set<FileCacheKeyAndOffset, FileCacheKeyAndOffsetHash> returned_segments;
+    UnorderedSetWithMemoryTracking<FileCacheKeyAndOffset, FileCacheKeyAndOffsetHash> returned_segments;
     returned_segments.reserve(walk.entries.size());
     UInt64 total_size = 0;
     for (const auto & observed : walk.entries)
