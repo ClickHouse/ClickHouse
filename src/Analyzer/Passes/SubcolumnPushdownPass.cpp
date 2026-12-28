@@ -78,8 +78,12 @@ public:
         if (!entry.type)
             entry.type = type;
 
-        if (!entry.subcolumns && ++entry.lookups > 1 && !entry.has_dynamic_subcolumns)
-            enumerateSubcolumns(entry);
+        if (!entry.subcolumns)
+        {
+            ++entry.lookups;
+            if (entry.lookups > 1 && !entry.has_dynamic_subcolumns)
+                enumerateSubcolumns(entry);
+        }
 
         if (!entry.subcolumns)
             return type->tryGetSubcolumnInfo(subcolumn_name);
