@@ -1309,6 +1309,26 @@ private:
     QuerySnapshotStorePtr query_snapshot_store;
 };
 
+/// Stands in for the sink of a view that failed to be created, so that `FinalizingViewsTransform` handles the error.
+class RethrowingSink final : public SinkToStorage
+{
+public:
+    RethrowingSink(SharedHeader header, std::exception_ptr exception_)
+        : SinkToStorage(std::move(header))
+        , exception(std::move(exception_))
+    {
+    }
+
+    String getName() const override { return "RethrowingSink"; }
+
+protected:
+    void onStart() override { std::rethrow_exception(exception); }
+    void consume(Chunk & /*chunk*/) override {}
+
+private:
+    std::exception_ptr exception;
+};
+
 }
 
 bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
@@ -2150,6 +2170,7 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     if (view_id.empty())
         return createSinkImpl(view_id);
 
+    std::exception_ptr exception;
     try
     {
         return createSinkImpl(view_id);
@@ -2158,8 +2179,17 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     {
         e.addMessage("while writing to target table {} of materialized view {}",
             inner_tables.at(view_id).getNameForLogs(), view_id.getNameForLogs());
-        throw;
+        exception = std::current_exception();
     }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
+
+    if (!materialized_views_ignore_errors || view_id == root_view)
+        std::rethrow_exception(exception);
+
+    return Chain(std::make_shared<RethrowingSink>(output_headers.at(view_id), exception));
 }
 
 
