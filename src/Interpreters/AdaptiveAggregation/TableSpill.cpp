@@ -178,7 +178,8 @@ private:
             if (!aggregator.is_simple_count)
                 prefetch({mapped, aggregator.total_size_of_aggregate_states});
         }
-        if (++batch_size == batch.size())
+        ++batch_size;
+        if (batch_size == batch.size())
             writeBatch();
     }
 

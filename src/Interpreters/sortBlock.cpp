@@ -475,11 +475,19 @@ void sortBlockAndLimitGroupRows(
         {
             const size_t kept_end = range.from + std::min(range.size(), group_limit);
             while (read_pos < kept_end)
-                permutation[write_pos++] = permutation[read_pos++];
+            {
+                permutation[write_pos] = permutation[read_pos];
+                ++write_pos;
+                ++read_pos;
+            }
             read_pos = range.to;
         }
         while (read_pos < permutation.size())
-            permutation[write_pos++] = permutation[read_pos++];
+        {
+            permutation[write_pos] = permutation[read_pos];
+            ++write_pos;
+            ++read_pos;
+        }
         permutation.resize(write_pos);
     }
     else if (isIdentityPermutation(permutation, /*limit=*/ 0))
