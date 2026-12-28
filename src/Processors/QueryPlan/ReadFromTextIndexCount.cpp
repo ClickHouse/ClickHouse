@@ -657,7 +657,12 @@ public:
 private:
     const RangesInDataPart * takePartToAnalyze() TSA_REQUIRES(mutex)
     {
-        return slices.size() < max_streams && next_part < parts.size() ? &parts[next_part++] : nullptr;
+        if (slices.size() >= max_streams || next_part == parts.size())
+            return nullptr;
+
+        const auto * part = &parts[next_part];
+        ++next_part;
+        return part;
     }
 
     Item takeItem() TSA_REQUIRES(mutex)

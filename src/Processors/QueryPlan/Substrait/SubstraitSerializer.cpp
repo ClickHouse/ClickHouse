@@ -376,7 +376,8 @@ std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::
     {
         if (auto & top = stack.back(); top.next_child < top.node->children.size())
         {
-            const auto * child = top.node->children[top.next_child++];
+            const auto * child = top.node->children[top.next_child];
+            ++top.next_child;
             stack.push_back({.node = child});
             continue;
         }

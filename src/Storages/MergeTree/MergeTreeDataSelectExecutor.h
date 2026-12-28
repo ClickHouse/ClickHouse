@@ -58,7 +58,7 @@ public:
     /// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
     /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
     ///
-    /// With `use_concurrency_control` every thread runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
+    /// With `use_concurrency_control` every thread that takes parts runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
     /// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
     ///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
     ///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
@@ -361,6 +361,7 @@ public:
 
     struct IndexAnalysisContext
     {
+        const MergeTreeData & data;
         StorageMetadataPtr metadata_snapshot;
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
         const SelectQueryInfo & query_info;
@@ -406,6 +407,7 @@ public:
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
+        std::atomic<size_t> parts_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
     };
@@ -476,7 +478,7 @@ public:
     static RangesInDataParts filterPartsByPrimaryKeyAndSkipIndexes(IndexAnalysisContext & filter_context, RangesInDataParts parts_with_ranges, ReadFromMergeTree::IndexStats & index_stats);
 
     /// Throws if an index in `force_data_skipping_indices` is not among the useful ones.
-    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings);
+    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context);
 
     /// Filter parts using query condition cache.
     static void filterPartsByQueryConditionCache(
