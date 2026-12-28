@@ -37,6 +37,16 @@ SELECT sum(n), count() FROM dst_local;
 DROP TABLE dst_dist SYNC;
 DROP TABLE dst_local SYNC;
 
+-- A view that only names the function.
+DROP VIEW IF EXISTS v_map;
+DROP VIEW IF EXISTS v_apply;
+CREATE VIEW v_map AS SELECT number AS v FROM numbers(4) WHERE arrayMap(${UDF}_has_tmp, [number])[1];
+CREATE VIEW v_apply AS SELECT * APPLY(${UDF}_has_tmp) FROM (SELECT number FROM numbers(4));
+SELECT sum(n), count() $FROM WHERE n IN (SELECT v FROM v_map);
+SELECT sum(n), count() $FROM WHERE n IN (SELECT * FROM v_apply);
+DROP VIEW v_apply;
+DROP VIEW v_map;
+
 DROP FUNCTION ${UDF}_has_tmp;
 
 -- A view with a namespace in its name, read through another view and in a filter.

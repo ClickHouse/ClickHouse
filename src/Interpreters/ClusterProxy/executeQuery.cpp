@@ -34,6 +34,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/misc.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -466,6 +467,12 @@ private:
             names.insert(identifier->name());
             if (ast.as<ASTTableIdentifier>())
                 visitTable(*identifier, limits);
+            else
+                visitFunction(identifier->name(), limits); /// `arrayMap(f, arr)`
+        }
+        else if (const auto * apply = ast.as<ASTColumnsApplyTransformer>())
+        {
+            visitFunction(apply->func_name, limits);
         }
         else if (const auto * table_expression = ast.as<ASTTableExpression>())
         {
@@ -485,13 +492,18 @@ private:
                 if (const auto * table = dynamic_cast<const ASTIdentifier *>(function->arguments->children[1].get()))
                     visitTable(*table, limits);
 
-            if (visited_functions.insert(function->name).second)
-                if (auto create_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-                    pending.emplace_back(std::move(create_function), limits);
+            visitFunction(function->name, limits);
         }
 
         for (const auto & child : ast.children)
             pending.emplace_back(child, limits);
+    }
+
+    void visitFunction(const String & name, ParserLimits limits)
+    {
+        if (visited_functions.insert(name).second)
+            if (auto create_function = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+                pending.emplace_back(std::move(create_function), limits);
     }
 
     void visitAdditionalFilters(const Map & additional_filters, ParserLimits limits)
