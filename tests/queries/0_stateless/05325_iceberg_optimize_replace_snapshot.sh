@@ -246,6 +246,43 @@ ERR=$(${OPTIMIZE} --query "OPTIMIZE TABLE t11" 2>&1)
 grep -oF 'has a negative record count' <<< "${ERR}" | head -n1
 echo "new versions: $(( $(latest_version "${T11}") - VERSION_BEFORE ))"
 
+echo '--- type change that is not a promotion'
+# Iceberg allows neither `long` -> `int` nor optional -> required. The current schema gets the change in column `c`.
+change_column() {
+    python3 - "$(latest_metadata "$1")" "$2" "$3" <<'PY'
+import copy, json, sys
+path, key, value = sys.argv[1:]
+with open(path) as f:
+    metadata = json.load(f)
+schema = copy.deepcopy(metadata["schemas"][-1])
+schema["schema-id"] += 1
+schema["fields"][1][key] = json.loads(value)
+metadata["schemas"].append(schema)
+metadata["current-schema-id"] = schema["schema-id"]
+with open(path, "w") as f:
+    json.dump(metadata, f)
+PY
+}
+refused_optimize() {
+    local files_before err
+    files_before=$(list_files "$2")
+    err=$(${OPTIMIZE} --query "OPTIMIZE TABLE $1" 2>&1)
+    grep -oF ICEBERG_SPECIFICATION_VIOLATION <<< "${err}" | head -n1
+    echo "files unchanged: $([[ "$(list_files "$2")" == "${files_before}" ]] && echo 1 || echo 0)"
+}
+T12="${BASE}/t12"
+${CH} --query "CREATE TABLE t12 (id Int32, c Int64) ENGINE = IcebergLocal('${T12}/', 'Parquet')"
+${CH} --query "INSERT INTO t12 VALUES (1, 5000000000), (2, 6)"
+${CH} --query "ALTER TABLE t12 DELETE WHERE id = 2"
+change_column "${T12}" type '"int"'
+refused_optimize t12 "${T12}"
+T13="${BASE}/t13"
+${CH} --query "CREATE TABLE t13 (id Int32, c Nullable(Int64)) ENGINE = IcebergLocal('${T13}/', 'Parquet')"
+${CH} --query "INSERT INTO t13 VALUES (1, NULL), (2, 6)"
+${CH} --query "ALTER TABLE t13 DELETE WHERE id = 2"
+change_column "${T13}" required true
+refused_optimize t13 "${T13}"
+
 echo '--- equality deletes are refused'
 # The shared read-only fixture of 04613 (position and equality deletes; ClickHouse cannot write the latter).
 # Parallel replicas cannot read deletes, so they are off for this table.
@@ -262,5 +299,5 @@ ${EQ} --query "DROP TABLE t_eq"
 
 ${CH} --query "DROP TABLE t1_by_uuid"
 ${CH} --query "DROP TABLE t3_hinted"
-for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11; do ${CH} --query "DROP TABLE ${t}"; done
+for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13; do ${CH} --query "DROP TABLE ${t}"; done
 rm -rf "${BASE}"

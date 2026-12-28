@@ -57,6 +57,11 @@ data files: 1, delete files: 0
 --- negative record count
 has a negative record count
 new versions: 0
+--- type change that is not a promotion
+ICEBERG_SPECIFICATION_VIOLATION
+files unchanged: 1
+ICEBERG_SPECIFICATION_VIOLATION
+files unchanged: 1
 --- equality deletes are refused
 NOT_IMPLEMENTED
 does not support equality deletes

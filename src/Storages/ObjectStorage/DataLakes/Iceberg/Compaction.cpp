@@ -851,6 +851,24 @@ RewrittenDataFile rewriteDataFile(
     if (source_schema_id != current_schema_id)
         if (auto dag = schema_processor.getSchemaTransformationDagByIds(source_schema_id, current_schema_id))
             schema_actions = std::make_shared<ExpressionActions>(dag->clone());
+    if (schema_actions)
+    {
+        /// A type change that is not a valid promotion passes through unconverted, and the writer does not check the types.
+        for (const auto & column : *current_header)
+        {
+            const auto & transformed_type = schema_actions->getSampleBlock().getByName(column.name).type;
+            if (!transformed_type->equals(*column.type))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Cannot rewrite data file '{}': column {} has type {} in its schema {}, which cannot be promoted to type {} in the current schema {}",
+                    source->getPath(),
+                    column.name,
+                    transformed_type->getName(),
+                    source_schema_id,
+                    column.type->getName(),
+                    current_schema_id);
+        }
+    }
 
     const String source_format = source->getFileFormat().value_or(write_format);
     RelativePathWithMetadata relative_path(source->getPath());
