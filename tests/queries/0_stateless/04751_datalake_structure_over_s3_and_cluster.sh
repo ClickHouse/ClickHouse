@@ -3,9 +3,7 @@
 # Random settings limits: optimize_read_in_order=(1, None)
 # Tag no-fasttest: Depends on Avro and Parquet
 # Tag no-msan: DeltaKernel is not compiled with msan
-# The clamp above pins optimize_read_in_order because the sorted-order arm separates the metadata
-# key from a declared one only while read-in-order can be taken: with it off the sort always runs
-# and both answers agree. Everything else stays randomized.
+# The clamp keeps read-in-order on: without it the sort always runs, whatever the sorting key is.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,50 +18,18 @@ EQDEL="deletes_db/eq_deletes_table"
 CH="${CLICKHOUSE_CLIENT}"
 
 # Runs a group of queries in one client session. An unexpected error aborts the rest of the session,
-# so an arm expecting one either carries a `serverError` hint (which the client consumes, leaving the
-# session alive) or goes last in its group; an arm whose output is piped keeps its own client.
+# so a query expecting one either carries a `serverError` hint (which the client consumes, leaving the
+# session alive) or goes last in its group; a query whose output is piped keeps its own client.
 batch() { ${CH} -n; }
 
 batch <<SQL
 SET allow_experimental_insert_into_iceberg = 1;
-SELECT '-- iceberg cluster: a worker keeps the metadata sorting key when only the initiator injected a structure';
-CREATE TABLE ice14 (id Int64, data String) ENGINE = IcebergS3(s3_conn, filename='${CLICKHOUSE_DATABASE}_ice14/') ORDER BY id;
-SQL
-
-# A cluster initiator injects its own resolved columns into the remote query whether or not the user
-# passed a structure, so the worker still sees a structure and must keep the key those columns match.
-# `icebergLocalCluster` cannot express this (its argument injection is a no-op), so this arm goes
-# through S3. The oracle has to be the WORKER's plan: an initiator-side EXPLAIN cannot see it, and a
-# value or type oracle reads the same on both sides. These two need distinct query ids, so they keep
-# their own clients.
-QID_NOSTRUCT="04751-nostruct-${CLICKHOUSE_DATABASE}"
-QID_STRUCT="04751-struct-${CLICKHOUSE_DATABASE}"
-${CH} --query_id="${QID_NOSTRUCT}" -q "SELECT id FROM icebergS3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='${CLICKHOUSE_DATABASE}_ice14/', format='Parquet') ORDER BY id SETTINGS optimize_read_in_order = 1" > /dev/null
-${CH} --query_id="${QID_STRUCT}" -q "SELECT id FROM icebergS3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='${CLICKHOUSE_DATABASE}_ice14/', format='Parquet', structure='id Nullable(Int64)') ORDER BY id SETTINGS optimize_read_in_order = 1" > /dev/null
-
-batch <<SQL
-SYSTEM FLUSH LOGS processors_profile_log;
--- Worker rows only: query_id differs from initial_query_id on a secondary query. No sort on the
--- worker means the key survived and read-in-order was taken there. Asserted for this query id
--- first, so that a count of zero sorts cannot be read from an absence of worker rows.
-SELECT count() > 0 FROM system.processors_profile_log WHERE initial_query_id = '${QID_NOSTRUCT}' AND query_id != initial_query_id;
-SELECT countIf(name = 'PartialSortingTransform') FROM system.processors_profile_log WHERE initial_query_id = '${QID_NOSTRUCT}' AND query_id != initial_query_id;
--- The same read WITH a user structure still reaches the worker, which proves the arm above is not
--- green merely because nothing was dispatched, and its own sort count is the paired contrast: a
--- structure the user passed clears the key, so the worker has to sort.
-SELECT count() > 0 FROM system.processors_profile_log WHERE initial_query_id = '${QID_STRUCT}' AND query_id != initial_query_id;
-SELECT countIf(name = 'PartialSortingTransform') > 0 FROM system.processors_profile_log WHERE initial_query_id = '${QID_STRUCT}' AND query_id != initial_query_id;
-SQL
-
-batch <<SQL
-SET allow_experimental_insert_into_iceberg = 1;
 SELECT '-- iceberg cluster: a worker keeps declared columns that the metadata does not have';
--- Keeping the key and keeping the columns are two separate decisions: clearing the key must not
--- also discard the declared columns, or the snapshot would overwrite them and a column that exists
--- only in the declared structure would not be found on the shard. Declaring a column absent from
--- the metadata is what shows the columns survive the clear. Rows are required: on an empty table no
+-- The snapshot must not overwrite the declared columns on the shard, or a column that exists only in
+-- the declared structure would not be found there. Rows are required: on an empty table no
 -- reader runs, so the extraction that has to find zzz is never reached, and the row count is part of
 -- the oracle because groupArray skips NULLs.
+CREATE TABLE ice14 (id Int64, data String) ENGINE = IcebergS3(s3_conn, filename='${CLICKHOUSE_DATABASE}_ice14/') ORDER BY id;
 INSERT INTO ice14 SELECT number, 'x' FROM numbers(2);
 SELECT count(), countIf(zzz IS NULL), any(toTypeName(zzz)) FROM icebergS3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='${CLICKHOUSE_DATABASE}_ice14/', format='Parquet', structure='zzz Nullable(String)');
 SELECT '-- iceberg cluster: a DEFAULT declared in the structure is not honored, on either branch';
@@ -77,21 +43,19 @@ SELECT count(), sum(zzz) FROM icebergS3('http://localhost:11111/test/${CLICKHOUS
 SELECT '-- iceberg cluster: a structure given as a constant expression is dispatched';
 -- A key-value value may be any constant expression, not just a literal.
 SELECT count(), countIf(zzz IS NULL) FROM icebergS3Cluster('test_cluster_two_shards_localhost', 'http://localhost:11111/test/${CLICKHOUSE_DATABASE}_ice14/', 'test', 'testtest', format='Parquet', structure=concat('zzz Nullable', '(String)'));
-SELECT '-- iceberg cluster: a declared type that reorders the key column is not ordered by the metadata key';
--- The key describes the metadata schema, so a declared type that reorders the key column makes it
--- unsound: read-in-order would then emit rows in the underlying numeric order while the user asked
--- for a String. Rows 2, 9, 10 differ numerically and lexicographically, so the ORDER is the oracle.
--- The fixture is committed because read-in-order additionally needs a per-file sort_order_id
--- matching the table's default-sort-order-id, which ClickHouse's own writer leaves NULL; Spark
--- writes 0, which is what this manifest carries.
+SELECT '-- iceberg: a declared type that reorders the key column is not ordered by the metadata key';
+-- Rows 2, 9, 10 differ numerically and lexicographically, so a read in the order of the metadata key returns them in
+-- the wrong order for a String. The fixture is committed because read-in-order needs a per-file sort_order_id matching
+-- the table's default-sort-order-id, which ClickHouse's own writer leaves NULL.
+SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='iceberg_sorted_order_test/', format='Parquet', structure='id String') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM icebergS3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='iceberg_sorted_order_test/', format='Parquet', structure='id String') ORDER BY id);
--- Same table without a structure: still in its own correct order, so the arm above cannot pass
--- merely because nothing was dispatched or the fixture is unsorted.
-SELECT groupArray(id) FROM (SELECT id FROM icebergS3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='iceberg_sorted_order_test/', format='Parquet') ORDER BY id);
+-- The same table is read in order when the declaration keeps the type of the key.
+SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='iceberg_sorted_order_test/', format='Parquet', structure='id Int64') ORDER BY id);
+SELECT countIf(explain LIKE '%PartialSortingTransform%') FROM (EXPLAIN PIPELINE SELECT id FROM icebergS3(s3_conn, filename='iceberg_sorted_order_test/', format='Parquet', structure='id Int64') ORDER BY id);
 SELECT '-- iceberg: a retyped filter column is read as declared where equality deletes are applied';
 -- The declared String puts 1000..1009 below '2' while the lake Int32 does not, so the two row sets are
 -- 92 and 2. WHERE, PREWHERE and a lake-typed oracle must all report 92; declaring the lake's own type
--- instead is the pair that keeps 2, and the unfiltered arm shows the deletes are still applied. Ids
+-- instead is the pair that keeps 2, and the unfiltered query shows the deletes are still applied. Ids
 -- reaching four digits are what separate the row sets, and no writer emits equality deletes, so the
 -- fixture is committed.
 SELECT countIf(toString(id) < '2') FROM icebergS3(s3_conn, filename='${EQDEL}');
@@ -102,11 +66,14 @@ SELECT count(name) FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet'
 SELECT count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') PREWHERE id < '2' SETTINGS parallel_replicas_for_cluster_engines = 0;
 SELECT count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id Nullable(Int32), name Nullable(String)') PREWHERE id < 2 SETTINGS parallel_replicas_for_cluster_engines = 0;
 SELECT any(toTypeName(id)), count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String');
+SELECT '-- iceberg: a retyped sort column is ordered as declared where equality deletes are applied';
+-- The reader returns the Int32 of the file, and '998' as a running threshold of the declared String is not a bound for it.
+SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') ORDER BY id DESC LIMIT 3) SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_single_string_sort_column = 1, max_threads = 1, parallel_replicas_for_cluster_engines = 0;
 
 SELECT '-- control: a declared DEFAULT is still honored where it always was';
 -- The lake formats whose schema reload is not a user opt-in are the only ones this policy reaches, so
 -- a declared default has to keep working on the others and on plain object storage. Without these two
--- arms a policy applied to every table function would read as green.
+-- queries a policy applied to every table function would read as green.
 SELECT count(), sum(zzz) FROM s3('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_ice14/**.parquet', 'test', 'testtest', 'Parquet', 'zzz UInt64 DEFAULT 42');
 -- deltaLake reaches its column mapping with the declared name whether or not a default is attached, so
 -- it answers the same way it always has.

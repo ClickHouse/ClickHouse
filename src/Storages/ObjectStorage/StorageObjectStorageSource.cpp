@@ -769,11 +769,17 @@ static const ActionsDAG::Node & addIdentityPartitionConstant(
     const Field & value,
     const DataTypePtr & target_type,
     const NamesAndTypesList & lake_types,
+    const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
     auto lake_column = lake_types.tryGetByName(name);
     if (!lake_column || lake_column->type->equals(*target_type))
         return dag.addColumn(target_type->createColumnConst(0, value), target_type, name);
+
+    /// The same rule as for a NULL that the reader finds in the file. Without the setting, the cast below throws.
+    if (value.isNull() && !canContainNull(*target_type)
+        && (format_settings ? format_settings->null_as_default : getFormatSettings(context).null_as_default))
+        return dag.addColumn(target_type->createColumnConstWithDefaultValue(0), target_type, name);
 
     const auto & constant = dag.addColumn(lake_column->type->createColumnConst(0, value), lake_column->type, name);
     return dag.addCast(constant, target_type, name, context);
@@ -783,6 +789,7 @@ static ActionsDAG substituteIdentityPartitionColumns(
     const ActionsDAG & dag,
     const std::vector<std::pair<String, Field>> & identity_partition_columns,
     const NamesAndTypesList & lake_types,
+    const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
     std::unordered_map<std::string_view, const Field *> values_by_name;
@@ -797,7 +804,7 @@ static ActionsDAG substituteIdentityPartitionColumns(
             continue;
 
         const auto & constant
-            = addIdentityPartitionConstant(substitution, required.name, *it->second, required.type, lake_types, context);
+            = addIdentityPartitionConstant(substitution, required.name, *it->second, required.type, lake_types, format_settings, context);
         substitution.getOutputs().push_back(&substitution.materializeNode(constant));
     }
 
@@ -929,6 +936,7 @@ static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
     const Block & header,
     const std::vector<std::pair<String, Field>> & identity_partition_columns,
     const NamesAndTypesList & lake_types,
+    const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
     std::unordered_map<std::string_view, const Field *> values_by_name;
@@ -952,7 +960,7 @@ static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
         }
 
         const auto & constant
-            = addIdentityPartitionConstant(dag, column.name, *it->second, column.type, lake_types, context);
+            = addIdentityPartitionConstant(dag, column.name, *it->second, column.type, lake_types, format_settings, context);
         outputs.push_back(&dag.materializeNode(constant));
     }
     return dag;
@@ -2823,7 +2831,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         }
 #endif
 
-        const bool top_k_filter_allowed = is_top_k_filter_allowed(object_info);
+        bool top_k_filter_allowed = is_top_k_filter_allowed(object_info);
+        /// The threshold has the type the query sorts by, so it cannot be compared with a column read under another type.
+        if (top_k_filter_allowed && schema_changed)
+        {
+            const auto & top_k_filter = *format_filter_info->top_k_filter;
+            if (const auto read_type = tryGetColumnOrSubcolumnType(initial_header, top_k_filter.column_name))
+                top_k_filter_allowed = read_type->equals(*top_k_filter.threshold_tracker->getDataType());
+        }
 
         /// Save stripped filters if we need to apply them as fallback FilterTransforms
         /// later in the pipeline when the file format doesn't support PREWHERE.
@@ -2904,7 +2919,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 {
                     auto substituted = std::make_shared<FilterDAGInfo>();
                     substituted->actions = substituteIdentityPartitionColumns(
-                        row_level_filter->actions, identity_partition_columns, identity_partition_lake_types, context_);
+                        row_level_filter->actions, identity_partition_columns, identity_partition_lake_types, format_settings, context_);
                     substituted->column_name = row_level_filter->column_name;
                     substituted->do_remove_column = row_level_filter->do_remove_column;
                     row_level_filter = std::move(substituted);
@@ -2914,7 +2929,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 {
                     auto substituted = std::make_shared<PrewhereInfo>();
                     substituted->prewhere_actions = substituteIdentityPartitionColumns(
-                        prewhere_info->prewhere_actions, identity_partition_columns, identity_partition_lake_types, context_);
+                        prewhere_info->prewhere_actions, identity_partition_columns, identity_partition_lake_types, format_settings, context_);
                     substituted->prewhere_column_name = prewhere_info->prewhere_column_name;
                     substituted->remove_prewhere_column = prewhere_info->remove_prewhere_column;
                     substituted->need_filter = prewhere_info->need_filter;
@@ -3392,7 +3407,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (!identity_partition_columns.empty())
         {
             if (auto dag = buildIdentityPartitionColumnsDag(
-                    builder.getHeader(), identity_partition_columns, identity_partition_lake_types, context_))
+                    builder.getHeader(), identity_partition_columns, identity_partition_lake_types, format_settings, context_))
             {
                 auto actions = std::make_shared<ExpressionActions>(std::move(*dag));
                 builder.addSimpleTransform([&](const SharedHeader & header)

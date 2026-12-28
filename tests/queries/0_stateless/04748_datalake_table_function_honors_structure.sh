@@ -17,13 +17,13 @@ cp -r "${CUR_DIR}/data_delta_lake/struct_column_mapping" "${DELTA}"
 CH="${CLICKHOUSE_CLIENT}"
 
 # Runs a group of queries in one client session. An unexpected error aborts the rest of the session,
-# so an arm expecting one either carries a `serverError` hint (which the client consumes, leaving the
-# session alive) or goes last in its group; an arm whose output is piped keeps its own client.
+# so a query expecting one either carries a `serverError` hint (which the client consumes, leaving the
+# session alive) or goes last in its group; a query whose output is piped keeps its own client.
 batch() { ${CH} -n; }
 
-# Emits `<name> <type>` per column, so a DESC arm needs no pipe and can share a session.
+# Emits `<name> <type>` per column, so a DESC query needs no pipe and can share a session.
 DESCFMT="FORMAT CustomSeparated SETTINGS describe_compact_output = 1, format_custom_escaping_rule = 'Raw', format_custom_field_delimiter = ' ', format_custom_row_before_delimiter = '', format_custom_row_after_delimiter = '\n', format_custom_row_between_delimiter = ''"
-# Same, without the compact projection, so a DESC arm can also show the default clause it reports.
+# Same, without the compact projection, so a DESC query can also show the default clause it reports.
 DESCFULL="FORMAT CustomSeparated SETTINGS describe_compact_output = 0, format_custom_escaping_rule = 'Raw', format_custom_field_delimiter = ' ', format_custom_row_before_delimiter = '', format_custom_row_after_delimiter = '\n', format_custom_row_between_delimiter = ''"
 
 echo "-- paimon: DESC and SELECT report the same declared type"
@@ -42,7 +42,7 @@ DESC icebergLocal('${ICE}/', 'Parquet', 'c0 LowCardinality(String)') ${DESCFMT};
 SELECT toTypeName(c0), c0 FROM icebergLocal('${ICE}/', 'Parquet', 'c0 LowCardinality(String)');
 SQL
 
-# The compatible override just above is the pair for this arm: it stays green while a declared type
+# The compatible override just above is the pair for this query: it stays green while a declared type
 # the file cannot supply is rejected, which is what makes the rejection specific rather than the
 # expression being broken. Map over a scalar is a structural conflict, so the outcome does not depend
 # on the fixture's values.
@@ -61,7 +61,7 @@ SET allow_experimental_insert_into_iceberg = 1;
 CREATE TABLE ice16 (a Int64, b String) ENGINE = IcebergLocal('${ICE}16/', 'Parquet');
 INSERT INTO ice16 SELECT number, 'x' FROM numbers(3);
 ALTER TABLE ice16 RENAME COLUMN a TO renamed_a;
--- The evolved read itself works, so the arms below cannot pass or fail for want of a readable file.
+-- The evolved read itself works, so the queries below cannot pass or fail for want of a readable file.
 SELECT groupArray(renamed_a) FROM ice16;
 -- Row counts are part of every oracle here: groupArray skips NULLs, so an empty array reads the
 -- same whether default rows arrived or the read returned nothing.
@@ -78,12 +78,12 @@ DESC icebergLocal('${ICE}16/', 'Parquet', 'zzz UInt64 DEFAULT 42') ${DESCFULL};
 -- absent and drop every row. PREWHERE is separate from WHERE here because on this path it is
 -- re-applied after the evolution transform rather than inside the reader.
 SELECT count() FROM icebergLocal('${ICE}16/', 'Parquet', 'zzz Nullable(String)') WHERE zzz IS NULL;
--- parallel_replicas_for_cluster_engines = 0 is required on an icebergLocal arm that needs PREWHERE,
+-- parallel_replicas_for_cluster_engines = 0 is required on an icebergLocal query that needs PREWHERE,
 -- not tidying: otherwise the table function is wrapped in StorageObjectStorageCluster, which does not
--- support PREWHERE, and the analyzer rejects the query before any reader runs. Scoped to these arms so
--- the cluster arms below keep their coverage. The same pin on a paimonLocal arm is inert, because the
+-- support PREWHERE, and the analyzer rejects the query before any reader runs. Scoped to these queries so
+-- the cluster queries below keep their coverage. The same pin on a paimonLocal query is inert, because the
 -- rewrite fires only for a registered *Cluster name and paimonLocalCluster is not one; it is kept so
--- those arms are pinned the day it is registered.
+-- those queries are pinned the day it is registered.
 SELECT count() FROM icebergLocal('${ICE}16/', 'Parquet', 'zzz Nullable(String)') PREWHERE zzz IS NULL SETTINGS parallel_replicas_for_cluster_engines = 0;
 -- Selecting a different column is a separate case: the declared column is then filter-only, and
 -- filter-only inputs are not in the reader's requested columns.
@@ -108,17 +108,16 @@ CREATE TABLE ice21 (a Int64, t Tuple(x Int64)) ENGINE = IcebergLocal('${ICE}21/'
 INSERT INTO ice21 SELECT number, tuple(number + 100) FROM numbers(3);
 ALTER TABLE ice20 RENAME COLUMN a TO renamed_a;
 -- The parent carries the written values and the rename puts the data file's schema id behind the
--- current one, so neither arm below can pass for want of a value or of an evolved read.
+-- current one, so neither query below can pass for want of a value or of an evolved read.
 SELECT groupArray(a), groupArray(t), count() FROM (SELECT renamed_a AS a, t FROM ice20 ORDER BY a);
--- The same subcolumn of the same shape without evolution reads its values, which is what makes the
--- rejection below specific to the evolved read rather than to the expression.
+-- The same subcolumn reads the same values from the file that did not evolve and from the one that did.
 SELECT groupArray(x), count() FROM (SELECT t.x AS x FROM icebergLocal('${ICE}21/', 'Parquet') ORDER BY x);
-SELECT groupArray(x), count() FROM (SELECT t.x AS x FROM icebergLocal('${ICE}20/', 'Parquet') ORDER BY x); -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+SELECT groupArray(x), count() FROM (SELECT t.x AS x FROM icebergLocal('${ICE}20/', 'Parquet') ORDER BY x);
 SQL
 
 # An added column is emitted by the evolution transform itself rather than synthesized here, so it
 # reaches `AddingDefaultsTransform` at a position the reader's missing-value bitmask does not
-# describe. A declared `DEFAULT` on such a column is what selects that transform, so these arms
+# describe. A declared `DEFAULT` on such a column is what selects that transform, so these queries
 # exist separately from the renamed-column ones above.
 #
 # The nullability group that follows declares a filtered column at a different nullability than the
@@ -160,11 +159,11 @@ SELECT '-- iceberg: a declared DEFAULT is not applied to a table with deleted ro
 CREATE TABLE ice18 (a Int64) ENGINE = IcebergLocal('${ICE}18/', 'Parquet');
 INSERT INTO ice18 SELECT number FROM numbers(6);
 DELETE FROM ice18 WHERE a = 2;
--- The delete must be visible here, or the arms below would read an undeleted table and pass either way.
+-- The delete must be visible here, or the queries below would read an undeleted table and pass either way.
 SELECT count() FROM ice18;
 SELECT groupArray(zzz) FROM icebergLocal('${ICE}18/', 'Parquet', 'zzz UInt64 DEFAULT 42'); -- { serverError UNKNOWN_IDENTIFIER }
 -- Reading the same deleted table through a declaration of names and types alone is unaffected, so the
--- arm above fails for the default clause rather than for the delete.
+-- query above fails for the default clause rather than for the delete.
 SELECT groupArray(a) FROM (SELECT a FROM icebergLocal('${ICE}18/', 'Parquet', 'a Nullable(Int64)') ORDER BY a);
 SELECT '-- iceberg: a declaration with a MATERIALIZED column stays rejected';
 -- Nothing is rewritten when a declaration is set aside, so the columns a declaration may not carry at
@@ -191,7 +190,7 @@ SELECT '-- iceberg: a retyped identity partition column is read as declared';
 -- where the writer did store it in the file. The value is extracted at the metadata type. A plain
 -- WHERE reaches both the filter substitution and the reader injection; only an explicit PREWHERE
 -- isolates the substitution, and it needs the cluster rewrite off because that wrapper rejects
--- PREWHERE. The plain-WHERE arm pins the rewrite off for the same reason: under the wrapper the mover
+-- PREWHERE. The plain-WHERE query pins the rewrite off for the same reason: under the wrapper the mover
 -- has no PREWHERE to move into, so its own pins would not reach the substitution. Ids 2 and 10 order
 -- differently as numbers and as strings, so both rows are below '4' but only one is below 4.
 CREATE TABLE ice25 (id Int64, data String) ENGINE = IcebergLocal('${ICE}25/', 'Parquet') PARTITION BY id;
@@ -201,7 +200,7 @@ SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}25/', 'Parquet', 
 SELECT groupArray(data) FROM (SELECT data FROM icebergLocal('${ICE}25/', 'Parquet', 'id String, data String') WHERE id < '4' ORDER BY data) SETTINGS parallel_replicas_for_cluster_engines = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SELECT groupArray(data) FROM (SELECT data FROM icebergLocal('${ICE}25/', 'Parquet', 'id String, data String') PREWHERE id < '4' ORDER BY data) SETTINGS parallel_replicas_for_cluster_engines = 0;
 -- Reading it with no declaration, and with one that agrees, are the pair: both must be unchanged, or
--- the arms above could pass with the partition value dropped rather than converted.
+-- the queries above could pass with the partition value dropped rather than converted.
 SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}25/', 'Parquet') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}25/', 'Parquet', 'id Int64, data String') WHERE id < 4 ORDER BY id);
 SELECT '-- iceberg: a retyped date identity partition column reads as the date, not as its day count';
@@ -222,7 +221,7 @@ SQL
 
 echo "-- control: without a structure argument the metadata schema is still used"
 # DESC cannot be a subquery, so a per-column assertion over its output keeps its own client here and
-# at the two arms below.
+# at the two queries below.
 ${CH} -q "DESC paimonLocal('${PAIMON}')" | wc -l
 ${CH} -q "DESC paimonLocal('${PAIMON}')" | awk -F'\t' '$1=="f_int"{print $2}'
 batch <<SQL

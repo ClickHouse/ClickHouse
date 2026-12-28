@@ -2476,6 +2476,10 @@ IcebergMetadata::getMinMaxCountStatistics(
             return {};
 
         const bool is_nullable = canContainNull(*table_column->type);
+        /// The manifests count NULLs apart, while a read under a declared non-nullable type turns them into values.
+        if (is_nullable && !canContainNull(*column.column.type))
+            return {};
+
         auto type = removeNullable(table_column->type);
         if ((column.need_min || column.need_max) && (!hasExactBoundsInManifest(*type) || !type->equals(*removeNullable(column.column.type))))
             return {};

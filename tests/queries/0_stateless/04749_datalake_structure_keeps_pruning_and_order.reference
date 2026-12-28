@@ -18,6 +18,11 @@
 2
 2
 2
+-- iceberg: a nullable column declared non-nullable is not aggregated from the manifest statistics
+4	0	7
+0
+2	5	7
+1
 -- iceberg: a declaration differing only in nullability still prunes manifest entries
 1
 -- iceberg: a declaration differing only in low cardinality still prunes manifest entries
