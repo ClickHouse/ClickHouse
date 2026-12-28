@@ -2304,10 +2304,12 @@ Supported modes:
 )", 0, \
         {"26.5", "match_case", "auto", "Match input column names case-sensitively first and fall back to case-insensitive matching, instead of requiring an exact case match."}, \
         {"26.4", "match_case", "match_case", "New setting."}) \
-    DECLARE(Bool, input_format_detect_utf_bom, true, R"(
+    DECLARE(Bool, input_format_detect_utf_bom, false, R"(
 Detect UTF-16 and UTF-32 Byte Order Marks (BOM) in text input formats (such as CSV, TSV, and JSONEachRow) and convert the input to UTF-8 on the fly.
+
+Disabled by default, because a `String` value at the beginning of the input can start with the same bytes. Enable it to read files in UTF-16 or UTF-32.
 )", 0, \
-        {"27.1", false, true, "New setting to detect UTF-16/32 BOM in text input formats."}) \
+        {"27.1", false, false, "New setting to detect UTF-16/32 BOM in text input formats."}) \
     DECLARE(Bool, input_format_utf_replace_invalid_sequences, true, R"(
 When converting UTF-16 or UTF-32 input to UTF-8, replace invalid byte sequences with Unicode replacement character (U+FFFD). If false, an exception is thrown upon encountering invalid sequences.
 )", 0, \

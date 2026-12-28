@@ -4,6 +4,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+CLICKHOUSE_LOCAL="$CLICKHOUSE_LOCAL --input_format_detect_utf_bom 1"
+
 mkdir -p "$CLICKHOUSE_TEST_UNIQUE_NAME"
 
 # Generate test files dynamically

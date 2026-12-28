@@ -1600,11 +1600,11 @@ String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const
 
     if (creators.is_text_input)
     {
-        if (!format_settings.detect_utf_bom)
+        if (format_settings.detect_utf_bom)
         {
             if (!result.empty())
                 result += ", ";
-            result += "detect_utf_bom=false";
+            result += "detect_utf_bom=true";
         }
         if (!format_settings.utf_replace_invalid_sequences)
         {
