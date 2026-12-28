@@ -6,6 +6,8 @@
 #include <Core/SortDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -14,6 +16,9 @@ namespace DB
 class TTLAggregationAlgorithm final : public ITTLAlgorithm
 {
 public:
+    /// Recomputes, in a block of aggregated rows, the `MATERIALIZED` columns that read the columns assigned in `SET`.
+    using DependentColumnsRecomputer = std::function<void(Block &)>;
+
     TTLAggregationAlgorithm(
         const TTLExpressions & ttl_expressions_,
         const TTLDescription & description_,
@@ -23,7 +28,8 @@ public:
         const Block & header_,
         const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
-        const StorageMetadataPtr & metadata_snapshot_);
+        const StorageMetadataPtr & metadata_snapshot_,
+        DependentColumnsRecomputer recompute_dependent_columns_);
 
     void execute(Block & block) override;
     void finalize(const MutableDataPartPtr & data_part) const override;
@@ -53,6 +59,7 @@ private:
     Columns calculateSortingKey(const Block & block) const;
 
     const Block header;
+    const DependentColumnsRecomputer recompute_dependent_columns;
     /// The Array members of `Nested` columns that the new part stores: their sizes must match in every row.
     Names nested_array_columns;
     /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.

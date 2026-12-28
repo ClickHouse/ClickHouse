@@ -102,9 +102,11 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     const Block & header_,
     const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
-    const StorageMetadataPtr & metadata_snapshot_)
+    const StorageMetadataPtr & metadata_snapshot_,
+    DependentColumnsRecomputer recompute_dependent_columns_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
     , header(header_)
+    , recompute_dependent_columns(std::move(recompute_dependent_columns_))
 {
     const auto & context = storage_.getContext();
     const auto & storage_columns = metadata_snapshot_->getColumns();
@@ -487,6 +489,8 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             for (const auto & name : description.group_by_keys)
                 if (!aggregated_rows.has(name))
                     aggregated_rows.insert({agg_block.getByName(name).column, header.getByName(name).type, name});
+
+            recompute_dependent_columns(aggregated_rows);
 
             if (!nested_array_columns.empty())
             {

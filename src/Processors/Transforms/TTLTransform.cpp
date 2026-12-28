@@ -272,13 +272,6 @@ TTLTransform::TTLTransform(
             getExpressions(where_ttl, subqueries_for_sets, context), where_ttl,
             old_ttl_infos.rows_where_ttl[where_ttl.result_column], current_time_, force_));
 
-    /// `consume` adds the expired columns to the block before the algorithms run.
-    for (const auto & group_by_ttl : metadata_snapshot_->getGroupByTTLs())
-        algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
-                getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
-                old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
-                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_));
-
     const auto column_ttls = metadata_snapshot_->getColumnTTLs();
 
     const NameSet key_columns = metadata_snapshot_->getStorageColumnsRequiredForKeys();
@@ -311,6 +304,28 @@ TTLTransform::TTLTransform(
         for (const auto & level : recompute_levels)
             for (const auto & dependent : level)
                 recomputed_columns.insert(dependent.name);
+    }
+
+    /// `consume` adds the expired columns to the block before the algorithms run.
+    for (const auto & group_by_ttl : metadata_snapshot_->getGroupByTTLs())
+    {
+        NameSet set_columns;
+        for (const auto & set_part : group_by_ttl.set_parts)
+            set_columns.insert(set_part.column_name);
+
+        /// `SET` decides the value of its own columns, and `recompute_stages` recompute theirs once the column TTLs have run.
+        NameSet columns_to_leave_alone = recomputed_columns;
+        columns_to_leave_alone.insert(set_columns.begin(), set_columns.end());
+
+        algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
+                getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
+                old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
+                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_,
+                [levels = analyzeDependentMaterializedColumns(storage_, metadata_snapshot_, set_columns, columns_to_leave_alone)](Block & rows)
+                {
+                    for (const auto & level : levels)
+                        recomputeDependentColumns(rows, level);
+                }));
     }
 
     auto add_column_ttl_algorithm = [&](const String & name, const TTLDescription & description)
