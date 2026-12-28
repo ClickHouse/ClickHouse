@@ -307,7 +307,7 @@ Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC
 )", 0, \
         {"24.10", false, true, "Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC files"}) \
     DECLARE(Bool, input_format_vortex_filter_push_down, true, R"(
-When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan.
+When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan. The conditions of PREWHERE that translate exactly are applied only in the scan.
 )", 0, \
         {"26.11", true, true, "New setting to push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the Vortex format scan, which may reduce the rows decoded; a condition that is only partly translatable is widened to one that keeps at least every matching row, and ClickHouse reapplies the full filter after the scan."}) \
     DECLARE(Bool, input_format_vortex_preserve_order, false, R"(
@@ -707,7 +707,7 @@ When enabled, parsing a JSON object into the `JSON` type skips the per-object du
 )", 0, \
         {"26.11", false, false, "Add a setting to skip per-object duplicate-key detection when keys are known to be unique"}) \
     DECLARE(Bool, json_type_escape_dots_in_keys, false, R"(
-When enabled, dots in JSON keys will be escaped during parsing.
+When enabled, dots in JSON keys will be escaped during parsing: a dot is escaped as `%2E`, and a `%` followed by `2E` or `25` as `%25`. Both are unescaped when the JSON is formatted.
 )", 0, \
         {"25.8", false, false, "Add new setting that allows to escape dots in JSON keys during JSON type parsing"}) \
     DECLARE(UInt64, input_format_json_max_depth, 1000, R"(
@@ -1573,7 +1573,9 @@ To keep the records a streaming engine cannot parse, remove this setting and set
 - `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
-Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
+Controls what happens when a valid `GeoJSON` geometry that cannot be represented in the type of the `geometry` column must be stored in it while reading `GeoJSON` input.
+
+The `Geometry` type represents every `GeoJSON` geometry type, so the setting has no effect for it. It applies to a `GeometryCollection` when the `geometry` column is a `Variant` of geo types written explicitly without the `GeometryCollection` alternative.
 
 Possible values:
 - `'throw'` (default) — throw an exception.
@@ -1679,6 +1681,33 @@ Write statistics about read rows, bytes, time elapsed in suitable output formats
 
 Enabled by default
 )", 0) \
+    DECLARE(Bool, output_format_write_utf8_bom, false, R"(
+Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the output of a text format.
+
+Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
+
+If a client writes the results of several queries to the same stream, every result starts with the mark.
+
+The setting has no effect on:
+
+- Binary formats, `RawBLOB` and `Null`.
+- Data appended to a non-empty file.
+- The results of the functions `formatRow`, `formatRowNoNewline` and `groupFormat`.
+- Messages of `Kafka` and the other message queue engines.
+- Data sent to executable and WebAssembly functions, to HTTP dictionaries and to MySQL.
+- `COPY ... TO` over the PostgreSQL protocol.
+
+RFC 8259 does not allow the mark in JSON sent over a network, so some parsers reject such JSON.
+
+ClickHouse skips the mark when it reads most text formats. The exceptions are:
+
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled, and the structure is not specified or the first column is a `String`.
+- `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
+- `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, false, "New setting to write the UTF-8 byte order mark at the start of the output of text formats."}) \
     DECLARE(Bool, output_format_pretty_row_numbers, true, R"(
 Add row numbers before each row for pretty output format
 )", 0, \
@@ -1854,6 +1883,10 @@ Buffering blocks can increase memory use and delay the first record batch until 
 `0` (the default) disables the byte target. Try `1048576` (1 MiB) as a starting value.
 )", 0, \
         {"26.9", 0, 0, "New setting to combine small blocks in `Arrow` and `ArrowStream` output using a target size in bytes of accumulated data. The default `0` preserves one record batch per block."}) \
+    DECLARE(UInt64, output_format_arrow_row_group_size, 1000000, R"(
+Maximum number of rows per record batch for Arrow and ArrowStream output formats. It may split larger incoming blocks into multiple Arrow record batches, but it does not combine smaller incoming blocks into larger record batches.
+)", 0, \
+        {"27.1", 1000000, 1000000, "New setting controlling the maximum number of rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats."}) \
     DECLARE(UInt64, output_format_arrow_max_record_batch_size_bytes, 2147483646, R"(
 Upper bound on the `Utf8`, `Binary` and `List` buffers of a single record batch in the `Arrow` and `ArrowStream` output formats, and in the Arrow record batches the `Vortex` output format is written from. A block whose strings, binary values or list elements exceed this is written as several record batches.
 
@@ -1923,6 +1956,9 @@ Use autogenerated Protobuf when format_schema is not set
 )", 0) \
     DECLARE(String, output_format_schema, "", R"(
 The path to the file where the automatically generated schema will be saved in [Cap'n Proto](/reference/formats/CapnProto) or [Protobuf](/reference/formats/Protobuf/Protobuf) formats.
+
+Since version 27.1, the server does not replace an existing file: if the file holds a different schema, the query fails, and a file with the same schema is used as is.
+The file cannot be in the `__cache__` subdirectory of `format_schema_path`.
 )", 0) \
     \
     DECLARE(String, input_format_mysql_dump_table_name, "", R"(
@@ -2045,7 +2081,7 @@ Possible values:
 
 The accurate casts (`accurateCast`, `accurateCastOrNull`, `accurateCastOrDefault`) do not depend on this setting: an unrepresentable value is always rejected, reported as `NULL` or replaced with the default value, respectively.
 
-The setting applies to conversions done by `CAST` and the conversion functions, including those an `INSERT ... VALUES` expression template or an `INSERT ... SELECT` performs. A constant expression that the `Values` format evaluates without a template (the fallback enabled by `input_format_values_interpret_expressions`) and the `values` table function follow it only for `DateTime64` and `Time64`: an out-of-range number put into a `Date`, `Date32`, `DateTime` or `Time` column there does not follow this setting. The `values` table function rejects it, and the `Values` format rejects it too, unless `input_format_null_as_default` is enabled, in which case it inserts the default value of the column.
+The setting applies to conversions done by `CAST` and the conversion functions, including those an `INSERT ... VALUES` expression template or an `INSERT ... SELECT` performs. A constant expression that the `Values` format evaluates without a template (the fallback enabled by `input_format_values_interpret_expressions`) and the `values` table function follow it for `DateTime64` and `Time64` in every mode. For an integer put into a `Date`, `Date32`, `DateTime` or `Time` column there, `throw` and `saturate` take effect as for `CAST` of that integer, while under the default `ignore` an out-of-range integer is rejected rather than wrapped. So is an out-of-range integer of a `Dynamic` value under any mode, because it is not known whether it is a plain number or, for example, the day number of a `Date32`; a floating-point number, and a wide integer outside the range of the type, is rejected for these types regardless of the setting. The `values` table function rejects such a value, and the `Values` format rejects it too, unless `input_format_null_as_default` is enabled, in which case it inserts the default value of the column.
 
 Default value: `ignore`.
 )", 0) \
@@ -2268,7 +2304,14 @@ Supported modes:
 )", 0, \
         {"26.5", "match_case", "auto", "Match input column names case-sensitively first and fall back to case-insensitive matching, instead of requiring an exact case match."}, \
         {"26.4", "match_case", "match_case", "New setting."}) \
-
+    DECLARE(Bool, input_format_detect_utf_bom, true, R"(
+Detect UTF-16 and UTF-32 Byte Order Marks (BOM) in text input formats (such as CSV, TSV, and JSONEachRow) and convert the input to UTF-8 on the fly.
+)", 0, \
+        {"27.1", false, true, "New setting to detect UTF-16/32 BOM in text input formats."}) \
+    DECLARE(Bool, input_format_utf_replace_invalid_sequences, true, R"(
+When converting UTF-16 or UTF-32 input to UTF-8, replace invalid byte sequences with Unicode replacement character (U+FFFD). If false, an exception is thrown upon encountering invalid sequences.
+)", 0, \
+        {"27.1", false, true, "New setting to control whether invalid UTF sequences are replaced with U+FFFD or throw an exception."}) \
 
 // End of FORMAT_FACTORY_SETTINGS
 
