@@ -1,5 +1,8 @@
 #include <TableFunctions/TableFunctionURL.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
+
 #include <TableFunctions/registerTableFunctions.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -21,6 +24,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromVector.h>
+#include <IO/parseURI.h>
 #include <Storages/HivePartitioningUtils.h>
 
 
@@ -29,7 +33,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_url_wildcard_from_index_pages;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
@@ -38,21 +41,17 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
 {
-    void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
+    /// The web object storage behind the index pages follows redirects without the per-hop check of `StorageURL`,
+    /// so a filtered `READ ON URL` cannot bound them: the path needs the grant on the whole source.
+    void checkWholeSourceAccessForURLWildcard(const ContextPtr & context)
     {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
-            return;
-
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Wildcard expansion for `url` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
+        context->checkAccess(AccessType::READ, toStringSource(AccessTypeObjects::Source::URL));
     }
 
     ASTs makeWebObjectStorageEngineArgs(
@@ -112,7 +111,7 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0)))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
 
@@ -127,7 +126,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (StorageURL::resolveURLBase(filename, context->getSettingsRef()[Setting::url_base].value) != filename)
-            checkNamedCollectionOverride(*named_collection, "url", context);
+            checkNamedCollectionOverride(*named_collection, "url", context, urlSecretArguments(0));
     }
     else
     {
@@ -156,7 +155,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
     filename = StorageURL::resolveURLBase(filename, url_base);
     configuration.url = filename;
 
-    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, ...).
+    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, sftp://, ...).
     /// http(s) and unrecognized schemes keep the plain StorageURL behavior below.
     if (const auto target = classifyURLScheme(filename); target != URLSchemeTarget::URL)
     {
@@ -226,7 +225,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
         const String source = (target == URLSchemeTarget::File) ? getLocalPathFromFileURL(filename) : filename;
         args_list->children.push_back(make_intrusive<ASTLiteral>(source));
 
-        /// `file`, `s3` and `hdfs` share the (source, format, structure, compression) positional order.
+        /// `file`, `s3`, `hdfs` and `sftp` share the (source, format, structure, compression) positional order.
         const bool need_compression = compression_method != "auto";
         const bool need_structure = structure != "auto" || need_compression;
         const bool need_format = format != "auto" || need_structure;
@@ -243,11 +242,11 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context);
+    delegate = TableFunctionFactory::instance().get(delegate_ast, context, /* is_replayed_definition = */ false, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
-    /// directly: e.g. `azureBlobStorage` filters on `blob_path.path` (not the full `az://...` URL),
+    /// directly: e.g. `azureBlobStorage` filters on the URL of the blob (not the `az://...` URL as typed),
     /// `file` reports an empty URI, while `s3`/`hdfs` report the full URL as before.
     delegate_function_uri = delegate->getFunctionURI();
 
@@ -331,9 +330,24 @@ bool TableFunctionURL::hasUnreplicatedTableDataOnDisk() const
     return delegate ? delegate->hasUnreplicatedTableDataOnDisk() : ITableFunctionFileLike::hasUnreplicatedTableDataOnDisk();
 }
 
+bool TableFunctionURL::callerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name)
+{
+    return context->getAccess()->isGranted(AccessType::READ, toStringSource(AccessTypeObjects::Source::URL))
+        || !context->getCluster(cluster_name)->getSecret().empty();
+}
+
+void TableFunctionURL::checkCallerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name)
+{
+    if (!callerGrantAppliesOnWorkers(context, cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant READ ON URL without a filter: "
+            "the cluster workers follow redirects as the cluster user");
+}
+
 StoragePtr TableFunctionURL::getStorage(
     const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & compression_method_, bool is_insert_query) const
+    const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const
 {
     const auto & settings = context->getSettingsRef();
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
@@ -349,7 +363,8 @@ StoragePtr TableFunctionURL::getStorage(
     const bool can_use_parallel_replicas = context->canReplaceClusterEngineWithClusterVariant()
         && !is_secondary_query
         && !is_insert_query
-        && !use_web_wildcard;
+        && !use_web_wildcard
+        && callerGrantAppliesOnWorkers(context, parallel_replicas_cluster_name);
 
     if (can_use_parallel_replicas && !context->isSQLSecurityOverriddenBody())
     {
@@ -367,7 +382,8 @@ StoragePtr TableFunctionURL::getStorage(
 
     if (use_web_wildcard)
     {
-        checkExperimentalURLWildcardFromIndexPages(context);
+        checkURLWildcardFromIndexPagesAllowed(context);
+        checkWholeSourceAccessForURLWildcard(context);
         auto object_storage_configuration = std::make_shared<StorageWebConfiguration>();
 
         auto engine_args = makeWebObjectStorageEngineArgs(source, format_, structure, compression_method_, configuration.headers);
@@ -410,7 +426,10 @@ StoragePtr TableFunctionURL::getStorage(
         configuration.headers,
         configuration.http_method,
         nullptr,
-        /*distributed_processing=*/false);
+        /*distributed_processing=*/ false,
+        globCaller(),
+        /*is_replayed_definition=*/ arguments_from_stored_definition,
+        /*check_redirect_access=*/ !is_table_definition);
 }
 
 ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context, bool is_insert_query) const
@@ -425,7 +444,8 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
 
         if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
         {
-            checkExperimentalURLWildcardFromIndexPages(context);
+            checkURLWildcardFromIndexPagesAllowed(context);
+            checkWholeSourceAccessForURLWildcard(context);
 
             auto object_storage_configuration = std::make_shared<StorageWebConfiguration>();
             auto engine_args = makeWebObjectStorageEngineArgs(filename, format, structure, compression_method, configuration.headers);
@@ -449,19 +469,23 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
         {
             columns = StorageURL::getTableStructureAndFormatFromData(
                 filename,
-                chooseCompressionMethod(Poco::URI(filename).getPath(), compression_method),
+                chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
                 std::nullopt,
-                context).first;
+                context,
+                globCaller(),
+                /*check_redirect_access=*/ true).first;
         }
         else
         {
             columns = StorageURL::getTableStructureFromData(format,
                 filename,
-                chooseCompressionMethod(Poco::URI(filename).getPath(), compression_method),
+                chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
                 std::nullopt,
-                context);
+                context,
+                globCaller(),
+                /*check_redirect_access=*/ true);
         }
 
         HivePartitioningUtils::setupHivePartitioningForFileURLLikeStorage(
@@ -510,7 +534,7 @@ url(URL [,format] [,structure] [,headers])
 
 | Parameter   | Description                                                                                                                                            |
 |-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
+| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
 | `format`    | [Format](/reference/formats/index) of the data. Type: [String](/reference/data-types/string).                                                  |
 | `structure` | Table structure in `'UserID UInt64, Name String'` format. Determines column names and types. Type: [String](/reference/data-types/string).     |
 | `headers`   | Headers in `'headers('key1'='value1', 'key2'='value2')'` format. You can set headers for HTTP call.                                                  |
@@ -546,6 +570,7 @@ The `url` function acts as a unified wrapper on top of the other file- and objec
 | `s3`, `gs`, `gcs`, `oss`                            | the [`s3`](/reference/functions/table-functions/s3) function                                 |
 | `az`, `azure`, `abfss`, `abfs`                      | the [`azureBlobStorage`](/reference/functions/table-functions/azureBlobStorage) function     |
 | `hdfs`                                              | the [`hdfs`](/reference/functions/table-functions/hdfs) function                             |
+| `sftp`                                              | the [`sftp`](/reference/functions/table-functions/sftp) function                             |
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so a `cos://…` URL is treated as an unrecognized scheme and reported as an error; use the [`s3`](/reference/functions/table-functions/s3) function directly (with `url_scheme_mappers` configured) for those backends.
 
@@ -582,9 +607,29 @@ The example above pins the query to a single stream. A query reading in parallel
 
 A `_path` or `_file` predicate is applied to each address as it is generated, so the addresses it rejects are generated and counted against the limit as well; only the reading of the matching ones is skipped.
 
+### Generating addresses with braces {#patterns-generate-addresses}
+
+If the URL path contains no `*`, `url` expands brace patterns such as `{1..10}` directly into addresses without reading a directory listing. Every address the query reads has to be generated and requested, and their number is limited by [glob_expansion_max_elements](/reference/settings/session-settings/other#glob_expansion_max_elements). Addresses that turn out not to exist are skipped while reading, as long as [http_skip_not_found_url_for_globs](/reference/settings/session-settings/http#http_skip_not_found_url_for_globs) is enabled.
+
+Object storage table functions such as [s3](/reference/functions/table-functions/s3) work the other way round: the pattern is compiled into a regular expression and matched against the listing of the bucket, so a pattern that describes an enormous key space costs nothing extra. The same pattern is therefore read in full by `s3` and rejected by `url`:
+
+```sql
+-- Matched against the bucket listing, so only the objects that exist are read.
+SELECT count() FROM s3('https://clickhouse-public-datasets.s3.amazonaws.com/wikistat/original/pageviews-20200101-{0..10000}{0..10000}00.gz', LineAsString);
+
+-- The same pattern would have to generate 100020001 addresses for `url`, and is rejected.
+SELECT count() FROM url('https://clickhouse-public-datasets.s3.amazonaws.com/wikistat/original/pageviews-20200101-{0..10000}{0..10000}00.gz', LineAsString);
+-- Code: 36. DB::Exception: Table function 'url': first argument generates too many result addresses: 100020001,
+-- while at most 1000 are allowed (see the 'glob_expansion_max_elements' setting). ...
+```
+
+Use `s3` (or another object storage table function) when the pattern is meant to be matched against a listing, and raise `glob_expansion_max_elements` only when every generated address really has to be requested.
+
 ## Wildcards with HTTP index pages {#wildcards-with-http-index-pages}
 
-For `url` and the `URL` table engine, ClickHouse can expand wildcards by fetching HTTP index pages (HTML or plaintext) and extracting URLs from the response body. This enables patterns like `/**/` when the server exposes directory listings.
+By default, the `url` table function and the `URL` table engine expand `*` and `**` in URL paths by extracting links from HTTP index pages (HTML or plain text). The server must expose directory listings. For example, `/data/**/part*.tsv` matches files in `/data/` and its subdirectories.
+
+Set [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) to `0` to disable this feature.
 
 Notes:
 - Relative URLs are resolved against the index page URL.
@@ -601,7 +646,7 @@ Example:
 ```sql
 SELECT count()
 FROM url('https://ftp.gnu.org/gnu/wget/wget-1.21*.tar.gz', 'RawBLOB')
-SETTINGS max_threads = 1, allow_url_wildcard_from_index_pages = 1;
+SETTINGS max_threads = 1;
 ```
 
 ## Virtual Columns {#virtual-columns}
@@ -659,6 +704,6 @@ SELECT * FROM url('tests/queries/0_stateless/data_csv/data.csv', CSV) LIMIT 3;
 ## Related {#related}
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0), {.named_collection_argument = 0});
 }
 }

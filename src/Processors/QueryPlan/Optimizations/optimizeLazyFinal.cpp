@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Sources/LazyFinalSharedState.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -113,7 +114,7 @@ static void addIsDeletedFilter(QueryPlan & plan, const String & is_deleted_colum
             "This is a bug in `createNonIntersectingPlan`.",
             is_deleted_column);
 
-    auto zero_type = std::make_shared<DataTypeUInt8>();
+    auto zero_type = make_intrusive<DataTypeUInt8>();
     auto zero_column = zero_type->createColumnConst(0, Field(UInt8(0)));
     const auto * zero_node = &dag.addColumn(std::move(zero_column), std::move(zero_type), "__is_deleted_zero");
 
@@ -237,6 +238,15 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
     non_final_reading->disableQueryConditionCache();
     /// The parts keep their numbering, so the lazy read of the columns the read leaves out reads these rows as well.
     non_final_reading->shareLazyReadOf(*reading_step);
+    /// The JOIN runtime filters were attached to the read before this optimization, see `collectAppliedJoinRuntimeFilters`.
+    non_final_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
+
+    non_final_reading->setQueryTaskSizeLimit(reading_step->getQueryTaskSizeLimit());
+
+    /// The virtual-row conversion is another property installed by `optimizeReadInOrder` on the
+    /// original read. Preserve it so that an inner `JOIN` read-in-order plan keeps the virtual rows
+    /// used by the sorting step to select the next probe stream after filtering.
+    non_final_reading->copyVirtualRowConversions(*reading_step);
 
     /// The synthetic step inherits the filter rewritten to `__text_index_*` virtual columns, but not the read tasks that produce them
     /// from the index.
@@ -380,7 +390,7 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
-void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Match ReadFromMergeTree at the bottom of the stack.
     /// This runs after optimizePrimaryKeyConditionAndLimit, so the WHERE filter
@@ -420,8 +430,9 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// steps in between). Such a limit lets the query stop reading early, which the set-building
     /// phase would defeat. Any other step consumes the whole stream and stops the search.
     size_t limit_above_reading = 0;
-    for (size_t i = stack.size() - 1; i-- > 0;)
+    for (size_t j = stack.size() - 1; j > 0; --j)
     {
+        const size_t i = j - 1;
         auto * step = stack[i].node->step.get();
         if (const auto * expression_step = typeid_cast<ExpressionStep *>(step))
         {
@@ -446,11 +457,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
         /// With always_read_till_end (e.g. exact_rows_before_limit or WITH TOTALS) the query
         /// reads the whole stream anyway, so the limit does not allow to stop reading early.
         if (const auto * limit_step = typeid_cast<LimitStep *>(step); limit_step && !limit_step->alwaysReadTillEnd())
-        {
-            size_t limit = limit_step->getLimit();
-            size_t offset = limit_step->getOffset();
-            limit_above_reading = limit + offset < limit ? std::numeric_limits<size_t>::max() : limit + offset;
-        }
+            limit_above_reading = limit_step->getLimitWithOffset().value_or(std::numeric_limits<size_t>::max());
         break;
     }
 
@@ -467,6 +474,10 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
     /// We need either a filter or prewhere/row_policy to make this worthwhile.
     if (!filter_step && !reading_step->getPrewhereInfo() && !reading_step->getRowLevelFilter())
+        return;
+
+    /// The key set built below would skip rows that a stateful function sees before the filter.
+    if ((filter_step && hasRowDependentFunctions(filter_step->getExpression())) || hasRowDependentFilters(*reading_step))
         return;
 
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
@@ -494,19 +505,23 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
+    /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
+
     /// Split parts into non-intersecting (unique key ranges, no FINAL needed) and
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
     /// aggregation-based FINAL on parts that have no duplicates.
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
     /// and fully_replaced is set — in that case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early && can_read_rows_again);
 
     if (split_result.fully_replaced)
         return;
 
     /// `trySplitNonIntersectingParts` can return before running these checks, e.g. for a `Nullable` key.
-    if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
+    if (stops_reading_early || !can_read_rows_again || !reading_step->getIndexReadTasks().empty())
         return;
 
     const auto & context = reading_step->getContext();
@@ -678,6 +693,10 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
         /// This is an internal read — don't pollute or use the query condition cache.
         set_reading->disableQueryConditionCache();
+        /// A granule that a JOIN runtime filter skips holds no row the join needs, so the set loses no key of such a row.
+        set_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
+
+        set_reading->setQueryTaskSizeLimit(reading_step->getQueryTaskSizeLimit());
 
         set_plan.addStep(std::move(set_reading));
     }

@@ -51,7 +51,7 @@ public:
         return dummy_address;
     }
 
-    void free([[maybe_unused]] void * buf, size_t /*size*/, size_t /*alignment*/ = 0)
+    void free(void * buf, size_t /*size*/, size_t /*alignment*/ = 0)
     {
         chassert(buf == dummy_address);
     }
@@ -271,7 +271,8 @@ TEST(MemoryResizeTest, AlignmentWithRealAllocator)
         ASSERT_EQ(memory.m_size, 1);
     }
 
-#if !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER) && !defined(UNDEFINED_BEHAVIOR_SANITIZER)
+#if !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER) \
+    && !(defined(UNDEFINED_BEHAVIOR_SANITIZER) && defined(SANITIZER))
     {
         auto memory = Memory<>(0, 20); // not a power of 2, but more than MALLOC_MIN_ALIGNMENT
         ASSERT_EQ(memory.m_data, nullptr);

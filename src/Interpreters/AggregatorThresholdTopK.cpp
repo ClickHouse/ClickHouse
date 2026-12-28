@@ -380,7 +380,10 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     size_t kept = 0;
                     for (size_t j = 0; j < list.heap_size; ++j)
                         if (compare_results[j] >= 0)
-                            list.entries[kept++] = list.entries[j];
+                        {
+                            list.entries[kept] = list.entries[j];
+                            ++kept;
+                        }
                     list.entries.resize(kept);
                     list.heap_size = kept;
                 }
@@ -710,7 +713,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     lists.pop_back();
                 }
 
-                if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                ++popped_cells;
+                if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                 {
                     destroy_candidates();
                     return AggregatedChunk{};
@@ -735,7 +739,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 {
                     for (size_t j = 0; j < list.heap_size; ++j)
                     {
-                        if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                        ++popped_cells;
+                        if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                         {
                             destroy_candidates();
                             return AggregatedChunk{};
@@ -757,8 +762,6 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 params, aggregate_functions, key_types, aggregate_state_types, *pools_for_output, /*final=*/true, keep);
             auto shuffled_key_sizes = method_object.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
 
             PaddedPODArray<AggregateDataPtr> places;
             places.reserve(keep);
@@ -767,7 +770,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 if (candidate.null_key)
                     out_cols.key_columns[0]->insertDefault();
                 else
-                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
                 places.push_back(candidate.place);
             }
             /// The states now belong to `insertResultsIntoColumns` (it destroys them after

@@ -1,5 +1,6 @@
 #include <Processors/Formats/Impl/ORC/RLE.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -22,7 +23,7 @@ namespace
 
 inline Int64 unZigZag(UInt64 value)
 {
-    return static_cast<Int64>((value >> 1) ^ (~(value & 1) + 1));
+    return static_cast<Int64>(value >> 1) ^ -static_cast<Int64>(value & 1);
 }
 
 inline UInt64 zigZag(Int64 value)
@@ -87,8 +88,17 @@ size_t countNotNull(const char * not_null, size_t num_values)
 /// The k-th value goes to a position i >= k, so moving from the back never overwrites a value before it is moved.
 void moveToNotNullPositions(char * data, size_t num_values, size_t num_present, const char * not_null)
 {
-    for (size_t i = num_values; i-- > 0;)
-        data[i] = not_null[i] ? data[--num_present] : 0;
+    for (size_t i = num_values; i > 0;)
+    {
+        --i;
+        if (not_null[i])
+        {
+            --num_present;
+            data[i] = data[num_present];
+        }
+        else
+            data[i] = 0;
+    }
 }
 
 }
@@ -307,7 +317,7 @@ public:
                 if (repeating)
                 {
                     data[position + i] = static_cast<T>(value);
-                    value = static_cast<Int64>(static_cast<UInt64>(value) + static_cast<UInt64>(delta));
+                    value = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(value), static_cast<UInt64>(delta)));
                 }
                 else
                     data[position + i] = static_cast<T>(readValue());
@@ -328,7 +338,7 @@ public:
             remaining_values -= count;
             num_values -= count;
             if (repeating)
-                value = static_cast<Int64>(static_cast<UInt64>(value) + static_cast<UInt64>(delta) * count);
+                value = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(value), common::mulIgnoreOverflow(static_cast<UInt64>(delta), count)));
             else
                 for (size_t i = 0; i < count; ++i)
                     readVarint(*stream);
@@ -407,8 +417,13 @@ public:
             if (not_null)
             {
                 for (size_t i = position; i < position + count; ++i)
+                {
                     if (not_null[i])
-                        data[i] = static_cast<T>(literals[run_read++]);
+                    {
+                        data[i] = static_cast<T>(literals[run_read]);
+                        ++run_read;
+                    }
+                }
             }
             else if constexpr (sizeof(T) == sizeof(Int64))
             {
@@ -536,7 +551,12 @@ private:
         if (static_cast<size_t>(stream->end - stream->pos) >= total_bytes)
         {
             const UInt8 * in = reinterpret_cast<const UInt8 *>(stream->pos);
-            decodeBitPacked(out, count, bit_width, [&] { return *in++; });
+            decodeBitPacked(out, count, bit_width, [&]
+            {
+                const UInt8 byte = *in;
+                ++in;
+                return byte;
+            });
             stream->pos += total_bytes;
         }
         else
@@ -641,12 +661,12 @@ private:
         {
             if (static_cast<Int64>(i) != gap)
             {
-                literals[i] = static_cast<Int64>(static_cast<UInt64>(literals[i]) + static_cast<UInt64>(base));
+                literals[i] = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(literals[i]), static_cast<UInt64>(base)));
             }
             else
             {
                 UInt64 patched = static_cast<UInt64>(literals[i]) | (bit_width < 64 ? static_cast<UInt64>(patch) << bit_width : 0);
-                literals[i] = static_cast<Int64>(static_cast<UInt64>(base) + patched);
+                literals[i] = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(base), patched));
                 ++patch_index;
                 if (patch_index < patch_list_length)
                 {
@@ -672,22 +692,22 @@ private:
         {
             /// Fixed delta.
             for (size_t i = 1; i < run_length; ++i)
-                literals[i] = static_cast<Int64>(static_cast<UInt64>(literals[i - 1]) + static_cast<UInt64>(delta_base));
+                literals[i] = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(literals[i - 1]), static_cast<UInt64>(delta_base)));
             return;
         }
 
         if (run_length < 2)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Illegal run length {} for delta encoding in ORC stream {}", run_length, stream->getName());
 
-        Int64 previous = static_cast<Int64>(static_cast<UInt64>(first_value) + static_cast<UInt64>(delta_base));
+        Int64 previous = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(first_value), static_cast<UInt64>(delta_base)));
         literals[1] = previous;
         readInts(literals.data() + 2, run_length - 2, bit_width);
         for (size_t i = 2; i < run_length; ++i)
         {
             if (delta_base < 0)
-                previous = static_cast<Int64>(static_cast<UInt64>(previous) - static_cast<UInt64>(literals[i]));
+                previous = static_cast<Int64>(common::subIgnoreOverflow(static_cast<UInt64>(previous), static_cast<UInt64>(literals[i])));
             else
-                previous = static_cast<Int64>(static_cast<UInt64>(previous) + static_cast<UInt64>(literals[i]));
+                previous = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(previous), static_cast<UInt64>(literals[i])));
             literals[i] = previous;
         }
     }
@@ -732,7 +752,8 @@ void ByteRleEncoder::write(char value)
 {
     if (num_literals == 0)
     {
-        literals[num_literals++] = value;
+        literals[num_literals] = value;
+        ++num_literals;
         tail_run_length = 1;
     }
     else if (repeat)
@@ -746,7 +767,8 @@ void ByteRleEncoder::write(char value)
         else
         {
             writeValues();
-            literals[num_literals++] = value;
+            literals[num_literals] = value;
+            ++num_literals;
             tail_run_length = 1;
         }
     }
@@ -775,7 +797,8 @@ void ByteRleEncoder::write(char value)
         }
         else
         {
-            literals[num_literals++] = value;
+            literals[num_literals] = value;
+            ++num_literals;
             if (num_literals == MAX_LITERAL_SIZE)
                 writeValues();
         }
@@ -992,7 +1015,7 @@ void IntRleEncoderV2::encodeLiterals(const Int64 * values, size_t count)
         is_fixed_delta &= (delta == initial_delta);
         if (i > 1)
         {
-            UInt64 abs_delta = delta < 0 ? (0 - static_cast<UInt64>(delta)) : static_cast<UInt64>(delta);
+            UInt64 abs_delta = delta < 0 ? common::negateIgnoreOverflow(static_cast<UInt64>(delta)) : static_cast<UInt64>(delta);
             abs_deltas[i - 2] = static_cast<Int64>(abs_delta);
             max_abs_delta = std::max(max_abs_delta, abs_delta);
         }
@@ -1101,10 +1124,12 @@ void IntRleEncoderV2::encodeLiterals(const Int64 * values, size_t count)
         size_t gap = gaps[p];
         while (gap > 255)
         {
-            patch_list[patch_list_length++] = static_cast<Int64>(255ULL << patch_width);
+            patch_list[patch_list_length] = static_cast<Int64>(255ULL << patch_width);
+            ++patch_list_length;
             gap -= 255;
         }
-        patch_list[patch_list_length++] = static_cast<Int64>((static_cast<UInt64>(gap) << patch_width) | static_cast<UInt64>(patches[p]));
+        patch_list[patch_list_length] = static_cast<Int64>((static_cast<UInt64>(gap) << patch_width) | static_cast<UInt64>(patches[p]));
+        ++patch_list_length;
     }
 
     /// The length of the patch list is stored in 5 bits.

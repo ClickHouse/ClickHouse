@@ -37,7 +37,7 @@ namespace
 
 SharedHeader keyHeader(const String & name)
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), name)});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), name)});
 }
 
 const SharedHeader left_header = keyHeader("lk");
