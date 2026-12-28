@@ -2,7 +2,6 @@
 
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -300,19 +299,6 @@ String resolveAggregateAlias(const String & name)
     return AggregateFunctionFactory::instance().getAliasToOrName(name);
 }
 
-/// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on the
-/// order of the rows: equal states can differ as text.
-bool returnsAggregateState(String name)
-{
-    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
-    {
-        if (combinator->getName() == "State")
-            return true;
-        name.resize(name.size() - combinator->getName().size());
-    }
-    return false;
-}
-
 /// True if `name`, after removing zero or more combinator suffixes, names an
 /// entry of `nonDeterministicFunctions` (matched case-insensitively).
 /// Membership must be tested at EVERY stripping stage, not only at the
@@ -336,9 +322,6 @@ bool namesUnsafeFunctionAfterStripping(String name)
 /// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
-    if (returnsAggregateState(name))
-        return true;
-
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
     if (const auto properties = AggregateFunctionFactory::instance().tryGetProperties(name, NullsAction::EMPTY);
         properties && properties->is_order_dependent && !properties->is_window_function)
@@ -347,6 +330,10 @@ bool isOracleUnsafeFunctionName(String name)
     while (true)
     {
         if (nonDeterministicFunctionsLower().contains(Poco::toLower(name)))
+            return true;
+        /// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on
+        /// the order of the rows: equal states can differ as text. `-SimpleState` returns a plain value.
+        if (name.ends_with("State") && !name.ends_with("SimpleState"))
             return true;
         /// The raw spelling is tested first and separately, never replaced by
         /// the canonical one: the set is free to name a function by whichever
