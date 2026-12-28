@@ -45,8 +45,6 @@
 #include <IO/ReadHelpers.h>
 #include <base/sleep.h>
 
-#include <unordered_map>
-
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -184,29 +182,6 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (storage.ttl_table && primary_key.has_value())
         TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
 }
-
-/// The `ALIAS` columns that are not in `stored_columns` with the same expression.
-Names getNewOrModifiedAliasColumns(const ASTExpressionList & stored_columns, const ColumnsDescription & new_columns)
-{
-    std::unordered_map<String, String> stored_expressions;
-    for (const auto & child : stored_columns.children)
-    {
-        const auto & declaration = child->as<const ASTColumnDeclaration &>();
-        if (declaration.default_specifier == ColumnDefaultSpecifier::Alias)
-            stored_expressions.emplace(declaration.name, declaration.getDefaultExpression()->formatWithSecretsOneLine());
-    }
-
-    Names result;
-    for (const auto & column : new_columns)
-    {
-        if (column.default_desc.kind != ColumnDefaultKind::Alias)
-            continue;
-        auto it = stored_expressions.find(column.name);
-        if (it == stored_expressions.end() || it->second != column.default_desc.expression->formatWithSecretsOneLine())
-            result.push_back(column.name);
-    }
-    return result;
-}
 }
 
 void checkMetadataDoesNotExceedMaxQuerySize(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
@@ -250,9 +225,13 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
     if (!ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
     {
         /// A stored table may already have a cyclic `ALIAS` column, and an unrelated `ALTER` must not fail on it.
-        if (validate_new_create_query && !isSecondaryDDLReplay(context))
-            metadata.columns.checkAliasColumnsAreNotCyclic(
-                getNewOrModifiedAliasColumns(*ast_create_query.columns_list->columns, metadata.columns));
+        if (validate_new_create_query && !isSecondaryDDLReplay(context) && !metadata.columns.getAliases().empty())
+        {
+            const auto stored_columns = InterpreterCreateQuery::getColumnsDescription(
+                *ast_create_query.columns_list, createContextForStoredDefinition(context),
+                LoadingStrictnessLevel::ATTACH, /* is_restore_from_backup = */ false);
+            metadata.columns.checkAliasColumnsAreNotCyclic(stored_columns);
+        }
 
         ASTPtr new_columns = InterpreterCreateQuery::formatColumns(metadata.columns);
         ASTPtr new_codec_declarations = InterpreterCreateQuery::formatCodecDeclarations(metadata.columns);

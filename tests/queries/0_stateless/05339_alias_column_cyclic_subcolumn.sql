@@ -21,6 +21,12 @@ ALTER TABLE t0 ADD COLUMN c5 String ALIAS c5.size; -- { serverError CYCLIC_ALIAS
 CREATE TABLE t3 (c0 Int32, a String ALIAS toString(b.size), b String) ENGINE = Memory;
 ALTER TABLE t3 MODIFY COLUMN b String ALIAS a; -- { serverError CYCLIC_ALIASES }
 
+-- With the new type of `a`, `a.x.y` in the unchanged expression of `b` reads `a` and not `a.x`.
+CREATE TABLE t3_type (p UInt8, a String ALIAS toString(b), `a.x` Tuple(y UInt64) ALIAS tuple(p), b UInt64 ALIAS a.x.y) ENGINE = Memory;
+INSERT INTO t3_type (p) VALUES (6);
+ALTER TABLE t3_type MODIFY COLUMN a Tuple(x Tuple(y UInt64)); -- { serverError CYCLIC_ALIASES }
+SELECT b FROM t3_type;
+
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (c0 Int32, c5 String ALIAS `c5.size`) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
@@ -61,3 +67,14 @@ SELECT a FROM t10;
 CREATE TABLE t11 (n Array(Tuple(x UInt64)), `n.x` Array(UInt64) ALIAS a.x, a Array(Tuple(x UInt64)) ALIAS n) ENGINE = Memory;
 INSERT INTO t11 (n) VALUES ([tuple(5)]);
 SELECT a, `n.x` FROM t11;
+
+-- `a.x.y` is a subcolumn of the stored column `a.x`, and not of `a`.
+CREATE TABLE t12 (p UInt64, `a.x` Tuple(y UInt64), a Tuple(x Tuple(y UInt64)) ALIAS tuple(tuple(a.x.y))) ENGINE = Memory;
+INSERT INTO t12 VALUES (1, tuple(7));
+SELECT a FROM t12;
+ALTER TABLE t12 MODIFY COLUMN `a.x` Tuple(y UInt64) ALIAS tuple(p); -- { serverError CYCLIC_ALIASES }
+SELECT a FROM t12;
+
+CREATE TABLE t13 (p UInt8, `a.x` Tuple(y UInt64) EPHEMERAL, a Tuple(x Tuple(y UInt64)) ALIAS tuple(tuple(a.x.y)), m String MATERIALIZED toString(a)) ENGINE = Memory;
+INSERT INTO t13 (p, `a.x`) VALUES (1, tuple(8));
+SELECT m FROM t13;

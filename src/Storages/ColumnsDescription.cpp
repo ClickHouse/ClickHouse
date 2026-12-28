@@ -1858,50 +1858,64 @@ Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const N
     return std::move(*result);
 }
 
-void ColumnsDescription::checkAliasColumnsAreNotCyclic() const
+NameSet ColumnsDescription::getAliasColumnsReadBy(const String & alias_column) const
 {
-    checkAliasColumnsAreNotCyclic(getAliases().getNames());
-}
-
-void ColumnsDescription::checkAliasColumnsAreNotCyclic(const Names & alias_columns) const
-{
-    /// Binds a name the way the analyzer resolves an identifier in an ALIAS expression: a column of
-    /// that name, else the first `.`-prefix column whose type has the rest as a subcolumn.
+    /// Binds a name the way the analyzer resolves an identifier in an ALIAS expression: a column or a subcolumn
+    /// of a stored column of that name, else the first `.`-prefix column whose type has the rest as a subcolumn.
     auto bind_to_column = [this](const String & name) -> const ColumnDescription *
     {
         if (const auto * column = tryGet(name))
             return column;
+        if (auto subcolumn = tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndEphemeral).withRegularSubcolumns(), name))
+            return tryGet(subcolumn->getNameInStorage());
         for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
             if (const auto * column = tryGet(String(column_name)); column && column->type->tryGetSubcolumnType(subcolumn_name))
                 return column;
         return nullptr;
     };
 
-    throwOnDependencyCycle(alias_columns, [&](const String & alias_column)
-    {
-        Names lambda_parameters;
-        NameSet names;
-        collectNamesReadFromTable(get(alias_column).default_desc.expression, lambda_parameters, names);
+    Names lambda_parameters;
+    NameSet names;
+    collectNamesReadFromTable(get(alias_column).default_desc.expression, lambda_parameters, names);
 
-        NameSet dependencies;
-        for (const auto & name : names)
+    NameSet dependencies;
+    for (const auto & name : names)
+    {
+        if (const auto * column = bind_to_column(name))
         {
-            if (const auto * column = bind_to_column(name))
-            {
-                if (column->default_desc.kind == ColumnDefaultKind::Alias)
-                    dependencies.insert(column->name);
-            }
-            else if (!name.contains('.'))
-            {
-                /// A `Nested` prefix: `n` is rebuilt from every `Array` column `n.<suffix>`.
-                for (const auto & nested_column : columns)
-                    if (nested_column.default_desc.kind == ColumnDefaultKind::Alias && nested_column.name.starts_with(name + ".")
-                        && isArray(nested_column.type))
-                        dependencies.insert(nested_column.name);
-            }
+            if (column->default_desc.kind == ColumnDefaultKind::Alias)
+                dependencies.insert(column->name);
         }
-        return dependencies;
-    });
+        else if (!name.contains('.'))
+        {
+            /// A `Nested` prefix: `n` is rebuilt from every `Array` column `n.<suffix>`.
+            for (const auto & nested_column : columns)
+                if (nested_column.default_desc.kind == ColumnDefaultKind::Alias && nested_column.name.starts_with(name + ".")
+                    && isArray(nested_column.type))
+                    dependencies.insert(nested_column.name);
+        }
+    }
+    return dependencies;
+}
+
+void ColumnsDescription::checkAliasColumnsAreNotCyclic() const
+{
+    throwOnDependencyCycle(getAliases().getNames(), [this](const String & name) { return getAliasColumnsReadBy(name); });
+}
+
+void ColumnsDescription::checkAliasColumnsAreNotCyclic(const ColumnsDescription & old_columns) const
+{
+    Names changed_columns;
+    for (const auto & column : columns)
+    {
+        if (column.default_desc.kind != ColumnDefaultKind::Alias)
+            continue;
+        const auto * old_column = old_columns.tryGet(column.name);
+        if (!old_column || old_column->default_desc != column.default_desc
+            || old_columns.getAliasColumnsReadBy(column.name) != getAliasColumnsReadBy(column.name))
+            changed_columns.push_back(column.name);
+    }
+    throwOnDependencyCycle(changed_columns, [this](const String & name) { return getAliasColumnsReadBy(name); });
 }
 
 bool prewhereSupportedColumnsContain(
