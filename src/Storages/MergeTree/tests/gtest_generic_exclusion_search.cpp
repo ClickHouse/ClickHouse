@@ -735,7 +735,8 @@ TEST(GenericExclusionSearch, StopRequested)
         auto oracle = oracleFromFlags(matching);
         auto check = [&](const MarkRange & range)
         {
-            if (++checks == 5)
+            ++checks;
+            if (checks == 5)
             {
                 stop = true;
                 return BoolMask(true, true);

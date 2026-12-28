@@ -3418,12 +3418,16 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         size_t probes = 0;
         auto check_range_with_cancellation = [&](const MarkRange & mark_range)
         {
-            if (query_status && (query_status->isKilled() || probes++ % probes_per_time_limit_check == 0)
-                && !query_status->checkTimeLimit())
+            if (query_status)
             {
-                /// The range is not evaluated: the search accepts it whole and not as an exact range.
-                deadline_reached = true;
-                return BoolMask(true, true);
+                const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
+                ++probes;
+                if (need_time_limit_check && !query_status->checkTimeLimit())
+                {
+                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                    deadline_reached = true;
+                    return BoolMask(true, true);
+                }
             }
             return check_in_range(mark_range, BoolMask());
         };
