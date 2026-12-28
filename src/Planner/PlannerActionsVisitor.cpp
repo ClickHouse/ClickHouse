@@ -1487,7 +1487,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        /// An ALIAS column can be already replaced by its expression here, e.g. in PREWHERE.
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(
@@ -1761,7 +1762,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(
