@@ -54,6 +54,10 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
+    /// Totals of the inputs after sparse columns and replicated sort columns are materialized.
+    [[nodiscard]] size_t getInputRows() const { return input_rows; }
+    [[nodiscard]] size_t getInputBytes() const { return input_bytes; }
+
     /// Whether the bytes of the rows of every column can be counted without `IColumn::byteSizeAt` of an `Array`.
     static bool canCountRowBytes(const Block & header);
 
@@ -69,6 +73,8 @@ public:
 private:
     Chunks chunks;
     size_t max_merged_block_size;
+    size_t input_rows = 0;
+    size_t input_bytes = 0;
     UInt64 limit;
     const Mode mode;
     const size_t group_limit;

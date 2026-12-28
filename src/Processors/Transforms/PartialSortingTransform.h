@@ -50,6 +50,7 @@ class PartialSortingTransform final : public ISimpleTransform
 {
 public:
     /// limit - if not 0, then you can sort each block not completely, but only `limit` first rows by order.
+    /// sorted_prefix_size - the input is already sorted by this many leading columns of the description.
     PartialSortingTransform(
         SharedHeader header_,
         const SortDescription & description_,
@@ -57,6 +58,7 @@ public:
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
         TopKThresholdCollectorPtr threshold_collector_ = nullptr,
         bool with_ties_ = false,
+        size_t sorted_prefix_size_ = 0,
         bool input_rows_info_ = false);
 
     String getName() const override { return "PartialSortingTransform"; }
@@ -81,6 +83,7 @@ private:
     const bool with_ties;
     /// the threshold filter compares bytes, which is not the order of a collation
     const bool has_collation;
+    const size_t sorted_prefix_size;
     RowsBeforeStepCounterPtr read_rows;
 
     Columns sort_description_threshold_columns;
