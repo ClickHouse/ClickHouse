@@ -49,8 +49,9 @@ timeout 60 $CLICKHOUSE_CLIENT --query_id "${QUERY_ID}_1" -q "
 
 echo "Slots that arrive during the analysis of the first part are used"
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT slowdown_index_analysis_per_part"
-timeout 60 $CLICKHOUSE_CLIENT --query_id "${QUERY_ID}_2" -q "
-    SELECT sum(k) FROM t WHERE k > 0 SETTINGS ${SETTINGS}" || echo "The analysis has not finished" &
+# `EXPLAIN ESTIMATE` only analyzes: the measured time does not contain the execution of a query or its JIT compilation
+{ timeout 60 $CLICKHOUSE_CLIENT --query_id "${QUERY_ID}_2" -q "
+    EXPLAIN ESTIMATE SELECT k FROM t WHERE k > 0 SETTINGS ${SETTINGS}" || echo "The analysis has not finished"; } | cut -f3- &
 # The calling thread takes its slot at the start of the analysis
 for _ in {1..300}; do
     [[ $($CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "
@@ -58,17 +59,23 @@ for _ in {1..300}; do
         WHERE query_id = '${QUERY_ID}_2' AND ProfileEvents['ConcurrencyControlSlotsAcquired'] > 0") == 1 ]] && break
     sleep 0.1
 done
-$CLICKHOUSE_CLIENT -m -q "
-    SELECT sleep(0.5) FORMAT Null;
-    CREATE OR REPLACE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 4;
-"
+sleep 0.2
+# Over HTTP, because a client starts slowly under a sanitizer
+$CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL&query_id=${QUERY_ID}_grow" -d "
+    CREATE OR REPLACE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 4"
 wait
 
-# The failpoint sleeps for 3 seconds per part. If the other threads start only after the first part, that is two sleeps.
+# The failpoint sleeps for 3 seconds per part. From the moment the slots are there, the other parts take one sleep, also when
+# a slow server gives the slots late. If the threads start only after the first part, the rest of its sleep is added.
 $CLICKHOUSE_CLIENT -m -q "
     SYSTEM DISABLE FAILPOINT slowdown_index_analysis_per_part;
     SYSTEM FLUSH LOGS query_log;
-    SELECT query_duration_ms >= 3000, query_duration_ms < 6000 FROM system.query_log
+    WITH
+        (
+            SELECT event_time_microseconds FROM system.query_log
+            WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND query_id = '${QUERY_ID}_grow'
+        ) AS slots_time
+    SELECT query_duration_ms >= 3000, dateDiff('millisecond', slots_time, event_time_microseconds) BETWEEN 0 AND 4500 FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND query_id = '${QUERY_ID}_2';
 
     DROP TABLE t;
