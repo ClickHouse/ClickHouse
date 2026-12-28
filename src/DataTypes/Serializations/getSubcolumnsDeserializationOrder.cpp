@@ -8,7 +8,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int CORRUPTED_DATA;
 }
 
 template <typename SubstreamsContainer>
@@ -50,7 +50,7 @@ std::vector<size_t> getSubcolumnsDeserializationOrder(
                 }
 
                 if (it == substream_to_pos.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected substream {} for column {}", substream_name, column_name);
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected substream {} for column {}", substream_name, column_name);
             }
 
             substreams_positions.push_back(it->second);

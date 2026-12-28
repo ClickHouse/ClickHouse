@@ -1,0 +1,24 @@
+	0	1036
+a	1	1037
+ab	2	1038
+abc	0	1039
+xxxxxxxxxxxxxxx	1	1040
+xxxxxxxxxxxxxxxx	2	1041
+xxxxxxxxxxxxxxxxx	0	1042
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	1	1043
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxy	2	1044
+9
+\N	104
+	105
+a	102
+zzzzzzzzzzzzzzzzzzzz	103
+kkkkkkkkkk	0	1
+kkkkkkkkkkk	1	1
+kkkkkkkkkkkk	0	1
+kkkkkkkkkkkkk	1	1
+kkkkkkkkkkkkkk	0	1
+kkkkkkkkkkkkkkk	1	1
+kkkkkkkkkkkkkkkk	0	1
+kkkkkkkkkkkkkkkkk	1	1
+kkkkkkkkkkkkkkkkkk	0	1
+kkkkkkkkkkkkkkkkkkk	1	1
