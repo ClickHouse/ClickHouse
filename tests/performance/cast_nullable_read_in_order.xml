@@ -5,6 +5,8 @@
 
     <create_query>CREATE TABLE IF NOT EXISTS test_nullable_order_by (x UInt32, y UInt32) ENGINE=MergeTree ORDER BY x</create_query>
     <fill_query>INSERT INTO test_nullable_order_by SELECT number, number FROM numbers(30000000)</fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE test_nullable_order_by FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>SELECT y FROM test_nullable_order_by ORDER BY x::UInt64 LIMIT 100000 FORMAT Null</query>
     <query>SELECT y FROM test_nullable_order_by ORDER BY x::Nullable(UInt64) LIMIT 100000 FORMAT Null</query>
