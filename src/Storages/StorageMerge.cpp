@@ -3772,7 +3772,8 @@ bool ReadFromMerge::canReadInOrder(const InputOrderInfo & order_info_, bool allo
         if (child_plan.plan.staysDistributed())
             return false;
 
-        const auto table_metadata = std::get<StoragePtr>(*table_it++)->getInMemoryMetadataPtr(context, false);
+        const auto table_metadata = std::get<StoragePtr>(*table_it)->getInMemoryMetadataPtr(context, false);
+        ++table_it;
         auto can_read = [&](ReadFromMergeTree & read_from_merge_tree)
         {
             if (order_info_.direction != 1 && !read_from_merge_tree.canReadInReverseOrder())
@@ -4247,6 +4248,7 @@ void registerStorageMerge(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
     },
     Documentation{
