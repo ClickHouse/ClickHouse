@@ -3768,7 +3768,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// before the fallback filters below, which may reference it.
         if (schema_changed)
         {
-            Block requested_header = builder.getHeader();
             const auto file_format = object_info->getFileFormat().value_or(configuration->format);
             const auto file_format_settings = format_settings ? *format_settings : getFormatSettings(context_);
             const bool match_names_in_any_case
@@ -3789,26 +3788,29 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (stripped_prewhere_info)
                 add_filter_inputs(stripped_prewhere_info->prewhere_actions);
 
-            bool has_columns_to_convert = false;
             if (match_names_in_any_case && reads_file_under_own_names)
             {
-                auto rename_to = [](Block & block, const String & name)
-                {
-                    auto columns = block.getColumnsWithTypeAndName();
-                    columns[block.getPositionByName(name, /*case_insensitive=*/ true)].name = name;
-                    block = Block(std::move(columns));
-                };
+                /// Two requested names can match one column.
+                ActionsDAG aliases(builder.getHeader().getColumnsWithTypeAndName());
                 for (const auto & wanted_column : wanted_columns)
                 {
                     const auto name = wanted_column.getNameInStorage();
-                    if (requested_header.has(name) || !requested_header.has(name, /*case_insensitive=*/ true))
+                    if (current_lake_header.has(name) || !current_lake_header.has(name, /*case_insensitive=*/ true))
                         continue;
-                    rename_to(requested_header, name);
-                    rename_to(current_lake_header, name);
-                    has_columns_to_convert = true;
+                    auto column = current_lake_header.getByName(name, /*case_insensitive=*/ true);
+                    aliases.getOutputs().push_back(&aliases.addAlias(aliases.findInOutputs(column.name), name));
+                    column.name = name;
+                    current_lake_header.insert(std::move(column));
                 }
+                auto alias_actions = std::make_shared<ExpressionActions>(std::move(aliases));
+                builder.addSimpleTransform([&](const SharedHeader & header)
+                {
+                    return std::make_shared<ExpressionTransform>(header, alias_actions);
+                });
             }
 
+            Block requested_header = builder.getHeader();
+            bool has_columns_to_convert = false;
             for (const auto & wanted_column : wanted_columns)
             {
                 /// Keyed by name in storage: several requested subcolumns can share one parent.
