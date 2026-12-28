@@ -324,11 +324,14 @@ SQLQueryPiece applyFunctionOverRange(
     }
     else if (shard_grids && shard_grids->metric_name_dropped)
     {
+        /// The shards already dropped the metric name.
         res.metric_name_count = MetricNameCount::ZERO;
     }
     else if (should_drop_metric_name)
     {
-        res = dropMetricName(std::move(res), context);
+        /// If the parent aggregation removes the metric name anyway and all series share one metric name,
+        /// keep it for now; otherwise drop it here (including wrapping a shard-grids query).
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
     }
 
     return res;

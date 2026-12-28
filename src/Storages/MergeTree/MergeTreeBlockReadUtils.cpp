@@ -500,7 +500,9 @@ PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column)
 
 void addPatchPartsColumns(
     MergeTreeReadTaskColumns & result,
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
+    const IndexReadTasks & index_read_tasks,
     const GetColumnsOptions & options,
     const PatchPartsForReader & patch_parts,
     const Names & all_columns_to_read,
@@ -511,6 +513,7 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
+    const bool table_has_part_offset_column = storage_snapshot->metadata->getColumns().has("_part_offset");
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
@@ -542,7 +545,13 @@ void addPatchPartsColumns(
 
         auto patch_key_columns = getKeyColumnsRequiredForPatch(patch_parts[i]);
         patch_columns_to_read_set.insert(patch_key_columns.begin(), patch_key_columns.end());
-        required_key_columns.insert(patch_key_columns.begin(), patch_key_columns.end());
+
+        for (const auto & key_column_name : patch_key_columns)
+        {
+            /// The range reader supplies the row offsets when a column of the table hides `_part_offset`.
+            if (patch_parts[i].mode != PatchMode::Merge || key_column_name != "_part_offset" || !table_has_part_offset_column)
+                required_key_columns.insert(key_column_name);
+        }
 
         Names patch_columns_to_read_names(patch_columns_to_read_set.begin(), patch_columns_to_read_set.end());
 
@@ -567,13 +576,23 @@ void addPatchPartsColumns(
     auto & first_step_columns = result.pre_columns.empty() ? result.columns : result.pre_columns.front();
     auto first_step_columns_set = first_step_columns.getNameSet();
 
+    /// `injectRequiredColumns` falls back to a minimum-size column when none of the names it is given resolves to one present in the part.
+    auto names_to_read = first_step_columns.getNames();
+
     for (const auto & key_column_name : required_key_columns)
     {
         if (!first_step_columns_set.contains(key_column_name))
-        {
-            auto column = storage_snapshot->getColumn(options, key_column_name);
-            first_step_columns.push_back(std::move(column));
-        }
+            names_to_read.push_back(key_column_name);
+    }
+
+    /// A key column absent from the part is materialized from its DEFAULT expression over this step's
+    /// block alone, where an absent input of that expression yields its type's default, not its value.
+    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, options.with_subcolumns, names_to_read);
+
+    for (const auto & name : names_to_read)
+    {
+        if (first_step_columns_set.insert(name).second)
+            first_step_columns.push_back(storage_snapshot->getColumn(options, name));
     }
 }
 

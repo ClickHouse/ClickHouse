@@ -515,9 +515,11 @@ bool optimizePrewhere(
         return false;
 
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_uncompressed_sizes;
     if (single_node_sizing)
     {
         column_compressed_sizes = single_node_sizing->column_compressed_sizes;
+        column_uncompressed_sizes = single_node_sizing->column_uncompressed_sizes;
     }
     else
     {
@@ -527,7 +529,10 @@ bool optimizePrewhere(
         if (column_sizes.empty())
             return false;
         for (const auto & [name, sizes] : column_sizes)
+        {
             column_compressed_sizes[name] = sizes.data_compressed;
+            column_uncompressed_sizes[name] = sizes.data_uncompressed;
+        }
     }
 
     /// These two optimizations conflict:
@@ -577,10 +582,11 @@ bool optimizePrewhere(
     /// Only the probe plan of automatic parallel replicas reads it.
     if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
         read_from_merge_tree_step->setPrewhereSizing(
-            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, selectivity_estimator));
+            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, column_uncompressed_sizes, selectivity_estimator));
 
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
+        std::move(column_uncompressed_sizes),
         storage_snapshot,
         std::move(selectivity_estimator),
         queried_columns,
