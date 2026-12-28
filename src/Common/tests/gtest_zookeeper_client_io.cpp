@@ -6,6 +6,8 @@
 
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/KeeperFeatureFlags.h>
+#include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
 #include <Common/tests/gtest_ephemeral_certificate.h>
@@ -139,6 +141,14 @@ private:
             {
                 waitUntilNothingArrives();
                 body = toWire(static_cast<int32_t>(LARGE)) + std::string(LARGE, 'v') + std::string(68 /* stat */, '\0');
+            }
+            else if (op == Coordination::OpNum::Get && request.contains(DB::keeper_api_feature_flags_path))
+            {
+                DB::KeeperFeatureFlags flags;
+                flags.enableFeatureFlag(DB::KeeperFeatureFlag::MULTI_READ);
+                flags.enableFeatureFlag(DB::KeeperFeatureFlag::MULTI_WATCHES);
+                const auto & value = flags.getFeatureFlags();
+                body = toWire(static_cast<int32_t>(value.size())) + value + std::string(68 /* stat */, '\0');
             }
             else if (op == Coordination::OpNum::Get)
             {
@@ -334,11 +344,14 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
     Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
 
     /// the send thread is stuck in create and the queue is full, so close has to wait
-    zookeeper.get("/stall", [](const auto &) {}, {});
+    auto sent_watch = std::make_shared<Poco::Event>();
+    auto multi_watch = std::make_shared<Poco::Event>();
+    auto queued_watch = std::make_shared<Poco::Event>();
+    zookeeper.get("/stall", [](const auto &) {}, sent_watch);
     zookeeper.create("/x", std::string(LARGE, 'c'), false, false, {}, [](const auto &) {});
-    auto watch = std::make_shared<Poco::Event>();
-    for (size_t i = 0; i < 1024; ++i)
-        zookeeper.get("/x", [](const auto &) {}, watch);
+    zookeeper.multi(Coordination::Requests{zkutil::makeGetRequest("/x", multi_watch)}, [](const auto &) {});
+    for (size_t i = 0; i < 1023; ++i)
+        zookeeper.get("/x", [](const auto &) {}, queued_watch);
 
     std::thread finalizer([&] { zookeeper.finalize("test"); });
     SCOPE_EXIT({
@@ -369,7 +382,9 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
         std::this_thread::sleep_for(1ms);
     EXPECT_TRUE(keeper.closeReceived());
     EXPECT_EQ(keeper.getsOfX(), 0);
-    EXPECT_TRUE(watch->tryWait(0));
+    EXPECT_TRUE(sent_watch->tryWait(0));
+    EXPECT_TRUE(multi_watch->tryWait(0));
+    EXPECT_TRUE(queued_watch->tryWait(0));
 }
 
 /// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
