@@ -8624,12 +8624,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             static const IntervalKind::Kind fixed_kinds[]
                 = {IntervalKind::Kind::Second, IntervalKind::Kind::Minute, IntervalKind::Kind::Hour, IntervalKind::Kind::Day, IntervalKind::Kind::Week};
+            static const IntervalKind::Kind other_kinds[]
+                = {IntervalKind::Kind::Nanosecond, IntervalKind::Kind::Microsecond, IntervalKind::Kind::Millisecond, IntervalKind::Kind::Month, IntervalKind::Kind::Quarter, IntervalKind::Kind::Year};
             static const UInt64 edge_sizes[] = {0, 1500, 86400000, std::numeric_limits<Int64>::max(), std::numeric_limits<UInt64>::max()};
             /// Mostly whole seconds: an interval shorter than the unit of the time column is rejected, and so are months
             const auto random_kind = [&]() -> IntervalKind
             {
                 if (fuzz_rand() % 10 == 0)
-                    return static_cast<IntervalKind::Kind>(fuzz_rand() % (static_cast<int>(IntervalKind::Kind::Year) + 1));
+                    return other_kinds[fuzz_rand() % std::size(other_kinds)];
                 return fixed_kinds[fuzz_rand() % std::size(fixed_kinds)];
             };
             const auto random_size = [&]() -> UInt64
@@ -10447,7 +10449,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// `DROP DETACHED PART 'name'` <-> `DROP DETACHED PART LIKE 'pattern'`
                 if (alter_cmd->type == ASTAlterCommand::DROP_DETACHED_PARTITION && alter_cmd->part && fuzz_rand() % 5 == 0)
                 {
-                    static const Strings part_patterns = {"%", "%\\_0", "%\\_1\\_1\\_%", "all%", "broken%", "all\\_1\\_1\\__"};
+                    static const Strings part_patterns = {"%", R"(%\_0)", R"(%\_1\_1\_%)", "all%", "broken%", R"(all\_1\_1\__)"};
 
                     alter_cmd->part_like = fuzz_rand() % 4 != 0;
                     ASTPtr name = makeFuzzedPartName();

@@ -2353,7 +2353,7 @@ std::optional<String> StatementGenerator::alterSingleTable(
             {3 * static_cast<uint32_t>(is_mt),
              [&]
              {
-                 static const DB::Strings patterns = {"%", "%\\_0", "%\\_1\\_1\\_%", "all%", "broken%", "all\\_1\\_1\\__"};
+                 static const DB::Strings patterns = {"%", R"(%\_0)", R"(%\_1\_1\_%)", "all%", "broken%", R"(all\_1\_1\__)"};
 
                  ati->set_drop_detached_part_like(rg.pickRandomly(patterns));
              }},

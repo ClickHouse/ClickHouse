@@ -1,5 +1,6 @@
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
+#include <Common/iota.h>
 
 namespace BuzzHouse
 {
@@ -2153,7 +2154,7 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
                 const uint32_t nkeys = this->allow_not_deterministic ? rg.randomInt<uint32_t>(1, ncols) : ncols;
                 std::vector<uint32_t> keys(ncols);
 
-                std::iota(keys.begin(), keys.end(), 0);
+                DB::iota(keys.data(), keys.size(), UINT32_C(0));
                 std::shuffle(keys.begin(), keys.end(), rg.generator);
                 for (uint32_t j = 0; j < nkeys; j++)
                     nqcte->add_key_columns()->set_column("c" + std::to_string(keys[j]));
