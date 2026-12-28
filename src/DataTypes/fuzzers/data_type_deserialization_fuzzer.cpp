@@ -1,9 +1,7 @@
 #include <base/types.h>
-#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -15,7 +13,6 @@
 #include <Parsers/ParserDataType.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/IAST.h>
-#include <Parsers/SecretArguments.h>
 
 #include <Core/Field.h>
 
@@ -24,10 +21,6 @@
 #include <AggregateFunctions/registerAggregateFunctions.h>
 
 #include <iostream>
-
-/// No engine is registered, so the secrets of their arguments are shown.
-[[maybe_unused]] static const bool secret_arguments_finder_installed
-    = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
 
 /// This fuzzer supports its own arguments:
 /// - `-max_parser_depth=N` sets the maximum parser depth (default: 150 for debug/sanitizer, 300 otherwise)
@@ -42,18 +35,18 @@
 
 using namespace DB;
 
-extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv);
+extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 #if defined(SANITIZER) || !defined(NDEBUG)
-    static size_t max_parser_depth = 150;
+    size_t max_parser_depth = 150;
 #else
-    static size_t max_parser_depth = 300;
+    size_t max_parser_depth = 300;
 #endif
-static size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
-static size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
+size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
+size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
 size_t max_binary_array_size = 100;
 size_t max_binary_string_size = 100;
 size_t max_object_size = 100000;
@@ -116,7 +109,7 @@ static std::unordered_map<std::string, std::string> parseSettingsFromArgs(int ar
     return settings;
 }
 
-extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
+extern "C" int LLVMFuzzerInitialize(const int *argc, char ***argv)
 {
     if (context)
         return true;

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
@@ -15,17 +14,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 
-enum class IdempotentStringFunction : uint8_t
-{
-    No,
-    ForString,
-    ForStringAndFixedString,
-};
-
-template <typename Impl, typename Name, bool is_injective = false, IdempotentStringFunction idempotent = IdempotentStringFunction::No>
+template <typename Impl, typename Name, bool is_injective = false>
 class FunctionStringToString final : public IFunction
 {
 public:
@@ -35,47 +28,45 @@ public:
         return std::make_shared<FunctionStringToString>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override
+    bool isInjective(const ColumnsWithTypeAndName &) const override
     {
         return is_injective;
     }
 
-    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
-    {
-        return idempotent == IdempotentStringFunction::ForStringAndFixedString
-            || (idempotent == IdempotentStringFunction::ForString && isString(removeLowCardinalityAndNullable(sample_columns[0].type)));
-    }
-
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return true;
     }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(T : StringOrFixedString) -> T";
+        if (!isStringOrFixedString(arguments[0]))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}",
+                arguments[0]->getName(), getName());
+
+        return arguments[0];
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         /// In case of default implementation for Dynamic always return String even for FixedString types
         /// to avoid Dynamic result of this function.
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr column = arguments[0].column;
         if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))

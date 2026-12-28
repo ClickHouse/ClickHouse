@@ -1,5 +1,4 @@
--- Tags: no-parallel, no-fasttest, no-flaky-check
--- Tag no-parallel: the objects have fixed names in a bucket that all the tests share
+-- Tags: no-parallel, no-fasttest, long, no-flaky-check
 -- Tag no-fasttest: Depends on AWS
 
 SET send_logs_level = 'fatal';
@@ -21,3 +20,15 @@ SELECT * FROM s3(s3_conn, filename='dir1/03271_s3_table_function_asterisk_glob/*
 
 SELECT * FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='dir1/03271_s3_table_function_asterisk_glob/*') ORDER BY ALL SETTINGS max_threads = 1;
 SELECT * FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename='dir1/03271_s3_table_function_asterisk_glob/*') ORDER BY ALL SETTINGS max_threads = 4;
+
+-- The wikistat dataset also contains 0-byte directory markers that would fail
+-- format detection when not skipped.
+SELECT *
+FROM s3('https://clickhouse-public-datasets.s3.amazonaws.com/wikistat/original/*', NOSIGN)
+LIMIT 1
+FORMAT Null;
+
+SELECT *
+FROM s3Cluster('test_cluster_two_shards_localhost', 'https://clickhouse-public-datasets.s3.amazonaws.com/wikistat/original/*', NOSIGN)
+LIMIT 1
+Format Null;

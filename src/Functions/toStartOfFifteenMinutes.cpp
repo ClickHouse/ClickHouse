@@ -13,16 +13,16 @@ REGISTER_FUNCTION(ToStartOfFifteenMinutes)
     FunctionDocumentation::Description description = R"(
 Rounds down the date with time to the start of the fifteen-minute interval.
 
-<Note>
+:::note
 The return type can be configured by setting [`enable_extended_results_for_datetime_functions`](/reference/settings/session-settings/enable#enable_extended_results_for_datetime_functions).
-</Note>
+:::
     )";
     FunctionDocumentation::Syntax syntax = R"(
 toStartOfFifteenMinutes(datetime)
     )";
     FunctionDocumentation::Arguments arguments =
     {
-        {"datetime", "A date with time to round.", {"DateTime", "DateTime64"}}
+        {"datetime", "A date or date with time to round.", {"DateTime", "DateTime64"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the date with time rounded to the start of the nearest fifteen-minute interval.", {"DateTime", "DateTime64"}};
     FunctionDocumentation::Examples examples =

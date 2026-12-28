@@ -13,8 +13,7 @@ struct NameLower
 {
     static constexpr auto name = "lower";
 };
-using FunctionLower =
-    FunctionStringToString<LowerUpperImpl<'A', 'Z'>, NameLower, /*is_injective=*/ false, IdempotentStringFunction::ForStringAndFixedString>;
+using FunctionLower = FunctionStringToString<LowerUpperImpl<'A', 'Z'>, NameLower>;
 
 }
 

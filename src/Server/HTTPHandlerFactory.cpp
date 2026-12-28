@@ -1,7 +1,6 @@
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Server/HTTPHandler.h>
 #include <Server/HTTPHandlerFactory.h>
-#include <Server/HTTPQueryConstructor.h>
 #include <Server/IServer.h>
 #include <Server/IndexRequestHandler.h>
 #include <Server/InterserverIOHTTPHandler.h>
@@ -11,7 +10,6 @@
 #include <Server/StaticRequestHandler.h>
 #include <Server/WebUIRequestHandler.h>
 #include <Server/WebTerminalRequestHandler.h>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <boost/algorithm/string/predicate.hpp>
@@ -41,11 +39,6 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
 }
 
-namespace ServerSetting
-{
-    extern const ServerSettingsBool http_allow_path_requests;
-}
-
 namespace
 {
 
@@ -57,7 +50,7 @@ private:
 
 public:
     explicit RedirectRequestHandler(std::string url_, std::unordered_map<String, String> http_response_headers_override_ = {})
-        : url(std::move(url_)), http_response_headers_override(std::move(http_response_headers_override_))
+        : url(std::move(url_)), http_response_headers_override(http_response_headers_override_)
     {
     }
 
@@ -132,7 +125,7 @@ private:
 HTTPRequestHandlerFactoryPtr createRedirectHandlerFactory(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    const std::unordered_map<String, String> & common_headers)
+    std::unordered_map<String, String> common_headers)
 {
     std::string url = config.getString(config_prefix + ".handler.location");
 
@@ -178,7 +171,7 @@ static auto createPingHandlerFactory(IServer & server)
 }
 
 static auto createPingHandlerFactory(IServer & server, const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
-                                     const std::unordered_map<String, String> & common_headers)
+                                     std::unordered_map<String, String> common_headers)
 {
     auto creator = [&server, &config, config_prefix, common_headers]() -> std::unique_ptr<StaticRequestHandler>
     {
@@ -194,7 +187,7 @@ static auto createPingHandlerFactory(IServer & server, const Poco::Util::Abstrac
 
 template <typename UIRequestHandler>
 static auto createWebUIHandlerFactory(IServer & server, const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
-                                      const std::unordered_map<String, String> & common_headers)
+                                      std::unordered_map<String, String> common_headers)
 {
     auto creator = [&server, &config, config_prefix, common_headers]() -> std::unique_ptr<UIRequestHandler>
     {
@@ -202,21 +195,6 @@ static auto createWebUIHandlerFactory(IServer & server, const Poco::Util::Abstra
         return std::make_unique<UIRequestHandler>(server, headers);
     };
     return std::make_shared<HandlingRuleHTTPHandlerFactory<UIRequestHandler>>(std::move(creator));
-}
-
-/// Only rules that the path alone selects are suggested, so a hint shows nothing that requesting the path would not.
-static void addRuleURLToPathHints(
-    HTTPRequestHandlerFactoryMain & factory, const Poco::Util::AbstractConfiguration & config, const String & rule_prefix)
-{
-    Poco::Util::AbstractConfiguration::Keys rule_keys;
-    config.keys(rule_prefix, rule_keys);
-    for (const auto & rule_key : rule_keys)
-        if (rule_key != "handler" && rule_key != "url" && rule_key != "methods" && rule_key != "empty_query_string")
-            return;
-
-    const String url = config.getString(rule_prefix + ".url", "");
-    if (!url.empty() && !startsWith(url, "regex:"))
-        factory.addPathToHints(url);
 }
 
 static inline auto createHandlersFactoryFromConfig(
@@ -266,8 +244,6 @@ static inline auto createHandlersFactoryFromConfig(
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Handler type in config is not specified here: "
                     "{}.{}.handler.type", prefix, key);
 
-            addRuleURLToPathHints(*main_handler_factory, config, prefix + "." + key);
-
             if (handler_type == "static")
             {
                 main_handler_factory->addHandler(createStaticHandlerFactory(server, config, prefix + "." + key, common_headers_override));
@@ -278,7 +254,7 @@ static inline auto createHandlersFactoryFromConfig(
             }
             else if (handler_type == "dynamic_query_handler")
             {
-                main_handler_factory->addHandler(createDynamicHandlerFactory(server, config, prefix + "." + key, common_headers_override, default_session_user, main_handler_factory->getPathHints()));
+                main_handler_factory->addHandler(createDynamicHandlerFactory(server, config, prefix + "." + key, common_headers_override, default_session_user));
             }
             else if (handler_type == "predefined_query_handler")
             {
@@ -438,17 +414,6 @@ static inline HTTPRequestHandlerFactoryPtr createHTTPHandlerFactory(
 
     /// SQL-defined handlers (CREATE HANDLER) are matched after all configuration-defined handlers.
     factory->addHandler(std::make_shared<SQLDefinedHTTPHandlerFactory>(server, protocol_name, default_session_user));
-    factory->getPathHints()->setDynamicPathsGetter([protocol_name]
-    {
-        VectorWithMemoryTracking<String> paths;
-        auto handlers = SQLDefinedHandlersFactory::instance().getAll();
-        if (!handlers)
-            return paths;
-        for (const auto & [handler_name, handler] : *handlers)
-            if (handler->url_match_type == SQLDefinedHandler::URLMatchType::Exact && handler->matchesProtocol(protocol_name))
-                paths.push_back(handler->url);
-        return paths;
-    });
 
     /// And the catch-all query handler comes last of all, so that it only sees the requests no
     /// handler claimed: it matches paths that belong to somebody else (any `OPTIONS` preflight, and -
@@ -592,21 +557,6 @@ void addCommonDefaultHandlersFactory(HTTPRequestHandlerFactoryMain & factory, IS
     factory.addPathToHints("/clickstack");
     factory.addHandler(clickstack_handler);
 
-    auto sql_console_handler = std::make_shared<HandlingRuleHTTPHandlerFactory<SQLConsoleUIRequestHandler>>(server);
-    /// Match "/ui" exactly or "/ui" followed by a path/query/fragment boundary, so that sibling
-    /// routes like "/uix" are not hijacked by the SQL Console SPA fallback.
-    sql_console_handler->addFilter([](const auto & request)
-    {
-        const auto & uri = request.getURI();
-        return uri == "/ui"
-            || startsWith(uri, "/ui/")
-            || startsWith(uri, "/ui?")
-            || startsWith(uri, "/ui#");
-    });
-    sql_console_handler->allowGetAndHeadRequest();
-    factory.addPathToHints("/ui");
-    factory.addHandler(sql_console_handler);
-
 #if USE_SSL
     if (server.config().has("acme"))
     {
@@ -699,32 +649,24 @@ void addCatchAllQueryHandlerFactory(
     {
         HTTPHandlerConnectionConfig connection_config;
         connection_config.default_session_user = default_session_user;
-        return std::make_unique<DynamicQueryHandler>(
-            server, connection_config, "query", std::nullopt, "", path_hints, /* parse_http_path_ */ true, /* allow_path_table_uploads_ */ true);
+        return std::make_unique<DynamicQueryHandler>(server, connection_config, "query", std::nullopt, "", path_hints);
     };
     /// Path-as-file routing is gated by a single server-level flag (`http_allow_path_requests`,
-    /// default on), evaluated here at routing time — before authentication, where the connecting
+    /// default off), evaluated here at routing time — before authentication, where the connecting
     /// user is unknown. The per-user `http_allow_database_as_path` / `http_allow_table_as_file` /
     /// `http_allow_filters_as_path` settings then control, after authentication, whether a routed
     /// path is actually interpreted (see `HTTPHandler::processQuery`). When the server flag is off,
-    /// path requests are not claimed at all, so unknown paths return a plain pre-auth 404
+    /// path requests are not claimed at all, so unknown paths keep returning a plain pre-auth 404
     /// (`NotFoundHandler`).
-    ///
-    /// The value is read from the configuration and not from `Context::getServerSettings`, which
-    /// holds the startup-time snapshot; the fallback is taken from the settings declaration so the
-    /// two cannot drift apart.
-    static const bool default_allow_path_requests = ServerSettings{}[ServerSetting::http_allow_path_requests];
-    const bool allow_path_requests = config.getBool("http_allow_path_requests", default_allow_path_requests);
+    const bool allow_path_requests = config.getBool("http_allow_path_requests", false);
     auto query_handler = std::make_shared<HandlingRuleHTTPHandlerFactory<DynamicQueryHandler>>(std::move(dynamic_creator));
     query_handler->addFilter([allow_path_requests](const auto & request)
         {
             const auto & method = request.getMethod();
-            const bool is_get_or_head = method == Poco::Net::HTTPRequest::HTTP_GET
-                                     || method == Poco::Net::HTTPRequest::HTTP_HEAD;
-            const bool is_post_or_options = method == Poco::Net::HTTPRequest::HTTP_POST
-                                         || method == Poco::Net::HTTPRequest::HTTP_OPTIONS;
-            const bool is_put = method == Poco::Net::HTTPRequest::HTTP_PUT
-                             && !mayBeParsedAsMultipartFormData(request);
+            bool is_get_or_head = method == Poco::Net::HTTPRequest::HTTP_GET
+                               || method == Poco::Net::HTTPRequest::HTTP_HEAD;
+            bool is_post_or_options = method == Poco::Net::HTTPRequest::HTTP_POST
+                                   || method == Poco::Net::HTTPRequest::HTTP_OPTIONS;
 
             /// An `OPTIONS` request is a CORS preflight (and the web-UI connectivity health-check).
             /// `HTTPHandler::handleRequest` answers it via `processOptionsRequest` before
@@ -737,7 +679,7 @@ void addCatchAllQueryHandlerFactory(
             if (method == Poco::Net::HTTPRequest::HTTP_OPTIONS)
                 return true;
 
-            if (!is_get_or_head && !is_post_or_options && !is_put)
+            if (!is_get_or_head && !is_post_or_options)
                 return false;
 
             /// Everything below is the path-as-file extension. Skip it unless path requests are
@@ -746,12 +688,6 @@ void addCatchAllQueryHandlerFactory(
             /// `HTTPHandler::processQuery`; this server-level flag is only the routing-time gate.)
             if (!allow_path_requests)
                 return false;
-
-            if (is_put)
-            {
-                if (!hasHTTPPathFormatSuffix(request.getURI()))
-                    return false;
-            }
 
             /// Skip the path-as-file routing for clients sending an `Authorization` header with a
             /// scheme ClickHouse does not implement (e.g. `AWS4-HMAC-SHA256`, used by

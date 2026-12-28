@@ -1,7 +1,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/getVariantGlobalDiscriminator.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -37,37 +36,28 @@ public:
     static constexpr auto name = "variantElement";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionVariantElement>(); }
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    String getName() const override { return name; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Documentation-only — the result type is the requested Variant element
-    /// (or array of, when called on Array(Variant)), looked up dynamically from
-    /// the const-string type-name in the second argument. The optional third
-    /// argument is the default value.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(Variant | Array, const String, [Any]) -> Any";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         auto is_variant_or_array_of_variant = [](const IDataType & type)
         {
             const IDataType * current_type = &type;
             while (const DataTypeArray * array = checkAndGetDataType<DataTypeArray>(current_type))
                 current_type = array->getNestedType().get();
-            return isVariant(*current_type);
+            return isVariant(current_type);
         };
 
         FunctionArgumentDescriptors mandatory_args{
             {"variant", is_variant_or_array_of_variant, nullptr, "Variant or Array of Variant"},
-            {"name", &isString, &isConstArgumentColumn, "const String"}
+            {"name", &isString, &isColumnConst, "const String"}
         };
 
         FunctionArgumentDescriptors optional_args{
@@ -86,20 +76,20 @@ public:
 
         const DataTypeVariant * variant_type = checkAndGetDataType<DataTypeVariant>(input_type);
 
-        std::optional<size_t> variant_global_discr = getVariantGlobalDiscriminator(getName(), arguments[1].column, *variant_type, arguments.size());
+        std::optional<size_t> variant_global_discr = getVariantGlobalDiscriminator(arguments[1].column, *variant_type, arguments.size());
         if (variant_global_discr.has_value())
         {
             DataTypePtr return_type = makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant_type->getVariant(variant_global_discr.value()));
 
             for (; count_arrays; --count_arrays)
-                return_type = make_intrusive<DataTypeArray>(return_type);
+                return_type = std::make_shared<DataTypeArray>(return_type);
 
             return return_type;
         }
         return arguments[2].type;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & input_arg = arguments[0];
         const IDataType * input_type = input_arg.type.get();
@@ -128,7 +118,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "First argument for function {} must be Variant or array of Variants. Actual {}", getName(), input_arg.type->getName());
 
-        auto variant_discr = getVariantGlobalDiscriminator(getName(), arguments[1].column, *input_type_as_variant, arguments.size());
+        auto variant_discr = getVariantGlobalDiscriminator(arguments[1].column, *input_type_as_variant, arguments.size());
 
         if (!variant_discr)
             return arguments[2].column;
@@ -138,7 +128,28 @@ public:
     }
 
 private:
-    [[nodiscard]] ColumnPtr wrapInArraysAndConstIfNeeded(ColumnPtr res, const Columns & array_offsets, bool input_arg_is_const, size_t input_rows_count) const
+    std::optional<size_t> getVariantGlobalDiscriminator(const ColumnPtr & index_column, const DataTypeVariant & variant_type, size_t argument_size) const
+    {
+        const auto * name_col = checkAndGetColumnConst<ColumnString>(index_column.get());
+        if (!name_col)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                            "Second argument to {} with Variant argument must be a constant String",
+                            getName());
+
+        auto variant_element_name = name_col->getValue<String>();
+        if (auto variant_element_type = DataTypeFactory::instance().tryGet(variant_element_name))
+        {
+            if (auto discr = variant_type.tryGetVariantDiscriminator(variant_element_type->getName()))
+                return discr;
+        }
+
+        if (argument_size == 2)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} doesn't contain variant with type {}", variant_type.getName(), variant_element_name);
+
+        return std::nullopt;
+    }
+
+    ColumnPtr wrapInArraysAndConstIfNeeded(ColumnPtr res, const Columns & array_offsets, bool input_arg_is_const, size_t input_rows_count) const
     {
         for (auto it = array_offsets.rbegin(); it != array_offsets.rend(); ++it)
             res = ColumnArray::create(res, *it);

@@ -13,7 +13,7 @@ namespace ErrorCodes
 NullWriteBuffer PullingOutputFormat::out;
 
 PullingOutputFormat::PullingOutputFormat(SharedHeader header, std::atomic_bool & consume_data_flag_)
-    : IOutputFormat(std::move(header), out)
+    : IOutputFormat(header, out)
     , has_data_flag(consume_data_flag_)
 {}
 

@@ -2,37 +2,40 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <algorithm>
 
 
 namespace DB::PrometheusQueryToSQL
 {
 
-bool isZeroGroupAST(const ASTPtr & group)
+namespace
 {
-    if (const auto * literal = group->as<const ASTLiteral>())
-        return literal->value == Field{0u};
-    if (const auto * function = group->as<const ASTFunction>(); function && (function->name == "CAST") && function->arguments
-        && (function->arguments->children.size() == 2))
+    /// Checks whether the specified AST is the zero group, i.e. either the literal 0 or CAST(0, 'UInt64').
+    bool isZeroGroupAST(const ASTPtr & group)
     {
-        const auto * value = function->arguments->children[0]->as<const ASTLiteral>();
-        const auto * type = function->arguments->children[1]->as<const ASTLiteral>();
-        return value && type && (value->value == Field{0u}) && (type->value == Field{"UInt64"});
+        if (const auto * literal = group->as<const ASTLiteral>())
+            return literal->value == Field{0u};
+        if (const auto * function = group->as<const ASTFunction>(); function && (function->name == "CAST") && function->arguments
+            && (function->arguments->children.size() == 2))
+        {
+            const auto * value = function->arguments->children[0]->as<const ASTLiteral>();
+            const auto * type = function->arguments->children[1]->as<const ASTLiteral>();
+            return value && type && (value->value == Field{0u}) && (type->value == Field{"UInt64"});
+        }
+        return false;
     }
-    return false;
 }
 
 ASTPtr transformGroupASTForBinaryOperator(
     const PrometheusQueryTree::BinaryOperator * operator_node,
     ASTPtr && group,
-    MetricNameCount & metric_name_count,
-    bool drop_metric_name)
+    bool drop_metric_name,
+    bool & metric_name_dropped)
 {
     /// Group #0 always means a group with no tags.
     if (isZeroGroupAST(group))
     {
-        metric_name_count = MetricNameCount::ZERO;
+        metric_name_dropped = true;
         return std::move(group);
     }
 
@@ -41,8 +44,8 @@ ASTPtr transformGroupASTForBinaryOperator(
         if (operator_node->labels.empty())
         {
             /// on() means we ignore all tags.
-            metric_name_count = MetricNameCount::ZERO;
-            return timeSeriesNoTagsGroupToAST();
+            metric_name_dropped = true;
+            return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
         }
         else
         {
@@ -54,8 +57,8 @@ ASTPtr transformGroupASTForBinaryOperator(
             std::sort(tags_to_keep.begin(), tags_to_keep.end());
             tags_to_keep.erase(std::unique(tags_to_keep.begin(), tags_to_keep.end()), tags_to_keep.end());
 
-            if (!std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
-                metric_name_count = MetricNameCount::ZERO;
+            if (!metric_name_dropped && !std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
+                metric_name_dropped = true;
 
             return makeASTFunction(
                 "timeSeriesRemoveAllTagsExcept",
@@ -71,17 +74,17 @@ ASTPtr transformGroupASTForBinaryOperator(
         /// timeSeriesRemoveTags(group, ignoring_tags + ['__name__'])
         std::vector<std::string_view> tags_to_remove{operator_node->labels.begin(), operator_node->labels.end()};
 
-        if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
+        if (!metric_name_dropped && drop_metric_name)
         {
             tags_to_remove.push_back(kMetricName);
-            metric_name_count = MetricNameCount::ZERO;
+            metric_name_dropped = true;
         }
 
         std::sort(tags_to_remove.begin(), tags_to_remove.end());
         tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
 
-        if (std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
-            metric_name_count = MetricNameCount::ZERO;
+        if (!metric_name_dropped && std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
+            metric_name_dropped = true;
 
         return makeASTFunction(
             "timeSeriesRemoveTags", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
@@ -89,10 +92,10 @@ ASTPtr transformGroupASTForBinaryOperator(
 
     /// Neither on() keyword nor ignoring() keyword are specified,
     /// so we use all the tags except the metric name "__name__".
-    if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
+    if (!metric_name_dropped && drop_metric_name)
     {
         group = makeASTFunction("timeSeriesRemoveTag", std::move(group), make_intrusive<ASTLiteral>(kMetricName));
-        metric_name_count = MetricNameCount::ZERO;
+        metric_name_dropped = true;
     }
 
     return std::move(group);

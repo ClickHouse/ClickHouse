@@ -10,7 +10,6 @@ from helpers.postgres_utility import (
     create_postgres_schema,
     create_postgres_table_with_schema,
 )
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -177,32 +176,6 @@ def test_add_new_table_to_replication(started_cluster):
         == "postgresql_replica_0\npostgresql_replica_1\npostgresql_replica_2\npostgresql_replica_3\npostgresql_replica_4\npostgresql_replica_5\npostgresql_replica_6\npostgresql_replica_7\n"
     )
     check_several_tables_are_synchronized(instance, NUM_TABLES + 3)
-
-
-@pytest.mark.parametrize(
-    "query,error",
-    [
-        ("DETACH DATABASE test_database", "NOT_IMPLEMENTED"),
-        (
-            "DROP DATABASE test_database SETTINGS max_table_size_to_drop = 1",
-            "TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT",
-        ),
-    ],
-)
-def test_refused_database_drop_keeps_replication(started_cluster, query, error):
-    table_name = "postgresql_replica_0"
-    pg_manager.create_and_fill_postgres_tables(1, 1000)
-    pg_manager.create_materialized_db(
-        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
-    )
-    check_tables_are_synchronized(instance, table_name)
-
-    assert error in instance.query_and_get_error(query)
-
-    instance.query(
-        f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(1000, 1000)"
-    )
-    check_tables_are_synchronized(instance, table_name)
 
 
 def test_remove_table_from_replication(started_cluster):
@@ -618,53 +591,6 @@ def test_database_with_multiple_non_default_schemas_2(started_cluster):
         schema_name=f"schema{altered_schema}",
         postgres_database=clickhouse_postgres_db,
     )
-
-
-def test_idle_in_transaction_session_timeout(started_cluster):
-    """
-    The session that exported the snapshot stays idle in transaction while the tables are copied,
-    so it must not be terminated by `idle_in_transaction_session_timeout`, otherwise the tables
-    loaded after the timeout fail with "invalid snapshot identifier".
-    https://github.com/ClickHouse/ClickHouse/issues/80724
-    """
-    tables = ["idle_timeout_1", "idle_timeout_2"]
-
-    # The tables are loaded in an unspecified order. Each one takes longer to copy than the timeout
-    # below, so the table loaded second imports the snapshot after the timeout has expired.
-    for table in tables:
-        pg_manager.create_postgres_table(table)
-        pg_manager.execute(
-            f'INSERT INTO "{table}" SELECT i, i FROM generate_series(0, 2999999) AS i'
-        )
-
-    pg_manager.execute("ALTER SYSTEM SET idle_in_transaction_session_timeout = '200ms'")
-    pg_manager.execute("SELECT pg_reload_conf()")
-    try:
-        pg_manager.create_materialized_db(
-            ip=started_cluster.postgres_ip,
-            port=started_cluster.postgres_port,
-            settings=[
-                f"materialized_postgresql_tables_list = '{','.join(tables)}'"
-            ],
-        )
-        # Wait for the initial load while the timeout is still in effect.
-        for table in tables:
-            assert_eq_with_retry(
-                instance,
-                f"SELECT count() FROM test_database.`{table}`",
-                "3000000",
-                retry_count=120,
-                sleep_time=1,
-                ignore_error=True,
-            )
-    finally:
-        pg_manager.execute("ALTER SYSTEM RESET idle_in_transaction_session_timeout")
-        pg_manager.execute("SELECT pg_reload_conf()")
-
-    # Compare the data only after the timeout is reset: reading the expected result from PostgreSQL
-    # opens a transaction that may stay idle longer than the timeout in slow (sanitizer) builds.
-    for table in tables:
-        check_tables_are_synchronized(instance, table)
 
 
 if __name__ == "__main__":

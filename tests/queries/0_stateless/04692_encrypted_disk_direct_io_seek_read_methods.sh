@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-object-storage, no-replicated-database, no-shared-merge-tree
+# Tag no-fasttest: depends on OpenSSL
 # Tag no-object-storage: O_DIRECT applies to local disks only
 # Tag no-replicated-database, no-shared-merge-tree: custom disk
 

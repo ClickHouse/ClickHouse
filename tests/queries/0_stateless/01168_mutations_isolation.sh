@@ -9,9 +9,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
 
-# `COMMIT` waits until a new transaction on this replica can see its changes.
-TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
-
 $CLICKHOUSE_CLIENT -q "drop table if exists mt"
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
 
@@ -61,7 +58,7 @@ tx 7 "begin transaction"
 tx 7 "select 7, n from mt order by n"
 tx 8                                            "begin transaction"
 tx_async 8                                      "alter table mt update n = 0 where 1" >/dev/null
-$CLICKHOUSE_CLIENT -q "kill mutation where database=currentDatabase() and mutation_id='mutation_15.txt' format Null SETTINGS kill_throw_if_noop = false" 2>&1| grep -Fv "probably it finished"
+$CLICKHOUSE_CLIENT -q "kill mutation where database=currentDatabase() and mutation_id='mutation_15.txt' format Null" 2>&1| grep -Fv "probably it finished"
 tx_sync 8                                            "rollback"
 tx 7 "optimize table mt final"
 tx 7 "select 8, n from mt order by n"
@@ -94,10 +91,9 @@ tx 14 "begin transaction"
 tx 14 "select 10, n from mt order by n"
 
 $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously=0 -q "drop table mt"
-tx 14 "rollback"
 
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
-$CLICKHOUSE_CLIENT --implicit_transaction=1 --wait_changes_become_visible_after_commit_mode=wait_visible -q "insert into mt values (1)"
+$CLICKHOUSE_CLIENT --implicit_transaction=1 -q "insert into mt values (1)"
 
 tx 15 "begin transaction"
 tx 16                                           "begin transaction"

@@ -2,7 +2,6 @@
 
 #include <Common/Logger.h>
 #include <base/types.h>
-#include <base/unit.h>
 
 namespace DB
 {
@@ -17,14 +16,6 @@ struct Settings;
 /// site as well.
 inline constexpr UInt64 MAX_SANE_READ_BUFFER_SIZE = 256 * 1024 * 1024; /// 256 MiB
 
-/// A writer of temporary files never needs a larger buffer than this. `temporary_files_buffer_size`
-/// is clamped to it by `doSettingsSanityCheckClamp`.
-inline constexpr UInt64 MAX_TEMPORARY_FILES_BUFFER_SIZE = 1_GiB;
-
-/// Clamp a `temporary_files_buffer_size` that arrived in a serialized query plan, which does not
-/// go through `doSettingsSanityCheckClamp`. Warns when the value is reduced.
-UInt64 clampTemporaryFilesBufferSize(UInt64 buffer_size);
-
 /// Update some settings defaults to avoid some known issues.
 void applySettingsQuirks(Settings & settings, LoggerPtr log = nullptr);
 
@@ -32,9 +23,6 @@ void applySettingsQuirks(Settings & settings, LoggerPtr log = nullptr);
 /// query plans do not support yet. Applied whenever settings changes are applied to a context, so
 /// that every context driving analysis, planning or task execution sees the adjusted values.
 void adjustSettingsForMakeDistributedPlan(Settings & settings);
-
-/// The same adjustment without checking `make_distributed_plan`, for the context of a distributed plan's task.
-void adjustSettingsForDistributedPlanTask(Settings & settings);
 
 /// Verify that some settings have sane values. Alters the value to a reasonable one if not
 void doSettingsSanityCheckClamp(Settings & settings, LoggerPtr log);

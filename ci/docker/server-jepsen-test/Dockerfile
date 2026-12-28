@@ -27,7 +27,7 @@ ENV CONCURRENCY=""
 ENV NODES_FILE_PATH="/nodes.txt"
 ENV TEST_OUTPUT="/test_output"
 
-RUN mkdir -p "/root/.ssh"
+RUN mkdir "/root/.ssh"
 RUN touch "/root/.ssh/known_hosts"
 
 # install java
@@ -41,12 +41,9 @@ RUN curl -O "https://download.clojure.org/install/linux-install-${CLOJURE_VERSIO
     bash "./linux-install-${CLOJURE_VERSION}.sh"
 
 # install leiningen
-ARG LEIN_VERSION=2.12.0
-ARG LEIN_SCRIPT_SHA256=f8e1266c0c78c08bd4af6e111889ecc316c9dd56d1e8645bbee6c1703d351bc3
-RUN curl -fsSL -o lein "https://raw.githubusercontent.com/technomancy/leiningen/${LEIN_VERSION}/bin/lein" \
-    && echo "$LEIN_SCRIPT_SHA256  lein" | sha256sum --check --strict \
-    && chmod +x ./lein \
-    && mv ./lein /usr/bin
+RUN curl -O "https://raw.githubusercontent.com/technomancy/leiningen/stable/bin/lein" && \
+    chmod +x ./lein && \
+    mv ./lein /usr/bin
 
 COPY run.sh /
 

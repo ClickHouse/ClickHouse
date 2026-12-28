@@ -1,5 +1,0 @@
-<1: stopped while the refresh was starting>	0	cancelled
-<2: the next refresh runs>	1	no exception
-<3: cancelled while the refresh was starting> REFRESH_FAILED
-<3: cancelled while the refresh was starting>	1	cancelled
-<4: the next refresh runs>	2	no exception

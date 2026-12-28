@@ -1,4 +1,0 @@
-db = currentDatabase()
-1
-db != currentDatabase()
-other

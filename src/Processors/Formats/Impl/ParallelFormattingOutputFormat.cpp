@@ -1,22 +1,14 @@
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 
 #include <Processors/Port.h>
-#include <Common/FailPoint.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
 
 namespace DB
 {
-    namespace FailPoints
-    {
-        extern const char output_format_pause_before_epilogue[];
-    }
-
     void ParallelFormattingOutputFormat::finalizeImpl()
     {
-        FailPointInjection::pauseFailPoint(FailPoints::output_format_pause_before_epilogue);
-
         /// Don't throw any background_exception here, because we want to finalize the execution.
         /// Exception will be checked after main thread is finished.
         addChunk(Chunk{}, ProcessingUnitType::FINALIZE, /*can_throw_exception*/ false);
@@ -146,8 +138,10 @@ namespace DB
     }
 
 
-    void ParallelFormattingOutputFormat::collectorThreadFunction()
+    void ParallelFormattingOutputFormat::collectorThreadFunction(const ThreadGroupPtr & thread_group)
     {
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_FORMATER_COLLECTOR);
+
         try
         {
             while (!emergency_stop)
@@ -209,8 +203,10 @@ namespace DB
         }
     }
 
-    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num)
+    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num, const ThreadGroupPtr & thread_group)
     {
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_FORMATER);
+
         try
         {
             auto & unit = processing_units[current_unit_number];

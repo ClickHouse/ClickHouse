@@ -3,11 +3,9 @@
 
 namespace DB
 {
-FileLogDirectoryWatcher::FileLogDirectoryWatcher(
-    const std::string & path_, StorageFileLog & storage_, std::unordered_map<uint64_t, std::string> read_files_, ContextPtr context_)
+FileLogDirectoryWatcher::FileLogDirectoryWatcher(const std::string & path_, StorageFileLog & storage_, ContextPtr context_)
     : path(path_)
     , storage(storage_)
-    , read_files(std::move(read_files_))
     , log(getLogger("FileLogDirectoryWatcher(" + path + ")"))
     , dw(std::make_unique<DirectoryWatcherBase>(*this, path, context_))
 {
@@ -35,15 +33,17 @@ const std::string & FileLogDirectoryWatcher::getPath() const
     return path;
 }
 
-void FileLogDirectoryWatcher::onItemAdded(const DirectoryWatcherBase::DirectoryEvent & ev)
+void FileLogDirectoryWatcher::onItemAdded(DirectoryWatcherBase::DirectoryEvent ev)
 {
-    pending.emplace_back(ev.path, EventInfo{ev.event, "onItemAdded"});
+    std::lock_guard lock(mutex);
+    events.emplace_back(ev.path, EventInfo{ev.event, "onItemAdded"});
 }
 
 
-void FileLogDirectoryWatcher::onItemRemoved(const DirectoryWatcherBase::DirectoryEvent & ev)
+void FileLogDirectoryWatcher::onItemRemoved(DirectoryWatcherBase::DirectoryEvent ev)
 {
-    pending.emplace_back(ev.path, EventInfo{ev.event, "onItemRemoved"});
+    std::lock_guard lock(mutex);
+    events.emplace_back(ev.path, EventInfo{ev.event, "onItemRemoved"});
 }
 
 /// Optimize for MODIFY event, during a streamToViews period, since the log files
@@ -52,38 +52,31 @@ void FileLogDirectoryWatcher::onItemRemoved(const DirectoryWatcherBase::Director
 /// So, if we record all of these events, it will use a lot of memory, and then we
 /// need to handle it one by one in StorageFileLog::updateFileInfos, this is unnecessary
 /// because it is equal to just record and handle one MODIY event
-void FileLogDirectoryWatcher::onItemModified(const DirectoryWatcherBase::DirectoryEvent & ev)
-{
-    pending.emplace_back(ev.path, EventInfo{ev.event, "onItemModified"});
-}
-
-void FileLogDirectoryWatcher::onItemMovedFrom(const DirectoryWatcherBase::DirectoryEvent & ev)
-{
-    pending.emplace_back(ev.path, EventInfo{ev.event, "onItemMovedFrom", ev.cookie});
-}
-
-void FileLogDirectoryWatcher::onItemMovedTo(const DirectoryWatcherBase::DirectoryEvent & ev)
-{
-    pending.emplace_back(ev.path, EventInfo{ev.event, "onItemMovedTo", ev.cookie});
-}
-
-void FileLogDirectoryWatcher::commitEvents()
+void FileLogDirectoryWatcher::onItemModified(DirectoryWatcherBase::DirectoryEvent ev)
 {
     std::lock_guard lock(mutex);
-    for (auto & event : pending)
-    {
-        if (event.second.type == DirectoryWatcherBase::DW_ITEM_MODIFIED && !modified_seen.insert(event.first).second)
-            continue;
-        events.push_back(std::move(event));
-    }
-    pending.clear();
+    if (!modified_seen.insert(ev.path).second)
+        return;
+    events.emplace_back(ev.path, EventInfo{ev.event, "onItemModified"});
 }
 
-void FileLogDirectoryWatcher::onError(const Exception & e)
+void FileLogDirectoryWatcher::onItemMovedFrom(DirectoryWatcherBase::DirectoryEvent ev)
 {
     std::lock_guard lock(mutex);
+    events.emplace_back(ev.path, EventInfo{ev.event, "onItemMovedFrom"});
+}
+
+void FileLogDirectoryWatcher::onItemMovedTo(DirectoryWatcherBase::DirectoryEvent ev)
+{
+    std::lock_guard lock(mutex);
+    events.emplace_back(ev.path, EventInfo{ev.event, "onItemMovedTo"});
+}
+
+void FileLogDirectoryWatcher::onError(Exception e)
+{
+    std::lock_guard lock(mutex);
+    LOG_ERROR(log, "Error happened during watching directory: {}", error.error_msg);
     error.has_error = true;
     error.error_msg = e.message();
-    LOG_ERROR(log, "Error happened during watching directory: {}", error.error_msg);
 }
 }

@@ -14,9 +14,7 @@ public:
 
     String getName() const override { return "ExtractColumnsTransform"; }
 
-    static Block transformHeader(const Block & header, const NamesAndTypesList & requested_columns_);
-    /// `transform` of a chunk with the columns of `header`.
-    static void transformChunk(const Block & header, const NamesAndTypesList & requested_columns_, Chunk & chunk);
+    static Block transformHeader(Block header, const NamesAndTypesList & requested_columns_);
 
 protected:
     void transform(Chunk & chunk) override;

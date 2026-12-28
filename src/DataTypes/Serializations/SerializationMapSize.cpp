@@ -44,12 +44,12 @@ struct DeserializeBinaryBulkStateMapSizeWithBuckets : public ISerialization::Des
     /// Per-bucket deserialization state for the array offsets sub-stream.
     std::vector<ISerialization::DeserializeBinaryBulkStatePtr> bucket_size_states;
 
-    ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
+    ISerialization::DeserializeBinaryBulkStatePtr clone() const override
     {
         auto new_state = std::make_shared<DeserializeBinaryBulkStateMapSizeWithBuckets>(*this);
-        new_state->buckets_info_state = buckets_info_state ? buckets_info_state->clone(context) : nullptr;
+        new_state->buckets_info_state = buckets_info_state ? buckets_info_state->clone() : nullptr;
         for (size_t bucket = 0; bucket != bucket_size_states.size(); ++bucket)
-            new_state->bucket_size_states[bucket] = bucket_size_states[bucket] ? bucket_size_states[bucket]->clone(context) : nullptr;
+            new_state->bucket_size_states[bucket] = bucket_size_states[bucket] ? bucket_size_states[bucket]->clone() : nullptr;
         return new_state;
     }
 };
@@ -155,10 +155,9 @@ void collectMapSizeFromBuckets(const VectorWithMemoryTracking<ColumnPtr> & size_
     if (size_buckets.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty list of buckets provided");
 
-    std::vector<ColumnUInt64::ContainerView> data_buckets;
-    data_buckets.reserve(size_buckets.size());
-    for (const auto & size_bucket : size_buckets)
-        data_buckets.push_back(assert_cast<const ColumnUInt64 &>(*size_bucket).getData());
+    std::vector<const ColumnUInt64::Container *> data_buckets(size_buckets.size());
+    for (size_t bucket = 0; bucket != size_buckets.size(); ++bucket)
+        data_buckets[bucket] = &assert_cast<const ColumnUInt64 &>(*size_buckets[bucket]).getData();
 
     auto & data = assert_cast<ColumnUInt64 &>(size_column).getData();
     size_t num_rows = size_buckets[0]->size();
@@ -167,7 +166,7 @@ void collectMapSizeFromBuckets(const VectorWithMemoryTracking<ColumnPtr> & size_
     {
         UInt64 total_size = 0;
         for (auto & data_bucket : data_buckets)
-            total_size += data_bucket[i];
+            total_size += (*data_bucket)[i];
         data.push_back(total_size);
     }
 }
@@ -213,7 +212,6 @@ void SerializationMapSize::deserializeBinaryBulkWithMultipleStreams(
             settings.path.pop_back();
         }
 
-        SerializationMap::checkBucketsHaveSameNumberOfRows(size_buckets);
         collectMapSizeFromBuckets(size_buckets, column);
     }
 }
