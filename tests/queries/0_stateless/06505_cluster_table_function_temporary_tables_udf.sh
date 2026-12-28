@@ -3,7 +3,7 @@
 # no-fasttest: needs the test clusters and, for the INSERT, a Replicated table
 
 # A cluster table function sends the replicas also the temporary tables that the query reads only through a SQL UDF
-# or through a view with a namespace in its name.
+# or through a view with a namespace in its name, or that a settings profile adds.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -49,9 +49,15 @@ SELECT sum(n), count() $FROM WHERE n IN (SELECT id FROM v_over_path);
 SELECT sum(n), count() $FROM SETTINGS additional_table_filters = {'_table_function.fileCluster': 'n IN ${CLICKHOUSE_DATABASE}.ns.v'};
 DROP VIEW v_over_path;
 DROP VIEW \`ns.v\`;
+
+-- A profile in a subquery sets the filter.
+CREATE SETTINGS PROFILE OR REPLACE ${UDF}_profile SETTINGS additional_table_filters = \$\${'system.numbers': 'number IN tmp'}\$\$;
+SELECT sum(n), count() $FROM WHERE n IN (SELECT number FROM (SELECT number FROM system.numbers LIMIT 2) SETTINGS profile = '${UDF}_profile');
+DROP SETTINGS PROFILE ${UDF}_profile;
 SQL
 
-# The bytes sent do not tell a user without the grant whether the definition of a view names some table.
+# The bytes sent do not tell a user without the grant whether the definition of a view names some table,
+# or whether the target of an alias exists.
 echo 'no grant'
 USER="user_06505_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT <<SQL
@@ -66,13 +72,17 @@ CREATE TABLE alias_names_guess ENGINE = Alias(currentDatabase(), 'v_names_guess'
 CREATE TABLE alias_other ENGINE = Alias(currentDatabase(), 'v_other');
 CREATE TABLE plain (v UInt64) ENGINE = MergeTree ORDER BY v;
 CREATE TABLE alias_plain ENGINE = Alias(currentDatabase(), 'plain');
+CREATE TABLE dropped (v UInt64) ENGINE = MergeTree ORDER BY v;
+CREATE TABLE alias_dropped ENGINE = Alias(currentDatabase(), 'dropped');
+DROP TABLE dropped;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_names_guess TO $USER;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_other TO $USER;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_plain TO $USER;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.alias_dropped TO $USER;
 SQL
 {
     echo "CREATE TEMPORARY TABLE guess (v UInt64) AS SELECT rand64() FROM numbers(200000);"
-    for table in v_names_guess v_other alias_names_guess alias_other alias_plain; do
+    for table in v_names_guess v_other alias_names_guess alias_other alias_plain alias_dropped; do
         echo "SELECT count() $FROM SETTINGS log_comment = '06505_no_grant', additional_table_filters = {'unread_table': 'n IN (SELECT v FROM ${CLICKHOUSE_DATABASE}.$table)'};"
     done
 } | $CLICKHOUSE_CLIENT --user "$USER"
@@ -80,6 +90,7 @@ $CLICKHOUSE_CLIENT <<SQL
 SYSTEM FLUSH LOGS query_log;
 SELECT count(), countIf(ProfileEvents['NetworkSendBytes'] > 500000) FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '06505_no_grant' AND type = 'QueryFinish' AND is_initial_query;
+DROP TABLE alias_dropped;
 DROP TABLE alias_plain;
 DROP TABLE plain;
 DROP TABLE alias_other;

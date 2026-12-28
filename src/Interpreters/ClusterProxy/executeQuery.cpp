@@ -450,9 +450,15 @@ private:
                 applyParserLimits(set_query->changes, limits);
 
         if (const auto * set_query = ast.as<ASTSetQuery>())
+        {
             for (const auto & change : set_query->changes)
+            {
                 if (change.name == "additional_table_filters")
                     visitAdditionalFilters(SettingFieldMap(change.value).value, limits);
+                else if (change.name == "profile") /// It can set filters too.
+                    needs_all_tables = true;
+            }
+        }
 
         /// Not `as`, which matches the exact type only: an `ASTTableIdentifier` is an `ASTIdentifier` too.
         if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
@@ -550,16 +556,20 @@ private:
             return;
         }
         auto storage = unwrapStorageProxy(DatabaseCatalog::instance().tryGetTable(storage_id, context));
-        /// An `Alias` and a materialized view read their target.
-        if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
+        if (!storage)
+            return;
+        /// An `Alias` and a materialized view read their target. A missing target is treated as one that the user cannot read.
+        if (const auto * alias = storage->as<StorageAlias>())
             storage = unwrapStorageProxy(alias->tryGetTargetTable());
         if (const auto * materialized_view = storage ? storage->as<StorageMaterializedView>() : nullptr)
             storage = unwrapStorageProxy(materialized_view->tryGetTargetTable());
         /// The tables that e.g. a `Merge` or a `Distributed` table reads may be views.
-        if (storage && (storage->readsFromOtherTables() || storage->as<StorageMaterializedView>()
-                        || !canSelect(storage->getStorageID())))
+        if (!storage || storage->readsFromOtherTables() || storage->as<StorageMaterializedView>() || !canSelect(storage->getStorageID()))
+        {
             needs_all_tables = true;
-        if (needs_all_tables || !storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
+            return;
+        }
+        if (!storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
             return;
         const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
         if (const auto & inner_query = metadata->getSelectQuery().inner_query)
