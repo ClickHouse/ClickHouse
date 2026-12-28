@@ -160,11 +160,12 @@ def test_optimize_manifest_per_file_stats(started_cluster_iceberg_with_spark):
     manifest_files = sorted(list_manifest_files() - manifests_before)
     assert manifest_files
 
-    data_entries_checked = 0
+    added_data_entries_checked = 0
     for manifest in manifest_files:
         result = instance.query(
             f"""
             SELECT
+                status,
                 tupleElement(data_file, 'content')             AS content,
                 tupleElement(data_file, 'file_path')           AS file_path,
                 tupleElement(data_file, 'record_count')        AS record_count,
@@ -176,7 +177,7 @@ def test_optimize_manifest_per_file_stats(started_cluster_iceberg_with_spark):
         if not result:
             continue
         for line in result.splitlines():
-            content, file_path, record_count, file_size = line.split("\t")
+            status, content, file_path, record_count, file_size = line.split("\t")
             if int(content) != 0:
                 continue
 
@@ -199,9 +200,10 @@ def test_optimize_manifest_per_file_stats(started_cluster_iceberg_with_spark):
                 ).strip()
             )
             assert int(record_count) == actual_rows
-            data_entries_checked += 1
+            added_data_entries_checked += int(status) == 1
 
-    assert data_entries_checked > 0
+    # The entries of the replaced files (status 2) do not show that OPTIMIZE wrote a data file.
+    assert added_data_entries_checked > 0
 
 
 def test_optimize_records_replaced_files_as_deleted(started_cluster_iceberg_with_spark):

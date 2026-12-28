@@ -62,3 +62,6 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimenta
 
 echo "--- after OPTIMIZE"
 ${CLICKHOUSE_CLIENT} --query "SELECT p, v FROM ${TABLE} ORDER BY p, v"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT 'position delete files', countIf(content = 'POSITION_DELETE')
+    FROM system.iceberg_files WHERE database = currentDatabase() AND table = '${TABLE}'"

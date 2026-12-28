@@ -10,6 +10,7 @@ nested_copy	3
 create	7
 old data files	1
 old data files kept	1
+position delete files	0
 kept	data_backup/keep.csv
 kept	database_dump/keep.csv
 kept	metadata/nested/keep.csv

@@ -77,14 +77,16 @@ $CLIENT --query "
 # The cloud build routes `OPTIMIZE` elsewhere and may refuse it, see 04815_iceberg_optimize_position_delete_row_count_113745.
 optimize_err=$(${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE opt" 2>&1)
 if [[ "${IS_CLOUD}" = "1" ]]; then
-    printf 'old data files kept\t1\n'
+    printf 'old data files kept\t1\nposition delete files\t0\n'
 elif [[ -n "${optimize_err}" ]]; then
     echo "OPTIMIZE failed: ${optimize_err}"
 else
     $CLIENT --query "
         SELECT 'old data files kept', count() = (SELECT count() FROM old_data_files)
         FROM s3(s3_conn, filename = '${OPT}/data/*', format = 'One')
-        WHERE _file IN (SELECT _file FROM old_data_files)"
+        WHERE _file IN (SELECT _file FROM old_data_files);
+        SELECT 'position delete files', countIf(content = 'POSITION_DELETE')
+        FROM system.iceberg_files WHERE database = currentDatabase() AND table = 'opt';"
 fi
 $CLIENT --query "
     SELECT 'kept', replaceRegexpOne(_path, '.*/opt/', '') FROM s3(s3_conn, filename = '${OPT}/**', format = 'One')
