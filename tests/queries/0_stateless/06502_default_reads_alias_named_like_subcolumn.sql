@@ -137,10 +137,11 @@ CREATE TABLE t_json (public UInt64, j JSON, `j.a` UInt64 DEFAULT public, d_quote
 INSERT INTO t_json (public, j) VALUES (11, '{"a": 777}');
 SELECT 'an omitted stored column', d_quoted, d_unquoted, `j.a` FROM t_json;
 
-SELECT '-- `prefer_column_name_to_alias` works as before if no such name is calculated';
-CREATE TABLE t_own_alias (id UInt64, x UInt64, c UInt64 DEFAULT (1 AS x) + x, d UInt64 DEFAULT x) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_own_alias (id, x) SETTINGS prefer_column_name_to_alias = 1 VALUES (1, 11);
-SELECT * FROM t_own_alias;
+SELECT '-- `prefer_column_name_to_alias` works as before if no default reads such a name';
+CREATE TABLE t_own_alias (id UInt64, x UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS x, arr Array(UInt64), `arr.size0` UInt64, c UInt64 DEFAULT (1 AS x) + x, d UInt64 DEFAULT x)
+ENGINE = Memory;
+INSERT INTO t_own_alias (id, x, tup, arr, `arr.size0`) SETTINGS prefer_column_name_to_alias = 1 VALUES (1, 11, tuple(777), [1, 2], 5);
+SELECT id, c, d FROM t_own_alias;
 
 SELECT '-- a name that the expression itself binds still wins over the column, as in a SELECT';
 CREATE TABLE t_bound_by_lambda (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, d UInt64 DEFAULT arraySum(tup -> tup.p, [tup]))

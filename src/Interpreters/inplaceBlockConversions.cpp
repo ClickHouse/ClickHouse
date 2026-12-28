@@ -805,15 +805,20 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-/// Whether the header has a subcolumn (`a.b` of `a`) or a `Nested` structure (`n` of `n.a`) with the name of a column of the table.
-bool hasSubcolumnNamedLikeColumn(const Block & header, const ColumnsDescription & columns)
+/// Whether the expressions read a column that is not in the header, but has the name of a subcolumn (`a.b` of `a`)
+/// or of a `Nested` structure (`n` of `n.a`) of the header.
+bool readColumnNamedLikeSubcolumn(const Block & header, const IAST & expressions, const ColumnsDescription & columns)
 {
-    auto has_prefix_in = [](const String & name, const auto & names)
+    IdentifierNameSet names;
+    expressions.collectIdentifierNames(names);
+    std::erase_if(names, [&](const auto & name) { return header.has(name) || !columns.has(name); });
+
+    auto any_prefix = [](const String & name, auto && predicate)
     {
-        return std::ranges::any_of(Nested::getAllColumnAndSubcolumnPairs(name), [&](const auto & pair) { return names.has(String(pair.first)); });
+        return std::ranges::any_of(Nested::getAllColumnAndSubcolumnPairs(name), [&](const auto & pair) { return predicate(String(pair.first)); });
     };
-    return std::ranges::any_of(columns, [&](const auto & column) { return !header.has(column.name) && has_prefix_in(column.name, header); })
-        || std::ranges::any_of(header, [&](const auto & column) { return has_prefix_in(column.name, columns); });
+    return std::ranges::any_of(names, [&](const auto & name) { return any_prefix(name, [&](const auto & prefix) { return header.has(prefix); }); })
+        || std::ranges::any_of(header, [&](const auto & column) { return any_prefix(column.name, [&](const auto & prefix) { return names.contains(prefix); }); });
 }
 
 ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
@@ -822,7 +827,7 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     /// The aliases of the list are the values of the columns.
-    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && hasSubcolumnNamedLikeColumn(header, columns))
+    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && readColumnNamedLikeSubcolumn(header, *expr_list, columns))
         execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
