@@ -44,7 +44,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
@@ -517,7 +516,6 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool apply_row_policy_after_final;
     extern const SettingsBool apply_prewhere_after_final;
-    extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsBool defer_partition_pruning_after_final;
     extern const SettingsBool distributed_index_analysis_only_on_coordinator;
 }
@@ -1257,7 +1255,8 @@ Pipe ReadFromMergeTree::readFromPool(
             if (i == 0)
                 transform->addTotalRowsApprox(total_rows);
 
-            connect(*(seal_output_it++), transform->getSealInput());
+            connect(*(seal_output_it), transform->getSealInput());
+            ++seal_output_it;
             processors->emplace_back(std::move(transform));
         }
 
@@ -4717,7 +4716,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     if (skip_ranges_analysis)
     {
         if (indexes->use_skip_indexes)
-            MergeTreeDataSelectExecutor::checkForcedSkipIndexes(indexes->skip_indexes, settings);
+            MergeTreeDataSelectExecutor::checkForcedSkipIndexes(indexes->skip_indexes, data, context_);
         LOG_DEBUG(log, "Skipping the analysis of ranges to read: the query takes no row from this read");
         result.total_parts = total_parts;
         result.parts_before_pk = parts_before_pk;
@@ -4756,6 +4755,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
     {
+        .data = data,
         .metadata_snapshot = metadata_snapshot,
         .mutations_snapshot = mutations_snapshot,
         .query_info = query_info_,
@@ -6087,6 +6087,16 @@ bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
     return false;
 }
 
+bool ReadFromMergeTree::computesColumnsNonDeterministically() const
+{
+    if (recomputesColumnsNonDeterministically())
+        return true;
+
+    const auto is_filled_from_default = [&](const String & column) { return fillsColumnFromDefaultInSomePart(column); };
+    return !getNonDeterministicDefaults(
+        all_column_names, storage_snapshot->metadata->getColumns(), is_filled_from_default, context).empty();
+}
+
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const
 {
     NameSet columns_to_keep;
@@ -6929,23 +6939,13 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
             = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
 
-    /// Push down substring search conditions from PREWHERE into the column scan: the readers check
-    /// every value of the corresponding String columns and read non-matching values as empty strings.
-    /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows (`need_filter`),
-    /// so that the replaced values can never appear in the query result.
     /// At this point `query_info.prewhere_info` is final: query plan optimizations that update it have
     /// already run, and the deferred-after-FINAL case above has been applied.
-    if (context->getSettingsRef()[Setting::apply_string_filters_during_scan]
-        && query_info.prewhere_info
-        && query_info.prewhere_info->need_filter
-        /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
-        && !(mutations_snapshot && mutations_snapshot->hasPatchParts()))
-    {
-        reader_settings.string_value_filters = extractStringValueFilters(
-            query_info.prewhere_info->prewhere_actions,
-            query_info.prewhere_info->prewhere_column_name,
-            query_info.row_level_filter ? &query_info.row_level_filter->actions : nullptr);
-    }
+    reader_settings.string_value_filters = MergeTreeSelectProcessor::getStringValueFilters(
+        query_info.prewhere_info,
+        query_info.row_level_filter,
+        mutations_snapshot && mutations_snapshot->hasPatchParts(),
+        context->getSettingsRef());
 
     /// Initializing parallel replicas coordinator with empty ranges to read in case of
     /// local plan for initiator to prevent coordinator initialization by other replicas
@@ -8163,10 +8163,19 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     return getConditionSelectivityEstimator(required_columns, analyzed_result_ptr);
 }
 
-ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const
+ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(
+    const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics) const
 {
     if (!canEstimateFromStatistics())
         return nullptr;
+
+    auto get_estimator = [&](const RangesInDataParts & parts_to_estimate)
+    {
+        auto estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
+        if (!estimator && allow_without_column_statistics)
+            estimator = data.getConditionSelectivityEstimatorWithoutColumnStatistics(parts_to_estimate, getContext());
+        return estimator;
+    };
 
     const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();
 
@@ -8179,10 +8188,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
             parts, indexes->partition_pruner, indexes->minmax_idx_condition,
             indexes->part_values, getStorageMetadata(), data, getContext(),
             max_block_numbers_to_read.get(), getLogger("ReadFromMergeTree"), unused_stats);
-        return data.getConditionSelectivityEstimator(pruned_parts, required_columns, getContext());
+        return get_estimator(pruned_parts);
     }
 
-    return data.getConditionSelectivityEstimator(parts, required_columns, getContext());
+    return get_estimator(parts);
 }
 
 bool ReadFromMergeTree::canRemoveUnusedColumns() const
@@ -8659,7 +8668,10 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
             const auto partition_id = part_it->data_part->info.getPartitionId();
             RangesInDataParts span;
             while (part_it != analysis->parts_with_ranges.end() && part_it->data_part->info.getPartitionId() == partition_id)
-                span.push_back(*part_it++);
+            {
+                span.push_back(*part_it);
+                ++part_it;
+            }
             spans.push_back(std::move(span));
         }
     }
