@@ -1182,10 +1182,14 @@ void AlterCommand::apply(
             ++insert_it;
         }
 
+        /// The indexed expression and the `WHERE` of a partial index may read persistent virtual
+        /// columns (`_block_number`, `_block_offset`), which are not in `metadata.columns`.
+        const ColumnsDescription columns_with_virtuals = metadata.getColumnsWithPersistentVirtuals();
+        checkPartialIndexConditionAsUser(index_decl, columns_with_virtuals, context);
         metadata.secondary_indices.emplace(
             insert_it,
             IndexDescription::getIndexFromAST(
-                index_decl, metadata.columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                index_decl, columns_with_virtuals, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
                 /* validate_expressions = */ !isSecondaryDDLReplay(context)));
     }
     else if (type == DROP_INDEX)
@@ -1575,6 +1579,10 @@ void AlterCommand::apply(
                 const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
                 ASTPtr expression = declaration.getExpression();
                 rename_in(expression, rename_data);
+
+                /// The `WHERE` condition of a partial index references columns too.
+                if (ASTPtr where = declaration.getWhere())
+                    rename_in(where, rename_data);
 
                 /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
                 auto index_type = declaration.getType();
@@ -2162,7 +2170,7 @@ void AlterCommands::apply(
         metadata_copy.sampling_key.recalculateWithNewAST(metadata_copy.sampling_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
 
     /// Changes in columns may lead to changes in secondary indices
-    const ColumnsDescription columns_with_virtuals = metadata_copy.getColumnsWithVirtuals();
+    const ColumnsDescription columns_with_virtuals = metadata_copy.getColumnsWithPersistentVirtuals();
     /// The resolved index type is persisted, so it must be the type a fresh reload resolves: analyse it
     /// in the global context, not in the session that happens to issue the `ALTER`.
     const ContextPtr index_context = context->getGlobalContext();

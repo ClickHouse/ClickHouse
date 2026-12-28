@@ -247,9 +247,9 @@ struct StorageInMemoryMetadata
     /// Block with ordinary + materialized + virtuals.
     Block getSampleBlockWithVirtuals(VirtualsKind kind, VirtualsMaterializationPlace place) const;
 
-    /// All columns (incl. alias/ephemeral) plus virtual columns, a physical column shadowing a
-    /// virtual of the same name. Used to resolve implicit indices over virtual columns.
-    ColumnsDescription getColumnsWithVirtuals() const;
+    /// All columns (incl. alias/ephemeral) plus persistent virtual columns, a physical column shadowing
+    /// a virtual of the same name. Index definitions may only read persistent virtuals.
+    ColumnsDescription getColumnsWithPersistentVirtuals() const;
 
     /// Returns whether the column is virtual and not shadowed by a real column.
     bool isVirtualColumn(const String & column_name) const;
@@ -275,6 +275,10 @@ struct StorageInMemoryMetadata
     bool hasSortingKey() const;
     /// Returns column names that need to be read to calculate sorting key.
     Names getColumnsRequiredForSortingKey() const;
+
+    /// The columns an index is calculated from, as they are stored: a subcolumn such as `p.size0` is replaced with the
+    /// column it is read from, `p`, which is what an update or a type change of that column has to be matched against.
+    [[nodiscard]] Names getColumnsRequiredForIndex(const IndexDescription & index) const;
     /// Returns columns names in sorting key specified by user in ORDER BY
     /// expression. For example: 'a', 'x * y', 'toStartOfMonth(date)', etc.
     Names getSortingKeyColumns() const;

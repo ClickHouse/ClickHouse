@@ -3715,9 +3715,11 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     const auto & index_granularity = part_info->getIndexGranularity();
 
     /// Whether we should use a more optimal filtering. The decision depends on the whole part and not on the ranges
-    /// of this call, so that the calls for the tasks of one part agree.
+    /// of this call, so that the calls for the tasks of one part agree. A partial (`WHERE`) index never uses bulk
+    /// filtering: its granules cover only rows satisfying the index condition.
     bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
         && index_helper->supportsBulkFiltering()
+        && !index_helper->index.where_expression
         && condition->useBulkFilteringForPart(index_granularity.getMarksCountForSkipIndex(skip_index_granularity))
         && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
     size_t marks_count = index_granularity.getMarksCountWithoutFinal();
@@ -4014,6 +4016,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                     granule_read = true;
                 }
+
+                /// A partial index granule without indexed rows: no row there satisfies the query filter.
+                if (!granule)
+                    continue;
 
                 if (is_vector_similarity_index)
                 {
