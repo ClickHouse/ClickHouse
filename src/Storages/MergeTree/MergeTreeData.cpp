@@ -1,6 +1,5 @@
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/DiskRoot.h>
@@ -68,6 +67,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
@@ -7425,44 +7425,14 @@ bool changesValuesWithTimeZone(
         [&](size_t i) { return changesTimeZone(from_arguments[i]->getResultType(), to_arguments[i]->getResultType()); });
 }
 
-/// A `DateTime` without a time zone has the one of the query that created the type. Returns the columns as the server loads them:
-/// with the time zone of background merges in such types. Called under `SessionTimezoneBlockerInThread`.
-ColumnsDescription withTimeZoneOfMerges(const ColumnsDescription & columns)
+/// Finds the column at which the values of the partition, sorting or unique key change when the types of the columns `columns` are
+/// changed to `changes`, which differ only in time zones.
+std::optional<String> findChangeOfKeyValues(
+    const StorageInMemoryMetadata & metadata,
+    const ColumnsDescription & columns,
+    const VectorWithMemoryTracking<NameAndTypePair> & changes,
+    const ContextPtr & context)
 {
-    ColumnsDescription result = columns;
-    for (const auto & column : columns)
-    {
-        if (getTimeZonesInType(column.type).empty())
-            continue;
-        const auto type = DataTypeFactory::instance().get(column.type->getName());
-        result.modify(column.name, [&](ColumnDescription & description) { description.type = type; });
-    }
-    return result;
-}
-
-/// Finds a column of the table with another time zone in `new_columns` whose time zone changes the values of the partition,
-/// sorting or unique key. A key that uses the column as is, such as `ORDER BY dt`, keeps its values, its order and its partition IDs.
-std::optional<String> findColumnWhoseTimeZoneChangesKey(
-    const StorageInMemoryMetadata & metadata, const ColumnsDescription & new_columns, const ContextPtr & context)
-{
-    /// INSERTs and merges compute the key in the time zone of background merges, whatever the `session_timezone` of this query is.
-    SessionTimezoneBlockerInThread session_timezone_blocker;
-    const auto columns = withTimeZoneOfMerges(metadata.getColumns());
-    const auto other_columns = withTimeZoneOfMerges(new_columns);
-
-    VectorWithMemoryTracking<NameAndTypePair> changes;
-    for (const auto & column : columns.getAllPhysical())
-    {
-        const auto other_column = other_columns.tryGetPhysical(column.name);
-        if (!other_column || !changesTimeZone(column.type, other_column->type))
-            continue;
-
-        /// A change to or from a type without a time zone, such as `DateTime` to `UInt32`, is judged by the checks of the type change.
-        if (getTimeZonesInType(column.type).empty() || getTimeZonesInType(other_column->type).empty())
-            continue;
-
-        changes.emplace_back(column.name, other_column->type);
-    }
     if (changes.empty())
         return {};
 
@@ -7506,6 +7476,50 @@ std::optional<String> findColumnWhoseTimeZoneChangesKey(
         }
     }
     return {};
+}
+
+/// Finds a column whose time zone changes the values of the partition, sorting or unique key of `metadata` between
+/// `existing_columns`, with which the parts were written, and `new_columns`, which the table has afterwards. A key that uses the
+/// column as is, such as `ORDER BY dt`, keeps its values, its order and its partition IDs.
+std::optional<String> findColumnWhoseTimeZoneChangesKey(
+    const StorageInMemoryMetadata & metadata,
+    const ColumnsDescription & existing_columns,
+    const ColumnsDescription & new_columns,
+    const ContextPtr & context)
+{
+    /// INSERTs and merges compute the key in the time zone of background merges, whatever the `session_timezone` of this query is.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
+
+    /// A `DateTime` without a time zone has the one of the query that created the type, and the key uses it until the table is
+    /// loaded again: then it has the time zone of background merges. The existing parts were written with the current types. The
+    /// new types must keep the values of the key both now and after the table is loaded again.
+    VectorWithMemoryTracking<NameAndTypePair> changes;
+    VectorWithMemoryTracking<NameAndTypePair> changes_after_loading;
+    for (const auto & column : existing_columns.getAllPhysical())
+    {
+        const auto new_column = new_columns.tryGetPhysical(column.name);
+        if (!new_column)
+            continue;
+
+        /// A change to or from a type without a time zone, such as `DateTime` to `UInt32`, is judged by the checks of the type change.
+        if (getTimeZonesInType(column.type).empty() || getTimeZonesInType(new_column->type).empty())
+            continue;
+
+        if (changesTimeZone(column.type, new_column->type))
+            changes.emplace_back(column.name, new_column->type);
+
+        /// A type that stays the same is not a change of this query, whatever time zone it will have.
+        const auto new_type_name = new_column->type->getName();
+        if (column.type->getName() == new_type_name)
+            continue;
+        const auto type_after_loading = DataTypeFactory::instance().get(new_type_name);
+        if (changesTimeZone(column.type, type_after_loading))
+            changes_after_loading.emplace_back(column.name, type_after_loading);
+    }
+
+    if (auto column_name = findChangeOfKeyValues(metadata, existing_columns, changes, context))
+        return column_name;
+    return findChangeOfKeyValues(metadata, existing_columns, changes_after_loading, context);
 }
 
 /// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
@@ -8718,7 +8732,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// its queue entry forever.
     if (!isSecondaryDDLReplay(local_context))
     {
-        if (const auto column_name = findColumnWhoseTimeZoneChangesKey(old_metadata, new_metadata.getColumns(), local_context))
+        if (const auto column_name = findColumnWhoseTimeZoneChangesKey(
+                old_metadata, old_metadata.getColumns(), new_metadata.getColumns(), local_context))
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                 "ALTER of key column {} from type {} to type {} is forbidden, because the column is used in a key expression "
                 "whose values can depend on the time zone",
@@ -16653,7 +16668,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (!local_context || !isSecondaryDDLReplay(local_context))
     {
         if (const auto column_name = findColumnWhoseTimeZoneChangesKey(
-                *my_snapshot, src_snapshot->getColumns(), local_context ? local_context : getContext()))
+                *my_snapshot, src_snapshot->getColumns(), my_snapshot->getColumns(), local_context ? local_context : getContext()))
             throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
                 "Column {} is used in a key expression, and its time zone differs between the tables: {} in the source table, "
                 "{} in the destination table",
