@@ -1,0 +1,32 @@
+<!-- Inserts into a `UNIQUE KEY` table, by the distribution of the keys. Every `INSERT` writes blocks of 20000 rows, a part each,
+     into a partition of its own, so all runs do the same work. -->
+<test iceberg="0">
+    <settings>
+        <enable_unique_key>1</enable_unique_key>
+        <async_insert>0</async_insert>
+    </settings>
+
+    <!-- `n` is the row in the block and `b` the block. -->
+    <substitutions>
+        <substitution>
+            <name>keys</name>
+            <values>
+                <value>/* new keys */ 2 * (10 * n + (intDiv(n, 10) + b) % 10) + 1</value>
+                <value>/* all exist, in one part */ 2 * (10 * n + b % 10)</value>
+                <value>/* 10% exist, in all parts */ 2 * (10 * n + (intDiv(n, 10) + b) % 10) + (n % 10 != 0)</value>
+                <value>/* all exist, in all parts */ 2 * (10 * n + (intDiv(n, 10) + b) % 10)</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE unique_key_insert_keys (p UInt32, id UInt64, value UInt64) ENGINE = MergeTree PARTITION BY p UNIQUE KEY (id) ORDER BY id SETTINGS parts_to_delay_insert = 100000, parts_to_throw_insert = 100000</create_query>
+    <create_query>SYSTEM STOP MERGES unique_key_insert_keys</create_query>
+
+    <!-- 10 parts with the even keys `2 * (10 * n + b)`, the same in all cases, then 10 blocks with keys of the case. -->
+    <query>INSERT INTO unique_key_insert_keys WITH number % 20000 AS n, intDiv(number, 20000) AS b SELECT (SELECT rand()), if(b &lt; 10, 2 * (10 * n + b), {keys}), number FROM numbers(400000) SETTINGS max_block_size = 20000, min_insert_block_size_rows = 20000</query>
+
+    <!-- 10 hot keys, 2000 times in every block. No parts to start with: a block shrinks to 10 rows, so they would take most of the time. -->
+    <query>INSERT INTO unique_key_insert_keys SELECT (SELECT rand()), number % 10, number FROM numbers(800000) SETTINGS max_block_size = 20000, min_insert_block_size_rows = 20000</query>
+
+    <drop_query>DROP TABLE IF EXISTS unique_key_insert_keys</drop_query>
+</test>

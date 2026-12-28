@@ -1,0 +1,68 @@
+-- A string literal in `DEFAULT` of a `Nullable(String)` attribute is a value, also when it is empty or spells `null`.
+-- https://github.com/ClickHouse/ClickHouse/issues/146898
+
+{% set attributes = [
+    ("empty", "Nullable(String)", "DEFAULT ''"),
+    ("lower_null", "Nullable(String)", "DEFAULT 'null'"),
+    ("upper_null", "Nullable(String)", "DEFAULT 'NULL'"),
+    ("text", "Nullable(String)", "DEFAULT 'x'"),
+    ("default_null", "Nullable(String)", "DEFAULT NULL"),
+    ("no_default", "Nullable(String)", ""),
+    ("number_empty", "Nullable(UInt64)", "DEFAULT ''"),
+    ("number_null", "Nullable(UInt64)", "DEFAULT 'NULL'"),
+    ("not_nullable", "String", "DEFAULT 'null'"),
+] -%}
+{% set names = "('" + attributes | map(attribute=0) | join("', '") + "')" -%}
+
+DROP TABLE IF EXISTS src;
+
+CREATE TABLE src
+(
+    id UInt64,
+    start Date,
+    end Date,
+{%- for name, type, default in attributes %}
+    {{ name }} {{ type }}{{ "," if not loop.last }}
+{%- endfor %}
+)
+ENGINE = Memory;
+
+INSERT INTO src (id, start, end) VALUES (1, '2020-01-01', '2020-12-31');
+INSERT INTO src VALUES (2, '2020-01-01', '2020-12-31', 'a', 'b', 'c', 'd', 'e', 'f', 7, 8, 'g');
+
+{% for layout in ["FLAT", "HASHED", "HASHED_ARRAY", "CACHE", "DIRECT", "COMPLEX_KEY_HASHED", "RANGE_HASHED"] -%}
+{% set range = layout == "RANGE_HASHED" -%}
+{% set key = "tuple(toUInt64(100))" if layout == "COMPLEX_KEY_HASHED" else "toUInt64(100)" -%}
+DROP DICTIONARY IF EXISTS dict_{{ layout | lower }};
+
+CREATE DICTIONARY dict_{{ layout | lower }}
+(
+    id UInt64,
+{%- if range %}
+    start Date,
+    end Date,
+{%- endif %}
+{%- for name, type, default in attributes %}
+    {{ name }} {{ type }} {{ default }}{{ "," if not loop.last }}
+{%- endfor %}
+)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'src'))
+LAYOUT({{ layout }}({{ "SIZE_IN_CELLS 10" if layout == "CACHE" }}))
+{{ "LIFETIME(0)" if layout != "DIRECT" }}
+{{ "RANGE(MIN start MAX end)" if range }};
+
+SELECT '{{ layout }}', dictGet('dict_{{ layout | lower }}', {{ names }}, {{ key }}{{ ", toDate('2020-06-01')" if range }});
+
+{% endfor -%}
+
+SELECT 'existing keys';
+SELECT id, dictGet('dict_hashed', {{ names }}, id) FROM src ORDER BY id;
+
+SELECT 'dictGetOrNull', dictGetOrNull('dict_hashed', {{ names }}, toUInt64(100));
+SELECT 'dictGetOrDefault', dictGetOrDefault('dict_hashed', ('empty', 'lower_null'), toUInt64(100), ('q', 'q'));
+
+{% for layout in ["FLAT", "HASHED", "HASHED_ARRAY", "CACHE", "DIRECT", "COMPLEX_KEY_HASHED", "RANGE_HASHED"] -%}
+DROP DICTIONARY dict_{{ layout | lower }};
+{% endfor -%}
+DROP TABLE src;

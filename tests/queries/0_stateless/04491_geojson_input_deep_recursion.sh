@@ -2,7 +2,7 @@
 #
 # GeoJSON input format: recursion is bounded by `input_format_json_max_depth` so a pathologically
 # nested document raises TOO_DEEP_RECURSION instead of exhausting the parser stack. This applies to
-# recursively validated GeometryCollections and to strictly skipped ignored values (foreign members),
+# nested GeometryCollections and to strictly skipped ignored values (foreign members),
 # both of which recurse in the parser. The limit is lowered here so the check is exercised cheaply and
 # deterministically rather than by generating a stack-overflowing document.
 
@@ -33,13 +33,12 @@ gen_nested_ignored() {
 # A modestly nested but valid GeometryCollection parses within the default depth limit.
 ${CLICKHOUSE_LOCAL} --query "
     SELECT 'nested GC within limit', variantType(geometry)
-    FROM format(GeoJSON, '$(gen_nested_gc 3)')
-    SETTINGS input_format_geojson_unsupported_geometry_handling = 'null'"
+    FROM format(GeoJSON, '$(gen_nested_gc 3)')"
 
 # The same shape, nested past a lowered limit, raises TOO_DEEP_RECURSION rather than overflowing.
 ${CLICKHOUSE_LOCAL} --query "
     SELECT count() FROM format(GeoJSON, '$(gen_nested_gc 50)')
-    SETTINGS input_format_geojson_unsupported_geometry_handling = 'null', input_format_json_max_depth = 10" 2>&1 \
+    SETTINGS input_format_json_max_depth = 10" 2>&1 \
     | grep -om1 TOO_DEEP_RECURSION
 
 # A deeply nested ignored value (a foreign member) is bounded the same way by the strict skipper,
