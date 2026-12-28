@@ -1,0 +1,13 @@
+-- an alias into an external database
+SYSTEM STOP MERGES: ok
+SYSTEM START MERGES: ok
+SYSTEM STOP MERGES default.alias_remote: ok
+SYSTEM START MERGES default.alias_remote: ok
+-- alias_local forwards the lock to mt
+merges of mt: stopped
+merges of mt: run
+-- alias_overlay forwards the lock to mt
+merges of mt: stopped
+merges of mt: run
+-- an alias with an empty target database
+alias_empty

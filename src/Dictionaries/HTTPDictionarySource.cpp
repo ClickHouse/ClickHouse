@@ -3,6 +3,8 @@
 #include <Common/HTTPHeaderFilter.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/FormatSettings.h>
 #include <Formats/formatBlock.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ConnectionTimeouts.h>
@@ -206,7 +208,9 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 
     ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback = [block, this](WriteBuffer & out)
     {
-        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty());
+        auto format_settings = getFormatSettings(context);
+        format_settings.write_utf8_bom = false;
+        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty(), format_settings);
         formatBlock(output_format, block);
     };
 
@@ -238,7 +242,9 @@ BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const Vector
 
     ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback = [block, this](WriteBuffer & out)
     {
-        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty());
+        auto format_settings = getFormatSettings(context);
+        format_settings.write_utf8_bom = false;
+        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty(), format_settings);
         formatBlock(output_format, block);
     };
 
