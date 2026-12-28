@@ -72,7 +72,7 @@ public:
         thread.join();
     }
 
-    /// Ends the pause that a read of `/stall` starts.
+    /// ends the pause started by a read of /stall
     void resume() { stalled = false; }
 
 private:
@@ -306,8 +306,7 @@ TEST(ZooKeeperClient, AuthConnectionClosedIsConnectionLoss)
     }
 }
 
-/// `~EphemeralNodeHolder` removes its node if the session is not expired. If the session is already closing, Keeper can apply
-/// the removal after a new session has created the node again.
+/// a late remove from a closing session can hit the node that the next session created
 TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
 {
     Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
@@ -321,7 +320,7 @@ TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
     args.operation_timeout_ms = TIMEOUT_MS;
     Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
 
-    /// The send thread is stuck in `create` and the queue is full, so finalization waits for a place for Close.
+    /// the send thread is stuck in create and the queue is full, so close has to wait
     zookeeper.get("/stall", [](const auto &) {}, {});
     zookeeper.create("/x", std::string(LARGE, 'c'), false, false, {}, [](const auto &) {});
     for (size_t i = 0; i < 1024; ++i)

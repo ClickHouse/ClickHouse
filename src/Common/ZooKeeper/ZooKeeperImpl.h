@@ -322,7 +322,6 @@ private:
     std::atomic<XID> next_xid {1};
     /// Mark session finalization start. Used to avoid simultaneous
     /// finalization from different threads. One-shot flag.
-    /// The session is expired from this moment.
     std::atomic_flag finalization_started;
 
     using clock = std::chrono::steady_clock;

@@ -1666,12 +1666,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
             }
         }
 
-        /// Finish the queue and notify the subscribers before joining send thread.
-        /// This is critical: they must establish a new session immediately,
-        /// rather than wait for the send thread to exit. The send thread may be blocked
-        /// in a socket write for minutes (e.g. if the Keeper server closed the connection but
-        /// SO_SNDTIMEO is ineffective due to signal interruptions resetting the timer — see #96601).
-        /// Without this, all Keeper-dependent operations hang until the send thread happens to unblock.
+        /// notify before the join, the send thread can hang in a socket write for minutes, see #96601
         expire_session_if_not_expired();
 
         if (!error_send)
@@ -1852,7 +1847,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
 void ZooKeeper::pushRequest(RequestInfo && info)
 {
-    /// A request queued before Close is still sent, and Keeper can apply it after a new session has started.
+    /// a request queued before close is still sent, keeper can apply it after we reconnect
     if (finalization_started.test())
         throw Exception::fromMessage(Error::ZSESSIONEXPIRED, "Session expired");
 
