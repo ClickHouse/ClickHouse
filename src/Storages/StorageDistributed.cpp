@@ -148,8 +148,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -774,7 +772,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
         {
             /// Always calculate optimized cluster here, to avoid conditions during read()
             /// (Anyway it will be calculated in the read())
-            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, storage_snapshot, query_info);
+            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, query_info);
             if (optimized_cluster)
             {
                 LOG_DEBUG(log, "Skipping irrelevant shards - the query will be sent to the following shards of the cluster (shard numbers): {}",
@@ -1325,7 +1323,7 @@ void StorageDistributed::read(
             /// At `FetchColumns` the planner builds the empty source from the table columns itself.
             if (processed_stage != QueryProcessingStage::FetchColumns)
             {
-                auto read_nothing = std::make_unique<ReadNothingStep>(header);
+                auto read_nothing = ReadNothingStep::create(header);
                 read_nothing->setStepDescription("Read from NullSource (Distributed)");
                 query_plan.addStep(std::move(read_nothing));
             }
@@ -1766,6 +1764,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
@@ -1775,7 +1774,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},
@@ -1802,6 +1803,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
         }
     }
+
+    if (extension.min_worker_cluster_function_protocol_version && replica_index > 0)
+        extension.min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     return pipeline;
 }
@@ -1841,6 +1845,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case
@@ -2289,10 +2298,7 @@ ClusterPtr StorageDistributed::tryGetCluster() const
     return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
 }
 
-ClusterPtr StorageDistributed::getOptimizedCluster(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const SelectQueryInfo & query_info) const
+ClusterPtr StorageDistributed::getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const
 {
     ClusterPtr cluster = getCluster();
     const Settings & settings = local_context->getSettingsRef();
@@ -2302,7 +2308,7 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
 
     if (hasShardingKeyForReads() && sharding_key_is_usable)
     {
-        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, storage_snapshot, local_context);
+        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, local_context);
         if (optimized)
             return optimized;
     }
@@ -2328,7 +2334,7 @@ void StorageDistributed::checkShardingKeySetsAreBuilt() const
             "Sharding expression cannot contain IN with a subquery or a non-Set table, because its set is never built");
 }
 
-IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, const ColumnWithTypeAndName & result)
+IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result)
 {
     const auto & slot_to_shard = cluster->getSlotToShard();
     const IColumn * column = result.column.get();
@@ -2360,7 +2366,6 @@ IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, c
 ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     ClusterPtr cluster,
     const SelectQueryInfo & query_info,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
     ContextPtr local_context) const
 {
     if (!query_info.filter_actions_dag)
@@ -2801,7 +2806,10 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -2916,6 +2924,11 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 
              And also (and which is more important), the initial_user will
              be used as current user for the query.
+
+             The secret authenticates the queries, but it does not encrypt them
+             and does not protect them from changes on the network. If the
+             network between the servers is not trusted, also set
+             <secure>1</secure> for the replicas.
         -->
         <!-- <secret></secret> -->
 
@@ -2970,7 +2983,7 @@ The parameters `host`, `port`, and optionally `user`, `password`, `secure`, `com
 | `port`        | The TCP port for messenger activity (`tcp_port` in the config, usually set to 9000). Not to be confused with `http_port`.                                                                                                                                                                                                                | -            |
 | `user`        | Name of the user for connecting to a remote server. This user must have access to connect to the specified server. Access is configured in the `users.xml` file. For more information, see the section [Access rights](/concepts/features/security/access-rights).                                                                    | `default`    |
 | `password`    | The password for connecting to a remote server (not masked).                                                                                                                                                                                                                                                                             | ''           |
-| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates.                                                                                            | `false`      |
+| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates. A cluster `<secret>` does not encrypt the queries and does not protect them from changes on the network, so enable `secure` if the network between the servers is not trusted. | `false`      |
 | `compression` | Use data compression.                                                                                                                                                                                                                                                                                                                    | `true`       |
 | `bind_host`   | The source address to use when connecting to the remote server from this node. IPv4 address only supported. Intended for advanced deployment use cases where setting the source IP address used by ClickHouse distributed queries is needed.                                                                                             | -            |
 
@@ -3236,7 +3249,9 @@ void registerStorageRemote(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(
