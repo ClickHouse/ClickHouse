@@ -27,6 +27,8 @@ public:
             return;
 
         const auto group_by_keys = getGroupByKeys(*query_node);
+        const bool has_with_fill = std::ranges::any_of(query_node->getOrderBy().getNodes(), [](const auto & sort_node)
+            { return sort_node->template as<const SortNode &>().withFill(); });
 
         QueryTreeNodes result_nodes;
 
@@ -46,10 +48,16 @@ public:
                 continue;
             }
 
-            auto & tuple_arguments_nodes = function_expression->getArguments().getNodes();
-            for (auto & argument_node : tuple_arguments_nodes)
+            auto sort_expressions = function_expression->getArguments().getNodes();
+
+            /// A selected tuple has a value in the rows added by `WITH FILL` only while it is a sort key itself.
+            if (has_with_fill && std::ranges::any_of(query_node->getProjection().getNodes(), [&](const auto & projection_node)
+                    { return projection_node->isEqualLocal(*sort_node_typed.getExpression(), {.compare_aliases = false}); }))
+                sort_expressions.push_back(sort_node_typed.getExpression()->clone());
+
+            for (auto & sort_expression : sort_expressions)
             {
-                auto result_sort_node = std::make_shared<SortNode>(argument_node,
+                auto result_sort_node = std::make_shared<SortNode>(sort_expression,
                     sort_node_typed.getSortDirection(),
                     sort_node_typed.getNullsSortDirection(),
                     sort_node_typed.getCollator());

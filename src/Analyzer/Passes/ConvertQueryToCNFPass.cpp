@@ -6,7 +6,10 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/InterpolateNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/Passes/CNF.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/HashUtils.h>
 
@@ -594,10 +597,30 @@ void bruteForce(
     }
 }
 
+/// The expressions that have a value in the rows added by `WITH FILL`: the sort keys and the `INTERPOLATE` targets.
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getFilledExpressions(const QueryNode & query_node)
+{
+    const auto & sort_nodes = query_node.getOrderBy().getNodes();
+    if (std::ranges::none_of(sort_nodes, [](const auto & node) { return node->template as<const SortNode &>().withFill(); }))
+        return {};
+
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet filled_expressions;
+    for (const auto & node : sort_nodes)
+        filled_expressions.emplace(node->as<const SortNode &>().getExpression());
+
+    if (query_node.hasInterpolate())
+        for (const auto & node : query_node.getInterpolate()->as<const ListNode &>().getNodes())
+            filled_expressions.emplace(node->as<const InterpolateNode &>().getExpression());
+
+    return filled_expressions;
+}
+
 void substituteColumns(QueryNode & query_node, const TableExpressionNodes & table_expressions, const ContextPtr & context)
 {
     static constexpr UInt64 COLUMN_PENALTY = 10 * 1024 * 1024;
     static constexpr Int64 INDEX_PRICE = -1'000'000'000'000'000'000;
+
+    const auto filled_expressions = getFilledExpressions(query_node);
 
     for (const auto & table_expression : table_expressions)
     {
@@ -686,12 +709,25 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
         for (size_t i = 0; i < components_list.size(); ++i)
             id_to_query_node_map[components_list[i]] = min_expressions[i];
 
+        const auto original_projection = filled_expressions.empty() ? nullptr : query_node.getProjectionNode()->clone();
+
         SubstituteColumnVisitor substitute_column{query_node_to_component, id_to_query_node_map, context};
 
         run_for_all([&](QueryTreeNodePtr & node)
         {
             substitute_column.visit(node);
         });
+
+        /// A projection column shows the filled values only while it is the same expression as the sort key or the
+        /// `INTERPOLATE` target, so the substitution must neither change such a column nor make another column equal to one.
+        if (original_projection)
+        {
+            auto & nodes = query_node.getProjection().getNodes();
+            const auto & original_nodes = original_projection->as<const ListNode &>().getNodes();
+            for (size_t i = 0; i < nodes.size(); ++i)
+                if (filled_expressions.contains(original_nodes[i]) || filled_expressions.contains(nodes[i]))
+                    nodes[i] = original_nodes[i];
+        }
     }
 }
 
