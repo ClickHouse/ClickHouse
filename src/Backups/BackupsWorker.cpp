@@ -37,6 +37,7 @@
 #include <Common/setThreadName.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ThreadPool.h>
+#include <Common/ThreadPoolTaskTracker.h>
 #include <Common/thread_local_rng.h>
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
@@ -75,6 +76,8 @@ namespace ServerSetting
 
 namespace FailPoints
 {
+    extern const char backup_fail_writing_file[];
+    extern const char backup_pause_before_writing_file[];
     extern const char backup_pause_on_start[];
     extern const char backups_pause_before_publishing_progress[];
     extern const char restore_pause_before_publishing_final_progress[];
@@ -85,6 +88,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
@@ -885,7 +889,30 @@ void BackupsWorker::writeBackupEntries(
         std::shuffle(writing_order.begin(), writing_order.end(), thread_local_rng);
     }
 
-    ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::BACKUP_WORKER);
+    /// A task per entry, so that a slow one holds up nothing, bounded so that millions of them do not keep a
+    /// task each: `TaskTracker::add` admits one while fewer than this are in flight, and rethrows the first
+    /// failure. The runner it replaces tracked one task - a future and its shared state - per entry until the
+    /// whole phase was over, so a backup of many files spent memory proportional to their number on nothing
+    /// but bookkeeping.
+    const size_t max_tasks_inflight = 2 * std::max<size_t>(1, thread_pool.getMaxThreads());
+
+    LogSeriesLimiterPtr limited_log = std::make_shared<LogSeriesLimiter>(log, 1, 5);
+
+    /// Capturing by reference is fine: everything captured outlives the tracker, being created before it.
+    TaskTracker task_tracker(threadPoolCallbackRunnerUnsafe<void>(thread_pool, ThreadName::BACKUP_WORKER), max_tasks_inflight, limited_log);
+
+    /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to drain
+    /// it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds. The tracker cannot
+    /// take back a task the pool has already accepted, so `failed` is what keeps those from writing anything more.
+    /// Declared after the tracker, so it runs before `~TaskTracker`.
+    bool drained = false;
+    SCOPE_EXIT({
+        if (drained)
+            return;
+        failed = true;
+        task_tracker.safeWaitAll();
+    });
+
     for (size_t i = 0; i != backup_entries.size(); ++i)
     {
         if (failed)
@@ -904,7 +931,7 @@ void BackupsWorker::writeBackupEntries(
         const auto & file_info = file_infos[index];
 
         /// Using references here is fine as the variables reference objects either belonging to `this` or passed as references in the
-        /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the runner (so it will be
+        /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the tracker (so it will be
         /// destroyed after)
         auto job = [&failed, &process_list_element, &backup, &file_info, &entry, this, is_internal_backup, &backup_id,
                     current_component = Coordination::getCurrentComponent()]()
@@ -916,6 +943,19 @@ void BackupsWorker::writeBackupEntries(
             {
                 if (process_list_element)
                     process_list_element->checkTimeLimit();
+
+                /// Holds the first write to get here, so that a test can have one outstanding while a
+                /// later one fails below. It is first so that it cannot be skipped: once a write has
+                /// failed, the ones that have not started return at the top of this job instead.
+                /// `pauseFailPoint` takes a `String`, which is not free once per written file, so ask
+                /// the cheap global flag before building one.
+                if (FailPointInjection::hasAnyFailPointBeenRegistered())
+                    FailPointInjection::pauseFailPoint(FailPoints::backup_pause_before_writing_file);
+
+                fiu_do_on(FailPoints::backup_fail_writing_file,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_writing_file is triggered");
+                });
 
                 backup->writeFile(file_info, std::move(entry));
 
@@ -942,18 +982,19 @@ void BackupsWorker::writeBackupEntries(
         };
 
         /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
-        /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
-        /// mostly such entries.
+        /// the counters, so it runs inline rather than costing a task and a round trip through the pool, and an
+        /// incremental backup is mostly such entries.
         if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
         {
             job();
             continue;
         }
 
-        runner.enqueueAndKeepTrack(std::move(job));
+        task_tracker.add(std::move(job));
     }
 
-    runner.waitForAllToFinishAndRethrowFirstError();
+    task_tracker.waitAll();
+    drained = true;
 }
 
 
