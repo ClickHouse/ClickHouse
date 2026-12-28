@@ -28,7 +28,7 @@ public:
     void add(const IColumn & sorted, size_t rows);
 
 private:
-    int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
+    [[nodiscard]] int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
 
     const TopKThresholdTrackerPtr tracker;
     const SortColumnOrder description;
