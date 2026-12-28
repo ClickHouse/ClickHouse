@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeObject.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ObjectSharedDataPathsStatistics.h>
 #include <Columns/ColumnCompressed.h>
@@ -88,11 +89,6 @@ const SerializationPtr & getDynamicSerialization()
 {
     static thread_local const SerializationPtr dynamic_serialization = DataTypeDynamic().getDefaultSerialization();
     return dynamic_serialization;
-}
-
-bool defaultPathTypesEqual(const DataTypePtr & lhs, const DataTypePtr & rhs)
-{
-    return lhs ? rhs && lhs->equals(*rhs) : !rhs;
 }
 
 struct ColumnObjectCheckpoint : public ColumnCheckpoint
@@ -236,6 +232,7 @@ MutableColumnPtr ColumnObject::createSharedDataColumn() const
     return ColumnArray::create(ColumnTuple::create(std::move(paths_and_values)));
 }
 
+#if defined(DEBUG_OR_SANITIZER_BUILD)
 void ColumnObject::checkSharedDataColumn() const
 {
     /// Validate `Array(Tuple(String, values))` without allocating a temporary column on the hot path.
@@ -244,13 +241,12 @@ void ColumnObject::checkSharedDataColumn() const
     bool ok = tuple_col && tuple_col->tupleSize() == 2 && typeid_cast<const ColumnString *>(&tuple_col->getColumn(0)) != nullptr;
     if (ok && !default_path_type)
         ok = typeid_cast<const ColumnString *>(&tuple_col->getColumn(1)) != nullptr;
-#if defined(DEBUG_OR_SANITIZER_BUILD)
     if (ok && default_path_type)
         ok = tuple_col->getColumn(1).getName() == default_path_values_type->createColumn()->getName();
-#endif
     if (!ok)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected shared data column {} in ColumnObject constructor", shared_data->getName());
 }
+#endif
 
 MutableColumnPtr ColumnObject::createDynamicPathColumn() const
 {
@@ -1154,7 +1150,7 @@ void ColumnObject::doInsertFrom(const IColumn & src, size_t n)
 #endif
 {
     const auto & src_object_column = assert_cast<const ColumnObject &>(src);
-    chassert(defaultPathTypesEqual(default_path_type, src_object_column.default_path_type));
+    chassert(DataTypeObject::hasSameDefaultPathType(default_path_type, src_object_column.default_path_type));
 
     /// A limit that parsing settings put on the source instance rather than on the type has to
     /// travel with the data, so that aggregating parsed data cannot widen it back.
@@ -1235,7 +1231,7 @@ void ColumnObject::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
 
     /// TODO: try to parallelize doInsertRangeFrom over typed/dynamic paths if it makes sense.
     const auto & src_object_column = assert_cast<const ColumnObject &>(src);
-    chassert(defaultPathTypesEqual(default_path_type, src_object_column.default_path_type));
+    chassert(DataTypeObject::hasSameDefaultPathType(default_path_type, src_object_column.default_path_type));
 
     /// See the comment in `insertFrom`.
     takeMaxDynamicPathsUpperBoundFrom(src_object_column);
@@ -1351,7 +1347,7 @@ ColumnObject::InsertFromMapping ColumnObject::buildInsertFromMapping(const Colum
 
 void ColumnObject::insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length)
 {
-    chassert(defaultPathTypesEqual(default_path_type, src_object_column.default_path_type));
+    chassert(DataTypeObject::hasSameDefaultPathType(default_path_type, src_object_column.default_path_type));
     if (unlikely(default_path_type != nullptr))
         insertDynamicPathsAndSharedDataFromFixedStructureImpl<true>(src_object_column, start, length);
     else
@@ -2431,7 +2427,7 @@ bool ColumnObject::structureEquals(const IColumn & rhs) const
     /// 2 Object columns have equal structure if they have the same typed paths and global_max_dynamic_paths/max_dynamic_types.
     const auto * rhs_object = typeid_cast<const ColumnObject *>(&rhs);
     if (!rhs_object || typed_paths.size() != rhs_object->typed_paths.size() || global_max_dynamic_paths != rhs_object->global_max_dynamic_paths || max_dynamic_types != rhs_object->max_dynamic_types
-        || !defaultPathTypesEqual(default_path_type, rhs_object->default_path_type))
+        || !DataTypeObject::hasSameDefaultPathType(default_path_type, rhs_object->default_path_type))
         return false;
 
     for (const auto & [path, column] : typed_paths)
@@ -2722,7 +2718,7 @@ bool ColumnObject::dynamicStructureEquals(const IColumn & rhs) const
     const auto * rhs_object = typeid_cast<const ColumnObject *>(&rhs);
     if (!rhs_object || typed_paths.size() != rhs_object->typed_paths.size()
         || global_max_dynamic_paths != rhs_object->global_max_dynamic_paths || max_dynamic_types != rhs_object->max_dynamic_types
-        || dynamic_paths.size() != rhs_object->dynamic_paths.size() || !defaultPathTypesEqual(default_path_type, rhs_object->default_path_type))
+        || dynamic_paths.size() != rhs_object->dynamic_paths.size() || !DataTypeObject::hasSameDefaultPathType(default_path_type, rhs_object->default_path_type))
         return false;
 
     for (const auto & [path, column] : typed_paths)

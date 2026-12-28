@@ -644,7 +644,9 @@ private:
 
     MutableColumnPtr createDynamicPathColumn() const;
     MutableColumnPtr createSharedDataColumn() const;
+#if defined(DEBUG_OR_SANITIZER_BUILD)
     void checkSharedDataColumn() const;
+#endif
     void checkDynamicPathColumn(std::string_view path, const IColumn & column) const;
     IColumn * tryToAddNewDynamicPathImpl(std::string_view path);
 

@@ -53,7 +53,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             const auto & value_type = value.getType();
 
             ColumnPtr converted = convertColumnToTypeOrThrow(
-                *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true);
+                *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true, context);
             res_columns[0]->insertRangeFrom(*converted, 0, 1);
         }
     }
@@ -81,7 +81,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             for (size_t j = 0; j < value_types_tuple.size(); ++j)
             {
                 ColumnPtr converted = convertColumnToTypeOrThrow(
-                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, format_settings, /*convert_inexact_floats=*/true);
+                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, format_settings, /*convert_inexact_floats=*/true, context);
                 res_columns[j]->insertRangeFrom(*converted, 0, 1);
             }
         }

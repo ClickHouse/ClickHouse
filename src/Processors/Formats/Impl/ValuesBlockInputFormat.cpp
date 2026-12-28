@@ -2,6 +2,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
+#include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
@@ -31,7 +32,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Functions/IFunction.h>
+#include <DataTypes/TypeTree.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -1163,40 +1164,89 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Try to evaluate single expression if other parsers don't work
     buf->position() = const_cast<char *>((*token_iterator)->begin);
 
-    /// For types with dynamic structure (`JSON`, `Dynamic`, `Variant`), evaluate as a column once so
-    /// runtime types inside dynamic subcolumns (e.g. `Date32` in `JSON`) survive without a `Field` round-trip.
-    /// Keep other targets on `evaluateConstantExpression` so `Bool` literal `Field` tags (e.g. `true` into `String`) are preserved.
-    ColumnPtr evaluated_column;
-    std::pair<Field, DataTypePtr> value_raw;
-    if (type.hasDynamicStructure())
+    /// For `JSON` (`DataTypeObject`) targets (directly or nested inside containers), stay column-native
+    /// via `evaluateConstantExpressionAsColumn` + `convertColumnToTypeOrThrow` so dynamic-path runtime
+    /// types (e.g. `Date32`), `DEFAULT PATH TYPE` validation/coercion, `SKIP` rules, raw `Bool`
+    /// normalization, and `Variant` alternatives holding nested `JSON` are preserved without an untyped
+    /// `Field` round-trip. Keep non-`Object` targets on `evaluateConstantExpression` so `Bool` literal
+    /// `Field` tags (e.g. `true` into `String`) remain untouched.
+    auto has_object = [](const IDataType & t) { return isObject(t); };
+
+    /// Replaces NULL elements of a composite `expression_value` that `type` cannot hold with the defaults of the
+    /// target types. Returns the type of the resulting value (`expression_type` is the type of the original value).
+    auto replace_nulls_in_composite = [&](Field & expression_value, const DataTypePtr & expression_type) -> DataTypePtr
     {
-        ConstantValue col_raw = evaluateConstantExpressionAsColumn(ast, context);
-        evaluated_column = col_raw.getColumn()->convertToFullColumnIfConst();
-        value_raw.second = col_raw.getType();
-        if (isObject(removeNullable(removeLowCardinality(type.getPtr()))))
+        Field original_value = expression_value;
+        bool merge_failed = false;
+        DataTypePtr result_type = replaceNullFieldsInComplexTypesWithDefaultValues(
+            expression_value, header.getByPosition(column_idx).type, expression_type, format_settings, merge_failed);
+        if (merge_failed)
         {
-            if (evaluated_column->isNullAt(0) && !canContainNull(type))
-            {
-                if (format_settings.null_as_default)
-                {
-                    type.insertDefaultInto(column);
-                    return false;
-                }
-                buf->rollbackToCheckpoint();
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column of type '{}' at: {}",
-                                type.getName(), String(buf->position(),
-                                std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
-            }
-            auto cast_func = createInternalCast({evaluated_column, value_raw.second, ""}, type.getPtr(), CastType::nonAccurate, {}, context);
-            auto casted_column = cast_func->execute({{evaluated_column, value_raw.second, ""}}, type.getPtr(), 1, false);
-            column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
-            return true;
+            /// Some elements may have been converted before the merge failed: start over from the original value.
+            expression_value = std::move(original_value);
+            result_type = expression_type;
+            replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
         }
-        evaluated_column->get(0, value_raw.first);
+        return result_type;
+    };
+
+    auto insert_object_column_native = [&](const ConstantValue & value_raw) -> bool
+    {
+        ColumnPtr source_column = value_raw.getColumn()->convertToFullColumnIfConst();
+        DataTypePtr source_type = value_raw.getType();
+
+        if (source_column->isNullAt(0) && !canContainNull(type))
+        {
+            if (format_settings.null_as_default)
+            {
+                type.insertDefaultInto(column);
+                return false;
+            }
+            buf->rollbackToCheckpoint();
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column of type '{}' at: {}",
+                            type.getName(), String(buf->position(),
+                            std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+        }
+
+        if (format_settings.null_as_default)
+        {
+            const auto unwrapped_src = removeNullable(removeLowCardinality(source_type));
+            if (isArray(unwrapped_src) || isTuple(unwrapped_src) || isMap(unwrapped_src))
+            {
+                Field expression_value;
+                source_column->get(0, expression_value);
+                if (hasNullThatTypeCannotHold(expression_value, type))
+                {
+                    source_type = replace_nulls_in_composite(expression_value, source_type);
+                    source_column = source_type->createColumnConst(1, expression_value)->convertToFullColumnIfConst();
+                }
+            }
+        }
+
+        ColumnPtr converted = convertColumnToTypeOrThrow(
+            *source_column, source_type, type.getPtr(), format_settings, /*convert_inexact_floats=*/true, context);
+        column.insertFrom(*converted, 0);
+        return true;
+    };
+
+    if (anyInTypeTree(type, has_object))
+        return insert_object_column_native(evaluateConstantExpressionAsColumn(ast, context));
+
+    /// A literal keeps its `Field` tags (e.g. `Bool`, so `(true, 1)` is still rejected for `Tuple(Date, Dynamic)`) only
+    /// through `evaluateConstantExpression`, and it never has an `Object` type. Any other expression is evaluated only
+    /// once, as a column: its `Field` is read from that column exactly as `evaluateConstantExpression` does, and a `JSON`
+    /// value for a `Dynamic` target stays column-native to keep the runtime types of its paths (e.g. `Date32`).
+    std::pair<Field, DataTypePtr> value_raw;
+    if (ast->as<ASTLiteral>())
+    {
+        value_raw = evaluateConstantExpression(ast, context);
     }
     else
     {
-        value_raw = evaluateConstantExpression(ast, context);
+        ConstantValue value_column = evaluateConstantExpressionAsColumn(ast, context);
+        if (type.hasDynamicStructure() && anyInTypeTree(*value_column.getType(), has_object))
+            return insert_object_column_native(value_column);
+        value_raw = {(*value_column.getColumn())[0], value_column.getType()};
     }
 
     Field & expression_value = value_raw.first;
@@ -1208,21 +1258,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     {
         const bool is_composite = expression_value.getType() == Field::Types::Tuple
             || expression_value.getType() == Field::Types::Array || expression_value.getType() == Field::Types::Map;
-        if (is_composite && (!evaluated_column || hasNullThatTypeCannotHold(expression_value, type)))
-        {
-            Field original_value = expression_value;
-            bool merge_failed = false;
-            source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
-                expression_value, header.getByPosition(column_idx).type, source_type, format_settings, merge_failed);
-            if (merge_failed)
-            {
-                /// Some elements may have been converted before the merge failed: start over from the original value.
-                expression_value = std::move(original_value);
-                source_type = value_raw.second;
-                replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
-            }
-            evaluated_column = nullptr;
-        }
+        if (is_composite)
+            source_type = replace_nulls_in_composite(expression_value, source_type);
     }
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
@@ -1263,9 +1300,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
     {
-        ColumnPtr source_col = evaluated_column ? evaluated_column : source_type->createColumnConst(1, expression_value);
-        auto cast_func = createInternalCast({source_col, source_type, ""}, type.getPtr(), CastType::nonAccurate, {}, context);
-        auto casted_column = cast_func->execute({{source_col, source_type, ""}}, type.getPtr(), 1, false);
+        ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
+        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
     else

@@ -232,9 +232,17 @@ JSON(DEFAULT PATH TYPE Bool)	{'a':'Bool'}	1
 5
 {'k':'{"a":"1","b":"2"}'}
 (1,'{"a":"1","b":"2"}')
+[(1,1)]
+1	1
+1	1
 Array(JSON(DEFAULT PATH TYPE UInt64))
+hello	String
+{"a":true}	JSON(DEFAULT PATH TYPE Bool)
+{"a":true}	JSON(DEFAULT PATH TYPE Bool)
 {"a":"2024-01-01 00:00:00"}
+[1]
 {"a":true,"b":1}	{"a":1,"b":1}
+Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool))	1
 5	UInt64
 false
 true
@@ -244,7 +252,10 @@ JSON(DEFAULT PATH TYPE UInt64)	{"a":9007199254740993}
 JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt64)	{"a":9007199254740993}
 JSON(DEFAULT PATH TYPE UInt64)	{"a":9007199254740993}
 Array(JSON(DEFAULT PATH TYPE UInt64))	[\'{"a":9007199254740993}\']
+JSON(DEFAULT PATH TYPE UInt16)	{"a":2}
 {"a":9007199254740992}
+JSON(DEFAULT PATH TYPE Decimal(21, 2))	{"a":12345678901234567.89}
+JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(21, 2))	{"a":12345678901234567.89}
 JSON	{"a":12345678901234568}
 String
 String
@@ -252,5 +263,11 @@ String
 12345678901234567.89	12345678901234567.89	1
 Float64
 1
-['{"a":"2024-01-01 00:00:00"}']
-[1,1]
+JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE Decimal(20, 2)))	{"a":{"b":12345678901234567.89}}
+{"a":"2024-01-01 00:00:00"}
+JSON(a UInt8)	{"a":0}
+\N	1
+NULL	String
+{"a":1}	String
+('1',2)	String	UInt8
+{"a":{"b":1}}	Int64

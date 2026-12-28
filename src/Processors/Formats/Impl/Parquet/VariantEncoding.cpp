@@ -817,6 +817,11 @@ void decodeObjectIntoJSON(
     ColumnObject & column,
     const JSONPathsFilter * filter = nullptr)
 {
+    /// Values are written directly into plain `JSON` dynamic paths and shared data here. `JSON` with `DEFAULT PATH TYPE`
+    /// is rejected for the output column in `VariantValueDecoder`, and nested ones are decoded as plain `JSON` and cast.
+    if (column.hasDefaultPathType())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Parquet Variant decoding into JSON with DEFAULT PATH TYPE is not implemented");
+
     const size_t prev_size = column.size();
 
     VectorWithMemoryTracking<SharedDataValue> shared_data_values;

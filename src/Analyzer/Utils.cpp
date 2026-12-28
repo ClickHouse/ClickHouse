@@ -1798,7 +1798,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 {
                     auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValuePtr(path_column, row);
                     if (val_col)
-                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col->getPtr(), val_row, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
+                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col, val_row, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
                     continue;
                 }
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);

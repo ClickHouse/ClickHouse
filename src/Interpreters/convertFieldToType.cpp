@@ -839,14 +839,6 @@ bool containsBool(const IDataType & type)
             if (containsBool(*element))
                 return true;
     }
-    if (const auto * object = typeid_cast<const DataTypeObject *>(&type))
-    {
-        if (object->getDefaultPathType() && containsBool(*object->getDefaultPathType()))
-            return true;
-        for (const auto & [_, path_type] : object->getTypedPaths())
-            if (containsBool(*path_type))
-                return true;
-    }
     return false;
 }
 
@@ -2070,107 +2062,48 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         if (src.getType() == Field::Types::Object)
         {
-            const auto & src_obj = src.safeGet<Object>();
             const auto & default_path_type = type_object->getDefaultPathType();
-            const auto & typed_paths = type_object->getTypedPaths();
-            if (!default_path_type && typed_paths.empty()
-                && type_object->getPathsToSkip().empty() && type_object->getPathRegexpsToSkip().empty()
-                && std::none_of(src_obj.begin(), src_obj.end(), [](const auto & entry) { return entry.second.getType() == Field::Types::Object; }))
+            if (!default_path_type)
                 return src; /// Already in needed type.
 
-            const auto * root_from_object = typeid_cast<const DataTypeObject *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
-            const auto values_type = default_path_type ? DataTypeObject::getDefaultPathValuesType(default_path_type) : nullptr;
+            const auto * from_object = typeid_cast<const DataTypeObject *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            const IDataType * from_dpt_hint = (from_object && from_object->getDefaultPathType())
+                ? from_object->getDefaultPathType().get()
+                : nullptr;
+            const auto values_type = DataTypeObject::getDefaultPathValuesType(default_path_type);
+            const auto & typed_paths = type_object->getTypedPaths();
             const bool partial_match = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
-            const bool skip_invalid = format_settings.json.type_json_skip_invalid_typed_paths;
-
-            auto effective_hint = [](const DataTypePtr & hint_type, const DataTypePtr & target_type) -> const IDataType *
-            {
-                if (!hint_type)
-                    return nullptr;
-                /// `UInt8` equals `Bool` (also inside `Nullable`/`LowCardinality`/`Array`/etc.), and `convertFieldToType`
-                /// unwraps `Nullable`/`LowCardinality` on the target before checking `isIdentityConversion`.
-                const auto * unwrapped_hint = unwrapNullableAndLowCardinalityHint(hint_type.get());
-                const auto * unwrapped_target = unwrapNullableAndLowCardinalityHint(target_type.get());
-                if (unwrapped_hint->equals(*unwrapped_target)
-                    && (containsBool(*unwrapped_hint) || containsBool(*unwrapped_target))
-                    && unwrapped_hint->getName() != unwrapped_target->getName())
-                    return nullptr;
-                return hint_type.get();
-            };
 
             Object result;
-            auto convert_object = [&](auto & self, const Object & obj, const String & prefix, const DataTypeObject * from_obj) -> bool
+            for (const auto & [path, value_field] : src.safeGet<Object>())
             {
-                checkStackSize();
-                const DataTypePtr from_dpt_hint = from_obj ? from_obj->getDefaultPathType() : nullptr;
-                for (const auto & [path, value_field] : obj)
+                if (typed_paths.contains(path))
                 {
-                    const String full_path = prefix.empty() ? path : (prefix + "." + path);
-                    DataTypePtr path_hint = from_dpt_hint;
-                    if (from_obj)
-                    {
-                        if (auto it = from_obj->getTypedPaths().find(path); it != from_obj->getTypedPaths().end())
-                            path_hint = it->second;
-                    }
-
-                    if (auto typed_it = typed_paths.find(full_path); typed_it != typed_paths.end())
-                    {
-                        if (value_field.isNull())
-                            continue;
-                        Field converted = tryConvertFieldToType(
-                            value_field, *typed_it->second, effective_hint(path_hint, typed_it->second),
-                            format_settings, strict, convert_inexact_floats);
-                        if (converted.isNull())
-                        {
-                            if (!strict && skip_invalid)
-                                continue;
-                            return false;
-                        }
-                        result[full_path] = std::move(converted);
-                        continue;
-                    }
-
-                    if (type_object->shouldSkipPath(full_path, partial_match))
-                    {
-                        if (strict)
-                            return false;
-                        continue;
-                    }
-
-                    if (value_field.getType() == Field::Types::Object)
-                    {
-                        const auto * nested_from = typeid_cast<const DataTypeObject *>(unwrapNullableAndLowCardinalityHint(path_hint.get()));
-                        if (!self(self, value_field.safeGet<Object>(), full_path, nested_from))
-                            return false;
-                        continue;
-                    }
-
-                    if (value_field.isNull())
-                        continue;
-
-                    if (values_type)
-                    {
-                        Field converted = tryConvertFieldToType(
-                            value_field, *values_type, effective_hint(path_hint, values_type),
-                            format_settings, strict, convert_inexact_floats);
-                        if (converted.isNull())
-                        {
-                            if (!strict && skip_invalid)
-                                continue;
-                            return false;
-                        }
-                        result[full_path] = std::move(converted);
-                    }
-                    else
-                    {
-                        result[full_path] = value_field;
-                    }
+                    result[path] = value_field;
+                    continue;
                 }
-                return true;
-            };
+                if (type_object->shouldSkipPath(path, partial_match) || value_field.isNull())
+                    continue;
 
-            if (!convert_object(convert_object, src_obj, "", root_from_object))
-                return {};
+                /// A path typed in the source but not in the target holds a value of its source typed path type,
+                /// not of the source default path type.
+                const IDataType * path_hint = from_dpt_hint;
+                if (from_object)
+                {
+                    if (auto it = from_object->getTypedPaths().find(path); it != from_object->getTypedPaths().end())
+                        path_hint = it->second.get();
+                }
+
+                Field converted = tryConvertFieldToType(
+                    value_field, *values_type, path_hint, format_settings, strict, convert_inexact_floats);
+                if (converted.isNull())
+                {
+                    if (format_settings.json.type_json_skip_invalid_typed_paths)
+                        continue;
+                    return {};
+                }
+                result[path] = std::move(converted);
+            }
             return result;
         }
 
