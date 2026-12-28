@@ -264,7 +264,6 @@ bool isAliasColumnOfPaddedTable(const QueryTreeNodePtr & node, const PaddedTable
 }
 
 /// Replace `... LEFT JOIN t` with `... LEFT JOIN (SELECT id, price + 1 AS a FROM t)` if the query uses the `ALIAS` column `a`.
-/// Inlined above the JOIN, its body would be computed from the values that the JOIN has filled in.
 /// Returns true if a table was replaced. The new subqueries have no aliases.
 bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNodePtr & query_tree)
 {
@@ -273,7 +272,7 @@ bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNo
     if (padded_tables.empty())
         return false;
 
-    /// `PREWHERE` is evaluated below the JOIN already, so it moves into the subquery as it is.
+    /// `PREWHERE` is evaluated below the JOIN.
     auto prewhere = std::exchange(query_node.getPrewhere(), nullptr);
     const auto prewhere_table_expression = getPrewhereTableExpression(prewhere);
 
@@ -963,7 +962,6 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
                 }
             }
 
-            /// The columns read inside a subquery are not visible outside of it.
             if (current->as<QueryNode>() || current->as<UnionNode>())
                 continue;
 
@@ -1466,7 +1464,6 @@ String actionNameAfterAliasInlining(const QueryTreeNodePtr & node, const Planner
     /// (the shard works on the inlined query tree). Action names come from the column identifier or the
     /// expression rather than the SQL alias, so inlining without aliasing is what this needs.
     auto node_clone = node->clone();
-    /// The shard gets an `ALIAS` column of a padded table from a subquery, under the name of the column.
     traverseQueryTree(node_clone, Everything{}, [&](const QueryTreeNodePtr & child)
     {
         if (isAliasColumnOfPaddedTable(child, padded_tables))
