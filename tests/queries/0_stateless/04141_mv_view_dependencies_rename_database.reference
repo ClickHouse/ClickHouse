@@ -1,2 +1,5 @@
 before	['mv1','mv2']
-after	['mv1','mv2']
+after, renamed source	[]
+after, new source	['mv1','mv2']	1	1
+after, target	[1,101]
+after the drop, new source	['mv2']

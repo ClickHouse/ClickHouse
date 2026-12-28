@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-replicated-database, no-ordinary-database
-# Regression test for `RENAME DATABASE` losing view dependencies of a source
-# table that has multiple dependent materialized views.
-#
-# Root cause: in `updateDatabaseName`, only the `getDependents` (MV-side) edges
-# of each table were rewired. For a source table the relevant edges are the
-# `getDependencies` (source-side) ones, which were never re-keyed under the
-# new database name. After the rename, lookups by the new name returned an
-# empty list of dependent views.
+# A materialized view refers to its source by name, and `RENAME DATABASE` does not rewrite the view.
+# So the subscriptions of the views stay on the old name of the source, and they follow the new names of
+# the views.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,18 +20,27 @@ trap cleanup EXIT
 cleanup
 
 ${CLICKHOUSE_CLIENT} -nm -q "
+    CREATE TABLE target (c0 Int) ENGINE = Memory;
     CREATE DATABASE ${DB_OLD} ENGINE = Atomic;
     CREATE TABLE ${DB_OLD}.src (c0 Int) ENGINE = Memory;
-    CREATE TABLE ${DB_OLD}.target (c0 Int) ENGINE = Memory;
-    CREATE MATERIALIZED VIEW ${DB_OLD}.mv1 TO ${DB_OLD}.target AS SELECT c0 FROM ${DB_OLD}.src;
-    CREATE MATERIALIZED VIEW ${DB_OLD}.mv2 TO ${DB_OLD}.target AS SELECT c0 + 100 AS c0 FROM ${DB_OLD}.src;
+    CREATE MATERIALIZED VIEW ${DB_OLD}.mv1 TO ${CLICKHOUSE_DATABASE}.target AS SELECT c0 FROM ${DB_OLD}.src;
+    CREATE MATERIALIZED VIEW ${DB_OLD}.mv2 TO ${CLICKHOUSE_DATABASE}.target AS SELECT c0 + 100 AS c0 FROM ${DB_OLD}.src;
 
     SELECT 'before', arraySort(dependencies_table) FROM system.tables WHERE database = '${DB_OLD}' AND name = 'src';
 
     RENAME DATABASE ${DB_OLD} TO ${DB_NEW};
 
-    -- With the fix: both mv1 and mv2 are still listed as dependents of src.
-    -- Without the fix: source-side view-dependency edges stay keyed under the
-    -- old database name, so the lookup by the new name returns an empty list.
-    SELECT 'after', arraySort(dependencies_table) FROM system.tables WHERE database = '${DB_NEW}' AND name = 'src';
+    SELECT 'after, renamed source', dependencies_table FROM system.tables WHERE database = '${DB_NEW}' AND name = 'src';
+
+    -- A new table under the old name of the source feeds both views.
+    CREATE DATABASE ${DB_OLD} ENGINE = Atomic;
+    CREATE TABLE ${DB_OLD}.src (c0 Int) ENGINE = Memory;
+    SELECT 'after, new source', arraySort(dependencies_table), arrayUniq(dependencies_database), has(dependencies_database, '${DB_NEW}')
+        FROM system.tables WHERE database = '${DB_OLD}' AND name = 'src';
+    INSERT INTO ${DB_OLD}.src VALUES (1);
+    SELECT 'after, target', arraySort(groupArray(c0)) FROM target;
+
+    -- A drop of a view removes its subscription.
+    DROP TABLE ${DB_NEW}.mv1 SYNC;
+    SELECT 'after the drop, new source', dependencies_table FROM system.tables WHERE database = '${DB_OLD}' AND name = 'src';
 "

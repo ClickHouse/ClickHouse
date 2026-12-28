@@ -9,12 +9,11 @@
 -- (docs/reference/statements/create/view.mdx); the views subscribed to a table are published as
 -- `system.tables.dependencies_table` (docs/reference/system-tables/tables.mdx). Shutting a view down
 -- removes exactly one subscription, looked up by the source name stored in the view's own SELECT.
--- This test covers the two cases in which that lookup finds no such subscription, and asserts that
--- neither of them disturbs the subscriptions of the other views:
---   1. the view was never subscribed - a `CREATE ... POPULATE` that failed before the subscription;
---   2. the source name stored in the view belongs to a different table than the one the subscription was
---      re-keyed to - a plain `RENAME` of a source moves its subscriptions to the new name, while the
---      view's own SELECT keeps the old name.
+-- This test covers two cases, and asserts that neither of them disturbs the subscriptions of the other views:
+--   1. the lookup finds no subscription, because the view was never subscribed - a `CREATE ... POPULATE`
+--      that failed before the subscription;
+--   2. the source name stored in the view belongs to a different table than at the creation of the view -
+--      a plain `RENAME` of a source leaves its subscriptions on the old name, which a new table then takes.
 
 SET materialized_views_populate_atomically = 1;
 
@@ -51,8 +50,8 @@ FROM system.tables WHERE database = currentDatabase() AND name = 'src_1';
 INSERT INTO src_1 SELECT number FROM numbers(3);
 SELECT 'rows in view_1:', count() FROM view_1;
 
--- 2) Dropping a view whose stored source name has meanwhile been taken by a different table must not
---    touch the subscriptions of that other table.
+-- 2) Dropping a view whose stored source name has meanwhile been taken by a different table removes only
+--    the subscription of that view.
 
 CREATE TABLE src_2 (n UInt64) ENGINE = MergeTree ORDER BY n;
 CREATE MATERIALIZED VIEW view_2 ENGINE = MergeTree ORDER BY n AS SELECT n FROM src_2;
@@ -64,11 +63,10 @@ FROM system.tables WHERE database = currentDatabase() AND name = 'src_2_renamed'
 -- The freed name is taken by a new table that has its own view.
 CREATE TABLE src_2 (n UInt64) ENGINE = MergeTree ORDER BY n;
 CREATE MATERIALIZED VIEW view_3 ENGINE = MergeTree ORDER BY n AS SELECT n FROM src_2;
-SELECT 'views subscribed to the new src_2:', dependencies_table
+SELECT 'views subscribed to the new src_2:', arraySort(dependencies_table)
 FROM system.tables WHERE database = currentDatabase() AND name = 'src_2';
 
--- `view_2` still names `src_2` in its SELECT, so its shutdown looks up a subscription of the new table
--- of that name, which has none of `view_2`.
+-- `view_2` still names `src_2` in its SELECT, so its shutdown removes its subscription from that name.
 DROP TABLE view_2;
 
 SELECT 'view_2 exists after the drop:', count()

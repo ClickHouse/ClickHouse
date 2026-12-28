@@ -13,7 +13,7 @@
 # fall back to the legacy population, which failed with `UNKNOWN_TABLE` and left the just-published view
 # behind. Now both guards are held before the publication, so the `RENAME`, issued while the CREATE is
 # paused right after the publication, must wait for the cut: the population reads the source under its
-# original name and the subscription is carried along by the rename afterwards.
+# original name, and the rename afterwards leaves the subscription on that name.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -54,14 +54,18 @@ CREATE_STATUS=$?
 wait $RENAME_PID
 
 # The CREATE stayed on the atomic path and succeeded (an earlier revision failed with UNKNOWN_TABLE
-# here), the backfill read the full source, and the rename, serialized after the cut, carried the
-# subscription to the new name.
+# here), the backfill read the full source, and the rename, serialized after the cut, left the
+# subscription on the old name, where a new table gets it.
 echo "create succeeded: $CREATE_STATUS"
 $CLICKHOUSE_CLIENT -q "
     SELECT 'view exists:', count() FROM system.tables WHERE database = currentDatabase() AND name = 'mv_04813';
     SELECT 'rows backfilled from the source:', count(), uniqExact(n) FROM mv_04813;
     SELECT 'renamed source subscribed to the view:', has(dependencies_table, 'mv_04813')
         FROM system.tables WHERE database = currentDatabase() AND name = 'src_renamed_04813';
+    CREATE TABLE src_04813 (n UInt64) ENGINE = MergeTree ORDER BY n;
+    SELECT 'new table under the old name subscribed to the view:', has(dependencies_table, 'mv_04813')
+        FROM system.tables WHERE database = currentDatabase() AND name = 'src_04813';
     DROP TABLE mv_04813;
+    DROP TABLE src_04813;
     DROP TABLE src_renamed_04813;
 "

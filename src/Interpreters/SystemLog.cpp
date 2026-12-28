@@ -1219,8 +1219,6 @@ void SystemLogImpl::prepareTable()
             addSettingsForQuery(query_context, IAST::QueryKind::Rename);
 
             InterpreterRenameQuery interpreter_rename(rename, query_context);
-            /// Views over the log read it by name, so they stay with the name, not with the archived table.
-            interpreter_rename.setKeepSourceViewDependencies(true);
             interpreter_rename.execute();
 
             if (rotated_documentation_source)
