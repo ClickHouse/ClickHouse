@@ -3,8 +3,7 @@
 #include <Functions/FunctionsConversion.h>
 
 
-/// Definitions of `FunctionCast::createWrapper` and `FunctionCast::createDecimalWrapper`.
-/// Include it only in the files that instantiate them explicitly: the instantiations are large.
+/// Include only in the files that instantiate the wrappers explicitly: the instantiations are large.
 
 namespace DB
 {
