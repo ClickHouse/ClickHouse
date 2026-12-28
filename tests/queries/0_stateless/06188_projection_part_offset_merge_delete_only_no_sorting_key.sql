@@ -3,6 +3,7 @@
 DROP TABLE IF EXISTS t_proj_no_key;
 DROP TABLE IF EXISTS t_proj_no_key_dynamic;
 DROP TABLE IF EXISTS t_proj_no_key_type;
+DROP TABLE IF EXISTS t_proj_no_key_type_late;
 
 CREATE TABLE t_proj_no_key (id UInt64, v UInt64, PROJECTION p (SELECT id, v, _part_offset ORDER BY v))
 ENGINE = MergeTree ORDER BY tuple()
@@ -44,6 +45,22 @@ OPTIMIZE TABLE t_proj_no_key_type FINAL DEDUPLICATE;
 SELECT (SELECT count() FROM t_proj_no_key_type WHERE toString(e) = '2' SETTINGS optimize_use_projections = 0)
     = (SELECT count() FROM t_proj_no_key_type WHERE toString(e) = '2' SETTINGS optimize_use_projections = 1, force_optimize_projection = 1);
 
+-- the same for a column that only the projection parts store
+CREATE TABLE t_proj_no_key_type_late (id UInt64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_no_key_type_late SELECT number FROM numbers(10);
+INSERT INTO t_proj_no_key_type_late SELECT number + 5 FROM numbers(10);
+ALTER TABLE t_proj_no_key_type_late ADD COLUMN e Enum8('b' = 1, 'a' = 2) DEFAULT if(id % 2, 'a', 'b'), ADD PROJECTION p (SELECT e, _part_offset ORDER BY toString(e));
+ALTER TABLE t_proj_no_key_type_late MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_proj_no_key_type_late MODIFY COLUMN e Int8 DEFAULT if(id % 2, 2, 1);
+
+OPTIMIZE TABLE t_proj_no_key_type_late FINAL DEDUPLICATE;
+
+SELECT (SELECT count() FROM t_proj_no_key_type_late WHERE toString(e) = '2' SETTINGS optimize_use_projections = 0)
+    = (SELECT count() FROM t_proj_no_key_type_late WHERE toString(e) = '2' SETTINGS optimize_use_projections = 1, force_optimize_projection = 1);
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT table, ProfileEvents['MergedProjections'], ProfileEvents['RebuiltProjections'] FROM system.part_log
@@ -53,3 +70,4 @@ ORDER BY table;
 DROP TABLE t_proj_no_key;
 DROP TABLE t_proj_no_key_dynamic;
 DROP TABLE t_proj_no_key_type;
+DROP TABLE t_proj_no_key_type_late;

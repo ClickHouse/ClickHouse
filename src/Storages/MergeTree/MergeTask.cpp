@@ -1785,7 +1785,11 @@ static bool sortingKeyReadsChangedValues(const ProjectionDescription & projectio
         return column.type->hasDynamicStructure()
             || std::ranges::any_of(parts, [&](const auto & part)
             {
-                auto stored_column = part->tryGetColumn(column.name);
+                /// the key reads the columns that the projection part stores
+                auto projection_part = part->getProjectionParts().find(projection.name);
+                if (projection_part == part->getProjectionParts().end())
+                    return false;
+                auto stored_column = projection_part->second->tryGetColumn(column.name);
                 return stored_column && stored_column->type->getName() != column.type->getName();
             });
     });
