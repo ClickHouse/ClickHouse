@@ -46,13 +46,15 @@ std::optional<Int64> toClosedEnd(const Field & field, bool included, bool is_lef
     if (field.isPositiveInfinity())
         return max_value;
 
-    Int64 value = 0;
-    if (is_signed && field.getType() == Field::Types::Int64)
-        value = field.safeGet<Int64>();
-    else if (!is_signed && field.getType() == Field::Types::UInt64)
-        value = toOrderedInt64(field.safeGet<UInt64>());
-    else
+    const bool is_signed_field = field.getType() == Field::Types::Int64;
+    if (!is_signed_field && field.getType() != Field::Types::UInt64)
         return {};
+
+    /// A literal can have the other signedness than the column, e.g. `5` for `Int64`.
+    const UInt64 bits = is_signed_field ? static_cast<UInt64>(field.safeGet<Int64>()) : field.safeGet<UInt64>();
+    if (is_signed_field != is_signed && static_cast<Int64>(bits) < 0)
+        return {};
+    const Int64 value = is_signed ? static_cast<Int64>(bits) : toOrderedInt64(bits);
 
     if (included)
         return value;
@@ -117,9 +119,12 @@ KeyConditionOnMarks::tryCreate(const KeyCondition & condition, Columns index_col
                 element.min = *min;
                 element.max = *max;
 
-                auto & used_column = res.used_columns[element.key_column].emplace();
-                used_column.bound_min.fill(*bound_min);
-                used_column.bound_max.fill(*bound_max);
+                if (auto & used_column = res.used_columns[element.key_column]; !used_column)
+                {
+                    used_column.emplace();
+                    used_column->bound_min.fill(*bound_min);
+                    used_column->bound_max.fill(*bound_max);
+                }
                 break;
             }
             case Function::FUNCTION_UNKNOWN:
@@ -195,6 +200,8 @@ void KeyConditionOnMarks::check(size_t first_mark, size_t count, UInt8 * can_be_
         ColumnRange last_value;
         ColumnRange after_first;
         ColumnRange before_last;
+        Mask has_after_first = prefix_differs;
+        Mask has_before_last = prefix_differs;
         if (used_columns[i])
         {
             const auto & column = *used_columns[i];
@@ -204,16 +211,23 @@ void KeyConditionOnMarks::check(size_t first_mark, size_t count, UInt8 * can_be_
             last_value = {column.values.data() + 1, column.values.data() + 1};
             after_first = {is_last ? first_value.min : column.next.data(), bound.max};
             before_last = {bound.min, is_last ? last_value.max : column.previous.data() + 1};
+
+            /// Skip the empty ranges, e.g. the values below zero of an unsigned column.
+            for (size_t mark = 0; !is_last && mark < count; ++mark)
+            {
+                has_after_first[mark] &= first_value.min[mark] < bound.max[mark];
+                has_before_last[mark] &= last_value.min[mark] > bound.min[mark];
+            }
         }
 
         first_ranges[i] = {after_first.min, before_last.max};
         checkInHyperrectangle(first_ranges, first_difference, count, can_be_true, can_be_false);
         first_ranges[i] = after_first;
-        checkInHyperrectangle(first_ranges, prefix_differs, count, can_be_true, can_be_false);
+        checkInHyperrectangle(first_ranges, has_after_first, count, can_be_true, can_be_false);
         first_ranges[i] = first_value;
 
         last_ranges[i] = before_last;
-        checkInHyperrectangle(last_ranges, prefix_differs, count, can_be_true, can_be_false);
+        checkInHyperrectangle(last_ranges, has_before_last, count, can_be_true, can_be_false);
         last_ranges[i] = last_value;
     }
 
