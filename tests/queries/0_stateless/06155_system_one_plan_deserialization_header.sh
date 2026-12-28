@@ -78,7 +78,8 @@ def skip_block(f):
             for _ in range(rows):
                 f.read(rv(f))
         elif rows:
-            f.read(rows * {"UInt8": 1, "Int8": 1, "Enum8": 1, "UInt32": 4, "DateTime": 4, "UInt64": 8, "Int64": 8}[type_])
+            # `Nullable` is only `Nullable(UInt8)`: the null map and the values
+            f.read(rows * {"UInt8": 1, "Int8": 1, "Enum8": 1, "Nullable": 2, "UInt32": 4, "DateTime": 4, "UInt64": 8, "Int64": 8}[type_])
     return rows
 
 def last_packet(f):
@@ -130,7 +131,7 @@ def send(label, plan, query_kind=1):
             print(label, "executed", rows)
         elif packet == 2:   # Exception
             code = int.from_bytes(f.read(4), "little")
-            print(label, {117: "INCORRECT_DATA"}.get(code, code))
+            print(label, {117: "INCORRECT_DATA", 352: "AMBIGUOUS_COLUMN_NAME"}.get(code, code))
         else:
             print(label, f"unexpected packet {packet}")
 
@@ -246,6 +247,30 @@ for query_kind in (1, 2):
     for name, kind in (("Inner", INNER), ("Full", FULL)):
         run_join(f"{name} SEMI optimized", query_kind, kind=kind, strictness=SEMI, optimized=True)
         run_join(f"{name} ANTI optimized", query_kind, kind=kind, strictness=ANTI, optimized=True)
+
+# An input of the DAG has the type of its column, the n-th input of a name that of the n-th column of that name on its side.
+def to_nullable(type_):
+    return b"\x04" + sb("toNullable(dummy)") + NULLABLE + type_ + vu(1) + vu(0) + b"\x00" + sb("toNullable")
+A8, A16, B8 = ("a", U8), ("a", U16), ("b", U8)
+EQUAL_A = b"\x04" + sb("equals(a, a)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")
+for query_kind in (1, 2):
+    secondary = " secondary" if query_kind == 2 else ""
+    for version, sides in (("", None), (" version 2", [b"\x00", b"\x01"])):
+        for label, type_ in (("the type", U8), ("another type than that", U16)):
+            # The row of `system.one` makes the join execute `toNullable`.
+            run(f"Join input of {label} of its column{version}{secondary}", "Join",
+                join([inp("dummy", type_), inp(*B8), to_nullable(type_)], [0, 1], [2, 1], sides, kind=LEFT, strictness=ALL, optimized=True),
+                [("toNullable(dummy)", NULLABLE + type_), B8],
+                [("ReadFromSystemOne", b"", [("dummy", U8)]), ("ReadNothing", b"", [B8])], 0 if sides is None else 2, query_kind)
+    for label, sides in (("", [b"\x00", b"\x01"]), (" with swapped sides", [b"\x01", b"\x00"])):
+        run(f"Join inputs of one name{label}{secondary}", "Join",
+            join([inp(*A8), inp(*A16), EQUAL_A], [0, 1], [0], sides, kind=INNER, strictness=ALL, keys=[2]), [A8],
+            [("ReadNothing", b"", [A8]), ("ReadNothing", b"", [A16])], 2, query_kind)
+    # A join cannot return two columns of one name and different types, so in the right order they are refused later.
+    for label, left in (("", [A8, A16]), (" in another order", [A16, A8])):
+        run(f"Join inputs of one name and side{label}{secondary}", "Join", join([inp(*A8), inp(*A16), inp(*B8)], [0, 1, 2], [2]), [B8],
+            [("ReadNothing", b"", left), ("ReadNothing", b"", [B8])], 0, query_kind)
+run_join("output listed twice not optimized", outputs=[0, 0, 1], columns=[A8, A8, B8])
 
 # The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
 SET_HASH = bytes(range(16))

@@ -213,12 +213,13 @@ JoinExpressionActions::JoinExpressionActions(
         throw Exception(error_code, "Got {} input sides for {} input nodes in dag: {}",
                         input_sides.size(), input_nodes.size(), actions_dag_.dumpDAG());
 
-    /// Each header column is read by exactly one input.
-    std::array<std::unordered_map<std::string_view, size_t>, 2> unread_columns;
-    for (const auto & column : left_header)
-        ++unread_columns[0][column.name];
-    for (const auto & column : right_header)
-        ++unread_columns[1][column.name];
+    /// Each header column is read by exactly one input: the n-th input of a name reads the n-th column of that name on its side.
+    /// The types of the columns that are not read yet, the next one last.
+    std::array<std::unordered_map<std::string_view, VectorWithMemoryTracking<const IDataType *>>, 2> unread_columns;
+    for (const auto & column : left_header | std::views::reverse)
+        unread_columns[0][column.name].push_back(column.type.get());
+    for (const auto & column : right_header | std::views::reverse)
+        unread_columns[1][column.name].push_back(column.type.get());
 
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
@@ -229,10 +230,14 @@ JoinExpressionActions::JoinExpressionActions(
         const auto & column_name = input_nodes[i]->result_name;
         auto & side_columns = unread_columns[is_left ? 0 : 1];
         auto it = side_columns.find(column_name);
-        if (it == side_columns.end() || it->second == 0)
+        if (it == side_columns.end() || it->second.empty())
             throw Exception(error_code, "Input node {} of the {} side has no unread column of that name in its header: [{}] [{}]",
                             column_name, toString(input_sides[i]), left_header.dumpNames(), right_header.dumpNames());
-        --it->second;
+        const auto & column_type = *it->second.back();
+        if (!input_nodes[i]->result_type->equals(column_type))
+            throw Exception(error_code, "Input node {} of the {} side has type {}, but its column in the header has type {}",
+                            column_name, toString(input_sides[i]), input_nodes[i]->result_type->getName(), column_type.getName());
+        it->second.pop_back();
         expression_sources[input_nodes[i]].set(is_left ? 0 : 1);
     }
 

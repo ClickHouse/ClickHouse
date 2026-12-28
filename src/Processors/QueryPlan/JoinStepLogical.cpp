@@ -3444,13 +3444,15 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     /// Until the join order is chosen, an output is a constant or an input, as is or with a changed type, and no input is returned twice.
     if (!step->optimized)
     {
-        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> output_of_input;
+        /// Tracking walks the whole chain of aliases of an output, and the same output may be listed many times.
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> tracked_outputs;
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned_inputs;
         for (const auto * output : step->expression_actions.getActionsDAG()->getOutputs())
         {
-            if (output->type == ActionsDAG::ActionType::COLUMN)
+            if (output->type == ActionsDAG::ActionType::COLUMN || !tracked_outputs.insert(output).second)
                 continue;
             const auto * input = tryTrackInputColumn(output);
-            if (!input || output_of_input.try_emplace(input, output).first->second != output)
+            if (!input || !returned_inputs.insert(input).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Output {} of a deserialized JoinStepLogical that is not optimized is an expression or repeats an input",
                     output->result_name);

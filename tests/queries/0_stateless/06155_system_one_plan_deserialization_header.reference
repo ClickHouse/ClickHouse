@@ -109,6 +109,23 @@ Join Inner SEMI optimized secondary INCORRECT_DATA
 Join Inner ANTI optimized secondary INCORRECT_DATA
 Join Full SEMI optimized secondary INCORRECT_DATA
 Join Full ANTI optimized secondary INCORRECT_DATA
+Join input of the type of its column executed 1
+Join input of another type than that of its column INCORRECT_DATA
+Join input of the type of its column version 2 executed 1
+Join input of another type than that of its column version 2 INCORRECT_DATA
+Join inputs of one name executed 0
+Join inputs of one name with swapped sides INCORRECT_DATA
+Join inputs of one name and side AMBIGUOUS_COLUMN_NAME
+Join inputs of one name and side in another order INCORRECT_DATA
+Join input of the type of its column secondary executed 1
+Join input of another type than that of its column secondary INCORRECT_DATA
+Join input of the type of its column version 2 secondary executed 1
+Join input of another type than that of its column version 2 secondary INCORRECT_DATA
+Join inputs of one name secondary executed 0
+Join inputs of one name with swapped sides secondary INCORRECT_DATA
+Join inputs of one name and side secondary AMBIGUOUS_COLUMN_NAME
+Join inputs of one name and side in another order secondary INCORRECT_DATA
+Join output listed twice not optimized executed 0
 Set from a subquery executed 0
 GatherSend over a set from a subquery INCORRECT_DATA
 Set from a subquery with GatherSend INCORRECT_DATA
