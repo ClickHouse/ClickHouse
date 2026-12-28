@@ -63,6 +63,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -4158,6 +4159,10 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (index_helper->isInert())
             continue;
 
+        /// The conditions of the index types other than `minmax`, which has a `KeyCondition`, find the index expression by name.
+        if (index.type != "minmax" && usesOtherImplicitTimeZone(index.expression->getActionsDAG()))
+            continue;
+
         ConditionTemplate<MergeTreeIndexConditionPtr>::Factory factory;
         if (index_helper->isVectorSimilarityIndex())
         {
@@ -6527,6 +6532,16 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
             readVarUInt(bucket.index, buf);
         }
         distributed_read_task_buckets.push_back(std::move(bucket));
+    }
+
+    /// The bucket of a read without FINAL names each part once, because its parts are matched to the local parts by name.
+    if (!isQueryWithFinal())
+    {
+        NameSet bucket_parts;
+        for (const auto & part_desc : distributed_read_task_buckets.front().marks)
+            if (!bucket_parts.insert(part_desc.info.getPartNameV1()).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Distributed read: part {} is named more than once in the bucket", part_desc.info.getPartNameV1());
     }
 
     /// Every range is installed as it is, so it must lie within its part. A part this replica does not have
@@ -8980,7 +8995,6 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     size_t num_columns = 0;
     readVarUInt(num_columns, ctx.in);
     Names column_names;
-    column_names.reserve(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
     {
         String column_name;
