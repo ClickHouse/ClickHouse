@@ -37,7 +37,7 @@
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -668,7 +668,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(const MergeTreeIndexGranule
     const auto & current_range = granule->getCurrentRange();
 
     /// Check like in KeyCondition.
-    absl::InlinedVector<BoolMask, 8> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 8> rpn_stack;
     size_t element_idx = 0;
     for (const auto & element : rpn)
     {
@@ -2407,6 +2407,19 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
     }
 
     if (!key_const_value.has_value())
+        return false;
+
+    /// A preprocessor sees the lookup as a `String`, which can map it to a token the `FixedString` key never stored.
+    if (indexed_fixed_string_size && has_preprocessor)
+        return false;
+
+    /// The key compares as a value of the key type, so a `FixedString(N)` key is looked up padded to N bytes.
+    const FixedStringNeedleContext key_padding_context{
+        .semantics = FixedStringPaddingSemantics::BothStripped,
+        .indexed_fixed_string_size = indexed_fixed_string_size,
+        .padding_never_in_terms = false,
+    };
+    if (!tryNormalizeNeedlePadding(*key_const_value, /*needle_is_fixed_string=*/ false, key_padding_context))
         return false;
 
     if (!prepareSetsForDefaultValueEvaluation(subdag, getContext()))

@@ -78,19 +78,34 @@ void StorageSystemKeeperChangelogs::fillData(MutableColumns & res_columns, Conte
         }
 
         size_t i = 0;
-        res_columns[i++]->insert(entry.from_log_index);
-        res_columns[i++]->insert(entry.to_log_index);
+        res_columns[i]->insert(entry.from_log_index);
+        ++i;
+        res_columns[i]->insert(entry.to_log_index);
+        ++i;
         if (entry.last_entry_index.has_value())
-            res_columns[i++]->insert(*entry.last_entry_index);
+        {
+            res_columns[i]->insert(*entry.last_entry_index);
+            ++i;
+        }
         else
-            res_columns[i++]->insertDefault();
-        res_columns[i++]->insert(entry.path);
-        res_columns[i++]->insert(entry.disk->getName());
-        res_columns[i++]->insert(size_bytes);
-        res_columns[i++]->insert(modification_time);
-        res_columns[i++]->insert(static_cast<UInt8>(entry.is_compressed));
-        res_columns[i++]->insert(static_cast<UInt8>(entry.active));
-        res_columns[i++]->insert(static_cast<UInt8>(entry.is_broken));
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
+        res_columns[i]->insert(entry.path);
+        ++i;
+        res_columns[i]->insert(entry.disk->getName());
+        ++i;
+        res_columns[i]->insert(size_bytes);
+        ++i;
+        res_columns[i]->insert(modification_time);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(entry.is_compressed));
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(entry.active));
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(entry.is_broken));
+        ++i;
     }
 }
 
