@@ -917,7 +917,8 @@ public:
         ActionsDAG & actions_dag,
         const PlannerContextPtr & planner_context_,
         const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-        bool use_column_identifier_as_action_node_name_);
+        bool use_column_identifier_as_action_node_name_,
+        bool expand_unregistered_alias_columns_ = false);
 
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(QueryTreeNodePtr expression_node);
 
@@ -986,6 +987,18 @@ private:
 
     NodeNameAndNodeMinLevel visitIndexHintFunction(const QueryTreeNodePtr & node);
 
+    /// An ALIAS column (a column with an expression) of a table or a table function that has no column identifier in the planner context.
+    bool isUnregisteredTableAliasColumn(const ColumnNodePtr & column_node) const
+    {
+        auto column_source = column_node->getColumnSourceOrNull();
+        if (!column_source)
+            return false;
+        auto column_source_type = column_source->getNodeType();
+        if (column_source_type != QueryTreeNodeType::TABLE && column_source_type != QueryTreeNodeType::TABLE_FUNCTION)
+            return false;
+        return column_node->hasExpression() && !planner_context->getColumnNodeIdentifierOrNull(column_node);
+    }
+
     NodeNameAndNodeMinLevel visitExistsFunction(const QueryTreeNodePtr & node);
 
     NodeNameAndNodeMinLevel visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column);
@@ -1006,18 +1019,23 @@ private:
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     ActionNodeNameHelper action_node_name_helper;
     bool use_column_identifier_as_action_node_name;
+    /// Calculate an ALIAS column of a table that has no column identifier from its expression instead of making it
+    /// an input named by the column name, which can be the identifier of another column (see `visitIndexHintFunction`).
+    bool expand_unregistered_alias_columns;
 };
 
 PlannerActionsVisitorImpl::PlannerActionsVisitorImpl(
     ActionsDAG & actions_dag,
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_
+    bool use_column_identifier_as_action_node_name_,
+    bool expand_unregistered_alias_columns_
 )
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
     , action_node_name_helper(node_to_node_name, *planner_context, use_column_identifier_as_action_node_name_)
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+    , expand_unregistered_alias_columns(expand_unregistered_alias_columns_)
 {
     actions_stack.emplace_back(actions_dag, nullptr);
 }
@@ -1085,6 +1103,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
             return visitConstant(expression, column_node_name,
                 action_node_name_helper.calculateColumnNodeNameInLambdas(node, column_node_name));
         else if (!use_column_identifier_as_action_node_name)
+            return visitImpl(expression);
+        else if (expand_unregistered_alias_columns && isUnregisteredTableAliasColumn(column_node_ptr))
             return visitImpl(expression);
     }
 
@@ -1434,7 +1454,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
+    /// `CollectSourceColumnsVisitor` does not register the columns of a `MergeTree` table that are used only in `indexHint`,
+    /// nor ALIAS columns it replaced with their expressions outside of `indexHint` (PREWHERE, row policies, additional filters).
+    /// An input named by such an ALIAS column's name would be taken for the column whose identifier is equal to that name,
+    /// e.g. the ALIAS column `__table1.k` for the column `k`, and the index analysis would use the wrong column.
+    PlannerActionsVisitor actions_visitor(
+        planner_context, empty_correlated_columns_set, /*use_column_identifier_as_action_node_name=*/ true, /*expand_unregistered_alias_columns=*/ true);
 
     for (const auto & argument : function_node.getArguments())
     {
@@ -1778,10 +1803,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 PlannerActionsVisitor::PlannerActionsVisitor(
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_)
+    bool use_column_identifier_as_action_node_name_,
+    bool expand_unregistered_alias_columns_)
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+    , expand_unregistered_alias_columns(expand_unregistered_alias_columns_)
 {}
 
 std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisitor::visit(ActionsDAG & actions_dag, QueryTreeNodePtr expression_node)
@@ -1790,7 +1817,8 @@ std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisito
         actions_dag,
         planner_context,
         correlated_columns_set,
-        use_column_identifier_as_action_node_name);
+        use_column_identifier_as_action_node_name,
+        expand_unregistered_alias_columns);
     return actions_visitor_impl.visit(expression_node);
 }
 

@@ -83,6 +83,25 @@ SELECT count(), sum(k) FROM t_qcc WHERE k IN (1, 2) SETTINGS use_query_condition
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['QueryConditionCacheHits'] > 0, ProfileEvents['QueryConditionCacheMisses'] > 0 FROM system.query_log WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05316_qcc_writer_again', '05316_qcc_reader') ORDER BY log_comment;
 
+-- An ALIAS column `__table1.k`: the comparison chain derives a hint on it in PREWHERE, a row policy and an additional table filter,
+-- where the ALIAS column is replaced with its expression, and a hint on it must use the expression, not the column `k`.
+DROP TABLE IF EXISTS t_alias;
+CREATE TABLE t_alias (k UInt64, v UInt64, `__table1.k` UInt64 ALIAS 2000 - k) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_alias (k, v) SELECT number, 2 FROM numbers(2000);
+SELECT count(), sum(k) FROM t_alias PREWHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1;
+SELECT count(), sum(k) FROM t_alias PREWHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 0;
+SELECT count(), sum(k) FROM t_alias WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1;
+SELECT count(), sum(k) FROM t_alias SETTINGS optimize_and_compare_chain = 1, additional_table_filters = {'t_alias': '`__table1.k` < v AND v < 3'};
+SELECT count(), sum(k) FROM t_alias SETTINGS optimize_and_compare_chain = 0, additional_table_filters = {'t_alias': '`__table1.k` < v AND v < 3'};
+SELECT count(), sum(k) FROM t_alias WHERE indexHint(`__table1.k` = 1999) AND k = 1;
+-- The primary key is used with the ALIAS expression.
+SELECT count(), sum(k) FROM t_alias PREWHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1;
+DROP ROW POLICY IF EXISTS p_alias ON t_alias;
+CREATE ROW POLICY p_alias ON t_alias USING `__table1.k` < v AND v < 3 TO ALL;
+SELECT count(), sum(k) FROM t_alias SETTINGS optimize_and_compare_chain = 1;
+SELECT count(), sum(k) FROM t_alias SETTINGS optimize_and_compare_chain = 0;
+DROP ROW POLICY p_alias ON t_alias;
+
 DROP TABLE t_dotted;
 DROP TABLE t_part;
 DROP TABLE t_skip;
@@ -92,3 +111,4 @@ DROP TABLE t_hint;
 DROP TABLE t_chain;
 DROP TABLE t_rocksdb;
 DROP TABLE t_qcc;
+DROP TABLE t_alias;

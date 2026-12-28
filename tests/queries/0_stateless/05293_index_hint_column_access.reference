@@ -21,4 +21,4 @@ ACCESS_DENIED
 --- SELECT count() FROM t_index_hint_access WHERE id = 3 AND indexHint(secret < 5000)
 1
 --- SELECT count() FROM t_index_hint_access WHERE id = 3 AND indexHint(secret_alias > 5000)
-1
+0
