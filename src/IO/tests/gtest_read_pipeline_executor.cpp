@@ -223,6 +223,31 @@ TEST_P(ReadPipelineExecutorLocalFileTest, ReplacedAfterFirstWindow)
     }
 }
 
+/// The first reader still holds a descriptor of the old file.
+TEST_P(ReadPipelineExecutorLocalFileTest, SecondReaderReadsReplacedFile)
+{
+    const std::string old_content(3 * WINDOW_SIZE, 'a');
+    for (const size_t new_size : {old_content.size() * 2, old_content.size(), WINDOW_SIZE + 10})
+    {
+        SCOPED_TRACE(fmt::format("{} -> {} bytes", old_content.size(), new_size));
+        const std::string new_content(new_size, 'b');
+        writeFile("a", old_content);
+
+        ReadPipeline old_pipeline;
+        disk->prepareRead("a", getSettings(), /*read_hint=*/ {}, old_pipeline);
+        auto old_buf = build(old_pipeline);
+        ASSERT_FALSE(old_buf->eof());
+
+        replaceFile("a", new_content);
+
+        ReadPipeline new_pipeline;
+        disk->prepareRead("a", getSettings(), /*read_hint=*/ {}, new_pipeline);
+        auto new_buf = build(new_pipeline);
+        checkRest(*new_buf, new_content);
+        checkRest(*old_buf, old_content);
+    }
+}
+
 TEST_P(ReadPipelineExecutorLocalFileTest, MissingFile)
 {
     auto check = [](const ReadPipeline & pipeline)

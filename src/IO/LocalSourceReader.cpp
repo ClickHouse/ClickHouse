@@ -19,21 +19,14 @@ namespace ErrorCodes
     extern const int CANNOT_FSTAT;
 }
 
-const LocalSourceReader::File & LocalSourceReader::getFile(const StoredObject & object)
+LocalSourceReader::File LocalSourceReader::createFile(const StoredObject & object, bool use_descriptors_cache) const
 {
     const String & path = object.remote_path;
-    if (auto it = files.find(path); it != files.end())
-        return it->second;
-
     const auto & local_settings = read_settings.local_fs_settings;
 
     auto open_file = [&](int flags)
     {
-        /// The descriptors cache can return a file that is no longer at `path`. As in `createReadBufferFromFileBase`,
-        /// the `read` method does not use it.
-        auto file = local_settings.method == LocalFSReadMethod::read
-            ? std::make_shared<OpenedFile>(path, flags)
-            : OpenedFileCache::instance().get(path, flags);
+        auto file = use_descriptors_cache ? OpenedFileCache::instance().get(path, flags) : std::make_shared<OpenedFile>(path, flags);
         file->getFD(); /// Opens the file.
         return file;
     };
@@ -63,12 +56,29 @@ const LocalSourceReader::File & LocalSourceReader::getFile(const StoredObject & 
     if (0 != platformFileVersionOfDescriptor(file.opened_file->getFD(), file.version))
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot fstat file {}", path);
 
-    return files.emplace(path, std::move(file)).first->second;
+    return file;
+}
+
+const LocalSourceReader::File & LocalSourceReader::getFile(
+    const StoredObject & object, const std::optional<PlatformFileVersion> & current_version)
+{
+    if (auto it = files.find(object.remote_path); it != files.end())
+        return it->second;
+
+    /// As in `createReadBufferFromFileBase`, the `read` method does not use the descriptors cache.
+    const bool use_descriptors_cache = current_version && read_settings.local_fs_settings.method != LocalFSReadMethod::read;
+    File file = createFile(object, use_descriptors_cache);
+
+    /// The cache returns a descriptor that another reader still holds, also when its file is no longer at the path.
+    if (use_descriptors_cache && file.version != *current_version)
+        file = createFile(object, /*use_descriptors_cache=*/ false);
+
+    return files.emplace(object.remote_path, std::move(file)).first->second;
 }
 
 std::unique_ptr<ReadBufferFromFileBase> LocalSourceReader::open(const StoredObject & object)
 {
-    const File & file = getFile(object);
+    const File & file = getFile(object, /*current_version=*/ {});
     LOG_TRACE(log, "open: file={}, size={}", object.remote_path,
         file.version.is_regular_file ? std::to_string(file.version.size) : "unknown");
     /// The file size drives the mmap threshold choice in `createReadBufferFromFileBase`.

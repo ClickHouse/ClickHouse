@@ -256,7 +256,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         /// Another file can replace the one that `prepareRead` saw at the path. All requests of the executor read the
         /// file opened here, so its size ends the read, and the memory cache has its data only for the same version.
         chassert(objects.size() == 1);
-        const PlatformFileVersion & version = local_reader->openFile(objects.front());
+        const PlatformFileVersion & version = local_reader->openFile(objects.front(), local_src->version);
         objects.front().bytes_size = version.is_regular_file ? version.size : StoredObject::UnknownSize;
         use_memory_cache = use_memory_cache && local_src->version == version;
 

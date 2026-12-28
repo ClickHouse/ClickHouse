@@ -7,6 +7,8 @@
 #include <Common/Logger.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -20,7 +22,12 @@ public:
 
     /// Opens the file of `object` if it is not open yet, and returns the version of the opened file.
     /// `object.bytes_size` only selects direct IO: the opened file can have another size.
-    const PlatformFileVersion & openFile(const StoredObject & object) { return getFile(object).version; }
+    /// @param current_version  The version of the file that was at the path right before. If it is not set, or the
+    ///                         descriptors cache has another file, the file is opened without that cache.
+    const PlatformFileVersion & openFile(const StoredObject & object, const std::optional<PlatformFileVersion> & current_version)
+    {
+        return getFile(object, current_version).version;
+    }
 
     std::unique_ptr<ReadBufferFromFileBase> open(const StoredObject & object) override;
 
@@ -34,7 +41,8 @@ private:
         PlatformFileVersion version;
     };
 
-    const File & getFile(const StoredObject & object);
+    File createFile(const StoredObject & object, bool use_descriptors_cache) const;
+    const File & getFile(const StoredObject & object, const std::optional<PlatformFileVersion> & current_version);
 
     ReadSettings read_settings;
     UnorderedMapWithMemoryTracking<String, File> files;
