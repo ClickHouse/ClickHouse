@@ -4184,7 +4184,6 @@ void Context::clearViewSource()
     view_source.reset();
 }
 
-
 bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
 {
     return view_source_ignores_additional_table_filters && &storage == view_source.get();
@@ -4282,6 +4281,9 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         /// the check has to happen here, where the change is still whole.
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
+        /// Filters that a clause of the view's query sets, even to the value the caller has, are the view's own.
+        if (change.name == "additional_table_filters")
+            view_source_ignores_additional_table_filters = false;
         contextSanityClampSettingsWithLock(*this, *settings, lock);
         reportObsoleteSettingChange(change);
     }
@@ -4625,21 +4627,6 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
             if (std::ranges::contains(allowed_resets, name) || std::ranges::contains(unchanged_resets, name))
                 effective.default_settings.push_back(name);
         effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
-    }
-
-    /// Once a clause of the view's query sets the filters, even to the value the caller has, they are the view's own.
-    if (view_source_ignores_additional_table_filters)
-    {
-        auto sets_filters = [this](const SettingChange & change) -> bool
-        {
-            if (!isProfileChange(change))
-                return change.name == "additional_table_filters";
-            auto profile_id = getAccessControl().find<SettingsProfile>(change.value.safeGet<String>());
-            return profile_id && getAccessControl().getSettingsProfileInfo(*profile_id)->settings.tryGet("additional_table_filters");
-        };
-        if (std::ranges::any_of(effective.changes, sets_filters)
-            || std::ranges::contains(effective.default_settings, "additional_table_filters"))
-            view_source_ignores_additional_table_filters = false;
     }
 
     return effective;
