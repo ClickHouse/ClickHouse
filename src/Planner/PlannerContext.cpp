@@ -314,10 +314,21 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
         if (foldScalarsAsReceiversDo(folded_set_source_node, nullptr, false, getQueryContext()))
             set_source_node_to_hash = std::move(folded_set_source_node);
     }
+    else if (auto scalar_column = tryGetScalarConstantColumn(set_source_node, getQueryContext()))
+    {
+        /// An initiator holds an Array-typed scalar subquery as a `__getScalar` reference, every other server its value.
+        set_source_node_to_hash = std::make_shared<ConstantNode>(
+            ConstantValue::wrapToColumnConst(scalar_column), set_source_node->getResultType());
+    }
 
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
     const auto set_source_hash = set_source_node_to_hash->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
-    if (set_source_node->as<ConstantNode>())
+
+    const bool left_operand_is_cast_to_set_source_type = set_source_node_type == QueryTreeNodeType::QUERY
+        || set_source_node_type == QueryTreeNodeType::UNION
+        || set_source_node_type == QueryTreeNodeType::TABLE;
+
+    if (!left_operand_is_cast_to_set_source_type)
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
          * (It's done for performance reasons. It's cheaper to convert a small set of values from literal to the type of the left operand.)
