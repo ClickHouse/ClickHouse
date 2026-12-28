@@ -11,7 +11,10 @@
 # - if the server is stopped in between, the replica finds the temporary directories of the parts by their checksums
 #   when it starts, and moves them to their places;
 # - if the query fails while the result of its transaction is unknown, the parts are not removed with the query,
-#   and the replica moves them to their places in background when it finds out that the transaction was committed.
+#   and the replica moves them to their places in background when it finds out that the transaction was committed;
+# - if another replica has stored the same data as the same part meanwhile (an INSERT that is repeated) and has merged
+#   or mutated it, the entry of the part is not in the common set anymore, and the replica finds the part by the record
+#   that the other replica has made for it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -110,6 +113,53 @@ $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     SELECT 'r2', * FROM r2 ORDER BY ALL;
     $LOST_PARTS;
 
-    DROP TABLE r1 SYNC;
+    SELECT 'The parts of an INSERT into many partitions are in the temporary directories';
+
+    SYSTEM STOP REPLICATION QUEUES r1;
+    SYSTEM STOP REPLICATION QUEUES r2;
+
+    -- All parts are added by one transaction.
+    SYSTEM ENABLE FAILPOINT $STOP;
+    INSERT INTO r1 SETTINGS insert_deduplication_token = 'e', max_partitions_per_insert_block = 0
+        SELECT 1000 + number, number FROM numbers(150); -- { serverError FAULT_INJECTED }
+    SELECT 'rows on r1', count() FROM r1 WHERE p >= 1000;
+
+    DETACH TABLE r1;
+    ATTACH TABLE r1;
+    SELECT 'rows on r1', count(), sum(v) FROM r1 WHERE p >= 1000;
+    $LOST_PARTS;
+
+    SYSTEM START REPLICATION QUEUES r2;
+    SYSTEM SYNC REPLICA r2;
+    SELECT 'rows on r2', count(), sum(v) FROM r2 WHERE p >= 1000;
+
+    SELECT 'Another replica stores the same data, mutates it, and it is removed';
+
+    SYSTEM STOP REPLICATION QUEUES r1;
+    SYSTEM STOP REPLICATION QUEUES r2;
+
+    SYSTEM ENABLE FAILPOINT $STOP;
+    INSERT INTO r1 SETTINGS insert_deduplication_token = 'f' VALUES (4, 6), (4, 7); -- { serverError FAULT_INJECTED }
+
+    -- The second replica stores the data as the part of the first replica, and the part is replaced in the common set
+    -- by the result of a mutation at once. What identifies the data of the part is recorded for the first replica.
+    INSERT INTO r2 SETTINGS insert_deduplication_token = 'f', insert_quorum = 2 VALUES (4, 6), (4, 7);
+    SELECT 'records for r1', count() FROM system.zookeeper WHERE path = '$TABLE_PATH/parts_to_confirm';
+
+    SYSTEM START REPLICATION QUEUES r2;
+    ALTER TABLE r2 DELETE IN PARTITION 4 WHERE v = 7 SETTINGS mutations_sync = 1;
+    SELECT 'r2', * FROM r2 WHERE p = 4;
     DROP TABLE r2 SYNC;
+
+    -- The first replica finds its part in the temporary directory, although the entry of the part is not in the common set,
+    -- and it applies the mutation to the part: nobody else has the data.
+    DETACH TABLE r1;
+    ATTACH TABLE r1;
+    SYSTEM SYNC REPLICA r1;
+    SELECT 'r1', * FROM r1 WHERE p = 4;
+    SELECT 'records for r1', count() FROM system.zookeeper WHERE path = '$TABLE_PATH/parts_to_confirm';
+    SELECT 'rows on r1', count() FROM r1;
+    $LOST_PARTS;
+
+    DROP TABLE r1 SYNC;
 "

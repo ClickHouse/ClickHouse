@@ -879,6 +879,12 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                             }
                         });
 
+                        /// The replica that has inserted the part is registered for it, and it can still have the part
+                        /// in the temporary directory of its query. This replica can merge or mutate the part from now on,
+                        /// so what identifies the data of the part is recorded for that replica before.
+                        if (entry.creator != replica_name && entry.hasReplica(entry.creator))
+                            rememberPartToConfirm(zookeeper, existing_part_name, entry);
+
                         if (renamePartToItsPlace(part, transaction)
                             && registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i], &may_be_registered))
                         {
