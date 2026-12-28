@@ -39,7 +39,7 @@ private:
     void appendDeletedRowOfRun(MutableColumns & result_columns);
 
     /// Whether `deleted_row_of_run` is written before `aggregated_rows`: if its sorting key is less, or equal and it was read first.
-    bool isDeletedRowWrittenFirst(const Block & aggregated_rows) const;
+    [[nodiscard]] bool isDeletedRowWrittenFirst(const Block & aggregated_rows) const;
 
     /// An aggregated row is emitted at the position of its group in the sorted stream, but `SET` may assign
     /// arbitrary values to the columns the sorting key is calculated from, so the row may be less than the
@@ -50,7 +50,7 @@ private:
     void restoreSortOrder(Block & block, bool has_aggregated_rows);
 
     /// Calculates the sorting key columns from the columns of the block.
-    Columns calculateSortingKey(const Block & block) const;
+    [[nodiscard]] Columns calculateSortingKey(const Block & block) const;
 
     const Block header;
     /// The Array members of `Nested` columns that the new part stores: their sizes must match in every row.
@@ -73,7 +73,7 @@ private:
     Columns last_row_required_columns;
     std::unique_ptr<Aggregator> aggregator;
     Row current_key_value;
-    AggregatedDataVariants aggregation_result;
+    AggregatedDataVariantsPtr aggregation_result = std::make_shared<AggregatedDataVariants>();
     /// A row removed by a lightweight delete that is kept for the current run. Empty if there is none.
     MutableColumns deleted_row_of_run;
     /// Whether it was read before the first live row of the run.
