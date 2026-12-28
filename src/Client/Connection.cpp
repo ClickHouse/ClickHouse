@@ -40,6 +40,7 @@
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
@@ -294,21 +295,24 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
@@ -677,7 +681,7 @@ void Connection::performHandshakeForSSHAuth()
 
     writeVarUInt(Protocol::Client::SSHChallengeResponse, *out);
 
-    auto pack_string_for_ssh_sign = [&](String challenge_)
+    auto pack_string_for_ssh_sign = [&](const String & challenge_)
     {
         String message;
         message.append(std::to_string(DBMS_TCP_PROTOCOL_VERSION));
@@ -1434,6 +1438,17 @@ void Connection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRang
     out->next();
 }
 
+void Connection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
+{
+    if (server_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        return;
+
+    writeVarUInt(Protocol::Client::DataflowStatistics, *out);
+    statistics.serialize(*out);
+    /// Flushed with the external tables that follow.
+    out->finishChunk();
+}
+
 void Connection::sendPreparedData(ReadBuffer & input, size_t size, const String & name)
 {
     /// NOTE 'Throttler' is not used in this method (could use, but it's not important right now).
@@ -1627,6 +1642,10 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
+    /// `checkPacket` has already read the type of the next packet, and the packet may have nothing else to read.
+    if (last_input_packet_type.has_value())
+        return true;
+
     ensureConnected();
     return in->poll(timeout_microseconds);
 }

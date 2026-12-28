@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
@@ -40,6 +41,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -228,6 +230,10 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true; /// No projection filter = always applicable
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
 
     if (!query_filter_node)
         return false; /// Projection has filter but query doesn't
@@ -278,7 +284,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
 
         if (!found)
             return false;
@@ -807,6 +813,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,
@@ -885,13 +892,22 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     bool best_sort_order_helps = projection_sort_order_useful(best_candidate->projection);
 
+    /// A parent read still over the row limits after the projections pruned its parts throws,
+    /// so it cannot beat the projection whatever its mark count. The rows are checked instead of `isUsable`,
+    /// because the exact count optimization clears `exceeded_row_limits` for the remaining read.
+    const auto [limits, leaf_limits] = MergeTreeDataSelectExecutor::getRowLimits(*context, query_info);
+    const size_t parent_reading_rows = parent_reading_select_result->selected_rows;
+    const bool parent_exceeds_row_limits = (limits.max_rows && parent_reading_rows > limits.max_rows)
+        || (leaf_limits.max_rows && parent_reading_rows > leaf_limits.max_rows);
+    const bool compare_with_parent = !relax_projection_checks && !parent_exceeds_row_limits;
+
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
     /// Consider projections with equal read cost only if:
     /// - `force_optimize_projection` or `prefer_optimize_projection` is enabled, or
     /// - the parent reading's `selected_marks` becomes zero, or
     /// - the projection's sort order matches the query's ORDER BY,
     bool best_rejected = false;
-    if (!relax_projection_checks && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
+    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
     {
         auto message = best_candidate->sum_marks > parent_reading_marks
             ? PreformattedMessage::create(
@@ -1072,6 +1088,27 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
+        /// The expression passes through the read columns that are not its inputs, after its outputs. Consume the ones
+        /// the replaced steps did not pass through (e.g. a column read only to count rows), so that their header is kept.
+        const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
+        const auto & read_header = *projection_reading_node.step->getOutputHeader();
+        const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
+        UnorderedMapWithMemoryTracking<std::string_view, Int64> to_consume;
+        for (size_t i = 0; i < read_header.columns(); ++i)
+            if (read_by.passesThrough(i))
+                ++to_consume[read_header.getByPosition(i).name];
+        for (size_t i = query.dag->getOutputs().size(); i < replaced_header.columns(); ++i)
+            --to_consume[replaced_header.getByPosition(i).name];
+        for (size_t i = 0; i < read_header.columns(); ++i)
+        {
+            const auto & column = read_header.getByPosition(i);
+            if (read_by.passesThrough(i) && to_consume[column.name] > 0)
+            {
+                query.dag->addInput(column.name, column.type);
+                --to_consume[column.name];
+            }
+        }
+
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));
         expr_or_filter_node.step->setStepDescription(query.description, optimization_settings.max_step_description_length);
@@ -1113,6 +1150,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         union_node.step = std::make_unique<UnionStep>(std::move(input_headers));
         union_node.children = {iter->node->children[iter->next_child - 1], next_node};
         iter->node->children[iter->next_child - 1] = &union_node;
+
+        if (auto * projection_read = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
+            projection_read->setSplitFrom(*reading);
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
