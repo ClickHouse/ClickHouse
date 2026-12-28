@@ -134,6 +134,7 @@ private:
     /// the total work stays proportional to the number of replicas, not to its square.
     [[nodiscard]] UInt64 getMinPeriodOfSyncTaskMs() const override;
 
+    [[nodiscard]] size_t getNumberOfReplicasOfPart(size_t num_replicas) const override;
     bool shouldObtainPart(const MergeTreePartInfo & info, const String & part_name) override;
     bool shouldObtainPartByEntry(const MergeTreePartInfo & info, const String & part_name, const PartEntryInKeeper & entry) override;
     void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;

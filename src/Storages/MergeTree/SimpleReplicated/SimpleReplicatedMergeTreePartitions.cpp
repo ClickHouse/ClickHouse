@@ -59,6 +59,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int BAD_ARGUMENTS;
     extern const int DUPLICATE_DATA_PART;
     extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
@@ -91,7 +92,15 @@ size_t StorageSimpleReplicatedMergeTree::getInsertQuorum(const zkutil::ZooKeeper
         return 0;
 
     Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
-    const size_t quorum = insert_quorum.is_auto ? replicas.size() / 2 + 1 : insert_quorum.valueOr(0);
+
+    /// The quorum is counted in the replicas that a part gets to: in `DistributedMergeTree` a part is stored on some of the replicas.
+    const size_t replicas_of_part = getNumberOfReplicasOfPart(replicas.size());
+    const size_t quorum = insert_quorum.is_auto ? replicas_of_part / 2 + 1 : insert_quorum.valueOr(0);
+
+    if (quorum > replicas_of_part && replicas_of_part < replicas.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The quorum of {} replicas cannot be reached: a part of the table is stored on {} of its {} replicas",
+            quorum, replicas_of_part, replicas.size());
 
     if (quorum > 1)
     {

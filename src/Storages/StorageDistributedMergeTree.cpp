@@ -506,6 +506,26 @@ UInt64 StorageDistributedMergeTree::getMinPeriodOfSyncTaskMs() const
     return per_replica_ms * replicas_snapshot->replicas.size();
 }
 
+size_t StorageDistributedMergeTree::getNumberOfReplicasOfPart(size_t num_replicas) const
+{
+    const auto rule = getPlacementRule();
+
+    /// A part on the shared disks is read by every replica from the disks: it is not copied to the other replicas.
+    if (rule.shared_disks && getSharedDisks().size() >= rule.shared_disks)
+        return 1;
+
+    size_t num_storing_replicas = 0;
+    const auto replicas_snapshot = getReplicas();
+    for (const auto & [_, state] : replicas_snapshot->replicas)
+        num_storing_replicas += state.replica.stores_parts;
+
+    /// The replicas are created in Keeper before they are known here.
+    if (!num_storing_replicas)
+        num_storing_replicas = num_replicas;
+
+    return std::min<size_t>(rule.replicas, num_storing_replicas);
+}
+
 bool StorageDistributedMergeTree::shouldObtainPart(const MergeTreePartInfo & info, const String & part_name)
 {
     const auto replicas_snapshot = getReplicas();

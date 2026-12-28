@@ -5498,6 +5498,10 @@ A part that it has written is kept by it only until the replicas that store part
 A replica that stops working keeps counting as a replica that stores its parts for `distributed_inactive_replica_timeout` seconds. After that
 the other replicas obtain its parts.
 
+An `INSERT` with `insert_quorum` returns when that many replicas store the inserted part. A part is stored by `distributed_replicas_per_part` replicas
+and not by all replicas of the table, so `insert_quorum = 'auto'` is a majority of the replicas of a part, and a greater quorum is rejected.
+A part on the shared disks is not copied to other replicas, so only one replica is counted for it.
+
 ## Queries {#queries}
 
 A query can be sent to any replica. The replica processes the parts that it has, and the other parts are processed in one of two ways:

@@ -812,6 +812,10 @@ protected:
     /// See `arePartHeadersEqual`.
     [[nodiscard]] static String getPartHeaderDigest(const String & header);
 
+    /// The number of replicas that a part gets to when the table has `num_replicas` replicas: all of them.
+    /// In `DistributedMergeTree` a part is stored on some of the replicas, and an `INSERT` with a quorum cannot wait for more of them.
+    [[nodiscard]] virtual size_t getNumberOfReplicasOfPart(size_t num_replicas) const { return num_replicas; }
+
     /// --- The points where `DistributedMergeTree` differs: a replica of it has only some of the parts of the common set. ---
 
     /// Whether the replica has to obtain a part of the common set that it does not have, as far as it can tell without the entry
