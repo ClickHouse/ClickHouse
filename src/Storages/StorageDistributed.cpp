@@ -2483,6 +2483,7 @@ ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
 
     /// The `IN` rewrite for every shard must use the same slots as the choice of the shards.
     query_info.slot_to_shard = std::move(slot_to_shard);
+    query_info.slot_to_shard_from_bucket_map = static_cast<bool>(bucket_map_watcher);
     return cluster->getClusterWithMultipleShards({shards.begin(), shards.end()});
 }
 

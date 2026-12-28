@@ -176,6 +176,9 @@ struct SelectQueryInfo
     ///
     /// Configured in StorageDistributed::getQueryProcessingStage() together with `optimized_cluster`.
     std::shared_ptr<const std::vector<UInt64>> slot_to_shard;
+    /// Whether `slot_to_shard` comes from the bucket map of the table rather than the shard weights.
+    /// A bucket map routes a signed key as a sign-extended UInt64, unlike the shard weights.
+    bool slot_to_shard_from_bucket_map = false;
 
     TreeRewriterResultPtr syntax_analyzer_result;
 

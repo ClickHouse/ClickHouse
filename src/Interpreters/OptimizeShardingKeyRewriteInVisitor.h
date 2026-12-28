@@ -35,6 +35,9 @@ struct OptimizeShardingKeyRewriteInMatcher
         const Cluster::ShardInfo & shard_info;
         /// weight -> shard mapping
         const Cluster::SlotToShard & slots;
+        /// Whether `slots` comes from a bucket map. A bucket map routes a signed key as a
+        /// sign-extended UInt64, unlike the shard weights, so the key must not be narrowed.
+        bool is_bucket_map = false;
     };
 
     static bool needChildVisit(ASTPtr & /*node*/, const ASTPtr & /*child*/);
