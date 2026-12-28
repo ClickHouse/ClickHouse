@@ -247,8 +247,10 @@ GCS_DISK="disk(name = 'native_gcs', type = object_storage, object_storage_type =
     endpoint = '${URL}/bucket/disk/', no_sign_request = true)"
 ENCRYPTED_DISK="disk(name = 'encrypted_gcs', type = encrypted, key = '1234567812345678', disk = ${GCS_DISK})"
 NESTED_DISK="disk(name = 'nested_encrypted_gcs', type = encrypted, key = '8765432187654321', disk = ${ENCRYPTED_DISK})"
+HEADERS_DISK="disk(name = 'headers_gcs', type = object_storage, object_storage_type = gcs, metadata_type = local,
+    endpoint = '${URL}/bucket/headers_disk/', no_sign_request = true, header0 = 'x-goog-meta-test: 1')"
 
-for table_and_disk in "data ${GCS_DISK}" "encrypted ${ENCRYPTED_DISK}" "nested ${NESTED_DISK}"; do
+for table_and_disk in "data ${GCS_DISK}" "encrypted ${ENCRYPTED_DISK}" "nested ${NESTED_DISK}" "headers ${HEADERS_DISK}"; do
     run "
 CREATE TABLE ${table_and_disk%% *} (n UInt64, s String CODEC(NONE)) ENGINE = MergeTree ORDER BY n
 SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, disk = ${table_and_disk#* };
@@ -283,6 +285,12 @@ check "backup of a doubly encrypted disk without server-side copy" \
 check "restore it to a doubly encrypted disk" \
     "RESTORE TABLE nested AS restored_nested_streamed FROM S3('${URL}/backups/nested_streamed', 'key', 'secret')"
 
+# The headers of the disk go with every request of its client, so they would apply to the copy in the backup too
+# (e.g. `x-goog-encryption-*` would encrypt it with the key of the disk).
+check "backup of a disk with headers" "BACKUP TABLE headers TO S3('${URL}/backups/headers', 'key', 'secret')"
+check "restore to a disk with headers" \
+    "RESTORE TABLE headers AS restored_headers FROM S3('${URL}/backups/headers', 'key', 'secret')"
+
 # The credentials of the disk have no access to the bucket of the backup, the credentials of the backup do.
 check "backup to a bucket the disk cannot access" "BACKUP TABLE data TO S3('${URL}/forbidden/backup', 'key', 'secret')"
 check "restore from a bucket the disk cannot access" \
@@ -294,6 +302,6 @@ check "restore with credentials that cannot read the data" \
 
 echo "the restored tables are equal to the original one:"
 for pair in "data restored" "data restored_through_buffers" "encrypted restored_encrypted" "nested restored_nested" \
-    "nested restored_nested_streamed"; do
+    "nested restored_nested_streamed" "headers restored_headers"; do
     run "SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* })"
 done
