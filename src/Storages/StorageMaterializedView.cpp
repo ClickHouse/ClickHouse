@@ -552,8 +552,13 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    const auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(local_context, false);
-    return getTargetTable()->getQueryProcessingStage(local_context, to_stage, getTargetTable()->getStorageSnapshot(target_metadata, local_context), query_info);
+    const auto target = getTargetTable();
+    const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
+    return target->getQueryProcessingStage(
+        getContextForTargetSources(*target, local_context),
+        to_stage,
+        target->getStorageSnapshot(target_metadata, local_context),
+        query_info);
 }
 
 StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
@@ -1440,14 +1445,19 @@ StoragePtr StorageMaterializedView::tryGetTargetTable() const
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
 
+ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const
+{
+    /// Most targets have no sources, then the context of the view's definer is not needed.
+    if (!target.readsFromOtherTables() && !target.as<StorageMaterializedView>())
+        return local_context;
+    const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    return metadata->getSQLSecurityOverriddenContext(local_context);
+}
+
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
 {
-    auto target = tryGetTargetTable();
-    /// Most targets have no sources, then the context of the view's definer is not needed.
-    if (!target || (!target->readsFromOtherTables() && !target->as<StorageMaterializedView>()))
-        return;
-    const auto metadata = getInMemoryMetadataPtr(local_context, false);
-    target->checkAccessToReadSources(metadata->getSQLSecurityOverriddenContext(local_context));
+    if (auto target = tryGetTargetTable())
+        target->checkAccessToReadSources(getContextForTargetSources(*target, local_context));
 }
 
 Strings StorageMaterializedView::getDataPaths() const

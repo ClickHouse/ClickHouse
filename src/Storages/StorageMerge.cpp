@@ -1020,6 +1020,10 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
 
+    /// The read refuses such a database. It is not refused here: the stage is chosen also for a table that is not read.
+    if (database_name_or_regexp.isDatabaseHidden(local_context))
+        return QueryProcessingStage::FetchColumns;
+
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (!tables_in_walk.insert(this).second)
         throwMergeTableCycle();

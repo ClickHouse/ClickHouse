@@ -117,6 +117,29 @@ DESCRIBE TABLE %T
 1	[1] 
 1	[1] 
 1	[1] 
+-- A materialized view that is read as a user with a right on the source
+SELECT x FROM mv_definer_dist: 1
+SELECT x FROM mv_definer_dist ORDER BY x: 1
+SELECT x FROM mv_definer_dist GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_definer_dist ORDER BY x: 1
+SELECT x FROM mv_nobody_dist: 1
+SELECT x FROM mv_nobody_dist ORDER BY x: 1
+SELECT x FROM mv_nobody_dist GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_nobody_dist ORDER BY x: 1
+SELECT x FROM mv_definer_merge: 1 1 1
+SELECT x FROM mv_definer_merge ORDER BY x: 1 1 1
+SELECT x FROM mv_definer_merge GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_definer_merge ORDER BY x: 1
+SELECT x FROM mv_definer_type ORDER BY x: (INCOMPATIBLE_COLUMNS)
+-- A Merge skips the tables that the user cannot see
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_mt)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_mt)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$') ORDER BY x: 1
 -- The read is denied on the matched table itself
 SELECT ON default.{table}. (ACCESS_DENIED) 
 -- Tables that the user can read

@@ -110,6 +110,15 @@ ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 1
 ACCESS_DENIED: UPDATE %D.%T SET x = 1 WHERE 1
 ACCESS_DENIED: CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536
 ACCESS_DENIED: CREATE TABLE default.c2 AS %D.%T SETTINGS max_compress_block_size = 65536
+-- A temporary table is read instead of a table of the current database
+ok: CREATE TEMPORARY TABLE
+7: SELECT x FROM default.dist_current
+7: SELECT x FROM default.dist_current ORDER BY x
+7: SELECT DISTINCT x FROM default.dist_current
+ok: CREATE TEMPORARY TABLE
+7: SELECT x FROM default.dist_current
+7: SELECT x FROM default.dist_current ORDER BY x
+7: SELECT DISTINCT x FROM default.dist_current
 -- ON CLUSTER and a Replicated database 
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost

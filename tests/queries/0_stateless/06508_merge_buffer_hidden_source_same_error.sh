@@ -17,6 +17,8 @@ absent_db="${CLICKHOUSE_DATABASE}_nodb"
 u_none="u_none_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_full="u_full_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_view="u_view_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
@@ -29,7 +31,7 @@ function cleanup()
         DROP VIEW IF EXISTS $own.mv_nodb_mt;
         DROP DATABASE IF EXISTS $lazy;
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, $u_full, $u_show;
+        DROP USER IF EXISTS $u_none, $u_full, $u_show, $u_view, $u_plain;
     "
 }
 cleanup
@@ -38,7 +40,7 @@ trap cleanup EXIT
 columns="(x UInt8, arr Array(UInt8))"
 
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full, $u_show IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE DATABASE $lazy ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
@@ -78,6 +80,15 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE VIEW $own.definer_view DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.buffer_hid_mt;
     CREATE VIEW $own.definer_view_merge DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.merge_buffer_hid_mt;
     CREATE VIEW $own.definer_view_dist DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.dist_hid_mt;
+    CREATE MATERIALIZED VIEW $own.mv_definer_dist TO $own.dist_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_nobody_dist TO $own.dist_hid_mt SQL SECURITY NONE AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_definer_merge TO $own.merge_hid DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_definer_type TO $own.dist_type_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT toString(x) AS x, arr FROM $own.plain;
+    GRANT SELECT ON $own.mv_definer_dist TO $u_view;
+    GRANT SELECT ON $own.mv_nobody_dist TO $u_view;
+    GRANT SELECT ON $own.mv_definer_merge TO $u_view;
+    GRANT SELECT ON $own.mv_definer_type TO $u_view;
+    GRANT SELECT ON $own.plain TO $u_plain;
     GRANT ALL ON $own.* TO $u_none, $u_full;
     GRANT ALL ON $lazy.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
@@ -182,6 +193,31 @@ for view in definer_view definer_view_merge definer_view_dist
 do
     run "$u_none" "SELECT * FROM $view SETTINGS prefer_localhost_replica = 1"
     echo
+done
+
+# result USER QUERY: the query and its rows, or the code of the error.
+function result()
+{
+    local answer
+    answer=$(run "$1" "$2 SETTINGS prefer_localhost_replica = 1")
+    echo "$2: $(grep -o -E '\([A-Z_]+\) $' <<< "$answer" || echo "$answer")" | sed -E 's/ +$//'
+}
+
+echo "-- A materialized view that is read as a user with a right on the source"
+for view in mv_definer_dist mv_nobody_dist mv_definer_merge
+do
+    result "$u_view" "SELECT x FROM $view"
+    result "$u_view" "SELECT x FROM $view ORDER BY x"
+    result "$u_view" "SELECT x FROM $view GROUP BY x ORDER BY x"
+    result "$u_view" "SELECT DISTINCT x FROM $view ORDER BY x"
+done
+result "$u_view" "SELECT x FROM mv_definer_type ORDER BY x"
+
+echo "-- A Merge skips the tables that the user cannot see"
+for table in dist_hid_mt dist_hid_absent merge_hid mv_definer_dist
+do
+    result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$')"
+    result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$') ORDER BY x"
 done
 
 echo "-- The read is denied on the matched table itself"

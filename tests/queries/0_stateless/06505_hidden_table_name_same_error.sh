@@ -69,6 +69,10 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     CREATE TABLE $own.dist_$remote_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$remote_db', 'some_table');
     CREATE TABLE $own.dist_$lake_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$lake_db', 'some_table');
     CREATE TABLE $own.dist_$absent_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$absent_db', 'some_table');
+    -- A Distributed table warns about an empty name of the database.
+    SET send_logs_level = 'error';
+    CREATE TABLE $own.dist_current (x UInt8) ENGINE = Distributed('test_shard_localhost', '', 'shadowed');
+    CREATE TABLE $hid.shadowed (x String) ENGINE = MergeTree ORDER BY x;
 
     CREATE USER $all_users IDENTIFIED WITH no_password;
     GRANT ALL ON $own.* TO $all_users;
@@ -320,6 +324,19 @@ do
     distinct=$(answers "$u_none" "$template" "$remote_db some_table" "$lake_db some_table" "$absent_db some_table" | sort -u)
     [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
 done
+settings=""
+
+echo "-- A temporary table is read instead of a table of the current database"
+for current_database in "$hid" "$own"
+do
+    settings="&prefer_localhost_replica=1&session_id=${u}_$current_database"
+    echo "$(code "$(answers "$u_none" "CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7" "$hid")"): CREATE TEMPORARY TABLE"
+    for template in "SELECT x FROM $own.dist_current" "SELECT x FROM $own.dist_current ORDER BY x" "SELECT DISTINCT x FROM $own.dist_current"
+    do
+        echo "$(code "$(answers "$u_none" "$template" "$hid")"): $template"
+    done
+done
+current_database="$own"
 settings=""
 
 for settings in "" "&ignore_on_cluster_for_replicated_database=1"

@@ -892,8 +892,12 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
+    /// A shard on this server can read a session temporary table instead of a table of the current database.
+    bool reads_temporary_table = false;
+
     /// A shard that this server reads with the rights of the user refuses a name that the user has no right on
-    /// (`SelectStreamFactory::createForShard`). Refuse it before the lookup below, which can fail or reach an external catalog.
+    /// (`SelectStreamFactory::createForShard`), so there are no rows to protect. The lookup below is skipped, because it can fail
+    /// or reach an external catalog. The name is not refused here: this function also runs for a table that is not read.
     if (local_context->getSettingsRef()[Setting::prefer_localhost_replica])
     {
         const bool can_use_parallel_replicas = local_context->canUseTaskBasedParallelReplicas();
@@ -903,7 +907,9 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
             if (cluster->getShardsInfo()[i].isLocal() && !read_with_parallel_replicas)
             {
                 const auto name = local_context->resolveStorageName(remote_storage);
-                local_context->getAccess()->checkAnyAccessToTable(name.database_name, name.table_name);
+                if (!local_context->getAccess()->isTableVisible(name.database_name, name.table_name))
+                    return;
+                reads_temporary_table = name.database_name == DatabaseCatalog::TEMPORARY_DATABASE;
                 break;
             }
         }
@@ -913,7 +919,7 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
     NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
+    if (cluster->getLocalShardCount() > 0 && !reads_temporary_table)
         remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
     for (const auto & replicas : cluster->getShardsAddresses())
         for (const auto & replica : replicas)
