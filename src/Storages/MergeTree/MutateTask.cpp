@@ -6007,6 +6007,11 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    /// A mutation must apply, but TTL removal is a merge with TTL: while TTL merges are blocked,
+    /// recalculate the infos under the new expression instead of dropping expired rows.
+    if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL && ctx->mutator->ttl_merges_blocker.isCancelled())
+        ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
+
     if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         MutationHelpers::dropTTLInfosOfChangedInputs(
             ctx->new_data_part->ttl_infos, *ctx->metadata_snapshot, ctx->interpreter->getColumnsChangedByCommands());
