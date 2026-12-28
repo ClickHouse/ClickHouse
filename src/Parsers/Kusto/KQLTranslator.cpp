@@ -19,7 +19,7 @@
 
 #include <fmt/format.h>
 
-#include <algorithm>
+#include <set>
 
 
 namespace DB
@@ -78,7 +78,7 @@ ASTPtr asteriskExcept(const std::vector<String> & names)
 /// returns the `toStartOfMonth(argument)` this stands for.
 ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
 {
-    /// A constant or a bare column is repeated in the tree instead of going through the lambda, giving
+    /// A constant argument is repeated in the tree instead of going through the lambda, giving
     /// `if(isNull(m), NULL, if(..., ..., toDateTime64(toDate32(toStartOfMonth(m)), 7, ...)))`. Follow that path
     /// to the `toStartOfMonth(m)`.
     const auto step = [](const IAST * node, const char * name, size_t index) -> const IAST *
@@ -120,12 +120,54 @@ ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
     return makeASTFunction(parameter->name().substr(4), array->arguments->children[0]);
 }
 
-/// Whether `startofweek`, `startofmonth`, `startofyear` or their `endof` counterparts are used in the expression.
-bool hasPeriodFunction(const IAST & node)
+void replaceIdentifier(ASTPtr & node, const String & name, const ASTPtr & replacement)
 {
-    if (const auto * function = node.as<ASTFunction>(); function && function->name == "timeZoneOf")
-        return true;
-    return std::ranges::any_of(node.children, [](const auto & child) { return hasPeriodFunction(*child); });
+    if (const auto * identifier = node->as<ASTIdentifier>(); identifier && identifier->name() == name)
+    {
+        node = replacement->clone();
+        return;
+    }
+    for (auto & child : node->children)
+        replaceIdentifier(child, name, replacement);
+}
+
+/// The lambda of a period function is a large part of its cost per row, so over a bare column it is replaced
+/// by its body. Not over one of the `aliases` of the same select: an alias can stand for an aggregate, and
+/// then the time zone that the body takes from it does not fold into a constant.
+void inlinePeriodColumns(ASTPtr & node, const std::set<String> & aliases)
+{
+    if (node->as<ASTSubquery>())
+        return;
+    for (auto & child : node->children)
+        inlinePeriodColumns(child, aliases);
+
+    const auto * element = node->as<ASTFunction>();
+    const ASTPtr period = unwrapPeriodFunction(node);
+    if (!element || element->name != "arrayElement" || period == node)
+        return;
+    const ASTPtr column = period->as<ASTFunction>()->arguments->children[0];
+    const auto * identifier = column->as<ASTIdentifier>();
+    if (!identifier || aliases.contains(identifier->name_parts.front()))
+        return;
+
+    const auto * map = element->arguments->children[0]->as<ASTFunction>();
+    ASTPtr body = map->arguments->children[0]->as<ASTFunction>()->arguments->children[1];
+    replaceIdentifier(body, "kql_" + period->as<ASTFunction>()->name, column);
+    body->setAlias(node->tryGetAlias());
+    node = body;
+}
+
+/// The same for the columns of one select, which can name each other.
+void inlinePeriodColumns(ASTs & columns)
+{
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        std::set<String> aliases;
+        for (size_t j = 0; j < columns.size(); ++j)
+            if (j != i)
+                aliases.insert(columns[j]->tryGetAlias());
+        inlinePeriodColumns(columns[i], aliases);
+    }
 }
 
 /// Kusto's default name for an aggregate result: `count()` becomes `count_`,
@@ -229,6 +271,8 @@ public:
     {
         if (stage > Stage::Where)
             nest();
+        predicate = predicate->clone();
+        inlinePeriodColumns(predicate, {});
 
         if (ASTPtr existing = select->where())
             predicate = makeASTFunction("and", existing, predicate);
@@ -241,6 +285,7 @@ public:
     {
         if (stage >= Stage::Project)
             nest();
+        inlinePeriodColumns(columns);
         select->setExpression(ASTSelectQuery::Expression::SELECT, expressionList(std::move(columns)));
         select->distinct = distinct;
         stage = Stage::Project;
@@ -250,6 +295,7 @@ public:
     {
         if (stage >= Stage::Aggregate)
             nest();
+        inlinePeriodColumns(columns);
         select->setExpression(ASTSelectQuery::Expression::SELECT, expressionList(std::move(columns)));
         if (!group_by.empty())
             select->setExpression(ASTSelectQuery::Expression::GROUP_BY, expressionList(std::move(group_by)));
@@ -258,10 +304,7 @@ public:
 
     void setOrderBy(ASTs order_by)
     {
-        /// A sort key can name an aggregate of the same select, and then the time zone that a period function
-        /// takes from it does not fold into a constant.
-        const bool has_period_function = std::ranges::any_of(order_by, [](const auto & key) { return hasPeriodFunction(*key); });
-        if (stage >= Stage::Order || (stage == Stage::Project && has_period_function))
+        if (stage >= Stage::Order)
             nest();
         select->setExpression(ASTSelectQuery::Expression::ORDER_BY, expressionList(std::move(order_by)));
         stage = Stage::Order;

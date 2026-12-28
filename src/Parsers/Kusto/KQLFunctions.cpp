@@ -111,8 +111,7 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
             inspect(*child);
     };
     inspect(*moment);
-    /// A bare column is repeated too: the lambda is a large part of the cost per row.
-    const bool inline_moment = moment->as<ASTIdentifier>() || (moment_is_constant && moment_size <= 500);
+    const bool inline_moment = moment_is_constant && moment_size <= 500;
 
     if (name == "toStartOfDay")
     {
