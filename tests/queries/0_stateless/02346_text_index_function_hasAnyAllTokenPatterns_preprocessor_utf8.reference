@@ -1,0 +1,9 @@
+hasAnyTokenLike(msg, Été)	16	16	16
+hasAnyTokenLike(msg, CHARG%)	16	16	16
+Parts: 1 | Granules: 2
+Granules: 8/8
+Granules: 2/8
+upperUTF8(lower(msg)): hasAnyTokenLike(msg, chArg%)	16	16	16
+Parts: 1 | Granules: 2
+Granules: 8/8
+Granules: 2/8
