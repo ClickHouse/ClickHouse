@@ -27,12 +27,13 @@ public:
         size_t alignment = 0,
         std::optional<size_t> file_size_ = std::nullopt,
         ThrottlerPtr throttler_ = {},
-        FilesystemReadPrefetchesLogPtr prefetches_log_ = nullptr)
+        FilesystemReadPrefetchesLogPtr prefetches_log_ = nullptr,
+        OpenedFileCache::OpenedFilePtr opened_file = nullptr) /// If set, read this file instead of opening `file_name_`.
         : AsynchronousReadBufferFromFileDescriptor(
             reader_, priority_, -1, buf_size, flags, existing_memory, alignment, file_size_, throttler_, prefetches_log_)
         , file_name(file_name_)
     {
-        file = OpenedFileCache::instance().get(file_name, flags);
+        file = opened_file ? std::move(opened_file) : OpenedFileCache::instance().get(file_name, flags);
         fd = file->getFD();
     }
 

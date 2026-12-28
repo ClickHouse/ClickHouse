@@ -456,7 +456,8 @@ void DiskLocal::prepareRead(
         full_path_string,
         StoredObjects{obj},
         settings,
-        read_hint);
+        read_hint,
+        is_regular_file ? std::optional<PlatformFileVersion>(file_version_info) : std::nullopt);
 
     /// Page cache is incompatible with several local read methods:
     ///   - async methods (io_uring, pread_fake_async, pread_threadpool): the

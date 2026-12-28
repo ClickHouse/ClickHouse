@@ -39,7 +39,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
     std::optional<size_t> read_hint,
     std::optional<size_t> file_size,
     int flags,
-    char * existing_memory)
+    char * existing_memory,
+    std::shared_ptr<OpenedFile> opened_file)
 {
     if (file_size.has_value() && !*file_size)
         return std::make_unique<ReadBufferFromEmptyFile>();
@@ -59,7 +60,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
         try
         {
             std::unique_ptr<MMapReadBufferFromFileWithCache> res;
-            if (file_size)
+            if (opened_file)
+                res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, *opened_file);
+            else if (file_size)
                 res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, filename, 0, *file_size);
             else
                 res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, filename, 0);
@@ -83,7 +86,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
     {
         std::unique_ptr<ReadBufferFromFileBase> res;
 
-        if (settings.local_fs_settings.method == LocalFSReadMethod::read)
+        if (settings.local_fs_settings.method == LocalFSReadMethod::read && !opened_file)
         {
             res = std::make_unique<ReadBufferFromFile>(
                 filename,
@@ -94,7 +97,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 /*file_size=*/ std::nullopt,
                 settings.local_throttler);
         }
-        else if (settings.local_fs_settings.method == LocalFSReadMethod::pread || settings.local_fs_settings.method == LocalFSReadMethod::mmap)
+        else if (settings.local_fs_settings.method == LocalFSReadMethod::read
+            || settings.local_fs_settings.method == LocalFSReadMethod::pread
+            || settings.local_fs_settings.method == LocalFSReadMethod::mmap)
         {
             res = std::make_unique<ReadBufferFromFilePReadWithDescriptorsCache>(
                 filename,
@@ -103,7 +108,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 existing_memory,
                 buffer_alignment,
                 /*file_size=*/ std::nullopt,
-                settings.local_throttler);
+                settings.local_throttler,
+                opened_file);
         }
         else if (settings.local_fs_settings.method == LocalFSReadMethod::io_uring)
         {
@@ -119,7 +125,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 buffer_alignment,
                 /*file_size=*/ std::nullopt,
                 settings.local_throttler,
-                get_prefetches_log());
+                get_prefetches_log(),
+                opened_file);
 #else
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Read method io_uring is only supported in Linux");
 #endif
@@ -137,7 +144,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 buffer_alignment,
                 /*file_size=*/ std::nullopt,
                 settings.local_throttler,
-                get_prefetches_log());
+                get_prefetches_log(),
+                opened_file);
         }
         else if (settings.local_fs_settings.method == LocalFSReadMethod::pread_threadpool)
         {
@@ -152,7 +160,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
                 buffer_alignment,
                 /*file_size=*/ std::nullopt,
                 settings.local_throttler,
-                get_prefetches_log());
+                get_prefetches_log(),
+                opened_file);
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown read method");
@@ -166,7 +175,10 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
     std::unique_ptr<ReadBufferFromFileBase> res;
 
 #if defined(OS_LINUX) || defined(OS_FREEBSD)
-    if (settings.local_fs_settings.direct_io_threshold && estimated_size >= settings.local_fs_settings.direct_io_threshold)
+    const bool use_direct_io = opened_file
+        ? (flags & O_DIRECT) != 0
+        : settings.local_fs_settings.direct_io_threshold && estimated_size >= settings.local_fs_settings.direct_io_threshold;
+    if (use_direct_io)
     {
         /** O_DIRECT
           * The O_DIRECT flag may impose alignment restrictions on the length and address of user-space buffers and the file offset of I/Os.
