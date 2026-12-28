@@ -22,32 +22,34 @@ function timestamps()
 }
 
 # Which thread meets the exception depends on timing, so run the query up to $1 times, but not longer than $2 seconds.
+# Every run must fail with the error $3, which makes the exit code $4.
 function check_reports_error()
 {
-    local runs=$1 deadline=$((SECONDS + $2)) error=$3 reached=0 i code
-    shift 3
+    local runs=$1 deadline=$((SECONDS + $2)) error=$3 expected_code=$4 i code
+    shift 4
     for ((i = 0; i < runs && SECONDS < deadline; ++i)); do
         timeout 120 $CLICKHOUSE_LOCAL "${WRITER_SETTINGS[@]}" "$@" > /dev/null 2> "$STDERR_FILE"
         code=$?
-        # 124 is the timeout, 128 + N is the signal N. The code of MEMORY_LIMIT_EXCEEDED is 241.
-        if ((code >= 124 && code < 160)); then
+        if ((code != expected_code)) || ! grep -q -F "($error)" "$STDERR_FILE"; then
             echo "$error: exit code $code"
             head -c 2000 "$STDERR_FILE"
             echo
             return
         fi
-        grep -q -F "($error)" "$STDERR_FILE" && reached=1
     done
-    ((reached)) && echo "$error: OK" || echo "$error: not reached"
+    echo "$error: OK"
 }
 
 # The exception comes from any allocation, also from one between two columns of a row group.
-check_reports_error 30 30 MEMORY_LIMIT_EXCEEDED \
+# With these format settings the encoder threads allocate less, so the thread that writes meets more of the exceptions.
+check_reports_error 60 40 MEMORY_LIMIT_EXCEEDED 241 \
+    --output_format_parquet_compression_method=none --output_format_parquet_max_dictionary_size=0 \
+    --output_format_parquet_write_page_index=0 --output_format_parquet_write_bloom_filter=0 \
     --max_threads=4 --max_untracked_memory=0 --memory_tracker_fault_probability=0.0001 \
     -q "SELECT number $MORE_COLUMNS FROM numbers(2000) FORMAT Parquet"
 
 # The exception comes from the encoding of one column, in an encoder thread or in the thread that writes.
-check_reports_error 20 20 VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE \
+check_reports_error 20 20 VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE 65 \
     --max_threads=2 \
     -q "SELECT $(timestamps 100) $MORE_COLUMNS FROM numbers(200) FORMAT Parquet"
 
