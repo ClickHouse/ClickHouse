@@ -40,6 +40,30 @@ static inline void copyStringBytes(char * to, const char * from, size_t size)
         memcpy(to, from, size);
 }
 
+#if defined(__aarch64__)
+/// Writes n copies of the len-byte value at src to dst through a block of up to 4 KiB of copies on the stack, so
+/// that the copies to dst read from L1. Not inlined, so that the block does not enlarge the caller's stack frame.
+static NO_INLINE void fillThroughBlock(char * dst, const char * src, size_t len, size_t n)
+{
+    alignas(64) char block[4096];
+    chassert(len <= sizeof(block));
+    const size_t block_size = std::min(n, sizeof(block) / len) * len;
+    memcpy(block, src, len);
+    for (size_t filled = len; filled < block_size;)
+    {
+        const size_t chunk = std::min(filled, block_size - filled);
+        memcpy(block + filled, block, chunk);
+        filled += chunk;
+    }
+    const size_t total = len * n;
+    size_t copied = 0;
+    for (; copied + block_size <= total; copied += block_size)
+        memcpy(dst + copied, block, block_size);
+    if (copied < total)
+        memcpy(dst + copied, block, total - copied);
+}
+#endif
+
 /// Appends `n` copies of a string. The first copy comes from the source. The next ones are made from what is
 /// already written, twice as much each time, until that is a block of `max_block_bytes`; the rest of the run
 /// is copies of this block. So a long run of a short string takes few copies, and what is copied stays in the
@@ -60,9 +84,19 @@ static void appendRepeatedString(ColumnString & col, std::string_view s, size_t 
     if (!total_bytes)
         return;
 
+    char * out = reinterpret_cast<char *>(chars.data()) + pos;
+#if defined(__aarch64__)
+    /// On Graviton the lines just written to `out` are mostly not in L1, so a long run of a value longer than
+    /// 32 bytes is not doubled in place: it goes through a block on the stack.
+    if (s.size() > 32 && s.size() <= 2048 && n >= 16 && total_bytes >= 2048)
+    {
+        fillThroughBlock(out, s.data(), s.size(), n);
+        return;
+    }
+#endif
+
     static constexpr size_t max_block_bytes = 4096;
 
-    char * out = reinterpret_cast<char *>(chars.data()) + pos;
     copyStringBytes(out, s.data(), s.size());
     size_t filled = s.size();
     while (filled < total_bytes && filled < max_block_bytes)
@@ -2180,10 +2214,19 @@ void Dictionary::appendIndexes(const UInt32 * indexes, size_t n, IColumn & out, 
                 accountStringValueFilterRows(n, values_replaced, bytes_skipped);
                 break;
             }
-            size_t total_bytes = 0;
+            /// `n` is not bounded by a page. When a PLAIN page follows dictionary pages, `Reader::readRowsInPage`
+            /// gathers all indexes of the row subgroup at once, so the total size can wrap, and `appendStrings`
+            /// would then write past the allocated chars.
+            const size_t old_bytes = c.getChars().size();
+            size_t new_bytes = old_bytes;
             for (size_t i = 0; i < n; ++i)
-                total_bytes += offsets[indexes[i]] - offsets[ssize_t(indexes[i]) - 1] - 4;
-            appendStrings(c, n, total_bytes, data.data() + data.size(), [&](size_t i)
+            {
+                UInt32 idx = indexes[i];
+                size_t len = offsets[idx] - offsets[ssize_t(idx) - 1] - 4;
+                if (common::addOverflow(new_bytes, len, new_bytes))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Overflow in total size of dictionary-encoded strings");
+            }
+            appendStrings(c, n, new_bytes - old_bytes, data.data() + data.size(), [&](size_t i)
             {
                 UInt32 idx = indexes[i];
                 size_t start = offsets[ssize_t(idx) - 1] + 4; // offsets[-1] is ok because of padding

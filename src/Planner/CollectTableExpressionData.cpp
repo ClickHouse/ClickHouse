@@ -414,7 +414,7 @@ bool hasWatermarkClause(const TableNode & table_node)
     if (!modifiers || !modifiers->hasStream())
         return false;
 
-    return modifiers->getStreamSettings()->time != nullptr;
+    return isEventTimeStream(*modifiers->getStreamSettings());
 }
 
 void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
