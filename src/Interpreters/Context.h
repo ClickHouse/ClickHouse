@@ -1436,7 +1436,6 @@ public:
     StoragePtr getViewSource() const;
     void clearViewSource();
     void ignoreCallerFiltersForViewSource() { view_source_ignores_additional_table_filters = true; }
-    /// Whether `additional_table_filters` do not apply to a read of `storage`.
     bool ignoresAdditionalTableFilters(const IStorage & storage) const;
 
     String getCurrentDatabase() const;
