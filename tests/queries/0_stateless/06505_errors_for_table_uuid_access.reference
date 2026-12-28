@@ -1,0 +1,53 @@
+-- mergeTreeAnalyzeIndexesUUID without a right on the table: one answer
+497: Not enough privileges. There is no table with UUID UUID, or it's necessary to have the grant SELECT on it
+497: Not enough privileges. There is no table with UUID UUID, or it's necessary to have the grant SELECT on it
+0
+-- the UUID of another table after the name of an own table
+57: Table UUID UUID is already used by a database
+60: Table own_db.t (UUID) does not exist
+741: Table own_db.t (UUID) does not match the table that has this UUID
+57: Table UUID UUID is already used by a database
+60: Table own_db.t (UUID) does not exist
+741: Table own_db.t (UUID) does not match the table that has this UUID
+-- the same on a host that runs the query without the user
+57: Table UUID UUID is already used by a database
+60: Table own_db.t (UUID) does not exist
+741: Table own_db.t (UUID) does not match the table that has this UUID
+-- a dictionary without a right on it: one answer
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+-- the same for a UUID in upper case
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+-- the same when the query is stored and executed later without the user
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+497: Not enough privileges. There is no dictionary with UUID UUID, or it's necessary to have the grant dictGet on it
+-- the queries of these users in the query log, and those that have the hidden database in the missing privileges
+1	0
+-- a user with a right on the object gets the result or the exact error
+1
+36: Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: Log
+497: column: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden_db.mt. (Missing permissions: SELECT ON hidden_db.mt, SELECT(a) ON hidden_db.mt)
+60: Table with UUID UUID does not exist
+497: show_all: Not enough privileges. To execute this query, it's necessary to have the grant dictGet ON current_db.`UUID`
+-- the UUID of a temporary table is like a UUID that no table has
+1	tmp
+60: Table with UUID UUID does not exist
+-- a user with a right on the dictionary
+36: Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: Dictionary
+1	one
+1	1
+2	0
+1	one
+-- SELECT on this table is given to everyone, without SHOW TABLES
+36: Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: SystemOne
+-- SHOW DICTIONARIES on the database shows its dictionary and not its table
+36: Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: Dictionary
+497: Not enough privileges. There is no table with UUID UUID, or it's necessary to have the grant SELECT on it
+-- distributed index analysis: the replica runs the function as the user, who needs SELECT on the whole table
+1000	499500
+reader	1	0
+1000	499500
+column	1	1
