@@ -13,10 +13,10 @@
 namespace DB
 {
 
-/// The `limit` groups with the largest counts, kept up to date while the counts grow, so that no pass over all the
-/// counted groups selects them afterwards. Counts only grow, so the smallest count of a full top only rises: an
-/// update whose count does not exceed it cannot change the top and costs one comparison. A growing count leaves
-/// the smallest counts, so an ascending order cannot be kept this way.
+/// Tracks the `limit` largest counts as they grow. A single sort key needs no further pass.
+/// With more sort keys, the caller scans the final counts for ties at `minCount`.
+/// The smallest count of a full top can only rise, so an update at or below it costs one comparison.
+/// A growing count can leave the smallest counts, so an ascending order cannot be kept this way.
 ///
 /// The caller keeps the count of every group in a 64-bit word and passes the word to `update` after each growth.
 /// The low `count_bits` bits hold the count. The high bits belong to the top and are zero in the word of a new
@@ -39,11 +39,6 @@ public:
         UInt64 count;
     };
 
-    /// The index bits hold every index of the largest limit plus one, and the count bits more rows than an
-    /// aggregation reads.
-    static constexpr size_t count_bits = 64 - std::bit_width(max_limit);
-    static constexpr UInt64 count_mask = (UInt64{1} << count_bits) - 1;
-
     explicit GrowingCountTopK(size_t limit_)
         : limit(limit_)
     {
@@ -65,18 +60,30 @@ public:
     template <bool copy_key>
     void ALWAYS_INLINE update(UInt64 & word, const Key & key, UInt64 hash)
     {
-        const UInt64 count = word & count_mask;
+        const UInt64 count = countOf(word);
+
         /// Until the top is full, `min_count` is zero, so every count enters, being positive.
         chassert(count > 0);
         if (count > min_count)
             enter<copy_key>(word, count, key, hash);
     }
 
+    /// Reads the count even when the word still holds the index of an evicted group.
+    [[nodiscard]] static UInt64 countOf(UInt64 word) { return word & count_mask; }
+
+    /// The smallest count in a full heap, or zero until it fills.
+    [[nodiscard]] UInt64 minCount() const { return min_count; }
+
     /// The groups with the `limit` largest counts so far, or all of them while there are fewer, in no particular
     /// order. Which of the groups with equal counts at the smallest are kept is unspecified.
     [[nodiscard]] const std::vector<Group> & getGroups() const { return groups; }
 
 private:
+    /// The index bits hold every index of the largest limit plus one, and the count bits more rows than an
+    /// aggregation reads.
+    static constexpr size_t count_bits = 64 - std::bit_width(max_limit);
+    static constexpr UInt64 count_mask = (UInt64{1} << count_bits) - 1;
+
     template <bool copy_key>
     NO_INLINE void enter(UInt64 & word, UInt64 count, const Key & key, UInt64 hash)
     {
