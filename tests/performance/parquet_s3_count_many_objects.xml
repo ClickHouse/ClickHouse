@@ -1,5 +1,5 @@
 <test requires_s3="1">
-    <!-- count() over 1000 small Parquet objects reads only the footer of each one, so it measures how many footer reads are in flight. -->
+    <!-- count(), min / max from statistics and a filter that prunes every file read only the footer of each of 1000 small Parquet objects, so they measure how many footer reads are in flight. -->
     <!-- A compressed file has no random access, so its count reads the whole file and the source keeps one reader ahead. -->
     <settings>
         <use_cache_for_count_from_files>0</use_cache_for_count_from_files>
@@ -22,5 +22,7 @@
     <fill_query>SELECT throwIf(count() != 8 OR sum(num_rows) != 16000000) FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects_zst/*.parquet.zst', format = ParquetMetadata)</fill_query>
 
     <query>SELECT count() FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects/*.parquet', format = Parquet) SETTINGS max_threads = {threads}</query>
+    <query>SELECT count() FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects/*.parquet', format = Parquet) WHERE x > 1000000 SETTINGS max_threads = 4</query>
+    <query>SELECT min(x), max(x) FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects/*.parquet', format = Parquet) SETTINGS max_threads = 4</query>
     <query>SELECT count() FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects_zst/*.parquet.zst', format = Parquet) SETTINGS max_threads = 4</query>
 </test>

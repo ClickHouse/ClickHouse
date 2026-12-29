@@ -157,7 +157,9 @@ public:
         /// that have it, which take the files of the same iterator, see `createReaderAhead`.
         ReadersAheadPtr readers_ahead_ = nullptr,
         /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
-        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr,
+        /// See `footerReadAheadDepth`.
+        bool may_read_only_footers_ = false);
 
     ~StorageObjectStorageSource() override;
 
@@ -255,8 +257,8 @@ protected:
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
-    /// How many readers per source are created ahead to read the row counts of the next files; 0 if no count is read ahead.
-    const size_t count_read_ahead_depth;
+    /// How many readers per source are created ahead to read the footers of the next files; 0 if no footer is read ahead.
+    const size_t footer_read_ahead_depth;
     const size_t readers_ahead_per_source;
     const std::shared_ptr<ThreadPool> create_reader_pool;
     /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
@@ -384,7 +386,7 @@ protected:
     void writePendingTopKQueryConditionCacheEntries();
 
     std::future<ReaderHolder> createReaderAsync();
-    size_t countReadAheadDepth(bool shared_create_reader_pool) const;
+    size_t footerReadAheadDepth(bool may_read_only_footers, bool shared_create_reader_pool) const;
 
     /// Adds the matching row groups of a split object's bucket; the source finishing the last bucket writes the cache entry.
     void finishReadingSplitObjectBucket(
@@ -401,7 +403,7 @@ protected:
     ///
     /// There are at most as many of these readers as there are sources with a reader, as if every source
     /// had the reader of its own next file, and a source creates one at a time. Both limits are
-    /// `readers_ahead_per_source` times higher if the readers read the row counts ahead.
+    /// `readers_ahead_per_source` times higher if the readers read footers ahead.
     /// Returns false if no reader may be created ahead now.
     bool createReaderAhead();
     /// Calls `createReaderAhead` up to `readers_ahead_per_source` times.

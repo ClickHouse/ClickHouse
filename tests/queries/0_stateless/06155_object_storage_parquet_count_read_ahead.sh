@@ -2,7 +2,7 @@
 # Tags: no-fasttest
 # Tag no-fasttest: requires S3
 
-# `count()` over Parquet objects in object storage reads the row counts of several next files ahead.
+# `count()`, `min` / `max` from statistics and filters over Parquet objects in object storage read the footers of several next files ahead.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -39,6 +39,13 @@ COUNT="use_cache_for_count_from_files = 0, use_parquet_metadata_cache = 0, optim
 QUERY="SELECT count() FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') SETTINGS ${COUNT}, max_threads = 1;
 SELECT count() FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') SETTINGS ${COUNT}, max_threads = 3;
 SELECT count() FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') SETTINGS use_cache_for_count_from_files = 0, use_parquet_metadata_cache = 1, optimize_count_from_files = 1, optimize_trivial_count_query = 1, max_threads = 1;"
+# The filters prune all files / six of the ten files.
+QUERY+="SELECT count() FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') WHERE x > 1000 SETTINGS ${COUNT}, max_threads = 3;
+SELECT count(), sum(x) FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') WHERE x > 104 SETTINGS ${COUNT}, max_threads = 3;
+SELECT min(x), max(x) FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') SETTINGS ${COUNT}, max_threads = 1;"
+# One stream with a filter keeps the order of the files.
+QUERY+="SELECT groupArray(_file) = arraySort(groupArray(_file)) FROM (SELECT _file FROM s3(s3_conn, filename = '${DIR}/count/*.parquet') WHERE x = 5)
+SETTINGS ${COUNT}, max_threads = 1, input_format_parquet_preserve_order = 1, enable_parallel_replicas = 0;"
 # Fewer files than readers ahead: a reader that found no file does not end the read.
 for _ in 1 2 3 4 5; do
     QUERY+="SELECT count() FROM s3(s3_conn, filename = '${DIR}/count/{0,1}.parquet') SETTINGS ${COUNT}, max_threads = 1;"

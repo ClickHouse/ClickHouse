@@ -893,7 +893,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_,
     ReadersAheadPtr readers_ahead_,
-    RowsToReadTotalPtr rows_to_read_total_)
+    RowsToReadTotalPtr rows_to_read_total_,
+    bool may_read_only_footers_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -909,8 +910,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
     , read_from_format_info(info)
-    , count_read_ahead_depth(countReadAheadDepth(shared_create_reader_pool_ != nullptr))
-    , readers_ahead_per_source(std::max<size_t>(count_read_ahead_depth, 1))
+    , footer_read_ahead_depth(footerReadAheadDepth(may_read_only_footers_, shared_create_reader_pool_ != nullptr))
+    , readers_ahead_per_source(std::max<size_t>(footer_read_ahead_depth, 1))
     , create_reader_pool(
           shared_create_reader_pool_
               ? shared_create_reader_pool_
@@ -3532,7 +3533,7 @@ std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource
     return create_reader_scheduler([=, this]
     {
         SCOPE_EXIT({ num_readers_being_created_ahead.fetch_sub(1, std::memory_order_relaxed); });
-        return createReader(/* prefetch_input_format */ true, /* prefetch_row_count */ count_read_ahead_depth > 0);
+        return createReader(/* prefetch_input_format */ true, /* prefetch_row_count */ footer_read_ahead_depth > 0);
     }, Priority{});
 }
 
@@ -3563,9 +3564,9 @@ bool usesStorageConnections(const IObjectStorage & object_storage)
 
 }
 
-size_t StorageObjectStorageSource::countReadAheadDepth(bool shared_create_reader_pool) const
+size_t StorageObjectStorageSource::footerReadAheadDepth(bool may_read_only_footers, bool shared_create_reader_pool) const
 {
-    if (!count_in_one_chunk || shared_create_reader_pool || !usesStorageConnections(*object_storage) || configuration->isDataLakeConfiguration()
+    if (!may_read_only_footers || shared_create_reader_pool || !usesStorageConnections(*object_storage) || configuration->isDataLakeConfiguration()
         || Poco::toLower(configuration->format) != "parquet" || !allFilesHaveRandomAccess(*configuration, read_context, format_settings))
         return 0;
 
