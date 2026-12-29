@@ -1,6 +1,7 @@
 #pragma once
 
-#include <unordered_map>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
@@ -32,9 +33,9 @@ private:
         bool is_finished = false;
     };
 
-    std::vector<PortsData> ports_data;
-    std::unordered_map<const InputPort *, PortsData *> input_port_to_data;
-    std::unordered_map<const OutputPort *, PortsData *> output_port_to_data;
+    VectorWithMemoryTracking<PortsData> ports_data;
+    UnorderedMapWithMemoryTracking<const InputPort *, PortsData *> input_port_to_data;
+    UnorderedMapWithMemoryTracking<const OutputPort *, PortsData *> output_port_to_data;
     size_t num_finished_port_pairs = 0;
 
 public:
@@ -49,6 +50,8 @@ public:
 
     InputPort & getInputPort() { return inputs.front(); }
     OutputPort & getOutputPort() { return outputs.front(); }
+    InputPort & getPairedInputPort(const OutputPort & output) { return *output_port_to_data.at(&output)->input_port; }
+    UInt64 getOffset() const { return offset; }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
 };

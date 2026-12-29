@@ -269,7 +269,7 @@ private:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -575,8 +575,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 
@@ -794,7 +794,7 @@ private:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -1051,8 +1051,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 

@@ -30,7 +30,7 @@ int mainEntryExampleKerberosInit(int argc, char ** argv)
     if (argc == 4)
         cache_name = argv[3];
 
-    Poco::AutoPtr<Poco::ConsoleChannel> app_channel(new Poco::ConsoleChannel(std::cerr));
+    Poco::AutoPtr<Poco::ConsoleChannel> app_channel(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(app_channel);
     Poco::Logger::root().setLevel("trace");
 
