@@ -483,9 +483,9 @@ bool Prefetcher::hasIncidentalRangesNear(const VectorWithMemoryTracking<std::pai
         size_t next = std::upper_bound(own.begin(), own.end(), range.start,
             [](size_t offset, const std::pair<size_t, size_t> & own_range) { return offset < own_range.first; }) - own.begin();
         bool is_own = next > 0 && range.end <= max_end[next - 1];
-        bool near = (next > 0 && range.start < max_end[next - 1] + min_bytes_for_seek)
+        bool is_near = (next > 0 && range.start < max_end[next - 1] + min_bytes_for_seek)
             || (next < own.size() && own[next].first < range.end + min_bytes_for_seek);
-        if (near && !is_own)
+        if (is_near && !is_own)
             return true;
     }
     return false;
