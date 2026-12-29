@@ -49,7 +49,7 @@ struct AIAgentHooks
     /// restrictive limits. Returns a text summary of the outcome for the model.
     std::function<String(const String & query, bool readonly, bool allow_schema_access)> run_visible;
 
-    /// Ask the user to confirm running a query. Returns false when declined.
+    /// Show the query and ask the user to confirm it, unless they have allowed all queries of the session. Returns false when declined.
     std::function<bool(const String & query)> confirm_query;
 
     /// Decide whether the agent may run a query through the confirmed tool in the current session

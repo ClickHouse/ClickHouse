@@ -887,6 +887,10 @@ protected:
     std::shared_ptr<QueryContextBuffer> ai_query_context;
     /// Whether the user has acknowledged AI provider usage
     bool ai_provider_acknowledged = false;
+    /// Set by the answer "yolo" to the confirmation of a query of the agent: the later ones run
+    /// without asking. Belongs to the session with the server, so a reconnect clears it (see
+    /// `resetServerSessionCaches`).
+    bool ai_run_queries_without_asking = false;
     /// Whether the AI API key was inferred from environment
     bool ai_inferred_from_env = false;
     /// Set when the client connected to the server again while an AI agent exists: its conversation
