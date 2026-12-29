@@ -74,4 +74,4 @@ Then run one of your Functions. Its logs arrive in the same source. For containe
 - **The test log doesn't arrive.** Check that the push URL has nothing after the port, and that the Secret's key is `OTEL_HEADER_authorization` with the value `Bearer`, a space, and your API key.
 - **Audit logs don't arrive.** Exporting them needs Modal's Enterprise plan.
 
-This guide covers logs and metrics. Modal doesn't export traces; to send your own spans, see [Custom metrics](https://modal.com/docs/guide/otel-integration#custom-metrics) in the Modal docs.
+This guide covers logs and metrics. Modal doesn't export traces. Modal can turn on custom metrics for your workspace on request, and then you can send your own metrics and spans. See [Custom metrics](https://modal.com/docs/guide/otel-integration#custom-metrics) in the Modal docs.
