@@ -191,7 +191,7 @@ private:
     AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
-    /// Streams of the multi-block scoring tokens.
+    /// Streams of the scoring tokens.
     /// Separate from `postings_streams` to avoid sharing and extra seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> scoring_postings_streams;
 

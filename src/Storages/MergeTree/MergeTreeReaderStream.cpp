@@ -417,6 +417,14 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
     return data_buffer;
 }
 
+UInt64 MergeTreeReaderStream::getPositionInFile() const
+{
+    if (!plain_file_buffer)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in file is defined only for an initialized stream of uncompressed data");
+
+    return plain_file_buffer->getPosition();
+}
+
 MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t column_position)
 {
     /// All marks of an empty file point to its beginning, so don't load them.

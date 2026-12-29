@@ -159,7 +159,7 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
-    /// Flat postings of one posting-list block (sorted row ids and per-row term frequencies), decoded for BM25 scoring.
+    /// Flat postings of an uncompressed posting list (sorted row ids and per-row term frequencies), decoded for BM25 scoring.
     ScoringPostings = 3,
     /// Weights of one segment of a compressed posting list with scoring, read by the BM25 scoring cursor.
     SegmentWeights = 4,
@@ -167,7 +167,7 @@ enum class TextIndexPostingsCacheKind : UInt8
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - ScoringPostingsPtr:    flat sorted row ids of one posting-list block with their term frequencies (BM25 scoring);
+///   - ScoringPostingsPtr:    flat sorted row ids of an uncompressed posting list with their term frequencies (BM25 scoring);
 ///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor);
 ///   - PostingListSegmentWeightsPtr: the weights of one segment of a compressed posting list with scoring (BM25 scoring cursor);
 ///   - PODArrayPtr:           a sorted array of row ids of a phrase-search result.

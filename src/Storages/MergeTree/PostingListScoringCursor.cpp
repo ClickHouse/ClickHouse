@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <IO/ReadBuffer.h>
 
 namespace ProfileEvents
 {
@@ -83,7 +82,7 @@ void PostingListScoringCursor::prepareSegment(size_t segment_idx)
 
     if (!postings_cache)
     {
-        current_weights = std::make_shared<PostingListSegmentWeights>(buildSegmentWeights());
+        current_weights = std::make_shared<PostingListSegmentWeights>(readPostingListSegmentWeights(*stream, *current_segment));
         return;
     }
 
@@ -92,56 +91,10 @@ void PostingListScoringCursor::prepareSegment(size_t segment_idx)
 
     auto cell = postings_cache->getOrSet(key, [&]
     {
-        return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<PostingListSegmentWeights>(buildSegmentWeights()));
+        return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<PostingListSegmentWeights>(readPostingListSegmentWeights(*stream, *current_segment)));
     });
 
     current_weights = std::get<PostingListSegmentWeightsPtr>(cell->value);
-}
-
-PostingListSegmentWeights PostingListScoringCursor::buildSegmentWeights() const
-{
-    const auto & segment = *current_segment;
-
-    /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
-    const UInt64 arrays_bytes = 2 * segment.block_count;
-    const UInt64 max_weights_bytes = arrays_bytes + segment.block_count * weights_codec->maxBlockBytes();
-
-    if (segment.weights_bytes < arrays_bytes || segment.weights_bytes > max_weights_bytes)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in scoring posting list cursor: weights of {} bytes are not in the range [{}, {}] for {} row ids",
-            segment.weights_bytes, arrays_bytes, max_weights_bytes, segment.doc_count);
-    }
-
-    PostingListSegmentWeights weights;
-    weights.buffer.resize(segment.weights_bytes);
-    weights.block_offsets.resize(segment.block_count);
-
-    stream->seekToMark({segment.weights_offset_in_file, 0});
-    stream->getDataBuffer()->readStrict(reinterpret_cast<char *>(weights.buffer.data()), segment.weights_bytes);
-
-    /// The weights blocks have no index: their offsets follow from the sizes of the blocks.
-    std::span<const std::byte> blocks(reinterpret_cast<const std::byte *>(weights.buffer.data()), segment.weights_bytes - arrays_bytes);
-    size_t offset = 0;
-
-    for (size_t block_idx = 0; block_idx < segment.block_count; ++block_idx)
-    {
-        size_t count = IPostingListBlockCodec::BLOCK_SIZE;
-        if (block_idx == segment.block_count - 1 && segment.tail_size > 0)
-            count = segment.tail_size;
-
-        weights.block_offsets[block_idx] = offset;
-        offset += weights_codec->skipBlock(blocks, count);
-    }
-
-    if (!blocks.empty())
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in scoring posting list cursor: {} bytes are left after the weights blocks of {} row ids",
-            blocks.size(), segment.doc_count);
-    }
-
-    return weights;
 }
 
 void PostingListScoringCursor::decodeBlock(size_t block_idx)

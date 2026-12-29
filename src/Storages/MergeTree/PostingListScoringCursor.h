@@ -56,16 +56,13 @@ public:
     [[nodiscard]] Float32 segmentMaxScore(const BM25Weight & w) const;
 
 protected:
-    /// Also points `current_weights` at the weights of the segment (from the cache or `buildSegmentWeights`).
+    /// Also points `current_weights` at the weights of the segment (from the cache or `readPostingListSegmentWeights`).
     void prepareSegment(size_t segment_idx) override;
 
     /// Decodes postings from the packed block into `decoded_values` and term frequencies into `decoded_tfs`.
     void decodeBlock(size_t block_idx) override;
 
 private:
-    /// Reads the weights of the current segment from `stream` and finds the offsets of their blocks.
-    [[nodiscard]] PostingListSegmentWeights buildSegmentWeights() const;
-
     /// Codec of the weights blocks of the current segment, created for the codec of its row ids, `weights_codec_type`.
     std::unique_ptr<IPostingListWeightsCodec> weights_codec;
     IPostingListCodec::Type weights_codec_type = IPostingListCodec::Type::None;

@@ -448,30 +448,17 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
     if (!postings_serialization.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Postings serialization is not set");
 
-    if (token_info.offsets.size() == 1)
-    {
-        /// Decoded with the term frequencies during the analysis of the granule (`MergeTreeIndexGranuleText::analyzePostings`).
-        auto scoring_postings = granule->getScoringPostings(token_info.offsets[0]);
-
-        if (!scoring_postings)
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Postings of the scoring token '{}' were not decoded during the analysis of the text index '{}'",
-                token, index_read_task.index.index->index.name);
-        }
-
-        if (scoring_postings->row_ids.empty())
-            return nullptr;
-
-        return std::make_shared<PostingListScoringCursor>(std::move(scoring_postings), score_doc_lengths.get());
-    }
-
-    if (!(token_info.header & PostingsSerialization::Flags::IsCompressed))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected scoring token '{}': multi-block postings must be compressed", token);
-
     auto [stream_it, inserted] = scoring_postings_streams.try_emplace(token);
     if (inserted)
         stream_it->second = makePostingsStream(token_info);
+
+    /// Only a compressed posting list has a block index. An uncompressed one is short, so it is decoded in whole.
+    if (!PostingsSerialization::hasBlockIndex(token_info))
+    {
+        auto scoring_postings = MergeTreeIndexGranuleText::readScoringPostings(
+            *stream_it->second, *deserialization_state, token_info, *postings_serialization, granule->getIndexIdForCaches());
+        return std::make_shared<PostingListScoringCursor>(std::move(scoring_postings), score_doc_lengths.get());
+    }
 
     return std::make_shared<PostingListScoringCursor>(
         *stream_it->second, token_info, score_doc_lengths.get(), condition_text->postingsCache().get(), granule->getIndexIdForCaches());
@@ -1028,8 +1015,7 @@ std::vector<PostingListPtr> MergeTreeReaderTextIndex::readPostingsBlocksForToken
                 token_info,
                 block_idx,
                 postings_serialization.value(),
-                granule->getIndexIdForCaches(),
-                /*with_term_frequencies=*/ false).postings;
+                granule->getIndexIdForCaches());
         }
 
         result.push_back(it->second);

@@ -133,7 +133,7 @@ struct MergeTreeIndexTextParams
 using PostingList = roaring::Roaring;
 using PostingListPtr = std::shared_ptr<PostingList>;
 
-/// Flat postings of one posting-list block decoded for BM25 scoring.
+/// Flat postings of a short uncompressed posting list decoded for BM25 scoring.
 /// Sorted row ids and per-row term frequencies (parallel arrays).
 struct ScoringPostings
 {
@@ -148,8 +148,7 @@ struct ScoringPostings
     }
 };
 
-/// The decoded flat postings are immutable and shared between the postings cache,
-/// the granules and the scoring cursors.
+/// The decoded flat postings are immutable and shared between the postings cache and the scoring cursors.
 using ScoringPostingsPtr = std::shared_ptr<const ScoringPostings>;
 
 /// Builds per-row term frequencies of one token during the index build, parallel to the posting-list builder's
@@ -567,28 +566,21 @@ public:
 
     [[nodiscard]] const TextIndexScoringStats & getTextIndexScoringStats() const { return scoring_stats; }
 
-    struct PostingsBlock
-    {
-        PostingListPtr postings;
-        /// Set only when the block is read with the term frequencies.
-        ScoringPostingsPtr scoring;
-    };
-
-    /// Reads a single posting-list block, through the postings cache. With `with_term_frequencies`, the block
-    /// is decoded to the flat array of row ids with their per-row term frequencies (the input of BM25 scoring)
-    /// and the bitmap is derived from it in the same pass.
-    static PostingsBlock readPostingsBlock(
+    static PostingListPtr readPostingsBlock(
         MergeTreeIndexReaderStream & stream,
         MergeTreeIndexDeserializationState & state,
         const TokenPostingsInfo & token_info,
         size_t block_idx,
         PostingsSerialization & postings_serialization,
-        const String & index_id_for_caches,
-        bool with_term_frequencies);
+        const String & index_id_for_caches);
 
-    /// Flat postings with term frequencies of the single-block token whose block starts at `offset_in_file`,
-    /// decoded during the analysis of a granule for a query computing `bm25()`. Null if not decoded.
-    [[nodiscard]] ScoringPostingsPtr getScoringPostings(UInt64 offset_in_file) const;
+    /// Reads an uncompressed posting list with its term frequencies through the postings cache.
+    static ScoringPostingsPtr readScoringPostings(
+        MergeTreeIndexReaderStream & stream,
+        MergeTreeIndexDeserializationState & state,
+        const TokenPostingsInfo & token_info,
+        PostingsSerialization & postings_serialization,
+        const String & index_id_for_caches);
 
 private:
     /// Reads dictionary blocks and analyzes them for tokens.
@@ -631,9 +623,6 @@ private:
     TextIndexScoringKind scoring = TextIndexScoringKind::None;
     /// Per-part statistics for BM25 scoring, read from the text index header.
     TextIndexScoringStats scoring_stats;
-    /// Flat postings with term frequencies of the single-block tokens decoded during the analysis
-    /// for the scoring cursors of the query, keyed by the block's offset in the postings file.
-    AbslFlatHashMap<UInt64, ScoringPostingsPtr> scoring_postings_by_offset;
 };
 
 /// The header of the text index of a data part and the infos of the looked up tokens present in its dictionary.
