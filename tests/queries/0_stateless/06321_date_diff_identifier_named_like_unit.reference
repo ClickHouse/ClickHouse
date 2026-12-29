@@ -1,0 +1,17 @@
+1
+1
+86400
+1
+2026-01-02 00:00:00	2026-01-02 00:00:00
+24	1440
+SELECT dateDiff("second", a, b)	SELECT dateDiff(`second`, a, b)	1
+SELECT DATE_DIFF(`D`, a, b)	SELECT dateDiff(`D`, a, b)	1
+SELECT dateDiff(("m"), a, b)	SELECT dateDiff(`m`, a, b)	1
+SELECT dateDiff("s", a)	SELECT dateDiff(`s`, a)	1
+SELECT dateDiff("s" AS x, a, b)	SELECT dateDiff(s AS x, a, b)	1
+SELECT dateDiff("second" + 1, a, b)	SELECT dateDiff(second + 1, a, b)	1
+SELECT dateDiff("second".x, a, b)	SELECT dateDiff(second.x, a, b)	1
+SELECT dateDiff(second, a, b)	SELECT dateDiff(\'second\', a, b)	1
+SELECT dateDiff(d.x, a, b) FROM t AS d	SELECT dateDiff(d.x, a, b)\nFROM t AS d	1
+SELECT dateAdd(d.x, 1) FROM t AS d	SELECT plus(d.x, 1)\nFROM t AS d	1
+459	459

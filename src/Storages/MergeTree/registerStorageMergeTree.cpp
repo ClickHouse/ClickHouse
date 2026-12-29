@@ -21,6 +21,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/typeid_cast.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -90,6 +91,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString disk;
     extern const MergeTreeSettingsString marks_compression_codec;
     extern const MergeTreeSettingsString primary_key_compression_codec;
+    extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsString storage_policy;
     extern const MergeTreeSettingsBool table_readonly;
 }
@@ -110,6 +112,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ILLEGAL_STATISTICS;
     extern const int NOT_IMPLEMENTED;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 
@@ -457,13 +460,17 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 
         if (arg_cnt - arg_num == 3)
-            result.sample_by = args.engine_args[arg_num++];
+        {
+            result.sample_by = args.engine_args[arg_num];
+            ++arg_num;
+        }
 
         result.order_by = args.engine_args[arg_num];
     }
@@ -488,6 +495,12 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     auto context = Context::createCopy(args.getLocalContext());
     context->setAnalyzingBackgroundExpressions(true);
 
+    /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+    /// `dynamic_throw_on_type_mismatch`. The keys, skip indices and projections are built the same way here,
+    /// or the table could not be loaded after a restart. TTL keeps its own handling and is outside of this mode.
+    std::optional<TypeMismatchStrictnessOverride> strictness_of_loading;
+    strictness_of_loading.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+
     const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
     const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
     const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
@@ -500,6 +513,9 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
             index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
     for (const auto & projection : expressions->projections)
         ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
+
+    strictness_of_loading.reset();
+
     for (const auto & column_ttl : expressions->column_ttls)
         TTLDescription::getTTLFromAST(column_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
 
@@ -1080,11 +1096,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// what a dynamic disk may do, such as using the server's own credentials
-        /// (setting `s3_allow_server_credentials_in_user_queries`).
+        /// what a dynamic disk may do, such as using an `include` (setting `dynamic_disk_allow_include`)
+        /// or the server's own credentials (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally relaxed because the disk configuration was already validated when the
+        /// intentionally skipped or relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
@@ -1404,6 +1420,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !is_stored_definition)
         MergeTreeData::checkVectorSimilarityIndexIsAllowed(merging_params, *storage_settings);
 
+    /// Not for a `RESTORE`, so that a backup of a table with such a structure stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && (*storage_settings)[MergeTreeSetting::share_nested_offsets])
+        MergeTreeData::checkSimpleAggregateFunctionArraysInNested(merging_params.mode, metadata.columns, nullptr);
+
     if (arg_num != arg_cnt)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong number of engine arguments.");
 
@@ -1470,15 +1491,38 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             create_query_zk_retries_info);
     }
 
-    return std::make_shared<StorageMergeTree>(
-        args.table_id,
-        args.relative_data_path,
-        metadata,
-        args.mode,
-        context,
-        date_column_name,
-        merging_params,
-        std::move(storage_settings));
+    /// A new construction reloads the metadata of readonly disks, so it loads a newer state of the table that owns the directory.
+    auto all_disks_are_readonly = [&]
+    {
+        const auto & disk = (*storage_settings)[MergeTreeSetting::disk];
+        auto storage_policy = disk.changed ? context->getStoragePolicyFromDisk(disk)
+                                           : context->getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        return std::ranges::all_of(storage_policy->getDisks(), [](const DiskPtr & d) { return d->isReadOnly(); });
+    };
+
+    static constexpr size_t max_tries = 5;
+    for (size_t try_no = 1;; ++try_no)
+    {
+        try
+        {
+            return std::make_shared<StorageMergeTree>(
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                args.mode,
+                context,
+                date_column_name,
+                merging_params,
+                std::make_unique<MergeTreeSettings>(*storage_settings));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST || try_no == max_tries || !all_disks_are_readonly())
+                throw;
+            LOG_INFO(
+                getLogger("registerStorageMergeTree"), "{} Loading the table again, attempt {} of {}", e.message(), try_no + 1, max_tries);
+        }
+    }
 }
 
 
@@ -1495,8 +1539,13 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_unique_key = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        .supports_drop_without_loading = true,
+        /// Only the first argument, the name of a Graphite config, can be computed. Then come column names and the key
+        /// expressions over the columns of the deprecated syntax, which the engine does not evaluate.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 1; },
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -2063,8 +2112,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [like](/reference/functions/regular-functions/string-search-functions#like)                                                              | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
 | [notLike](/reference/functions/regular-functions/string-search-functions#notLike)                                                        | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✗    |
 | [match](/reference/functions/regular-functions/string-search-functions#match)                                                            | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
+| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
+| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
 | [multiSearchAny](/reference/functions/regular-functions/string-search-functions#multiSearchAny)                                          | ✗           | ✗      | ✔          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyUTF8](/reference/functions/regular-functions/string-search-functions#multiSearchAnyUTF8)                                  | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyCaseInsensitive](/reference/functions/regular-functions/string-search-functions#multiSearchAnyCaseInsensitive)            | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
@@ -2081,6 +2130,7 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [has](/reference/functions/regular-functions/array-functions#has)                                                                            | ✔           | ✔      | ✔          | ✔          | ✔            | ✔            | ✔    |
 | [hasAny](/reference/functions/regular-functions/array-functions#hasAny)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
 | [hasAll](/reference/functions/regular-functions/array-functions#hasAll)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
+| [hasSubstr](/reference/functions/regular-functions/array-functions#hasSubstr)                                                                | ✗           | ✗      | ✗          | ✗          | ✔            | ✗            | ✗    |
 | [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken)                                                      | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenOrNull](/reference/functions/regular-functions/string-search-functions#hasTokenOrNull)                                          | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenCaseInsensitive (`*`)](/reference/functions/regular-functions/string-search-functions#hasTokenCaseInsensitive)                  | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✗    |
@@ -2097,6 +2147,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 Functions with a constant argument that is less than ngram size can't be used by `ngrambf_v1` for query optimization.
 
 (*) For `hasTokenCaseInsensitive` and `hasTokenCaseInsensitiveOrNull` to be effective, the `tokenbf_v1` index must be created on lowercased data, for example `INDEX idx (lower(str_col)) TYPE tokenbf_v1(512, 3, 0)`.
+
+(**) For `bloom_filter`, only supported on `Array` columns.
 
 <Note>
 Bloom filters can have false positive matches, so the `ngrambf_v1`, `tokenbf_v1`, `sparse_grams`, and `bloom_filter` indexes can not be used for optimizing queries where the result of a function is expected to be false.
@@ -2182,6 +2234,8 @@ Projections are stored inside the part directory. It's similar to an index but c
 1. Check if the projection can be used to answer the given query, that is, it generates the same answer as querying the base table.
 2. Select the best feasible match, which contains the least granules to read.
 3. The query pipeline which uses projections will be different from the one that uses the original parts. If the projection is absent in some parts, we can add the pipeline to "project" it on the fly.
+
+A projection with `GROUP BY` can answer a query whose keys and filter are expressions of the keys of the projection. A key that is a `DateTime` column `t` rounded to a unit of time, such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)`, also answers a query with a function that has one value over every unit: the same unit in another form, such as `CAST(t AS Date)` for the key `toStartOfDay(t)`, or a larger unit, such as `toStartOfHour(t)` and `toDate(t)` for the key `toStartOfMinute(t)`, or `toYear(t)` for the key `toStartOfMonth(t)`. It also answers a query that compares `t` with a boundary between the units, such as `t >= '2024-03-01 10:00:00'` for the key `toStartOfHour(t)`. The key must specify the time zone in the column type or as a literal argument. The planner checks whether the function has one value over every unit in the relevant time zones. See `optimize_use_projection_time_keys` for the conditions.
 
 ## Concurrent data access {#concurrent-data-access}
 
@@ -4713,11 +4767,14 @@ This is a very inefficient way to select data. Don't use it for large tables.
         .related = {"MergeTree", "CollapsingMergeTree", "ReplicatedVersionedCollapsingMergeTree"}});
 
     features.supports_replication = true;
+    features.supports_drop_without_loading = false;
     features.supports_deduplication = true;
     features.supports_schema_inference = true;
     features.supports_unique_key = false;
     /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
     features.supports_temporary = false;
+    /// The same after the ZooKeeper path and the replica name.
+    features.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; };
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(

@@ -80,6 +80,7 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Interpreters/SystemLogDefaultFlushPolicy.h>
 
@@ -973,7 +974,7 @@ void SystemLogImpl::savingThreadFunction()
 }
 
 
-void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end)
+void SystemLogImpl::flushImpl(SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end)
 {
     auto component_guard = Coordination::setCurrentComponent("SystemLog::flushImpl");
     Stopwatch stopwatch;
@@ -1030,9 +1031,9 @@ void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64
         MutableColumns columns = block.mutateColumns();
 
         for (auto & column : columns)
-            column->reserve(to_flush.size());
+            column->reserve(flush_size);
 
-        to_flush.appendToBlock(columns);
+        to_flush.moveToBlock(columns);
 
         block.setColumns(std::move(columns));
         prepare_insert_data_to_block = stopwatch.elapsedMilliseconds();
@@ -1088,7 +1089,7 @@ void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64
         ProfileEvents::increment(ProfileEvents::SystemLogErrorOnFlush);
         SystemLogMetrics::onFlushFailure(table_id.getDatabaseName(), table_id.getTableName(), flush_size);
         tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Failed to flush system log {} with {} entries up to offset {}",
-            table_id.getNameForLogs(), to_flush.size(), to_flush_end));
+            table_id.getNameForLogs(), flush_size, to_flush_end));
     }
 
     queue->confirm(to_flush_end);
@@ -1543,8 +1544,6 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     else
         ordinary_columns.setAliases(alias_columns);
 
-    new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
-
     ParserStorageWithComment storage_parser;
 
     ASTPtr storage_with_comment_ast = parseQuery(
@@ -1602,6 +1601,17 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     create->set(create->comment, storage_with_comment.comment);
 
     const auto & engine = create->storage->engine->as<ASTFunction &>();
+
+    /// The column codecs of system logs are built in, they do not come from the configuration.
+    if (StorageFactory::instance().refusesColumnCodecs(engine.name))
+        for (const auto & name : ordinary_columns.getNamesOfPhysical())
+            ordinary_columns.modify(name, [](ColumnDescription & column)
+            {
+                column.codec.reset();
+                column.subcolumn_codecs.clear();
+            });
+
+    new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
 
     /// Add secondary indexes (minmax on time columns) for MergeTree engines only,
     /// since other engines (e.g. Null) do not support skipping indices.
