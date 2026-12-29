@@ -1,6 +1,8 @@
 -- iceberg: a retyped filter column does not prune manifest entries by the metadata type
 ['0','1','10','11','12','13']
 [0,1,2,3]
+8
+4
 -- iceberg: a retyped filter column does not prune row groups by the file type on an evolved file
 ['10','11','12','13']
 -- iceberg: a structure-bearing read does not keep the metadata sorting key
@@ -61,6 +63,8 @@ a
 ['0','1000']
 ['0','1000']
 ['0','1000']
+10
+1
 -- paimon: a nullable partition key declared non-nullable is not pruned against the metadata NULL
 5
 5

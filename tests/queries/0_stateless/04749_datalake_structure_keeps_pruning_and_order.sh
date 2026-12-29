@@ -44,6 +44,10 @@ SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}22/', 'Parquet', 
 -- so the answer is the four rows below 4 rather than all eight. Whether an entry was pruned to reach
 -- it is not observable here, and is left to the counter query further down.
 SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}22/', 'Parquet', 'id Int64, data String') WHERE id < 4 ORDER BY id);
+-- The same for a column that only an indexHint reads: nothing can be pruned by it, so all rows are left. With the
+-- lake's own type for it the second file is pruned, although the other column is retyped.
+SELECT count() FROM icebergLocal('${ICE}22/', 'Parquet', 'id String, data String') WHERE indexHint(id < '2') SETTINGS input_format_parquet_filter_push_down = 1;
+SELECT countIf(data != '') FROM icebergLocal('${ICE}22/', 'Parquet', 'id Int64, data FixedString(8)') WHERE indexHint(id < 2) SETTINGS input_format_parquet_filter_push_down = 1;
 SELECT '-- iceberg: a retyped filter column does not prune row groups by the file type on an evolved file';
 -- ice22 above is written under the current schema, where a file's own type is also the lake's
 -- current one. An unrelated ADD COLUMN makes this file schema-evolved instead, so the two part
@@ -257,6 +261,8 @@ SELECT '-- paimon: a retyped partition key is not pruned against the metadata-ty
 SELECT groupArray(f_bigint_nn) FROM (SELECT f_bigint_nn FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_bigint_nn String') WHERE f_bigint_nn < '2' ORDER BY f_bigint_nn) SETTINGS use_paimon_partition_pruning = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT groupArray(f_bigint_nn) FROM (SELECT f_bigint_nn FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_bigint_nn String') WHERE f_bigint_nn < '2' ORDER BY f_bigint_nn) SETTINGS use_paimon_partition_pruning = 0, parallel_replicas_for_cluster_engines = 0;
 SELECT groupArray(s) FROM (SELECT toString(f_bigint_nn) AS s FROM paimonLocal('${PAIMONP}') WHERE toString(f_bigint_nn) < '2' ORDER BY s);
+SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_bigint_nn String') WHERE indexHint(f_bigint_nn < '2') SETTINGS use_paimon_partition_pruning = 1, parallel_replicas_for_cluster_engines = 0;
+SELECT count() FROM paimonLocal('${PAIMONP}', 'Parquet', 'f_bigint_nn Int64') WHERE indexHint(f_bigint_nn < 2) SETTINGS use_paimon_partition_pruning = 1, parallel_replicas_for_cluster_engines = 0;
 
 SELECT '-- paimon: a nullable partition key declared non-nullable is not pruned against the metadata NULL';
 -- The five rows in this fixture's NULL partition read as the declared type's default, which the partition

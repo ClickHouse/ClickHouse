@@ -958,6 +958,12 @@ static bool filterCannotPruneAgainst(const Block & current_types, const Block & 
         else if (tryGetColumnOrSubcolumnType(file_types, required.name))
             return true;
     }
+    /// The columns inside an `indexHint` are not among the required ones.
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION)
+            if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base);
+                index_hint && filterCannotPruneAgainst(current_types, file_types, index_hint->getActions()))
+                return true;
     return false;
 }
 

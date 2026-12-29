@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Functions/indexHint.h>
 
 namespace DB
 {
@@ -85,6 +86,12 @@ namespace Paimon
             if (is_nullable(schema_type) && !is_nullable(filter_type))
                 return true;
         }
+        /// The columns inside an `indexHint` are not among the required ones.
+        for (const auto & node : filter_dag.getNodes())
+            if (node.type == DB::ActionsDAG::ActionType::FUNCTION)
+                if (const auto * index_hint = DB::FunctionIndexHint::tryGet(node.function_base);
+                    index_hint && filterCannotPrunePartitions(table_schema, index_hint->getActions()))
+                    return true;
         return false;
     }
 
