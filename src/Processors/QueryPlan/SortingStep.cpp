@@ -479,7 +479,8 @@ static TopKThresholdCollectorPtr createThresholdCollector(
             tracker, sort_column_description, limit, std::move(group_columns), top_k_limit_by->group_length);
     }
 
-    /// Buffered chunks keep the source block's `LowCardinality` dictionaries, and a tighter threshold makes the sort buffer more of them.
+    /// Buffered chunks retain the source block's `LowCardinality` dictionaries.
+    /// A tighter threshold makes the sort buffer more chunks.
     for (const auto & column : header)
         if (anyInTypeTree(*column.type, [](const IDataType & type) { return type.lowCardinality() || isDynamic(type) || isObject(type); }))
             return nullptr;
