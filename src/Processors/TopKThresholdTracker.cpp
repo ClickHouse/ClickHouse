@@ -76,7 +76,7 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
 }
 
 template <typename T>
-TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
+TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
     , threshold(sentinel<T>(sort_desc_.direction))
 {
@@ -162,7 +162,7 @@ template class TopKThresholdTrackerNumeric<UInt64>;
 template class TopKThresholdTrackerNumeric<Int64>;
 template class TopKThresholdTrackerNumeric<Float64>;
 
-TopKThresholdTrackerGeneric::TopKThresholdTrackerGeneric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
+TopKThresholdTrackerGeneric::TopKThresholdTrackerGeneric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
 {
     if (sort_desc.collator || anyInTypeTree(*data_type, [](const IDataType & node) { return node.isNullable() || isFloat(node); }))
@@ -249,7 +249,7 @@ int TopKThresholdTrackerGeneric::compareFields(const Field & lhs, const Field & 
     return 0;
 }
 
-TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnDescription & sort_desc, const IDataType & data_type)
+TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnOrder & sort_desc, const IDataType & data_type)
 {
     /// Use the lock-free implementation when values of the type
     /// are represented in a `Field` by a plain 64-bit numeric type.

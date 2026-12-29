@@ -454,6 +454,11 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
         hash.update(params.top_k->threshold_tracker != nullptr);
     }
 
+    const auto & having = params.bucket_top_k.getHavingBound();
+    hash.update(having.has_value());
+    if (having)
+        hash.update(having->strict);
+
     hash.update(params.having_prefilter_op);
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         hash.update(params.having_prefilter_count_index);
