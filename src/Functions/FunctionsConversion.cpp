@@ -4059,7 +4059,7 @@ ColumnPtr convertObjectViaFormatParse(
         if (!preserved_typed_paths.empty())
         {
             DataTypeObject::TypedPathsMap remaining_typed_types;
-            std::unordered_set<String> remaining_shared_typed_paths;
+            std::unordered_set<String> remaining_shared_typed_paths; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `DataTypeObject` constructor takes `std::unordered_set<String>`
             UnorderedMapWithMemoryTracking<String, ColumnPtr> remaining_typed_cols;
             for (const auto & [path, from_tp] : from_typed_types)
             {
