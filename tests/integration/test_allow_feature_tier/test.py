@@ -112,9 +112,9 @@ MERGE_TREE_SETTING_WITH_A_FORBIDDEN_DEFAULT = (
 )
 MERGE_TREE_FORBIDDEN_DEFAULT_MIN = 16384
 
-# `compatibility` older than 25.1 sets this EXPERIMENTAL setting to 1, and one older than 23.7 sets this
+# `compatibility` older than 24.9 sets this EXPERIMENTAL setting to 0, and one older than 23.7 sets this
 # PRODUCTION setting to 0.
-COMPATIBILITY_EXPERIMENTAL_SETTING = "enable_prql_dialect"
+COMPATIBILITY_EXPERIMENTAL_SETTING = "join_to_sort_minimum_perkey_rows"
 COMPATIBILITY_PRODUCTION_SETTING = "function_sleep_max_microseconds_per_block"
 
 EXPERIMENTAL_BLOCKED = "Changes to EXPERIMENTAL settings are disabled"
@@ -1944,19 +1944,19 @@ def test_compatibility_skips_settings_of_a_disabled_tier(start_cluster):
             f"getSetting('{COMPATIBILITY_PRODUCTION_SETTING}')"
         )
         old_compatibility = " SETTINGS compatibility = '23.6'"
-        assert instance.query(query + old_compatibility) == "true\t0\n"
+        assert instance.query(query + old_compatibility) == "0\t0\n"
 
         with feature_tier(instance, "1"):
             # The EXPERIMENTAL setting keeps its value, while the PRODUCTION one still follows `compatibility`.
-            assert instance.query(query + old_compatibility) == "false\t0\n"
+            assert instance.query(query + old_compatibility) == "40\t0\n"
 
             # A user that carries `compatibility` changes no setting of a disabled tier, so it can be created.
             instance.query(
                 f"CREATE USER {users[0]} IDENTIFIED WITH no_password SETTINGS compatibility = '23.6'"
             )
-            assert instance.query(query, user=users[0]) == "false\t0\n"
+            assert instance.query(query, user=users[0]) == "40\t0\n"
 
-        assert instance.query(query, user=users[0]) == "true\t0\n"
+        assert instance.query(query, user=users[0]) == "0\t0\n"
 
 
 def test_compatibility_sets_beta_kusto_dialect_setting(start_cluster):
