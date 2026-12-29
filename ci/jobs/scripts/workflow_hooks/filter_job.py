@@ -108,7 +108,7 @@ FUNCTIONAL_TEST_FLAKY_CHECK_JOBS = [
     "Stateless tests (amd_asan_ubsan, flaky check)",
     "Stateless tests (amd_tsan, flaky check)",
     "Stateless tests (amd_msan, flaky check)",
-    "Stateless tests (amd_debug, flaky check)",
+    "Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)",
     "Stateless tests (amd_release, flaky check)",
 ]
 
@@ -130,8 +130,9 @@ def _is_llvm_coverage_family_job(job_name):
 # what the `excluded_from_llvm` jobs need). The coverage shards cannot serve as the flaky check:
 # they run without random settings and sanitizers and never fail the pipeline
 # (`functional_tests.py`). Made for pull requests that only add tests and need the coverage
-# report, such as the pull requests of the test-writing agents: `ci-force-all` runs about three
-# times as many machine minutes for them. `can_be_merged.py` lets a pull request that changes only
+# report: `ci-force-all` runs about three times as many machine minutes for them. The test-writing
+# agents run the full CI instead (`AGENT_PRS` in `pr_labels_and_category.py`), because a failed
+# test does not fail a coverage shard. `can_be_merged.py` lets a pull request that changes only
 # stateless tests merge with the label. The code review is the review of such a pull request:
 # nobody else reads a generated test, so its threads must be answered before the merge.
 LLVM_COVERAGE_ONLY_JOBS = [
@@ -929,6 +930,13 @@ def should_skip_job(job_name):
 
     if Labels.CI_FORCE_ALL in _info_cache.pr_labels:
         return False, ""
+
+    # The `CH Inc sync` marker job tracks the `Style check`: it used to run as that
+    # job's post-hook, so it is kept or skipped exactly when `Style check` is. Its
+    # run_after gate still holds the marker until `Style check` and `Code Review` are
+    # green; a filtered (skipped) `Code Review` does not stop it.
+    if job_name == JobNames.SET_SYNC_STATUS:
+        return should_skip_job(JobNames.STYLE_CHECK)
 
     # There is no way to prevent GitHub Actions from running the PR workflow on
     # release branches, so we skip all jobs here. The ReleaseCI workflow is used

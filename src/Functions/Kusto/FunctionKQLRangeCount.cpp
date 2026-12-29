@@ -55,7 +55,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         (void)classify(removeNullable(arguments[0]), removeNullable(arguments[1]), removeNullable(arguments[2]));
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -76,7 +76,7 @@ public:
             operands[i].type = removeNullable(arguments[i].type);
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = nullable->getNullMapData();
+                operands[i].nulls = nullable->tryGetNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }

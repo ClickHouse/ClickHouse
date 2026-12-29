@@ -538,7 +538,11 @@ def test_background_dictionary_reconnect(started_cluster):
     )
 
     port_forward = PortForward()
-    port = port_forward.start((started_cluster.mysql8_ip, started_cluster.mysql8_port))
+    # A pool port is outside the ephemeral range: no other socket takes it while the forwarder is stopped.
+    port = port_forward.start(
+        (started_cluster.mysql8_ip, started_cluster.mysql8_port),
+        started_cluster.port_pool.get_port(),
+    )
 
     @contextmanager
     def port_forward_manager():

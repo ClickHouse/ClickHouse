@@ -15,10 +15,10 @@ namespace DB
 
 class ColumnLowCardinality;
 
-/// Positions of the non-constant `DISTINCT` key columns in the header (all columns when `columns` is
-/// empty). Shared by the `DISTINCT` transforms and `DistinctStep`, which must agree on what the key columns
+/// The non-constant columns of the `DISTINCT` key `columns`, which are positions in the header (all columns when
+/// `columns` is empty). Shared by the `DISTINCT` transforms and `DistinctStep`, which must agree on what the key columns
 /// are.
-ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const Names & columns);
+ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const ColumnNumbers & columns);
 
 /// The `LowCardinality` optimization in `DISTINCT` tracks seen dictionary indices in a bitmap and skips
 /// hash table insertions for rows whose index was already seen. This helps when many rows share few
@@ -106,7 +106,7 @@ public:
     /// `DISTINCT` treats `NULL` as a value. Remaining keys use the nested, non-nullable columns.
     DistinctSetFilter(
         const Block & header,
-        const Names & columns,
+        const ColumnNumbers & columns,
         const SizeLimits & set_size_limits_,
         bool skip_null_keys_ = false);
 
@@ -137,6 +137,8 @@ public:
     /// Normalizes input columns and initializes the set on first use, without inserting keys.
     /// Header constants stay compact because they cannot distinguish rows. The prepared chunk exposes
     /// the materialized memory of the remaining columns needed to estimate filtering copies.
+    /// The prepared chunk can have fewer rows than the input: when the keys are replicated columns,
+    /// rows that refer to the same values have equal keys, and only the first of them is kept.
     /// Requires `hasKeyColumns` to be true.
     void prepareForInsert(Chunk & chunk);
 
@@ -197,6 +199,10 @@ private:
     };
 
     FilterResult filterImpl(Chunk chunk, const InsertionCheck * can_insert);
+
+    /// The rows that refer to the same rows of the nested columns of replicated keys are equal, so only
+    /// the first of them can pass. Drops the others before the keys are materialized and hashed.
+    void dropRepeatedRows(Chunk & chunk) const;
     [[nodiscard]] HashedKeyColumns getHashedKeyColumns(const Columns & columns) const;
     void initialize(const ColumnRawPtrs & key_columns);
 

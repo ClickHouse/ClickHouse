@@ -19,7 +19,6 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 
 namespace DB::LineEditor
 {
@@ -133,9 +132,9 @@ void Editor::SearchPrompt::update(const Terminal & terminal_)
     cursor_row_offset = row_on_screen;
 }
 
-Editor::Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd)
+Editor::Editor(int in_fd, int out_fd, int err_fd)
     : terminal(in_fd, out_fd, err_fd)
-    , input_stream(input_stream_)
+    , input_fd(in_fd)
     , last_refresh_time_us(nowMicroseconds())
     , word_break_characters(default_word_break_characters)
     , subword_break_characters(default_subword_break_characters)
@@ -445,8 +444,8 @@ void Editor::setPrompt(const std::string & prompt_text)
 InputResult Editor::readFromStream(std::string & line)
 {
 #if defined(OS_WINDOWS)
-    /// The input of the process that is a console is not read through the stream: see `readLineFromConsole`.
-    if (&input_stream == &std::cin && terminal.isInputInteractive())
+    /// The input that is a console is not read as bytes: see `readLineFromConsole`.
+    if (terminal.isInputInteractive())
     {
         if (!terminal.readLineFromConsole(line))
             return InputResult::EndOfInput;
@@ -456,9 +455,10 @@ InputResult Editor::readFromStream(std::string & line)
     }
 #endif
 
-    std::getline(input_stream, line);
+    if (!input_lines)
+        input_lines.emplace(input_fd);
     /// The last line of the input may have no line feed.
-    if (input_stream.fail() && line.empty())
+    if (!input_lines->readLine(line))
         return InputResult::EndOfInput;
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
         line.pop_back();
@@ -551,7 +551,16 @@ InputResult Editor::editLine()
         /// A copy: the function may bind the keys anew.
         KeyHandler handler;
         auto & handlers = key_handlers[editing_mode];
-        if (auto it = handlers.find(*key); it != handlers.end())
+        auto it = handlers.find(*key);
+        /// `Esc` and a key read together, as `Alt` with that key: where `Esc` is bound and the combination is not,
+        /// these are the two keys, as in vim. Otherwise, what the key after `Esc` does depends on the timing.
+        if (it == handlers.end() && (*key & Key::BASE_META))
+        {
+            it = handlers.find(Key::ESCAPE);
+            if (it != handlers.end())
+                pending_key = *key & ~Key::BASE_META;
+        }
+        if (it != handlers.end())
             handler = it->second;
         else if (auto default_it = default_key_handlers.find(editing_mode); default_it != default_key_handlers.end())
             handler = default_it->second;
@@ -1495,7 +1504,7 @@ ActionResult Editor::linePrevious(UInt32)
         }
     }
     /// There is no line above: it is the previous entry of the history.
-    return historyMove(true);
+    return historyMove(true, /*through_lines=*/ hasNewlines());
 }
 
 ActionResult Editor::lineNext(UInt32)
@@ -1535,20 +1544,25 @@ ActionResult Editor::historyPrevious(UInt32)
     return historyMove(true);
 }
 
-ActionResult Editor::historyMove(bool previous)
+ActionResult Editor::historyMove(bool previous, bool through_lines)
 {
-    /// If no line is recalled yet, the last entry of the history gets the text, so that it is there to return to.
-    if (history.isLast())
-        history.updateLast(data);
     if (history.empty())
         return ActionResult::Continue;
 
-    history.setCurrentScratch(data);
+    /// If no line is recalled yet, the last entry of the history gets the text, so that it is there to return to.
+    if (history.isLast())
+        history.updateLast(data, pos);
+    else
+    {
+        /// An unchanged text passed line by line opens at its end again, or the way back would go through all its lines.
+        const bool only_passed = through_lines && data == history.currentOriginal();
+        history.setCurrentScratch(data, only_passed ? History::END_OF_TEXT : pos);
+    }
     if (!history.move(previous))
         return ActionResult::Continue;
 
     data = history.current();
-    pos = length();
+    pos = std::min(history.currentCursor(), length());
     history_recalled = true;
     hint_context_length = -1;
     refreshLine(HintAction::Regenerate, true);
@@ -1607,18 +1621,20 @@ ActionResult Editor::historyRestore(UInt32)
 
 ActionResult Editor::historyJump(bool to_first)
 {
+    if (history.empty())
+        return ActionResult::Continue;
+
     if (history.isLast())
-        history.updateLast(data);
-    if (!history.empty())
-    {
-        history.setCurrentScratch(data);
-        history.jump(to_first);
-        data = history.current();
-        pos = length();
-        history_recalled = true;
-        hint_context_length = -1;
-        refreshLine(HintAction::Regenerate, true);
-    }
+        history.updateLast(data, pos);
+    else
+        history.setCurrentScratch(data, pos);
+    const bool moved = history.jump(to_first);
+
+    data = history.current();
+    pos = moved ? std::min(history.currentCursor(), length()) : length();
+    history_recalled = true;
+    hint_context_length = -1;
+    refreshLine(HintAction::Regenerate, true);
     return ActionResult::Continue;
 }
 
@@ -2010,9 +2026,9 @@ ActionResult Editor::incrementalHistorySearch(UInt32 start_key)
 
     /// The text that is edited is a part of the history, so that the search covers it too.
     if (history.isLast())
-        history.updateLast(data);
+        history.updateLast(data, pos);
     else
-        history.setCurrentScratch(data);
+        history.setCurrentScratch(data, pos);
     history.savePosition();
     int history_line_position = pos;
 

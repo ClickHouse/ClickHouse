@@ -232,7 +232,7 @@ public:
         DataTypePtr res;
         dispatchForSourceType(*removeNullable(arguments[0]), [&](auto field_type_tag)
         {
-            res = std::make_shared<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
+            res = make_intrusive<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
         });
 
         if (arguments[0]->isNullable())
@@ -251,13 +251,12 @@ public:
 
         auto res_column = removeNullable(result_type)->createColumn();
         const auto * src_column = src.column.get();
-        ColumnPtr null_map_column = nullptr;
+        const ColumnNullable * src_nullable = checkAndGetColumn<ColumnNullable>(src_column);
         std::optional<NullMapView> null_map;
-        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(src_column))
+        if (src_nullable)
         {
-            src_column = &nullable_column->getNestedColumn();
-            null_map_column = nullable_column->getNullMapColumnPtr();
-            null_map = nullable_column->getNullMapData();
+            src_column = &src_nullable->getNestedColumn();
+            null_map = src_nullable->tryGetNullMapData();
         }
 
         dispatchForSourceType(*removeNullable(src.type), [&](auto field_type_tag)
@@ -268,8 +267,8 @@ public:
                 assert_cast<ColumnVector<DstFieldType<SrcFieldType>> &>(*res_column).getData(), null_map);
         });
 
-        if (null_map_column)
-            return ColumnNullable::create(std::move(res_column), null_map_column);
+        if (src_nullable)
+            return ColumnNullable::create(std::move(res_column), src_nullable->tryGetNullMapColumnPtr());
         return res_column;
     }
 };

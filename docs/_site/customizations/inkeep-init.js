@@ -159,6 +159,31 @@
     document.head.appendChild(style);
   }
 
+  // Both Inkeep bundles emit this event after debouncing, including for cached
+  // searches. Share the hook with the full-page and section search widgets.
+  window.__shadowDocsSearch = async function (event) {
+    if (location.origin !== 'https://clickhouse.com' || event.eventName !== 'search_query_submitted') return;
+    if (typeof event.properties?.searchQuery !== 'string') return;
+    var query = event.properties.searchQuery.trim();
+    if (!query || query.length > 240) return;
+    var locale = location.pathname.match(/^\/docs\/(ar|es|fr|ja|ko|pt-BR|ru|zh)(?:\/|$)/);
+    var params = new URLSearchParams({ q: query, lang: locale ? locale[1] : 'en', shadow: '1' });
+    try {
+      var response = await fetch('https://docsearch.clickhouse.com/v1/search?' + params, {
+        headers: { Accept: 'text/event-stream' },
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        priority: 'low',
+        keepalive: true,
+        signal: AbortSignal.timeout(30000),
+      });
+      // Drain the stream so the server can finish reranking and generating answers.
+      await response.arrayBuffer();
+    } catch {
+      // Shadow traffic is best effort. Never retry or surface failures in Inkeep.
+    }
+  };
+
   function initInkeep() {
     if (typeof Inkeep === 'undefined' || !Inkeep || typeof Inkeep.ModalSearchAndChat !== 'function') {
       console.log('Inkeep: cxkit-mintlify did not expose ModalSearchAndChat.');
@@ -178,6 +203,7 @@
       },
       baseSettings: {
         apiKey: INKEEP_API_KEY,
+        onEvent: window.__shadowDocsSearch,
         primaryBrandColor: '#fdff75',
         organizationDisplayName: 'ClickHouse',
         // Route each search result into a custom tab by its URL. The cxkit
