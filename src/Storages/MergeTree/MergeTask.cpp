@@ -4501,9 +4501,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// A merge of a single source part whose GROUP BY entry is finished already holds one row
         /// per group: aggregating it again would recompute `SET` over that single row. `update()`
         /// strips `ttl_finished` when folding source infos, so read it from the source part here,
-        /// and only when no patch parts are applied by this merge.
+        /// and only when no patch parts are applied by this merge. Only a table with a single
+        /// GROUP BY rule is gated: with several rules, a finished rule's `SET` may read a column
+        /// another rule rewrites (05570), so it must run again after that rule.
         std::set<String> already_finished_group_by_ttls;
-        if (global_ctx->future_part->parts.size() == 1 && global_ctx->future_part->patch_parts.empty())
+        if (global_ctx->future_part->parts.size() == 1 && global_ctx->future_part->patch_parts.empty()
+            && global_ctx->metadata_snapshot->getGroupByTTLs().size() == 1)
         {
             const auto & only_source_part = global_ctx->future_part->parts.front();
             for (const auto & group_by_ttl : global_ctx->metadata_snapshot->getGroupByTTLs())
