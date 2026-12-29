@@ -954,7 +954,7 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
                 MutableColumnPtr column = name_type.type->createColumn();
                 const auto * res_column = result_columns[col_pos].get();
                 size_t size = res_column->size();
-                if (!group_has_rows) /// there is no previous row in the current group
+                if (!group_has_rows)
                     name_type.type->insertDefaultInto(*column);
                 else if (size == 0) /// this is the first row in current chunk
                 {
