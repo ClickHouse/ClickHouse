@@ -294,6 +294,8 @@ protected:
     void resolveHivePartitioningSamplePathIfDeferred(const ContextPtr & query_context);
     /// `http_forbid_headers` can change after the table is loaded, and a stored definition can load with the format unresolved.
     void checkHeadersAndFormat(const ContextPtr & context) const;
+    /// Throws if the table uses the `hive` partition strategy and its format is unresolved. Makes no request.
+    void checkHiveFormat() const;
 
     VirtualColumnsDescription createVirtualColumns(ColumnsDescription & columns, const std::string & sample_path, const ContextPtr & context) const;
 
