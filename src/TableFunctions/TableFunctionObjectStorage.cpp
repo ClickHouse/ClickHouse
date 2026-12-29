@@ -375,6 +375,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     else if (!cached_columns.empty())
         columns = cached_columns;
 
+    configuration->may_keep_format_unresolved = mayKeepFormatUnresolved(cached_columns, columns);
+
     StoragePtr storage;
     const auto & query_settings = context->getSettingsRef();
 
