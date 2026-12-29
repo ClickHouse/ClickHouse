@@ -146,7 +146,8 @@ $CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries=1 -q "
     CREATE TABLE ${NAMED_DISK_TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
         SETTINGS disk = disk(name = '${NAMED_DISK}', type = azure_blob_storage, storage_account_url = '${DISK_URL}',
             container_name = 'cont', readonly = 1, container_already_exists = 1, skip_access_check = 1)"
-$CLICKHOUSE_CLIENT -q "
+# Explicit, so that a `compatibility` older than 26.7 cannot lift the restriction and store a wrapper the restart cannot load.
+$CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries=0 -q "
     CREATE TABLE ${DISK_TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
         SETTINGS disk = disk(type = encrypted, disk = '${NAMED_DISK}', key = '0123456789abcdef', path = 'restricted/'); -- { serverError ACCESS_DENIED }
 "
