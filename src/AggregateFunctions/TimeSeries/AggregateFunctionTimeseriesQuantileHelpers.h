@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -53,6 +54,9 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
     const Float64 weight = rank - static_cast<Float64>(lower);
     const Float64 left = static_cast<Float64>(values[lower]);
     const Float64 right = static_cast<Float64>(values[upper]);
+
+    if (weight == 0.5)
+        return std::midpoint(left, right);
 
     /// Separately rounded products can lose a subnormal unit. In this range the difference is exact,
     /// so `std::fma` rounds only once, after interpolation.
@@ -160,7 +164,7 @@ Float64 calculateTimeseriesMadOfSorted(const VectorWithMemoryTracking<ValueType>
         return calculateTimeseriesKthSmallestDeviation</* with_next = */ false>(values.data(), count, median, middle);
 
     const auto [lower_deviation, upper_deviation] = calculateTimeseriesKthSmallestDeviation</* with_next = */ true>(values.data(), count, median, middle);
-    return lower_deviation * 0.5 + upper_deviation * 0.5;
+    return std::midpoint(lower_deviation, upper_deviation);
 }
 
 /// `calculateTimeseriesMadOfSorted` of non-empty unsorted values: both medians are selected instead of sorting.
@@ -183,7 +187,7 @@ Float64 calculateTimeseriesMad(VectorWithMemoryTracking<ValueType> values)
         ::nth_element(deviations.begin(), deviations.begin() + middle, deviations.end());
         if (deviations.size() % 2 == 1)
             return deviations[middle];
-        return deviations[middle] * 0.5 + *std::min_element(deviations.begin() + middle + 1, deviations.end()) * 0.5;
+        return std::midpoint(deviations[middle], *std::min_element(deviations.begin() + middle + 1, deviations.end()));
     };
 
     /// `Float64` deviations, as in `calculateTimeseriesKthSmallestDeviation`: in place for `Float64` values, in a buffer
