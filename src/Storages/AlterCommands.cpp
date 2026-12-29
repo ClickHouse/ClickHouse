@@ -2604,7 +2604,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             const auto [target_database, target_table] = alias->getTargetChain().back();
             storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
         }
-        /// Not a `ColumnsDescription`: adding a `Quantized` codec to one changes the type object, which the live metadata shares.
+        /// Adding a `Quantized` codec to a `ColumnsDescription` changes the type object, which the live metadata shares.
         if (storage)
             StorageFactory::instance().checkColumnCodecIsApplied(
                 storage->getName(), ColumnDescription(column_name, type, codec, {}), context);
