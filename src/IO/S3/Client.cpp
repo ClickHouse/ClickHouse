@@ -95,6 +95,18 @@ namespace S3
 
 static constexpr size_t MAX_CACHES_BY_ENDPOINT_AND_BUCKET = 10000;
 
+namespace
+{
+
+/// An error with a code that the client does not know is not retryable by itself, whatever the HTTP status is,
+/// and S3-compatible storages send codes of their own (e.g. `GetQosTokenException` with 503).
+bool isRetryableError(const AWS::Error & error)
+{
+    return error.retryable || (error.type == AWS::ErrorType::UNKNOWN && AWS::isRetryableHTTPStatus(error.http_status));
+}
+
+}
+
 Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_)
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
@@ -108,7 +120,7 @@ bool Client::RetryStrategy::shouldRetry(const AWS::Error & error, size_t attempt
     if (error.http_status == Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY)
         return false;
 
-    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(error.type))
+    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(error.type, error.http_status))
         return false;
 
     if (attempted_retries >= config.max_retries)
@@ -121,7 +133,7 @@ bool Client::RetryStrategy::shouldRetry(const AWS::Error & error, size_t attempt
     if (useGCSRewrite(error))
         return false;
 
-    return error.retryable;
+    return isRetryableError(error);
 }
 
 bool Client::RetryStrategy::useGCSRewrite(const AWS::Error & error)
@@ -1022,7 +1034,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
             sleep_before_retry = false;
         }
 
-        if (error.retryable)
+        if (isRetryableError(error))
             LOG_TRACE(
                 log,
                 "Attempt {}/{} failed with a retryable error, HTTP response code: {}, error: {}",

@@ -44,7 +44,9 @@ struct Settings;
 bool isTransientCompleteMultipartUploadError(const S3::Error & error);
 
 /// The storage asks to reduce the request rate: `SlowDown`, `Throttling` or a `503` without an error code.
-bool isSlowDownError(S3::ErrorType code);
+/// An error with the type `UNKNOWN` (a code the client does not know, e.g. `GetQosTokenException`) is judged by the HTTP status,
+/// so `503` and `429` count too.
+bool isSlowDownError(S3::ErrorType code, int http_status);
 
 class S3Exception : public Exception
 {
@@ -62,9 +64,23 @@ public:
         , code(code_)
     {}
 
+    template <typename... Args>
+    S3Exception(const S3::Error & error, FormatStringHelper<Args...> fmt, Args &&... args)
+        : Exception(PreformattedMessage{fmt.format(std::forward<Args>(args)...)}, ErrorCodes::S3_ERROR)
+        , code(error.type)
+        , http_status(error.http_status)
+    {
+    }
+
     S3::ErrorType getS3ErrorCode() const
     {
         return code;
+    }
+
+    /// Zero if the exception was not made from a response.
+    int getHTTPStatus() const
+    {
+        return http_status;
     }
 
     bool isRetryableError() const;
@@ -75,6 +91,8 @@ public:
 
 private:
     S3::ErrorType code;
+    /// Zero if the exception was not made from a response.
+    int http_status = 0;
 };
 
 }

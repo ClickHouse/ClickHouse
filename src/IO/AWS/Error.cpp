@@ -249,6 +249,11 @@ static Error makeErrorFromStatusImpl(int status)
     }
 }
 
+ErrorType getErrorTypeForHTTPStatus(int status)
+{
+    return makeErrorFromStatusImpl(status).type;
+}
+
 Error makeErrorFromStatus(int status)
 {
     Error error;

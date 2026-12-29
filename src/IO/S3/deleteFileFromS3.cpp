@@ -76,7 +76,7 @@ void deleteFileFromS3(
     else
     {
         const auto & err = outcome.error();
-        throw S3Exception(err.type, "{} (Code: {}) while removing object with path {} from S3",
+        throw S3Exception(err, "{} (Code: {}) while removing object with path {} from S3",
                           err.message, static_cast<size_t>(err.type), key);
     }
 }
@@ -384,7 +384,7 @@ void deleteFilesFromS3(
                 }
                 else
                 {
-                    throw S3Exception(err.type, "{} (Code: {}) while removing objects with paths [{}] from S3",
+                    throw S3Exception(err, "{} (Code: {}) while removing objects with paths [{}] from S3",
                                       err.message, static_cast<size_t>(err.type), comma_separated_keys);
                 }
             }

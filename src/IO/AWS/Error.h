@@ -112,6 +112,10 @@ using Outcome = std::expected<Result, Error>;
 /// Whether a request that got a response with this status and with an unrecognized error is worth sending again.
 bool isRetryableHTTPStatus(int status);
 
+/// The type of an error that is known only by the status of its response, e.g. `SERVICE_UNAVAILABLE` for 503
+/// and `SLOW_DOWN` for 429. `UNKNOWN` for a status that tells nothing.
+ErrorType getErrorTypeForHTTPStatus(int status);
+
 /// The error for the name that a service reported: the type and whether it is worth retrying. The name is the part
 /// after `#`, or else before `:`, of what the service sent (`com.amazonaws.glue#EntityNotFoundException`).
 /// An unknown name gives `UNKNOWN`, with `code` set to the name as it was sent.

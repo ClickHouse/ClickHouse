@@ -46,8 +46,13 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == S3::ErrorType::INVALID_ACCESS_KEY_ID || code == S3::ErrorType::ACCESS_DENIED || code == S3::ErrorType::INVALID_SIGNATURE || code == S3::ErrorType::UNKNOWN;
 }
 
-bool isSlowDownError(S3::ErrorType code)
+bool isSlowDownError(S3::ErrorType code, int http_status)
 {
+    /// For a response without a code, or with a code the client does not know, the type is taken from the HTTP status,
+    /// e.g. `SERVICE_UNAVAILABLE` for 503.
+    if (code == S3::ErrorType::UNKNOWN)
+        code = AWS::getErrorTypeForHTTPStatus(http_status);
+
     switch (code)
     {
         case S3::ErrorType::SLOW_DOWN:
