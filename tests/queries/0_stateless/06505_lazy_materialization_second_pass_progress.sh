@@ -13,7 +13,8 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO t_lazy SELECT number, number, number FROM numbers(10000);
 
     CREATE TABLE t_lazy_final (key UInt64, version UInt64, category UInt8, payload String)
-    ENGINE = ReplacingMergeTree(version) ORDER BY key SETTINGS index_granularity = 64, index_granularity_bytes = 10485760;
+    ENGINE = ReplacingMergeTree(version) ORDER BY key
+    SETTINGS index_granularity = 64, index_granularity_bytes = 10485760, add_minmax_index_for_numeric_columns = 0;
     SYSTEM STOP MERGES t_lazy_final;
     INSERT INTO t_lazy_final SELECT number, 1, number < 50, 'x' FROM numbers(3200);
     INSERT INTO t_lazy_final SELECT number * 10, 2, number < 5, 'x' FROM numbers(320);
