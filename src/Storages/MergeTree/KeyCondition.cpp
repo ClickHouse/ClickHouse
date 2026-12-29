@@ -2098,57 +2098,50 @@ static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & nam
 
 void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
 {
-    /// So far the only supported function is mortonEncode and hilbertEncode (Morton and Hilbert curves).
-
     for (const auto & action : info.key_expr->getActions())
     {
-        if (action.node->type == ActionsDAG::ActionType::FUNCTION
-            && action.node->children.size() >= 2
-            && space_filling_curve_name_to_type.contains(action.node->function_base->getName()))
+        const auto & node = *action.node;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2)
+            continue;
+
+        const auto curve_type = space_filling_curve_name_to_type.find(node.function_base->getName());
+        if (curve_type == space_filling_curve_name_to_type.end())
+            continue;
+
+        /// Only a key column has an indexed range. An intermediate result of the key expression has none.
+        const auto key_column = key_columns.find(node.result_name);
+        if (key_column == key_columns.end())
+            continue;
+
+        /// A 64-bit curve has 32 bits per coordinate. A range mask is a `Tuple` and cannot be a coordinate.
+        const bool is_128_bit = WhichDataType(removeLowCardinalityAndNullable(node.result_type)).isUInt128();
+        auto is_coordinate = [is_128_bit](const ActionsDAG::Node * child)
         {
-            /// A curve is only usable here through its key column position, so a curve that is
-            /// an intermediate value of the key expression rather than a key column is skipped.
-            auto it = key_columns.find(action.node->result_name);
-            if (it == key_columns.end())
-                continue;
+            if (child->type != ActionsDAG::ActionType::INPUT && child->type != ActionsDAG::ActionType::FUNCTION)
+                return false;
 
-            SpaceFillingCurveDescription curve;
-            curve.function_name = action.node->function_base->getName();
-            curve.type = space_filling_curve_name_to_type.at(curve.function_name);
-            curve.key_column_pos = it->second;
-            curve.is_128_bit = curve.function_name == "mortonEncode128" || curve.function_name == "hilbertEncode128";
-            for (const auto & child : action.node->children)
-            {
-                /// An argument is a column or an expression, like `toUnixTimestamp(t)`. A predicate matches an
-                /// argument by its name.
-                if (child->type == ActionsDAG::ActionType::INPUT || child->type == ActionsDAG::ActionType::FUNCTION)
-                {
-                    std::optional<size_t> structural_class;
-                    if (info.key_structure)
-                        structural_class = info.key_structure->classes->tryGetClass(child);
-                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
-                }
-                else
-                {
-                    curve.arguments.clear();
-                    break;
-                }
-            }
+            const auto type = removeLowCardinalityAndNullable(child->result_type);
+            if (is_128_bit)
+                return isSpaceFillingCurve128Argument(*type);
+            const WhichDataType which(type);
+            return which.isUInt8() || which.isUInt16() || which.isUInt32();
+        };
+        if (!std::ranges::all_of(node.children, is_coordinate))
+            continue;
 
-            /// So far we only support the case of two arguments. A 64-bit curve of two arguments encodes unsigned
-            /// integers of up to 32 bits. We can't invert a curve for any other argument, like a `UInt64` for a 64-bit
-            /// curve or a range mask `Tuple`.
-            auto is_coordinate = [&](const SpaceFillingCurveArgument & argument)
-            {
-                const auto type = removeNullable(removeLowCardinality(argument.type));
-                if (curve.is_128_bit)
-                    return isSpaceFillingCurve128Argument(*type);
-                WhichDataType which(type);
-                return which.isUInt8() || which.isUInt16() || which.isUInt32();
-            };
-            if (2 == curve.arguments.size() && std::ranges::all_of(curve.arguments, is_coordinate))
-                key_space_filling_curves.push_back(std::move(curve));
+        SpaceFillingCurveDescription curve;
+        curve.type = curve_type->second;
+        curve.key_column_pos = key_column->second;
+        curve.is_128_bit = is_128_bit;
+        for (const auto * child : node.children)
+        {
+            /// Match a column or an expression such as `toUnixTimestamp(t)` by structure when available.
+            std::optional<size_t> structural_class;
+            if (info.key_structure)
+                structural_class = info.key_structure->classes->tryGetClass(child);
+            curve.arguments.push_back({child->result_name, child->result_type, structural_class});
         }
+        key_space_filling_curves.push_back(std::move(curve));
     }
 }
 
@@ -7715,49 +7708,26 @@ void KeyCondition::findHyperrectanglesForArgumentsOfSpaceFillingCurves()
     RPN new_rpn;
     new_rpn.reserve(rpn.size());
 
-    auto num_arguments_of_a_curve = [&](size_t key_column_pos)
-    {
-        for (const auto & curve : key_space_filling_curves)
-            if (curve.key_column_pos == key_column_pos)
-                return curve.arguments.size();
-        return 0uz;
-    };
-
     auto is_range_of_curve_argument = [](const RPNElement & elem)
     {
         return elem.function == RPNElement::FUNCTION_IN_RANGE && elem.argument_num_of_space_filling_curve.has_value();
     };
 
-    /// A comparison with a constant of another type casts the argument to their common type, and the range of the
-    /// condition is in that type. `checkCurveInKeyRange` compares the range with the argument in its own type, so it
-    /// can't use a cast that changes the unit of a date or a time, like `Date` (days) to `DateTime` (seconds). A cast
-    /// of an integer keeps its value.
-    auto casts_date_or_time_argument = [&](const RPNElement & elem)
-    {
-        if (elem.monotonic_functions_chain.empty())
-            return false;
-        for (const auto & curve : key_space_filling_curves)
-            if (curve.key_column_pos == elem.getKeyColumn())
-                return !isNativeInteger(
-                    removeNullable(removeLowCardinality(curve.arguments[*elem.argument_num_of_space_filling_curve].type)));
-        return false;
-    };
-
-    /// A range of an argument of a space-filling curve
     auto collapse_range_of_curve_argument = [&](const RPNElement & elem)
     {
-        size_t arg_num = *elem.argument_num_of_space_filling_curve;
-        size_t curve_total_args = num_arguments_of_a_curve(elem.getKeyColumn());
-
-        /// If we didn't find a space-filling curve - replace the condition to unknown.
-        if (!curve_total_args || casts_date_or_time_argument(elem))
+        const auto curve = std::ranges::find(key_space_filling_curves, elem.getKeyColumn(), &SpaceFillingCurveDescription::key_column_pos);
+        if (curve == key_space_filling_curves.end())
             return RPNElement();
 
-        chassert(arg_num < curve_total_args);
+        const size_t arg_num = *elem.argument_num_of_space_filling_curve;
+        chassert(arg_num < curve->arguments.size());
 
-        /// Replace the condition to a hyperrectangle
+        /// A comparison can cast an argument to a common type. The curve uses the original units,
+        /// so a range in seconds cannot constrain a `Date` measured in days. Integer casts keep the value.
+        if (!elem.monotonic_functions_chain.empty() && !isNativeInteger(removeLowCardinalityAndNullable(curve->arguments[arg_num].type)))
+            return RPNElement();
 
-        Hyperrectangle hyperrectangle(curve_total_args, Range::createWholeUniverseWithoutNull());
+        Hyperrectangle hyperrectangle(curve->arguments.size(), Range::createWholeUniverseWithoutNull());
         hyperrectangle[arg_num] = elem.range;
 
         RPNElement collapsed_elem;
@@ -9614,8 +9584,12 @@ struct CurveCoordinateToField
 
 }
 
+/// A granule covers an interval of curve codes. Invert the interval into rectangles and check
+/// each one against the rectangle of the query predicates. For example, `mortonEncode(x, y)` in
+/// [500, 600] covers [30, 31] × [12, 13], [28, 31] × [14, 15], [0, 7] × [16, 23], [8, 11] × [16, 19],
+/// [12, 15] × [16, 17] and the point (12, 18). Only one rectangle needs to intersect for a possible match.
 std::optional<BoolMask> KeyCondition::checkCurveInKeyRange(
-    size_t key_column, Range key_range, const Hyperrectangle & args_hyperrectangle) const
+    size_t key_column, const Range & key_range, const Hyperrectangle & args_hyperrectangle) const
 {
     const SpaceFillingCurveDescription * curve = nullptr;
     for (const auto & candidate : key_space_filling_curves)
@@ -9624,18 +9598,18 @@ std::optional<BoolMask> KeyCondition::checkCurveInKeyRange(
     if (!curve)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no space-filling curve in key column {}. It is a bug.", key_column);
 
-    /// Let's support only the case of 2d, because I'm not confident in other cases.
+    /// Both interval decoders below produce two-dimensional rectangles.
     if (args_hyperrectangle.size() != 2)
         return std::nullopt;
 
-    /// We also only check bounded ranges.
+    /// An unbounded endpoint has no curve code.
     const auto curve_value_type = curve->is_128_bit ? Field::Types::UInt128 : Field::Types::UInt64;
     if (key_range.left.getType() != curve_value_type || key_range.right.getType() != curve_value_type)
         return std::nullopt;
 
     const std::array<CurveCoordinateToField, 2> coordinate_to_field{
-        CurveCoordinateToField(*removeNullable(removeLowCardinality(curve->arguments[0].type))),
-        CurveCoordinateToField(*removeNullable(removeLowCardinality(curve->arguments[1].type)))};
+        CurveCoordinateToField(*removeLowCardinalityAndNullable(curve->arguments[0].type)),
+        CurveCoordinateToField(*removeLowCardinalityAndNullable(curve->arguments[1].type))};
 
     BoolMask mask(false, true);
     auto hyperrectangle_intersection_callback = [&](std::array<std::pair<UInt64, UInt64>, 2> curve_hyperrectangle)
@@ -9839,34 +9813,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
         }
         else if (element.function == RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE)
         {
-            /** The case of space-filling curves.
-              * We unpack the range of a space filling curve into hyperrectangles of their arguments,
-              * and then check the intersection of them with the given hyperrectangle from the key condition.
-              *
-              * Note: you might find this code hard to understand,
-              * because there are three different hyperrectangles involved:
-              *
-              * 1. A hyperrectangle derived from the range of the table's sparse index (marks granule): `hyperrectangle`
-              *    We analyze its dimension `key_range`, corresponding to the `key_column`.
-              *    For example, the table's key is a single column `mortonEncode(x, y)`,
-              *    the current granule is [500, 600], and it means that
-              *    mortonEncode(x, y) in [500, 600]
-              *
-              * 2. A hyperrectangle derived from the key condition, e.g.
-              *    `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30` defines: (x, y) in [10, 20] × [20, 30]
-              *
-              * 3. A set of hyperrectangles that we obtain by inverting the space-filling curve on the range:
-              *    From mortonEncode(x, y) in [500, 600]
-              *    We get (x, y) in [30, 31] × [12, 13]
-              *        or (x, y) in [28, 31] × [14, 15];
-              *        or (x, y) in [0, 7] × [16, 23];
-              *        or (x, y) in [8, 11] × [16, 19];
-              *        or (x, y) in [12, 15] × [16, 17];
-              *        or (x, y) in [12, 12] × [18, 18];
-              *
-              *  And we analyze the intersection of (2) and (3).
-              */
-
             size_t key_column = element.getKeyColumn();
             if (key_column >= hyperrectangle.size())
             {
@@ -9883,20 +9829,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 rpn_stack.emplace_back(true, true);
                 return false;
             }
-
-            /** Note: we can consider implementing a simpler solution, based on "hidden keys".
-              * It means, when we have a table's key like (a, b, mortonCurve(x, y))
-              * we extract the arguments from the curves, and append them to the key,
-              * imagining that we have the key (a, b, mortonCurve(x, y), x, y)
-              *
-              * Then while we analyze the granule's range between (a, b, mortonCurve(x, y))
-              * and decompose it to the series of hyperrectangles,
-              * we can construct a series of hyperrectangles of the extended key (a, b, mortonCurve(x, y), x, y),
-              * and then do everything as usual.
-              *
-              * This approach is generalizable to any functions, that have preimage of interval
-              * represented by a set of hyperrectangles.
-              */
         }
         else if (element.function == RPNElement::FUNCTION_POINT_IN_POLYGON)
         {
@@ -10260,34 +10192,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
         }
         else if (element.function == RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE)
         {
-            /** The case of space-filling curves.
-              * We unpack the range of a space filling curve into hyperrectangles of their arguments,
-              * and then check the intersection of them with the given hyperrectangle from the key condition.
-              *
-              * Note: you might find this code hard to understand,
-              * because there are three different hyperrectangles involved:
-              *
-              * 1. A hyperrectangle derived from the range of the table's sparse index (marks granule): `hyperrectangle`
-              *    We analyze its dimension `key_range`, corresponding to the `key_column`.
-              *    For example, the table's key is a single column `mortonEncode(x, y)`,
-              *    the current granule is [500, 600], and it means that
-              *    mortonEncode(x, y) in [500, 600]
-              *
-              * 2. A hyperrectangle derived from the key condition, e.g.
-              *    `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30` defines: (x, y) in [10, 20] × [20, 30]
-              *
-              * 3. A set of hyperrectangles that we obtain by inverting the space-filling curve on the range:
-              *    From mortonEncode(x, y) in [500, 600]
-              *    We get (x, y) in [30, 31] × [12, 13]
-              *        or (x, y) in [28, 31] × [14, 15];
-              *        or (x, y) in [0, 7] × [16, 23];
-              *        or (x, y) in [8, 11] × [16, 19];
-              *        or (x, y) in [12, 15] × [16, 17];
-              *        or (x, y) in [12, 12] × [18, 18];
-              *
-              *  And we analyze the intersection of (2) and (3).
-              */
-
             size_t key_column = element.getKeyColumn();
             auto [is_key_col_present, sparse_pos] = get_sparse_info(key_column);
 
@@ -10302,20 +10206,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 else
                     rpn_stack.emplace_back(true, true);
             }
-
-            /** Note: we can consider implementing a simpler solution, based on "hidden keys".
-              * It means, when we have a table's key like (a, b, mortonCurve(x, y))
-              * we extract the arguments from the curves, and append them to the key,
-              * imagining that we have the key (a, b, mortonCurve(x, y), x, y)
-              *
-              * Then while we analyze the granule's range between (a, b, mortonCurve(x, y))
-              * and decompose it to the series of hyperrectangles,
-              * we can construct a series of hyperrectangles of the extended key (a, b, mortonCurve(x, y), x, y),
-              * and then do everything as usual.
-              *
-              * This approach is generalizable to any functions, that have preimage of interval
-              * represented by a set of hyperrectangles.
-              */
         }
         else if (element.function == RPNElement::FUNCTION_POINT_IN_POLYGON)
         {
