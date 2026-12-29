@@ -148,7 +148,7 @@ void SerializationArray::deserializeBinary(IColumn & column, ReadBuffer & istr, 
 
     IColumn & nested_column = column_array.getData();
 
-    /// Empty tuples take no bytes in the input, so it does not bound their number: read one and repeat it.
+    /// Empty tuples take no bytes in the input, so the input does not bound their number.
     const size_t elements_to_read = elements_are_empty_tuples ? std::min<size_t>(size, 1) : size;
 
     size_t i = 0;
