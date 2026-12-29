@@ -222,8 +222,7 @@ void IObjectStorage::prepareRead(
 
 String IObjectStorage::getStorageInfoHash() const
 {
-    const String description = getDescription();
-    return sipHash128String(description.substr(0, description.find('?')) + '\0' + getObjectsNamespace());
+    return sipHash128String(getDataLocation() + '\0' + getObjectsNamespace());
 }
 
 }

@@ -45,6 +45,8 @@ public:
 
     std::string getDescription() const override { return description; }
 
+    std::string getDataLocation() const override { return "/"; }
+
     bool isReadOnly() const override { return settings.read_only; }
 
     bool exists(const StoredObject & object) const override;

@@ -29,6 +29,8 @@ public:
 
     [[nodiscard]] std::string getDescription() const override { return object_storage->getDescription(); }
 
+    [[nodiscard]] std::string getDataLocation() const override { return object_storage->getDataLocation(); }
+
     [[nodiscard]] bool exists(const StoredObject & object) const override;
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT

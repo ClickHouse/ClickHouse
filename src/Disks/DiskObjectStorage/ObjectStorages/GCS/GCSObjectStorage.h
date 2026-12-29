@@ -44,6 +44,7 @@ public:
     std::string getDiskName() const override { return disk_name; }
     std::string getCommonKeyPrefix() const override { return key_prefix; }
     std::string getDescription() const override { return description; }
+    std::string getDataLocation() const override { return description; }
     ObjectStorageType getType() const override { return ObjectStorageType::GCS; }
 
     bool exists(const StoredObject & object) const override;

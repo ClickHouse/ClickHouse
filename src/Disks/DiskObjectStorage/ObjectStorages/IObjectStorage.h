@@ -335,7 +335,11 @@ public:
     /// Common object key prefix relative to the root path.
     [[nodiscard]] virtual std::string getCommonKeyPrefix() const = 0;
 
+    /// Runtime description of the endpoint. May change between restarts.
     [[nodiscard]] virtual std::string getDescription() const = 0;
+
+    /// Persistent identifier of the endpoint. Must not depend on restarts or credentials.
+    [[nodiscard]] virtual std::string getDataLocation() const = 0;
 
     /// Object exists or not
     [[nodiscard]] virtual bool exists(const StoredObject & object) const = 0;

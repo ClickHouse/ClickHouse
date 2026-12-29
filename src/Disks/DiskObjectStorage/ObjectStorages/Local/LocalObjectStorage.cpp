@@ -143,8 +143,10 @@ LocalObjectStorage::LocalObjectStorage(LocalObjectStorageSettings settings_)
     : settings(std::move(settings_))
     , log(getLogger("LocalObjectStorage"))
 {
-    /// Must stay the same after a restart, because the description is a part of the filesystem cache keys.
-    description = "/";
+    if (auto block_device_id = tryGetBlockDeviceId("/"); block_device_id.has_value())
+        description = *block_device_id;
+    else
+        description = "/";
 
     if (!settings.read_only)
         fs::create_directories(pathFromString(settings.key_prefix));

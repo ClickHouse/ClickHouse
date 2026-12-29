@@ -70,6 +70,8 @@ public:
 
     std::string getDescription() const override { return uri.endpoint; }
 
+    std::string getDataLocation() const override { return uri.endpoint; }
+
     ObjectStorageType getType() const override { return ObjectStorageType::S3; }
 
     bool exists(const StoredObject & object) const override;
