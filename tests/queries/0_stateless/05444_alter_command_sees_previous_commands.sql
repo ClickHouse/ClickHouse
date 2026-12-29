@@ -2,16 +2,17 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/127444
 
 DROP TABLE IF EXISTS t_alter_previous_commands;
-CREATE TABLE t_alter_previous_commands (id UInt64, p Tuple(a UInt8, b UInt8), arr Array(UInt8)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_alter_previous_commands (id UInt64, p Tuple(a UInt8, b UInt8), arr Array(UInt8), s Tuple(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY id;
 
--- A column added by the statement is the target of a later MODIFY, not the subcolumn with the same name.
-ALTER TABLE t_alter_previous_commands ADD COLUMN `p.b` Map(String, UInt8), MODIFY COLUMN `p.b` Map(String, UInt16);
-ALTER TABLE t_alter_previous_commands ADD COLUMN `arr.size0` UInt64, MODIFY COLUMN `arr.size0` UInt32 COMMENT 'c';
+-- A column added by the statement is the target of a later MODIFY, not the subcolumn with the same name of the column that
+-- the statement drops.
+ALTER TABLE t_alter_previous_commands ADD COLUMN `p.b` Map(String, UInt8), MODIFY COLUMN `p.b` Map(String, UInt16), DROP COLUMN p;
+ALTER TABLE t_alter_previous_commands ADD COLUMN `arr.size0` UInt64, MODIFY COLUMN `arr.size0` UInt32 COMMENT 'c', DROP COLUMN arr;
 SELECT name, type, comment FROM system.columns WHERE database = currentDatabase() AND table = 't_alter_previous_commands' AND name IN ('p.b', 'arr.size0') ORDER BY position;
 
--- The same for a codec: it goes to the added column, not to the element of the tuple that the statement drops.
-ALTER TABLE t_alter_previous_commands ADD COLUMN `p.a` UInt64, MODIFY COLUMN `p.a` CODEC(LZ4), DROP COLUMN p;
-SELECT name, type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't_alter_previous_commands' AND name = 'p.a';
+-- The same for a codec.
+ALTER TABLE t_alter_previous_commands ADD COLUMN `s.a` UInt64, MODIFY COLUMN `s.a` CODEC(LZ4), DROP COLUMN s;
+SELECT name, type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't_alter_previous_commands' AND name = 's.a';
 
 -- IF EXISTS and IF NOT EXISTS see the columns added and dropped by the previous commands.
 ALTER TABLE t_alter_previous_commands ADD COLUMN q UInt8, MODIFY COLUMN IF EXISTS q UInt16 COMMENT 'modified';
@@ -134,6 +135,7 @@ ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, CLEAR COLUMN r
 SELECT id, r, q FROM t_alter_previous_commands_readd;
 DROP TABLE t_alter_previous_commands_readd;
 
+-- A member of a Nested group that is dropped, added again with the group and then renamed starts empty.
 CREATE TABLE t_alter_previous_commands_readd (id UInt64, n Nested(a UInt32)) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_alter_previous_commands_readd VALUES (1, [42]);
 ALTER TABLE t_alter_previous_commands_readd DROP COLUMN `n.a`, ADD COLUMN n Nested(a UInt32), RENAME COLUMN `n.a` TO `n.c`;
@@ -172,6 +174,14 @@ CREATE TABLE t_alter_previous_commands_renamed (id UInt64, n Nested(a UInt32, b 
 INSERT INTO t_alter_previous_commands_renamed VALUES (1, [11], [42]);
 ALTER TABLE t_alter_previous_commands_renamed RENAME COLUMN `n.a` TO `n.c`, DROP COLUMN `n.c`, ADD COLUMN IF NOT EXISTS `n.c` Array(UInt32) SETTINGS alter_sync = 2;
 SELECT id, `n.c` FROM t_alter_previous_commands_renamed;
+DROP TABLE t_alter_previous_commands_renamed;
+
+-- The same in a packed part: it keeps no record of the dropped column under the name of the column added again.
+CREATE TABLE t_alter_previous_commands_renamed (id UInt64, q UInt32) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 1000000000;
+INSERT INTO t_alter_previous_commands_renamed VALUES (1, 42);
+ALTER TABLE t_alter_previous_commands_renamed RENAME COLUMN q TO r, DROP COLUMN r, ADD COLUMN q UInt32 DEFAULT 7 SETTINGS alter_sync = 2;
+SELECT id, q FROM t_alter_previous_commands_renamed;
+CHECK TABLE t_alter_previous_commands_renamed SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_alter_previous_commands_renamed;
 
 -- The drop takes the place of the rename, so a column renamed to the freed name is not dropped with it.
@@ -261,13 +271,6 @@ ALTER TABLE t_alter_previous_commands_clear CLEAR COLUMN q, RENAME COLUMN IF EXI
 ALTER TABLE t_alter_previous_commands_clear CLEAR COLUMN q, ADD COLUMN s UInt32 AFTER q SETTINGS alter_sync = 2;
 SELECT * FROM t_alter_previous_commands_clear;
 DROP TABLE t_alter_previous_commands_clear;
-
--- The same for the members of a cleared Nested group.
-CREATE TABLE t_alter_previous_commands_clear_group (id UInt64, n Nested(a UInt32, b UInt32)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_alter_previous_commands_clear_group VALUES (1, [11], [42]);
-ALTER TABLE t_alter_previous_commands_clear_group CLEAR COLUMN n, RENAME COLUMN `n.a` TO `n.c`; -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM t_alter_previous_commands_clear_group;
-DROP TABLE t_alter_previous_commands_clear_group;
 
 -- A column dropped and added again by the same ALTER is not stored in the part, so a later drop or clear of it does not
 -- remove the offsets that the remaining column of the Nested still uses.

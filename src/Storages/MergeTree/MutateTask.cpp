@@ -1844,11 +1844,11 @@ getColumnsForNewDataPart(
         if (!storage_columns_set.contains(new_name) || (!is_renamed && removed_columns.contains(name)))
             continue;
 
-        /// In compact part we read all columns and all of them are in @updated_header.
+        /// In compact and packed parts we read all columns and all of them are in @updated_header.
         /// But in wide part we must keep serialization infos for columns that are not touched by mutation.
         if (!updated_header.has(new_name))
         {
-            if (!isWidePart(source_part))
+            if (!isWidePart(source_part) || !isPerFilePartStorage(source_part->getDataPartStorage()))
                 continue;
 
             auto source_type = part_columns.getPhysical(name).type;
