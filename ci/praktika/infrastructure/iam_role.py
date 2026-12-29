@@ -96,50 +96,32 @@ class IAMRole:
             desired_policy_arns = {p for p in (self.policy_arns or []) if p}
             desired_inline_names = {n for n in (self.inline_policies or {}).keys() if n}
 
-            try:
-                paginator = iam.get_paginator("list_attached_role_policies")
-                for page in paginator.paginate(RoleName=self.name):
-                    for attached in page.get("AttachedPolicies") or []:
-                        policy_arn = attached.get("PolicyArn")
-                        if policy_arn and policy_arn not in desired_policy_arns:
-                            try:
-                                iam.detach_role_policy(RoleName=self.name, PolicyArn=policy_arn)
-                            except Exception as e:
-                                print(f"Warning: Failed to detach policy {policy_arn}: {e}")
-            except Exception as e:
-                print(f"Warning: Failed to list managed policies for {self.name}: {e}")
+            paginator = iam.get_paginator("list_attached_role_policies")
+            for page in paginator.paginate(RoleName=self.name):
+                for attached in page.get("AttachedPolicies") or []:
+                    policy_arn = attached.get("PolicyArn")
+                    if policy_arn and policy_arn not in desired_policy_arns:
+                        iam.detach_role_policy(RoleName=self.name, PolicyArn=policy_arn)
 
-            try:
-                paginator = iam.get_paginator("list_role_policies")
-                for page in paginator.paginate(RoleName=self.name):
-                    for policy_name in page.get("PolicyNames") or []:
-                        if policy_name and policy_name not in desired_inline_names:
-                            try:
-                                iam.delete_role_policy(RoleName=self.name, PolicyName=policy_name)
-                            except Exception as e:
-                                print(f"Warning: Failed to delete inline policy {policy_name}: {e}")
-            except Exception as e:
-                print(f"Warning: Failed to list inline policies for {self.name}: {e}")
+            paginator = iam.get_paginator("list_role_policies")
+            for page in paginator.paginate(RoleName=self.name):
+                for policy_name in page.get("PolicyNames") or []:
+                    if policy_name and policy_name not in desired_inline_names:
+                        iam.delete_role_policy(RoleName=self.name, PolicyName=policy_name)
 
             for policy_arn in self.policy_arns or []:
                 if not policy_arn:
                     continue
-                try:
-                    iam.attach_role_policy(RoleName=self.name, PolicyArn=policy_arn)
-                except Exception as e:
-                    print(f"Warning: Failed to attach policy {policy_arn}: {e}")
+                iam.attach_role_policy(RoleName=self.name, PolicyArn=policy_arn)
 
             for policy_name, policy_document in (self.inline_policies or {}).items():
                 if not policy_name or not policy_document:
                     continue
-                try:
-                    iam.put_role_policy(
-                        RoleName=self.name,
-                        PolicyName=policy_name,
-                        PolicyDocument=json.dumps(policy_document),
-                    )
-                except Exception as e:
-                    print(f"Warning: Failed to put inline policy {policy_name}: {e}")
+                iam.put_role_policy(
+                    RoleName=self.name,
+                    PolicyName=policy_name,
+                    PolicyDocument=json.dumps(policy_document),
+                )
 
             print(f"Successfully deployed IAM role: {self.name}")
             return self
