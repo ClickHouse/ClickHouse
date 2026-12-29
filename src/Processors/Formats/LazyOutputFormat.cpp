@@ -2,6 +2,7 @@
 #include <Columns/ColumnBLOB.h>
 #include <IO/NullWriteBuffer.h>
 #include <Processors/Formats/LazyOutputFormat.h>
+#include <Processors/Formats/IInputFormat.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Common/Scheduler/CurrentCPULease.h>
@@ -83,13 +84,16 @@ void parkCPULease(std::unique_lock<std::mutex> & lock, std::optional<CPULeasePar
 
 bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
 {
-    /// `allocatedBytes` does not include the memory owned by aggregate function states, so a chunk with them never counts as small.
+    /// `allocatedBytes` counts only the columns. The memory owned by aggregate function states is unknown, so a chunk with them
+    /// never counts as small. The row mask of a chunk read from a file can be larger than the rows that passed it.
     size_t chunk_bytes = 0;
     if (max_chunks > min_chunks)
     {
         const bool has_aggregate_states = std::ranges::any_of(
             chunk.getColumns(), [](const ColumnPtr & column) { return hasAggregateFunctionColumn(*column); });
         chunk_bytes = has_aggregate_states ? max_bytes + 1 : chunk.allocatedBytes();
+        if (const auto row_numbers = chunk.getChunkInfos().get<ChunkInfoRowNumbers>(); row_numbers && row_numbers->applied_filter)
+            chunk_bytes += row_numbers->applied_filter->allocated_bytes();
     }
 
     std::optional<CPULeaseParkGuard> park;

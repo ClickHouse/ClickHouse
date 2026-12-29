@@ -38,6 +38,26 @@ ${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_bre
     --max_execution_time 1 --timeout_overflow_mode break --max_block_size 100 \
     --query "SELECT number FROM numbers(10000)" | wc -l
 
+# The exact numbers depend on the allocated size of a block and on how many blocks a slow build makes in time.
+echo "-- break: more than two blocks of 1 MB wait, but no more than 8 MiB together"
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_total_bytes" \
+    --max_execution_time 1 --timeout_overflow_mode break --max_block_size 1 \
+    --query "SELECT repeat(toString(number % 10), 1000000) FROM numbers(100)" | wc -l | awk '{ print ($1 > 3 && $1 < 20) }'
+
+echo "-- break: no more than 1024 blocks wait"
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_total_blocks" \
+    --max_execution_time 1 --timeout_overflow_mode break --max_block_size 1 \
+    --query "SELECT number FROM numbers(5000)" | wc -l | awk '{ print ($1 > 3 && $1 < 1100) }'
+
+echo "-- break: the row mask that a block carries for _row_number counts too"
+MASK_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('$MASK_FILE', Parquet, 'n UInt8') SELECT number % 1000 = 0 FROM numbers(20000000) SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000000"
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_row_mask" \
+    --max_execution_time 1 --timeout_overflow_mode break --max_threads 1 \
+    --input_format_parquet_max_block_size 65409 --input_format_parquet_prefer_block_bytes 0 \
+    --query "SELECT _row_number FROM file('$MASK_FILE', Parquet, 'n UInt8') WHERE n = 1" | wc -l | awk '{ print ($1 < 15000) }'
+rm -f "${USER_FILES_PATH:?}/$MASK_FILE"
+
 echo "-- break: blocks larger than 8 MiB still wait two at a time"
 ${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_large_blocks" \
     --max_execution_time 1 --timeout_overflow_mode break --max_block_size 10 \
