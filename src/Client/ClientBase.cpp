@@ -591,15 +591,39 @@ static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
     if (lhs_fd == rhs_fd)
         return true;
 
+#if defined(OS_WINDOWS)
+    /// `st_ino` is always zero on Windows, so compare the kernel objects behind the handles instead:
+    /// a redirection such as `2>&1` duplicates the handle of stdout, and both handles refer to the same object.
+    /// `CompareObjectHandles` (Windows 10 and newer) is resolved at runtime, because not every mingw-w64
+    /// import library of `kernel32` has it.
+    using CompareObjectHandlesFunction = BOOL (WINAPI *)(HANDLE, HANDLE);
+    static const auto compare_object_handles = []() -> CompareObjectHandlesFunction
+    {
+        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+        if (!kernel32)
+            return nullptr;
+        return reinterpret_cast<CompareObjectHandlesFunction>(
+            reinterpret_cast<void *>(GetProcAddress(kernel32, "CompareObjectHandles")));
+    }();
+
+    if (!compare_object_handles)
+        return false;
+
+    auto * lhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(lhs_fd));
+    auto * rhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(rhs_fd));
+    if (lhs_handle == INVALID_HANDLE_VALUE || rhs_handle == INVALID_HANDLE_VALUE)
+        return false;
+
+    return lhs_handle == rhs_handle || compare_object_handles(lhs_handle, rhs_handle);
+#else
     struct stat lhs_stat{};
     struct stat rhs_stat{};
     if (fstat(lhs_fd, &lhs_stat) != 0 || fstat(rhs_fd, &rhs_stat) != 0)
         return false;
 
-    /// `st_ino` is always zero on Windows, so do not treat unrelated files as the same stream there.
-    return lhs_stat.st_ino != 0
-        && lhs_stat.st_dev == rhs_stat.st_dev
+    return lhs_stat.st_dev == rhs_stat.st_dev
         && lhs_stat.st_ino == rhs_stat.st_ino;
+#endif
 }
 
 /// Wrapper for write buffer to execute callback before flush.
