@@ -34,9 +34,6 @@ void throwUnexpectedLowCardinalityIndexType(size_t size)
 
 namespace
 {
-    /// The range path starts to win around 64 rows when there are only a few distinct short keys.
-    constexpr size_t max_rows_to_translate_individually = 64;
-
     void checkColumn(const IColumn & column)
     {
         if (!dynamic_cast<const IColumnUnique *>(&column))
@@ -448,6 +445,19 @@ void ColumnLowCardinality::insertRangeFromDictionaryEncodedColumn(const IColumn 
     compactIfSharedDictionary();
     auto inserted_indexes = getDictionary().uniqueInsertRangeFrom(keys, 0, keys.size());
     idx.insertIndexesRange(*inserted_indexes->index(indexes, 0), 0, indexes.size());
+}
+
+void ColumnLowCardinality::insertIndexes(const IColumn & indexes, size_t max_index)
+{
+    idx.insertIndexesRangeWithShift(indexes, 0, indexes.size(), 0, max_index);
+}
+
+ColumnPlanes ColumnLowCardinality::getPlanes() const
+{
+    const ColumnPtr & values = getDictionary().getNestedNotNullableColumn();
+    ColumnPlanes planes(ColumnPlanes::Shape::LowCardinality, getIndexes().getRawData().data(), &getDictionary(), getSizeOfIndexType());
+    planes.children.push_back(values.get());
+    return planes;
 }
 
 void ColumnLowCardinality::insertData(const char * pos, size_t length)

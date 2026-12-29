@@ -1,0 +1,43 @@
+<!-- Hash join emitting right-side `LowCardinality` columns through the gather by ranges. -->
+<test>
+    <settings>
+        <allow_join_right_table_sorting>1</allow_join_right_table_sorting>
+    </settings>
+
+    <create_query>CREATE TABLE lcr_probe (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_arr_short (k UInt64, a Array(LowCardinality(String))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_arr_long (k UInt64, a Array(LowCardinality(String))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_arr_rand (k UInt64, a Array(LowCardinality(String))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_tags_probe (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_tags (k UInt64, a Array(LowCardinality(String))) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcr_sorted (k UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO lcr_probe SELECT number * 1000003 % 20000000 FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO lcr_arr_short SELECT number, arrayMap(i -> concat('id', toString(cityHash64(number, i) % 100000)), range(1 + number % 8)) FROM numbers(4000000)</fill_query>
+    <fill_query>INSERT INTO lcr_arr_long SELECT number, arrayMap(i -> concat('id', toString((number * 200 + i) % 1000000)), range(200)) FROM numbers(20000)</fill_query>
+    <fill_query>INSERT INTO lcr_arr_rand SELECT number, arrayMap(i -> concat('id', toString(cityHash64(number, i) % 50000)), range(200)) FROM numbers(20000)</fill_query>
+    <fill_query>INSERT INTO lcr_tags_probe SELECT cityHash64(number, 11) % 400000 FROM numbers(400000)</fill_query>
+    <fill_query>SYSTEM STOP MERGES lcr_tags</fill_query>
+    <fill_query>INSERT INTO lcr_tags SELECT number, arrayMap(i -> concat('tag', toString(cityHash64(number, i) % 1000)), range(100)) FROM numbers(200000)</fill_query>
+    <fill_query>INSERT INTO lcr_tags SELECT number + 200000, arrayMap(i -> concat('tag', toString(cityHash64(number, i, 2) % 1000)), range(100)) FROM numbers(200000)</fill_query>
+    <fill_query>INSERT INTO lcr_sorted SELECT number % 100, concat('v', toString(cityHash64(number) % 1000)) FROM numbers(10000)</fill_query>
+
+    <!-- Arrays of 1 to 8 elements, which go through the loop -->
+    <query>SELECT b.a FROM lcr_probe p INNER JOIN lcr_arr_short b ON p.k = b.k FORMAT Null</query>
+    <!-- Arrays of 200 consecutive values out of 1M, so the output dictionary grows past L2 -->
+    <query>SELECT b.a FROM lcr_probe p INNER JOIN lcr_arr_long b ON p.k % 2000000 = b.k FORMAT Null</query>
+    <!-- Arrays of 200 random values out of 50K, where deduplication saves little at first -->
+    <query>SELECT b.a FROM lcr_probe p INNER JOIN lcr_arr_rand b ON p.k % 2000000 = b.k FORMAT Null</query>
+    <!-- Arrays of 100 tags out of 1000, whose blocks share the dictionary of their part -->
+    <query>SELECT b.a FROM lcr_tags_probe p INNER JOIN lcr_tags b ON p.k = b.k FORMAT Null</query>
+    <!-- A build side small enough to be reranged by key, so each key's 100 rows are one range -->
+    <query>SELECT b.s FROM (SELECT k FROM lcr_probe WHERE k &lt; 2000000) p INNER JOIN lcr_sorted b ON p.k % 100 = b.k FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lcr_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_arr_short</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_arr_long</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_arr_rand</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_tags_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_tags</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcr_sorted</drop_query>
+</test>

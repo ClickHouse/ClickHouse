@@ -81,6 +81,8 @@ struct ColumnPlanes
         /// per row; `children[g]` is the variant with global discriminator `g`, and local
         /// discriminator `d` is global `local_to_global[d]`
         Map, /// `children[0]` is the nested `Array(Tuple(key, value))`, which is the whole of a `Map`
+        LowCardinality, /// `data` holds the dictionary indexes, `stride` bytes each; `aux` is the `IColumnUnique`
+        /// dictionary; `children[0]` is the dictionary's values without a null map, read by index
         Rows, /// no planes: `data` is the column itself, whose rows only `insertRangeFrom` can copy
     };
 

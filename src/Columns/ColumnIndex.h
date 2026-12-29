@@ -29,6 +29,8 @@ public:
     void insertIndexesRange(const IColumn & column, size_t offset, size_t limit);
     void insertIndexesRangeWithShift(const IColumn & column, size_t offset, size_t limit, size_t shift, size_t max_result_index);
     void insertIndexesRange(size_t start, size_t length);
+    /// Appends `count` indexes for the caller to write, of a type that holds `max_index`.
+    std::span<char> insertIndexesUninitialized(size_t count, size_t max_index);
 
     void popBack(size_t n) { indexes->popBack(n); }
     void reserve(size_t n) { indexes->reserve(n); }

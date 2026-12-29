@@ -115,6 +115,13 @@ public:
     void insertRangeFromFullColumn(const IColumn & src, size_t start, size_t length);
     void insertRangeFromDictionaryEncodedColumn(const IColumn & keys, const IColumn & indexes);
     static void checkIndexesAreLimited(const IColumn & indexes, UInt64 limit);
+    /// Append `indexes` that already point into this column's dictionary, none of them above `max_index`.
+    void insertIndexes(const IColumn & indexes, size_t max_index);
+    /// Append `count` indexes for the caller to write, none of them above `max_index`.
+    std::span<char> insertIndexesUninitialized(size_t count, size_t max_index) { return idx.insertIndexesUninitialized(count, max_index); }
+
+    /// The range path starts to win around 64 rows when there are only a few distinct short keys.
+    static constexpr size_t max_rows_to_translate_individually = 64;
 
     void insertData(const char * pos, size_t length) override;
 
@@ -340,6 +347,8 @@ public:
     const IColumn & getIndexes() const { return *idx.getIndexes(); }
     const ColumnPtr & getIndexesPtr() const { return idx.getIndexes(); }
     size_t getSizeOfIndexType() const { return idx.getSizeOfIndexType(); }
+
+    ColumnPlanes getPlanes() const override;
 
     ALWAYS_INLINE size_t getIndexAt(size_t row) const
     {

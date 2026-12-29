@@ -72,6 +72,26 @@ public:
     IColumnUnique::IndexesWithOverflow uniqueInsertRangeWithOverflow(const IColumn & src, size_t start, size_t length,
                                                                      size_t max_dictionary_size) override;
     size_t uniqueInsertData(const char * pos, size_t length) override;
+
+    /// The hash of the value for `uniqueInsertDataWithHash`.
+    UInt64 hashForInsert(const char * pos, size_t length) const { return reverse_index.hashOf({pos, length}); }
+    /// The value to insert for `pos`, with every NaN replaced by the NaN of `NaNOrZero`.
+    std::string_view valueForInsert(const char * pos, size_t length) const;
+    void prefetchInsertCell(UInt64 value_hash) const { reverse_index.prefetchCell(value_hash); }
+    void prefetchInsertCellValue(UInt64 value_hash) const { reverse_index.prefetchCellValue(value_hash); }
+
+    size_t uniqueInsertDataWithHash(const char * pos, size_t length, UInt64 value_hash)
+    {
+        const size_t default_index = getNestedTypeDefaultValueIndex();
+        const std::string_view default_value = getRawColumnPtr()->getDataAt(default_index);
+        if (default_value.size() == length && (length == 0 || (default_value[0] == pos[0] && default_value == std::string_view(pos, length))))
+            return default_index;
+
+        auto insertion_point = reverse_index.insert({pos, length}, value_hash);
+        updateNullMask();
+        return insertion_point;
+    }
+
     size_t uniqueDeserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
     size_t uniqueDeserializeAndInsertAggregationStateValueFromArena(ReadBuffer & in) override;
 
@@ -461,6 +481,21 @@ struct is_float_vector<ColumnVector<T>> : std::true_type {};
 
 template <typename T>
 inline constexpr bool is_float_vector_v = is_float_vector<T>::value;
+
+template <typename ColumnType>
+inline std::string_view ColumnUnique<ColumnType>::valueForInsert(const char * pos, size_t length) const
+{
+    if constexpr (is_float_vector_v<ColumnType>)
+    {
+        using Float = typename ColumnType::ValueType;
+        if (isNaN(unalignedLoad<Float>(pos)))
+        {
+            static const Float nan = NaNOrZero<Float>();
+            return {reinterpret_cast<const char *>(&nan), sizeof(nan)};
+        }
+    }
+    return {pos, length};
+}
 
 template <typename ColumnType>
 size_t ColumnUnique<ColumnType>::uniqueInsert(const Field & x)

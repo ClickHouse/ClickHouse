@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
+#include <base/EnumReflection.h>
 #include <base/TypeLists.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
@@ -43,29 +44,6 @@ DataTypeLowCardinality::DataTypeLowCardinality(DataTypePtr dictionary_type_)
                         dictionary_type->getName());
 }
 
-namespace
-{
-    template <typename Creator>
-    struct CreateColumnVector
-    {
-        MutableColumnUniquePtr & column;
-        const IDataType & keys_type;
-        const Creator & creator;
-
-        CreateColumnVector(MutableColumnUniquePtr & column_, const IDataType & keys_type_, const Creator & creator_)
-                : column(column_), keys_type(keys_type_), creator(creator_)
-        {
-        }
-
-        template <typename T>
-        void operator()(TypeList<T>)
-        {
-            if (typeid_cast<const DataTypeNumber<T> *>(&keys_type))
-                column = creator(static_cast<ColumnVector<T> *>(nullptr));
-        }
-    };
-}
-
 template <typename Creator>
 MutableColumnUniquePtr DataTypeLowCardinality::createColumnUniqueImpl(const IDataType & keys_type,
                                                                       const Creator & creator)
@@ -74,41 +52,14 @@ MutableColumnUniquePtr DataTypeLowCardinality::createColumnUniqueImpl(const IDat
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&keys_type))
         type = nullable_type->getNestedType().get();
 
-    WhichDataType which(type);
+    MutableColumnUniquePtr column;
+    callOnDictionaryColumnType(type->getTypeId(), [&](auto * x) { column = creator(x); });
+    return column;
+}
 
-    if (which.isString())
-        return creator(static_cast<ColumnString *>(nullptr));
-    if (which.isFixedString())
-        return creator(static_cast<ColumnFixedString *>(nullptr));
-    if (which.isDate())
-        return creator(static_cast<ColumnVector<UInt16> *>(nullptr));
-    if (which.isDate32())
-        return creator(static_cast<ColumnVector<Int32> *>(nullptr));
-    if (which.isDateTime())
-        return creator(static_cast<ColumnVector<UInt32> *>(nullptr));
-    if (which.isTime())
-        return creator(static_cast<ColumnVector<Int32> *>(nullptr));
-    if (which.isUUID())
-        return creator(static_cast<ColumnVector<UUID> *>(nullptr));
-    if (which.isIPv4())
-        return creator(static_cast<ColumnVector<IPv4> *>(nullptr));
-    if (which.isIPv6())
-        return creator(static_cast<ColumnVector<IPv6> *>(nullptr));
-    if (which.isInterval())
-        return creator(static_cast<DataTypeInterval::ColumnType *>(nullptr));
-    if (which.isInt() || which.isUInt() || which.isFloat())
-    {
-        MutableColumnUniquePtr column;
-        TypeListUtils::forEach(TypeListIntAndFloat{}, CreateColumnVector<Creator>(column, *type, creator));
-
-        if (!column)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected numeric type: {}", type->getName());
-
-        return column;
-    }
-
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected dictionary type for DataTypeLowCardinality: {}",
-                    type->getName());
+void DataTypeLowCardinality::throwUnexpectedDictionaryType(TypeIndex type)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected dictionary type for DataTypeLowCardinality: {}", type);
 }
 
 

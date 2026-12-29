@@ -164,6 +164,8 @@ public:
     using LookupResult = typename Base::LookupResult;
     State & getState() { return *this; }
 
+    /// The key in the first cell for `hash_value`, zero for an empty cell.
+    [[nodiscard]] Key firstCellKey(size_t hash_value) const { return this->buf[this->grower.place(hash_value)].getKey(); }
 
     template <typename ObjectToCompareWith>
     [[nodiscard]] size_t ALWAYS_INLINE reverseIndexFindCell(const ObjectToCompareWith & x, size_t hash_value, size_t place_value) const
@@ -330,7 +332,38 @@ public:
     static constexpr bool is_numeric_column = isNumericColumn(static_cast<ColumnType *>(nullptr));
     static constexpr bool use_saved_hash = !is_numeric_column;
 
-    UInt64 insert(std::string_view data);
+    UInt64 insert(std::string_view data) { return insert(data, getHash(data)); }
+
+    UInt64 insert(std::string_view data, UInt64 hash);
+
+    UInt64 hashOf(std::string_view data) const { return getHash(data); }
+
+    void prefetchCell(UInt64 hash) const
+    {
+        if (index)
+            index->prefetchByHash(hash);
+    }
+
+    /// Prefetches the saved hash and the value of the row in the first cell for `hash`.
+    void prefetchCellValue(UInt64 hash) const
+    {
+        if (!index)
+            return;
+        const UInt64 key = index->firstCellKey(hash);
+        if (!key)
+            return;
+        const UInt64 row = key - base_index;
+        if constexpr (use_saved_hash)
+            __builtin_prefetch(saved_hash->getData().data() + row);
+        if constexpr (std::is_same_v<ColumnType, ColumnString>)
+        {
+            const auto & offsets = column->getOffsets();
+            __builtin_prefetch(offsets.data() + row - 1);
+            __builtin_prefetch(offsets.data() + row);
+        }
+        else
+            __builtin_prefetch(column->getDataAt(row).data());
+    }
 
     /// Returns the found data's index in the dictionary. If index is not built, builds it.
     UInt64 getInsertionPoint(std::string_view data)
@@ -506,7 +539,7 @@ ColumnUInt64::MutablePtr ReverseIndex<IndexType, ColumnType>::calcHashes() const
 }
 
 template <typename IndexType, typename ColumnType>
-UInt64 ReverseIndex<IndexType, ColumnType>::insert(std::string_view data)
+UInt64 ReverseIndex<IndexType, ColumnType>::insert(std::string_view data, UInt64 hash)
 {
     if (!index)
         buildIndex();
@@ -517,7 +550,6 @@ UInt64 ReverseIndex<IndexType, ColumnType>::insert(std::string_view data)
         IteratorType iterator;
         bool inserted = false;
 
-        auto hash = getHash(data);
         UInt64 num_rows = size();
 
         if constexpr (use_saved_hash)
