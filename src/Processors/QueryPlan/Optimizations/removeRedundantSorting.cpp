@@ -243,8 +243,8 @@ private:
             /// The optimization runs again when the joins are already physical, see `optimizeTreeSecondPass`
             else if (const auto * join = typeid_cast<const JoinStep *>(step); join)
             {
-                const auto & condition = join->getJoin()->getTableJoin().getMixedJoinExpression();
-                if (condition && condition->getActionsDAG().hasStatefulFunctions())
+                const auto & condition = join->getJoin()->getJoinSpec().mixed;
+                if (condition && condition->actions->getActionsDAG().hasStatefulFunctions())
                     return false;
             }
             else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(step); nested_loop_join)
