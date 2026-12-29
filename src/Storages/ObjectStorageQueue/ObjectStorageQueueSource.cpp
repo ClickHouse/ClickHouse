@@ -1227,35 +1227,6 @@ Chunk ObjectStorageQueueSource::generate()
 
 void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStream(); }
 
-bool ObjectStorageQueueSource::failedFilesReachedCommitLimit() const
-{
-    /// A failed file does not count as processed, so the commit limits that are checked after a
-    /// processed file do not end a batch of failed files. Without a bound, a backlog of files that
-    /// all fail before the first row (for example, files without a strong `ETag` read with
-    /// deduplication) would be held in a single batch, with an exception message for each of them.
-    /// End the batch normally instead: the failed files are committed as failed along with the
-    /// processed ones.
-    if (commit_settings.max_processed_files_before_commit
-        && processed_files.size() >= commit_settings.max_processed_files_before_commit)
-    {
-        LOG_DEBUG(log, "Number of max files before commit reached with failed files "
-                  "(files in batch: {}, processed files: {}, time: {:.3f})",
-                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-        return true;
-    }
-
-    if (commit_settings.max_processing_time_sec_before_commit
-        && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
-    {
-        LOG_DEBUG(log, "Max processing time before commit reached with failed files "
-                  "(files in batch: {}, processed files: {}, time: {:.3f})",
-                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-        return true;
-    }
-
-    return false;
-}
-
 namespace
 {
 
@@ -1295,6 +1266,15 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
         --progress->processed_files;
         return false;
+    };
+
+    /// A failed file keeps its place in the batch, so the batch can be full after it.
+    auto is_batch_full = [&]
+    {
+        return (commit_settings.max_processed_files_before_commit
+                && progress->processed_files >= commit_settings.max_processed_files_before_commit)
+            || (commit_settings.max_processing_time_sec_before_commit
+                && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit));
     };
 
     /// In ordered mode without buckets a claimed file must be committed by this INSERT.
@@ -1428,10 +1408,18 @@ Chunk ObjectStorageQueueSource::generateImpl()
                     throw;
 
                 /// `createReader` took the file from the iterator, but failed to open it.
-                /// Set the file as failed, the same as a file with a read error.
                 const auto message = getCurrentExceptionMessage(true);
-                LOG_ERROR(log, "Got an error while opening file {}: {}. Will set the file as failed", failed_object->getPath(), message);
+                LOG_ERROR(log, "Got an error while opening file {}: {}", failed_object->getPath(), message);
 
+                /// The file takes a place in the batch, the same as a file which was opened.
+                if (!reserve_before_claim && !reserve_file())
+                {
+                    file_iterator->returnForRetry(last_object_iterator->last_object, failed_object->file_metadata);
+                    failed_without_file = false;
+                    break;
+                }
+
+                /// Set the file as failed, the same as a file with a read error.
                 processed_files.emplace_back(failed_object->file_metadata);
                 processed_files.back().state = FileState::ErrorOnRead;
                 processed_files.back().exception_during_read = message;
@@ -1442,6 +1430,10 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 /// The same as for a read error: stop in ordered mode, to preserve the order.
                 if (mode == ObjectStorageQueueMode::ORDERED)
                     return {};
+
+                if (is_batch_full())
+                    break;
+
                 continue;
             }
 
@@ -1515,11 +1507,12 @@ Chunk ObjectStorageQueueSource::generateImpl()
                         return {};
                     }
 
-                    /// Continue processing; the failed file is committed along with the processed ones.
+                    /// Continue processing, unless the batch is full. The failed file keeps its
+                    /// place in the batch and is committed along with the processed ones.
                     reader = {};
-                    progress->processed_files -= 1;
-                    if (failedFilesReachedCommitLimit())
-                        return {};
+                    if (is_batch_full())
+                        break;
+
                     continue;
                 }
             }
@@ -1636,12 +1629,12 @@ Chunk ObjectStorageQueueSource::generateImpl()
             }
             else
             {
-                /// Continue processing.
+                /// Continue processing, unless the batch is full.
                 /// This failed file will be committed along with processed files.
                 reader = {};
-                progress->processed_files -= 1;
-                if (failedFilesReachedCommitLimit())
-                    return {};
+                if (is_batch_full())
+                    break;
+
                 continue;
             }
         }
