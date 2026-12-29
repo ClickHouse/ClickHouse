@@ -8,15 +8,18 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
+    const ScatteredBlock & block, const Block & left_header, const VectorWithMemoryTracking<size_t> & key_positions,
     std::optional<size_t> condition_position, bool keep_lowcardinality)
     /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
     /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
     : materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_positions)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_positions))
+          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceChunk().getColumns(), key_positions)
+          : JoinCommon::materializeColumns(block.getSourceChunk().getColumns(), key_positions))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), condition_position))
+    , join_mask_column(condition_position
+          ? JoinCommon::getColumnAsMask(
+                block.getSourceChunk().getColumns()[*condition_position], left_header.getByPosition(*condition_position).type)
+          : JoinCommon::JoinMask(true, block.getSourceChunk().getNumRows()))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
@@ -84,7 +87,7 @@ void LazyOutput::addRef(UInt64 ref_word)
 
 size_t LazyOutput::buildOutput(
     size_t size_to_reserve,
-    const Block & left_block,
+    const Columns & left_columns,
     IColumn::OffsetsView left_offsets,
     MutableColumns & columns,
     const UInt64 * row_refs_begin,
@@ -98,8 +101,8 @@ size_t LazyOutput::buildOutput(
         PaddedPODArray<UInt64> left_sizes;
         if (bytes_limit)
         {
-            for (const auto & col : left_block)
-                col.column->collectSerializedValueSizes(left_sizes, nullptr, nullptr);
+            for (const auto & column : left_columns)
+                column->collectSerializedValueSizes(left_sizes, nullptr, nullptr);
         }
 
         return buildOutputFromBlocksLimitAndOffset(

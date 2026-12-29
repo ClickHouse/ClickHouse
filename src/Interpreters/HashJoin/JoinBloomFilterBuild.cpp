@@ -647,10 +647,10 @@ GraceJoinBloomFilter::GraceJoinBloomFilter(
     filter_bytes = roundUpToFilterGranularity(bytes);
 }
 
-void GraceJoinBloomFilter::insert(const Block & block)
+void GraceJoinBloomFilter::insert(const Columns & columns)
 {
     Stopwatch watch;
-    const auto hashes = JoinBloomFilter::hashKeys(*block.getByPosition(candidates.front().right_key).column);
+    const auto hashes = JoinBloomFilter::hashKeys(*columns[candidates.front().right_key]);
     PaddedPODArray<UInt64> grouped;
     std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
 

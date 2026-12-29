@@ -126,19 +126,21 @@ void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
-Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
+Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
 /// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
-Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
+Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
 ColumnRawPtrs getRawPointers(const Columns & columns);
 
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
-/// `block` has the layout of `sample_block`.
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
-/// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
+/// Gives the columns of a right chunk the representation that a join stores for the columns of `sample_block`.
+/// `columns` has the columns of `right_header`, which has the layout of `sample_block`.
+Columns materializeRightColumns(Columns columns, const Block & right_header, const Block & sample_block);
+/// The same for some of the columns: `positions[i]` is the position in `columns` of column `i` of `sample_block`.
+void materializeRightColumns(
+    Columns & columns, const Block & right_header, const Block & sample_block, const VectorWithMemoryTracking<size_t> & positions);
 
 /// The type that the algorithms compare a key by: two keys match when they differ only in `Nullable` and `LowCardinality`.
 DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
@@ -176,6 +178,7 @@ bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
+JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type);
 /// Without a position, every row passes.
 JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 

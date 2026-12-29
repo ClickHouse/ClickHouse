@@ -287,21 +287,17 @@ public:
         return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
-
-    /** Add block of data from right hand of JOIN to the map.
+    /** Add chunk of data from right hand of JOIN to the map.
       * Returns false, if some limit was exceeded and you should not insert more data.
       */
-    bool addBlockToJoin(const Block & source_block_, JoinBuildContext context);
-    /// The same for a block with the layout of `savedBlockSample`, as `prepareRightBlock` and `releaseJoinedBlocks` return it.
-    bool addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context);
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    /// The same for a chunk with the layout of `savedBlockSample`, as `prepareRightColumns` and `releaseJoinedChunks` return it.
+    bool addSavedChunk(Chunk chunk, JoinBuildContext context);
 
-    JoinResultPtr joinChunk(Chunk chunk) override;
-
-    /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
+    /** Join data from the map (that was previously built by calls to addChunk) to the chunk with data from "left" table.
       * Could be called from different threads in parallel.
       */
-    JoinResultPtr joinBlock(Block block);
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
@@ -765,17 +761,18 @@ public:
     void reuseJoinedData(const HashJoin & join, const VectorWithMemoryTracking<size_t> & build_positions);
 
     RightTableDataPtr getJoinedData() const { return data; }
-    /// With `restructure`, the blocks have the layout and the nullability of the right header. Without it, they have
+    using ChunksList = std::list<Chunk>;
+    /// With `restructure`, the chunks have the layout and the nullability of the right header. Without it, they have
     /// the layout of `savedBlockSample`.
-    BlocksList releaseJoinedBlocks(bool restructure = false);
-    /// The blocks have the layout and the nullability of the right header.
-    BlocksList releaseBuildStreamBlocks(size_t stream);
+    ChunksList releaseJoinedChunks(bool restructure = false);
+    /// The chunks have the layout and the nullability of the right header.
+    ChunksList releaseBuildStreamChunks(size_t stream);
     void releaseJoinMaps();
 
-    /// Modify right block (update structure according to sample block) to save it in block list.
-    /// `saved_columns_positions[i]` is the position in `block` of column `i` of `saved_block_sample_`.
-    static Block prepareRightBlock(
-        const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
+    /// Selects the columns to save from the columns of a right chunk, in the representation of `saved_block_sample_`.
+    /// `columns` has the columns of `header`. `saved_columns_positions[i]` is the position in it of column `i` of `saved_block_sample_`.
+    static Columns prepareRightColumns(
+        Columns columns, const Block & header, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
 
     const Block & savedBlockSample() const { return data->sample_block; }
     /// The position in `savedBlockSample` of a column of the right header.
@@ -793,7 +790,7 @@ public:
     void setMaxJoinedBlockRows(size_t value) { max_joined_block_rows = value; }
     void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
 
-    void materializeColumnsFromLeftBlock(Block & block) const;
+    void materializeColumnsFromLeftChunk(Chunk & chunk) const;
 
     bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
@@ -928,13 +925,13 @@ private:
     LoggerPtr log;
 
     /// Should be set via setLock to protect hash table from modification from StorageJoin
-    /// If set HashJoin instance is not available for modification (addBlockToJoin)
+    /// If set HashJoin instance is not available for modification (addChunk)
     TableLockHolder storage_join_lock = nullptr;
 
     void recomputeBucketBytes();
 
     void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
-    bool addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block);
+    bool addChunkImpl(Chunk chunk, JoinBuildContext context, bool is_saved_chunk);
     /// Fills `required_right_keys`: the keys of the result that have the values of their left keys.
     void initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result);
     void moveKeysThatCannotBeRestoredFromLeft();
@@ -947,10 +944,10 @@ private:
     void bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions);
     /// The same for every column of `right_sample_block`. The join saves all of them.
     VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
-    /// A block of the right header from the columns of a stored block.
+    /// A chunk of the right header from a stored block.
     /// `positions[i]` is the position in the stored block of column `i` of the right header.
-    Block restoreRightBlock(
-        const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & positions) const;
+    Chunk restoreRightChunk(
+        const Block & saved_sample, const Chunk & saved_chunk, const VectorWithMemoryTracking<size_t> & positions) const;
     /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
     void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 
@@ -964,7 +961,7 @@ public:
     bool mustKeepRightBlocks() const;
 
     /// Called by the algorithm that wraps this join, before it feeds it anything, when it may take
-    /// the right blocks back out with `releaseJoinedBlocks`. Off by default: a join nobody wraps
+    /// the right blocks back out with `releaseJoinedChunks`. Off by default: a join nobody wraps
     /// keeps no block a set map does not need, and whether some algorithm merely appears in
     /// `join_algorithm` says nothing about what was instantiated.
     void keepRightBlocksForAnotherAlgorithm() { right_blocks_may_be_taken = true; }
@@ -1027,7 +1024,7 @@ private:
     void freezeMapsForProbing();
 
     /// Layout is from the sample block, before any fill thread.
-    void initRowStore(const Block & block);
+    void initRowStore();
 
     void reinitUsedFlags();
 

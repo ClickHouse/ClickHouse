@@ -35,9 +35,9 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
-    /// The positions are positions in `block`.
+    /// The positions are positions in `block`, which has the columns of `left_header`.
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
+        const ScatteredBlock & block, const Block & left_header, const VectorWithMemoryTracking<size_t> & key_positions,
         std::optional<size_t> condition_position, bool keep_lowcardinality = false);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
@@ -103,7 +103,7 @@ struct LazyOutput
 
     [[nodiscard]] size_t buildOutput(
         size_t size_to_reserve,
-        const Block & left_block,
+        const Columns & left_columns,
         IColumn::OffsetsView left_offsets,
         MutableColumns & columns,
         const UInt64 * row_refs_begin,
@@ -159,7 +159,7 @@ public:
         const HashJoinMixedCondition * mixed_condition_,
         bool is_join_get_,
         bool record_refs_for_stats)
-        : left_block(left_block_.getSourceBlock())
+        : left_columns(left_block_.getSourceChunk().getColumns())
         , mixed_condition(mixed_condition_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
@@ -251,7 +251,7 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
-    Block left_block;
+    Columns left_columns;
     const HashJoinMixedCondition * mixed_condition;
 
     size_t max_joined_block_rows = 0;

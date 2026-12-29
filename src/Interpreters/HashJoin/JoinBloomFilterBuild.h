@@ -19,7 +19,6 @@
 namespace DB
 {
 
-class Block;
 class HashJoinTable;
 struct JoinParameters;
 
@@ -226,7 +225,8 @@ public:
         RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates_, size_t max_bytes);
 
     /// Build threads may call `insert` concurrently.
-    void insert(const Block & block);
+    /// `columns` are the columns of the right header.
+    void insert(const Columns & columns);
 
     /// Call once, after the last `insert`.
     void publish();

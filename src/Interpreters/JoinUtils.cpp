@@ -161,7 +161,7 @@ Int64 getCurrentQueryMemoryUsage()
 }
 
 /// Gives `column` the representation that the join stores for `sample_column`.
-static void materializeColumnFromRightBlock(ColumnWithTypeAndName & column, const ColumnWithTypeAndName & sample_column)
+static ColumnPtr materializeRightColumn(ColumnWithTypeAndName column, const ColumnWithTypeAndName & sample_column)
 {
     /// There's no optimization for right side const columns. Remove constness if any.
     column.column = column.column->convertToFullColumnIfConst();
@@ -192,28 +192,43 @@ static void materializeColumnFromRightBlock(ColumnWithTypeAndName & column, cons
     if (sample_column.column->isNullable())
         JoinCommon::convertColumnToNullable(column);
 
-    if (replicated_indexes)
-        column.column = ColumnReplicated::create(column.column, replicated_indexes);
-}
-
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
-{
-    if (block.columns() != sample_block.columns())
+    if (!column.type->equals(*sample_column.type))
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The right block [{}] of a join does not have the columns of its header [{}]", block.dumpNames(), sample_block.dumpNames());
+            "The right column {} of a join has type {}, but the join stores type {}",
+            column.name, column.type->getName(), sample_column.type->getName());
 
-    for (size_t i = 0; i < sample_block.columns(); ++i)
-        materializeColumnFromRightBlock(block.getByPosition(i), sample_block.getByPosition(i));
-
-    return block;
+    if (replicated_indexes)
+        return ColumnReplicated::create(column.column, replicated_indexes);
+    return column.column;
 }
 
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions)
+Columns materializeRightColumns(Columns columns, const Block & right_header, const Block & sample_block)
 {
-    for (size_t i = 0; i < sample_block.columns(); ++i)
-        materializeColumnFromRightBlock(block.getByPosition(block_positions[i]), sample_block.getByPosition(i));
+    if (columns.size() != sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A right chunk of a join has {} columns for the stored columns [{}]", columns.size(), sample_block.dumpNames());
 
-    return block;
+    VectorWithMemoryTracking<size_t> positions(columns.size());
+    iota(positions.data(), positions.size(), size_t(0));
+    materializeRightColumns(columns, right_header, sample_block, positions);
+
+    assertBlocksHaveEqualStructureAllowReplicated(sample_block, sample_block.cloneWithColumns(columns), "joined block");
+    return columns;
+}
+
+void materializeRightColumns(
+    Columns & columns, const Block & right_header, const Block & sample_block, const VectorWithMemoryTracking<size_t> & positions)
+{
+    if (columns.size() != right_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A right chunk of a join has {} columns for the header [{}]", columns.size(), right_header.dumpNames());
+
+    for (size_t i = 0; i < sample_block.columns(); ++i)
+    {
+        auto & column = columns[positions[i]];
+        const auto & header_column = right_header.getByPosition(positions[i]);
+        column = materializeRightColumn({column, header_column.type, header_column.name}, sample_block.getByPosition(i));
+    }
 }
 
 /// Mirrors `validateNestedTypesForAccurateCastOrNull` in CastOverloadResolver.cpp: `accurateCastOrNull`
@@ -481,25 +496,25 @@ static ColumnPtr materializeColumn(const ColumnPtr & column)
     return recursiveRemoveLowCardinality(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
 }
 
-Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
+Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
     materialized.reserve(positions.size());
 
     for (size_t position : positions)
-        materialized.emplace_back(materializeColumn(block.getByPosition(position).column));
+        materialized.emplace_back(materializeColumn(columns[position]));
 
     return materialized;
 }
 
-Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
+Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
     materialized.reserve(positions.size());
 
     for (size_t position : positions)
     {
-        const auto & column = block.getByPosition(position).column;
+        const auto & column = columns[position];
         ColumnPtr prepared = removeSpecialRepresentations(column->convertToFullColumnIfConst());
 
 
@@ -661,22 +676,28 @@ JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position)
     if (!position)
         return JoinMask(true, block.rows());
 
-    const auto & src_col = block.getByPosition(*position);
+    const auto & condition = block.getByPosition(*position);
+    return getColumnAsMask(condition.column, condition.type);
+}
 
-    DataTypePtr col_type = recursiveRemoveLowCardinality(src_col.type);
+JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type)
+{
+    const size_t num_rows = column->size();
+
+    DataTypePtr col_type = recursiveRemoveLowCardinality(type);
     if (isNothing(col_type))
-        return JoinMask(false, block.rows());
+        return JoinMask(false, num_rows);
 
-    if (const auto * const_cond = checkAndGetColumn<ColumnConst>(&*src_col.column))
+    if (const auto * const_cond = checkAndGetColumn<ColumnConst>(&*column))
     {
-        return JoinMask(const_cond->getBool(0), block.rows());
+        return JoinMask(const_cond->getBool(0), num_rows);
     }
 
-    ColumnPtr join_condition_col = materializeColumn(src_col.column);
+    ColumnPtr join_condition_col = materializeColumn(column);
     if (const auto * nullable_col = typeid_cast<const ColumnNullable *>(join_condition_col.get()))
     {
         if (isNothing(assert_cast<const DataTypeNullable &>(*col_type).getNestedType()))
-            return JoinMask(false, block.rows());
+            return JoinMask(false, num_rows);
 
         auto nested_column = castToBoolColumn(nullable_col->getNestedColumnPtr());
 

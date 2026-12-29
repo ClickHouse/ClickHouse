@@ -10,7 +10,7 @@ class HashJoinResult
 public:
     struct JoinResultBlock
     {
-        Block block;
+        Chunk chunk;
         /// Pointer to next block to process, if any.
         /// Should be used once we got last result and is_last is true.
         ScatteredBlock * next_block = nullptr;
@@ -20,6 +20,8 @@ public:
     struct Properties
     {
         const JoinParameters & parameters;
+        /// The header of the left block.
+        const Block & left_header;
         const Block & required_right_keys;
         /// The position in a left block of the left key that has the values of each column of `required_right_keys`.
         const VectorWithMemoryTracking<size_t> & required_right_keys_sources;
@@ -61,7 +63,7 @@ public:
 
     void setNextBlock(ScatteredBlock && block);
 
-    static size_t getAvgBytesPerRow(const Block & block);
+    static size_t getAvgBytesPerRow(const Chunk & chunk);
 
     /// Right table rows matched while producing the result, see `IJoinResult::getMatchedRightRows`.
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const { return matched_right_rows; }
@@ -88,7 +90,7 @@ private:
 
     struct GenerateCurrentRowState
     {
-        Block block;
+        Chunk chunk;
         size_t rows_to_reserve;
         size_t row_ref_begin;
         size_t row_ref_end;
@@ -105,7 +107,7 @@ private:
         /// Works only when state_row_limit is also non-zero.
         size_t state_bytes_limit;
 
-        /// Rows already outputted from the block, which are skipped on next call to generateBlock.
+        /// Rows already outputted from the block, which are skipped on next call to generateChunk.
         size_t state_row_offset = 0;
     };
 
@@ -115,7 +117,7 @@ private:
     /// the current progress is saved here to continue from this state on the next call to next().
     std::optional<GenerateCurrentRowState> current_row_state;
 
-    static Block generateBlock(std::optional<GenerateCurrentRowState> & state, const LazyOutput & lazy_output, const Properties & properties);
+    static Chunk generateChunk(std::optional<GenerateCurrentRowState> & state, const LazyOutput & lazy_output, const Properties & properties);
 };
 
 }

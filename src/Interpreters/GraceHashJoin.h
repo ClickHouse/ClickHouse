@@ -37,7 +37,7 @@ struct JoinBloomFilterCandidate;
  *
  * 2) At the second stage we process left table blocks via @joinChunk.
  * Again, each input block is split into multiple buckets by hash.
- * The first bucket is joined in-memory via HashJoin::joinBlock, and the remaining buckets are written to the disk.
+ * The first bucket is joined in-memory via HashJoin::joinChunk, and the remaining buckets are written to the disk.
  *
  * 3) When the last thread reading left table block finishes, the last stage begins.
  * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedChunks until there are no more unfinished buckets left.
@@ -146,7 +146,7 @@ private:
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
-    /// `block` has the layout of the saved sample of the in-memory join (`prepareRightBlock`).
+    /// `block` has the layout of the saved sample of the in-memory join (`HashJoin::prepareRightColumns`).
     void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
@@ -193,7 +193,6 @@ private:
     GraceHashJoinStats collectStats() const;
 
     /// Structure block to store in the HashJoin according to sample_block.
-    Block prepareRightBlock(const Block & block);
 
     /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
     bool hasRightRowsWithoutKeys(const Block & block) const;

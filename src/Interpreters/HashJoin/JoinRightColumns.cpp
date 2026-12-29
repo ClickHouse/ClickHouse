@@ -190,7 +190,7 @@ ColumnPtr buildAdditionalFilter(
             }
             else
             {
-                const auto & src_col = added_columns.left_block.getByPosition(source.position).column;
+                const auto & src_col = added_columns.left_columns[source.position];
                 auto new_col = src_col->cloneEmpty();
                 for (size_t i = 0; i < row_replicate_offset.size(); ++i)
                 {

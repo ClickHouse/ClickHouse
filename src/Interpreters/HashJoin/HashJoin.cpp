@@ -112,10 +112,10 @@ namespace
 /// With zero-copy approach we won't copy the source columns, but will store them as they are.
 /// This is not beneficial when the whole set of columns is e.g. a single small column.
 /// The threshold is the size of one selector index. `ConcurrentHashJoin` chose it because its zero-copy approach stored an index per row.
-bool useZeroCopyApproach(const Block & from_block)
+bool useZeroCopyApproach(const Block & header)
 {
     constexpr auto threshold = sizeof(IColumn::Selector::value_type);
-    const auto & data_types = from_block.getDataTypes();
+    const auto & data_types = header.getDataTypes();
     return std::accumulate(
               data_types.begin(),
               data_types.end(),
@@ -143,32 +143,33 @@ RobinHoodMode robinHoodMode(const JoinParameters & parameters)
     return parameters.settings.enable_robin_hood_hash_under_memory_pressure ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
 }
 
-Block selectColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
+Columns selectColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions)
 {
-    Block selected_block;
+    Columns selected_columns;
+    selected_columns.reserve(positions.size());
     for (size_t position : positions)
-        selected_block.insert(block.getByPosition(position));
-    return selected_block;
+        selected_columns.push_back(columns[position]);
+    return selected_columns;
 }
 
-std::pair<Columns, Columns> extractRowStoreColumns(const Block & block, const ColumnAccessIndexes & access_indexes)
+std::pair<Columns, Columns> extractRowStoreColumns(const Columns & columns, const ColumnAccessIndexes & access_indexes)
 {
     Columns row_store_columns;
     Columns remaining_columns;
-    for (size_t i = 0; i < block.columns(); ++i)
+    for (size_t i = 0; i < columns.size(); ++i)
     {
-        const auto & column = block.getByPosition(i);
         if (access_indexes[i].type == ColumnAccessIndex::Type::RowStore)
-            row_store_columns.push_back(column.column);
+            row_store_columns.push_back(columns[i]);
         else
-            remaining_columns.push_back(column.column);
+            remaining_columns.push_back(columns[i]);
     }
 
     return {row_store_columns, remaining_columns};
 }
 
-Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessIndexes & access_indexes)
+Chunk materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessIndexes & access_indexes)
 {
+    const size_t num_rows = stored_block.selector.size();
     const auto & stored_columns = stored_block.columns;
     const auto & selector = stored_block.selector;
 
@@ -203,7 +204,7 @@ Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessInd
     }
 
     if (access_indexes.empty())
-        return columnar_columns;
+        return Chunk(std::move(columnar_columns), num_rows);
 
     Columns result(access_indexes.size());
     for (size_t i = 0; i < access_indexes.size(); ++i)
@@ -214,7 +215,7 @@ Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessInd
         else
             result[i] = std::move(columnar_columns[access_index.index]);
     }
-    return result;
+    return Chunk(std::move(result), num_rows);
 }
 
 }
@@ -436,7 +437,8 @@ HashJoin::HashJoin(
         /// The sample of the saved columns has their layout already; it gets their representation.
         VectorWithMemoryTracking<size_t> identity(data->sample_block.columns());
         iota(identity.data(), identity.size(), size_t(0));
-        data->sample_block = prepareRightBlock(data->sample_block, data->sample_block, identity);
+        data->sample_block.setColumns(
+            prepareRightColumns(data->sample_block.getColumns(), data->sample_block, data->sample_block, identity));
     }
     {
         VectorWithMemoryTracking<size_t> own_positions(right_sample_block.columns());
@@ -450,8 +452,8 @@ HashJoin::HashJoin(
     JoinCommon::createMissedColumns(sample_block_with_columns_to_add);
 
     size_t disjuncts_num = clauses.size();
-    /// Publish the row store layout before any `FillingRightJoinSide` thread can call `addBlockToJoin`.
-    initRowStore(data->sample_block);
+    /// Publish the row store layout before any `FillingRightJoinSide` thread can call `addChunk`.
+    initRowStore();
     std::vector<Sizes> key_sizes;
     key_sizes.reserve(disjuncts_num);
 
@@ -783,7 +785,7 @@ bool HashJoin::canUseSetMaps() const
 }
 
 /// A set map holds no reference into a right block, so the blocks it was built from are not needed - but
-/// the algorithm wrapping this join may still take them back out with `releaseJoinedBlocks`, and then
+/// the algorithm wrapping this join may still take them back out with `releaseJoinedChunks`, and then
 /// they have to be there. Only the wrapper knows, and it says so; `join_algorithm` does not, because it
 /// lists what may be chosen rather than what was.
 bool HashJoin::mustKeepRightBlocks() const
@@ -793,7 +795,7 @@ bool HashJoin::mustKeepRightBlocks() const
 
 /// The blocks a set map keeps only for another algorithm are needed while that algorithm can still
 /// take them - which is until the build phase ends: `JoinSwitcher` and `SpillingHashJoin` both take
-/// them out of `addBlockToJoin`, and `GraceHashJoin` while it rebuckets one. Once the wrapper has
+/// them out of `addChunk`, and `GraceHashJoin` while it rebuckets one. Once the wrapper has
 /// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
 void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 {
@@ -1116,7 +1118,7 @@ size_t HashJoin::getSavedPosition(size_t right_position) const
     return *saved;
 }
 
-void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
+void HashJoin::materializeColumnsFromLeftChunk(Chunk & chunk) const
 {
     /** If you use FULL or RIGHT JOIN, then the columns from the "left" table must be materialized.
       * Because if they are constants, then in the "not joined" rows, they may have different values
@@ -1124,7 +1126,7 @@ void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
       */
     if (kind == JoinKind::Right || kind == JoinKind::Full)
     {
-        materializeBlockInplace(block);
+        materializeChunk(chunk);
     }
 }
 
@@ -1132,7 +1134,7 @@ void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
 /// many fewer cache misses than reading it column by column.
 static constexpr size_t MIN_CACHE_MISSES_SAVED_BY_ROW_STORE = 2;
 
-void HashJoin::initRowStore(const Block & block)
+void HashJoin::initRowStore()
 {
     /// Skip initializing if it's already initialized or disabled.
     if (data->row_store_state != RowStoreState::Enabled)
@@ -1148,9 +1150,8 @@ void HashJoin::initRowStore(const Block & block)
     }
 
     /// Extract columns suitable for row store.
-    const Block & block_to_save = block;
-    const auto & columns = block_to_save.getColumns();
-    const auto types = block_to_save.getDataTypes();
+    const auto columns = data->sample_block.getColumns();
+    const auto types = data->sample_block.getDataTypes();
     const auto & saved_columns_positions = data->saved_columns_positions;
     const std::optional<size_t> asof_key = rightAsofKey();
     ColumnAccessIndexes access_indexes;
@@ -1209,53 +1210,47 @@ void HashJoin::initRowStore(const Block & block)
     LOG_DEBUG(log, "{}Initialized Row store with {} columns", instance_log_id, row_store_columns.size());
 }
 
-Block HashJoin::prepareRightBlock(
-    const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions)
+Columns HashJoin::prepareRightColumns(
+    Columns columns, const Block & header, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
-    Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_, saved_columns_positions);
-    return selectColumns(prepared_block, saved_columns_positions);
+    JoinCommon::materializeRightColumns(columns, header, saved_block_sample_, saved_columns_positions);
+    return selectColumns(columns, saved_columns_positions);
 }
 
 bool HashJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
-    return addBlockToJoin(makeRightBlock(std::move(chunk)), context);
+    return addChunkImpl(std::move(chunk), context, /*is_saved_chunk=*/ false);
 }
 
-bool HashJoin::addBlockToJoin(const Block & source_block, JoinBuildContext context)
+bool HashJoin::addSavedChunk(Chunk chunk, JoinBuildContext context)
 {
-    return addBlockToJoinImpl(source_block, context, /*is_saved_block=*/ false);
+    return addChunkImpl(std::move(chunk), context, /*is_saved_chunk=*/ true);
 }
 
-bool HashJoin::addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context)
-{
-    return addBlockToJoinImpl(saved_block, context, /*is_saved_block=*/ true);
-}
-
-bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block)
+bool HashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool is_saved_chunk)
 {
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
 
     const auto & saved_columns_positions = data->saved_columns_positions;
-    const size_t expected_columns = is_saved_block ? saved_columns_positions.size() : right_sample_block.columns();
-    if (source_block.columns() != expected_columns)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "A right block of a hash join has columns [{}], expected {} columns of [{}]",
-            source_block.dumpNames(), expected_columns, (is_saved_block ? data->sample_block : right_sample_block).dumpNames());
+    /// The header of `chunk`.
+    const Block & header = is_saved_chunk ? data->sample_block : *getJoinSpec().right_header;
 
-    /// The position in `source_block` of a column of the right header.
+    /// The position in `chunk` of a column of the right header.
     const auto source_position = [&](size_t right_position)
     {
-        return is_saved_block ? getSavedPosition(right_position) : right_position;
+        return is_saved_chunk ? getSavedPosition(right_position) : right_position;
     };
 
     VectorWithMemoryTracking<size_t> saved_columns_in_source;
     saved_columns_in_source.reserve(saved_columns_positions.size());
     for (size_t saved_position = 0; saved_position < saved_columns_positions.size(); ++saved_position)
-        saved_columns_in_source.push_back(is_saved_block ? saved_position : saved_columns_positions[saved_position]);
+        saved_columns_in_source.push_back(is_saved_chunk ? saved_position : saved_columns_positions[saved_position]);
 
-    const Block block = JoinCommon::materializeColumnsFromRightBlock(source_block, data->sample_block, saved_columns_in_source);
-    ScatteredBlock::Selector selector(block.rows());
+    const size_t source_rows = chunk.getNumRows();
+    Columns source_columns = chunk.detachColumns();
+    JoinCommon::materializeRightColumns(source_columns, header, data->sample_block, saved_columns_in_source);
+    ScatteredBlock::Selector selector(source_rows);
 
     /// RowRef::row_no is UInt32 (not size_t) for hash table Cell memory efficiency.
     /// It's possible to split bigger blocks and insert them by parts here. But it would be a dead code.
@@ -1263,7 +1258,7 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in right table block for HashJoin: {}", selector.size());
 
     /** We do not allocate memory for stored blocks inside HashJoin, only for hash table.
-      * In case when we have all the blocks allocated before the first `addBlockToJoin` call, will already be quite high.
+      * In case when we have all the blocks allocated before the first `addChunk` call, will already be quite high.
       * In that case memory consumed by stored blocks will be underestimated.
       * The first build thread takes the sample; a later one would include the blocks stored before it.
       */
@@ -1279,7 +1274,7 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
             if (all_key_columns[right_key])
                 continue;
 
-            const auto & column = block.getByPosition(source_position(right_key)).column;
+            const auto & column = source_columns[source_position(right_key)];
             auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
             /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
             if (!isLowCardinalityType(keyType()))
@@ -1297,12 +1292,13 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
         /// We support only INNER/LEFT ASOF join, so rows with NULLs never return from the right joined table.
         /// So filter them out here not to handle in implementation.
         const size_t asof_key = clauses.front().right_keys.back();
-        const auto & asof_column = block.getByPosition(source_position(asof_key));
+        const auto & asof_column = source_columns[source_position(asof_key)];
 
-        if (asof_column.type->isNullable())
+        /// The join always saves the ASOF key, so the column has the saved type.
+        if (rightAsofKeyColumn().type->isNullable())
         {
             /// filter rows with nulls in asof key
-            if (const auto * asof_const_column = typeid_cast<const ColumnConst *>(asof_column.column.get()))
+            if (const auto * asof_const_column = typeid_cast<const ColumnConst *>(asof_column.get()))
             {
                 if (asof_const_column->isNullAt(0))
                     return false;
@@ -1328,11 +1324,12 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
 
     const size_t rows = selector.size();
 
-    Block block_to_save = selectColumns(block, saved_columns_in_source);
+    Columns columns_to_save = selectColumns(source_columns, saved_columns_in_source);
     /// A parallel build stores copies of narrow rows, made here on a build stream (`shrinkToFit` copies every column).
     /// The producer then reuses its memory instead of faulting in fresh memory for every block.
-    if ((build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed))
-        block_to_save = block_to_save.shrinkToFit();
+    if ((build_layout.num_slots > 1 && !useZeroCopyApproach(header)) || shrink_blocks.load(std::memory_order_relaxed))
+        for (auto & column : columns_to_save)
+            column = column->cloneResized(column->size());
 
     const auto maps_kind = getMapsKind();
     if (context.getNumStreams() > data->build_streams.size())
@@ -1347,20 +1344,21 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
     size_t total_bytes = 0;
     {
         if (storage_join_lock)
-            throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "addBlockToJoin called when HashJoin locked to prevent updates");
+            throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "addChunk called when HashJoin locked to prevent updates");
 
-        assertBlocksHaveEqualStructureAllowReplicated(data->sample_block, block_to_save, "joined block");
+        assertBlocksHaveEqualStructureAllowReplicated(
+            data->sample_block, data->sample_block.cloneWithColumns(columns_to_save), "joined block");
 
         Columns columns;
         RowDataStorePtr row_store;
         if (data->row_store_state == RowStoreState::Initialized)
         {
-            auto [row_store_columns, remaining_columns] = extractRowStoreColumns(block_to_save, data->column_access_indexes);
+            auto [row_store_columns, remaining_columns] = extractRowStoreColumns(columns_to_save, data->column_access_indexes);
             columns = std::move(remaining_columns);
             row_store = RowDataStore::create(data->row_store_layout, row_store_columns);
         }
         else
-            columns = block_to_save.getColumns();
+            columns = std::move(columns_to_save);
 
         doDebugAsserts();
         /// Register the block and account for it while a local list still owns it: `splice` cannot throw,
@@ -1413,8 +1411,10 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
                 }
             }
 
-            auto join_mask_col = JoinCommon::getColumnAsMask(
-                block, clause.right_condition ? std::optional(source_position(*clause.right_condition)) : std::nullopt);
+            const auto condition_position = clause.right_condition ? std::optional(source_position(*clause.right_condition)) : std::nullopt;
+            auto join_mask_col = condition_position
+                ? JoinCommon::getColumnAsMask(source_columns[*condition_position], header.getByPosition(*condition_position).type)
+                : JoinCommon::JoinMask(true, source_rows);
             /// Save blocks that do not hold conditions in ON section
             ColumnUInt8::MutablePtr not_joined_map = nullptr;
             bool has_right_not_joined = false;
@@ -1422,7 +1422,7 @@ bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext c
             {
                 ///  - build mask in the source block row space
                 ///  - set bits only for rows that belong to THIS slot (by selector)
-                not_joined_map = ColumnUInt8::create(block.rows(), static_cast<UInt8>(0));
+                not_joined_map = ColumnUInt8::create(source_rows, static_cast<UInt8>(0));
                 const auto & sel = stored_columns->selector;
 
                 auto mark_if_needed = [&](size_t row)
@@ -1708,28 +1708,20 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "joinGet got {} key arguments for {} keys of the table", block.columns(), right_table_keys.columns());
 
-    /// Two arguments can have one name and two types, so the keys get the names of the table.
-    Block keys;
-    for (size_t i = 0; i < block.columns(); ++i)
-    {
-        auto key = block.getByPosition(i);
-        key.name = right_table_keys.getByPosition(i).name;
-        keys.insert(std::move(key));
-    }
-
     static_assert(
         !MapGetter<JoinKind::Left, JoinStrictness::Any, JoinMapsKind::Default>::flagged,
         "joinGet are not protected from hash table changes between block processing");
 
-    const size_t attribute = sample_block_with_columns_to_add.getPositionByName(block_with_columns_to_add.getByPosition(0).name);
+    const auto & result_column = block_with_columns_to_add.getByPosition(0);
+    const size_t attribute = sample_block_with_columns_to_add.getPositionByName(result_column.name);
     const VectorWithMemoryTracking<size_t> attribute_saved_position{columns_to_add_saved_positions[attribute]};
 
     JoinProbe::LeftBlockState left_block_state;
     auto res = HashJoinMethods<JoinKind::Left, JoinStrictness::Any, MapsOne>::joinBlockImpl(
-        *this, ScatteredBlock{std::move(keys)}, block_with_columns_to_add, attribute_saved_position, left_block_state,
+        *this, ScatteredBlock{Chunk(block.getColumns(), block.rows())}, block, block_with_columns_to_add, attribute_saved_position, left_block_state,
         /* is_join_get = */ true)->next();
     chassert(res.is_last);
-    return res.block.getByPosition(res.block.columns() - 1);
+    return {res.chunk.getColumns().back(), result_column.type, result_column.name};
 }
 
 void HashJoin::checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const
@@ -1797,7 +1789,7 @@ public:
                 current_result.reset();
         }
 
-        return Chunk(result.block.getColumns(), result.block.rows());
+        return std::move(result.chunk);
     }
 
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override
@@ -1819,7 +1811,7 @@ private:
             [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
             {
                 res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(
-                    join, std::move(block), join.sample_block_with_columns_to_add, join.columns_to_add_saved_positions,
+                    join, std::move(block), *join.getJoinSpec().left_header, join.sample_block_with_columns_to_add, join.columns_to_add_saved_positions,
                     left_block_state);
             });
 
@@ -1839,21 +1831,21 @@ private:
 
 JoinResultPtr HashJoin::joinChunk(Chunk chunk)
 {
-    return joinBlock(makeLeftBlock(std::move(chunk)));
-}
-
-JoinResultPtr HashJoin::joinBlock(Block block)
-{
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
 
-    countProbeBlock(block.rows());
+    const Block & left_header = *getJoinSpec().left_header;
+    if (chunk.getNumColumns() != left_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The left chunk of a hash join has {} columns for the header [{}]", chunk.getNumColumns(), left_header.dumpNames());
 
-    checkTypesOfClauseColumns(block, /*check_conditions=*/ true);
+    countProbeBlock(chunk.getNumRows());
 
-    materializeColumnsFromLeftBlock(block);
+    checkTypesOfClauseColumns(left_header, /*check_conditions=*/ true);
 
-    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+    materializeColumnsFromLeftChunk(chunk);
+
+    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(chunk)));
 }
 
 void HashJoin::countProbeBlock(size_t rows)
@@ -2282,7 +2274,7 @@ void HashJoin::reuseJoinedData(const HashJoin & join, const VectorWithMemoryTrac
         matched_rows_stats->prepareRightFlagsIfNeeded(data->build_streams.front().columns);
 }
 
-BlocksList HashJoin::releaseJoinedBlocks(bool restructure)
+HashJoin::ChunksList HashJoin::releaseJoinedChunks(bool restructure)
 {
     /// A set map stores the right blocks only for the algorithm that says it may take them. Asking
     /// for them without having said so would hand back an empty list and silently lose the right
@@ -2300,14 +2292,6 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure)
 
     const auto column_access_indexes = data->column_access_indexes;
 
-    auto extract_source_blocks = [&](StoredBlocksList && columns_list, const Block & sample_block)
-    {
-        BlocksList result;
-        for (auto & columns : columns_list)
-            result.emplace_back(sample_block.cloneWithColumns(materializeStoredBlock(columns, column_access_indexes)));
-        return result;
-    };
-
     data->spliceBuildStreamLists();
 
     VectorWithMemoryTracking<size_t> positions;
@@ -2323,14 +2307,13 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure)
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
     });
 
-    if (!restructure)
-        return extract_source_blocks(std::move(right_columns), sample_block);
-
-    BlocksList restored_blocks;
-    for (auto & saved_columns : right_columns)
-        restored_blocks.emplace_back(
-            restoreRightBlock(sample_block, materializeStoredBlock(saved_columns, column_access_indexes), positions));
-    return restored_blocks;
+    ChunksList result;
+    for (auto & stored_block : right_columns)
+    {
+        Chunk saved_chunk = materializeStoredBlock(stored_block, column_access_indexes);
+        result.push_back(restructure ? restoreRightChunk(sample_block, saved_chunk, positions) : std::move(saved_chunk));
+    }
+    return result;
 }
 
 VectorWithMemoryTracking<size_t> HashJoin::getSavedPositionsOfRightHeader() const
@@ -2342,21 +2325,22 @@ VectorWithMemoryTracking<size_t> HashJoin::getSavedPositionsOfRightHeader() cons
     return positions;
 }
 
-Block HashJoin::restoreRightBlock(
-    const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & positions) const
+Chunk HashJoin::restoreRightChunk(
+    const Block & saved_sample, const Chunk & saved_chunk, const VectorWithMemoryTracking<size_t> & positions) const
 {
-    Block restored_block;
+    Columns restored_columns;
+    restored_columns.reserve(positions.size());
     for (size_t right_position = 0; right_position < positions.size(); ++right_position)
     {
         auto column = saved_sample.getByPosition(positions[right_position]);
-        column.column = saved_columns[positions[right_position]];
+        column.column = saved_chunk.getColumns()[positions[right_position]];
         correctNullabilityInplace(column, isNullableOrLowCardinalityNullable(right_sample_block.getByPosition(right_position).type));
-        restored_block.insert(column);
+        restored_columns.push_back(std::move(column.column));
     }
-    return restored_block;
+    return Chunk(std::move(restored_columns), saved_chunk.getNumRows());
 }
 
-BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
+HashJoin::ChunksList HashJoin::releaseBuildStreamChunks(size_t stream)
 {
     auto & build_stream = data->build_streams[stream];
     StoredBlocksList right_columns = std::move(build_stream.columns);
@@ -2368,12 +2352,12 @@ BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
         data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
     build_stream.nullmaps.clear();
 
-    /// The external algorithm gets these blocks and the later blocks of the right input, so they get the same layout.
+    /// The external algorithm gets these chunks and the later chunks of the right input, so they get the same layout.
     const auto positions = getSavedPositionsOfRightHeader();
-    BlocksList result;
+    ChunksList result;
     for (auto & columns : right_columns)
-        result.emplace_back(
-            restoreRightBlock(data->sample_block, materializeStoredBlock(columns, data->column_access_indexes), positions));
+        result.push_back(
+            restoreRightChunk(data->sample_block, materializeStoredBlock(columns, data->column_access_indexes), positions));
     return result;
 }
 
@@ -2763,7 +2747,7 @@ void HashJoin::onBuildPhaseFinish()
     ProfileEvents::increment(
         build_layout.two_level ? ProfileEvents::HashJoinBuiltWithParallelLayout : ProfileEvents::HashJoinBuiltWithSerialLayout);
 
-    /// In case addBlockToJoin is returning early
+    /// In case addChunk is returning early
     /// we take a peak snapshot
     size_t total_bytes = getTotalByteCount();
     updatePeakBuildBytes(total_bytes);

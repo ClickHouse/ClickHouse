@@ -82,7 +82,7 @@ void JoinSwitcher::keepLeftPipelineInOrder()
 bool JoinSwitcher::switchJoin(JoinBuildContext context)
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
-    BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
+    auto right_chunks = hash_join->releaseJoinedChunks(true);
 
     /// Destroy old join & create new one.
     auto merge_join = std::make_shared<MergeJoin>(parameters, std::make_shared<const Block>(right_sample_block));
@@ -94,8 +94,8 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
     join = std::move(merge_join);
 
     bool success = true;
-    for (const Block & saved_block : right_blocks)
-        success = success && join->addChunk(Chunk(saved_block.getColumns(), saved_block.rows()), context);
+    for (auto & chunk : right_chunks)
+        success = success && join->addChunk(std::move(chunk), context);
 
     switched = true;
 
