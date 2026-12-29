@@ -75,9 +75,16 @@ SELECT DISTINCT a.x FROM buf_u64_tuple ORDER BY a.x DESC LIMIT 3;
 SELECT DISTINCT `j.x` FROM buf_u64_json_path ORDER BY `j.x` DESC LIMIT 3 SETTINGS allow_suspicious_types_in_order_by = 1;
 SELECT DISTINCT `a.x` FROM mv_u64_dotted ORDER BY `a.x` DESC LIMIT 3;
 SELECT '-- a physical column that shadows a virtual one';
+SET allow_reserved_column_names = 1;
 CREATE TABLE t_virtual (x UInt8, `_table` UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_virtual SELECT 0, number + 1 FROM numbers(1000);
 CREATE TABLE dist_virtual AS t_virtual ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_virtual);
 CREATE TABLE m_virtual AS t_virtual ENGINE = Merge(currentDatabase(), '^dist_virtual$');
 CREATE TABLE buf_virtual (x UInt8) ENGINE = Buffer(currentDatabase(), 'm_virtual', 1, 100000, 100000, 1000000000, 1000000000, 1000000000000, 1000000000000);
 SELECT DISTINCT _table FROM buf_virtual ORDER BY _table DESC LIMIT 3;
+
+DROP TABLE buf_u64_buf, buf_u64, buf_u64_n, buf_nullable, buf_i128, buf_i64, buf_u64_alias, buf_u64_tf, buf_u64_mv, buf_mv_u64, buf_u64_dotted, buf_u64_tuple, buf_u64_json_path, buf_virtual;
+DROP TABLE mv_neg, mv_u64, mv_u64_dotted;
+DROP TABLE a_neg, m_neg, m_neg_nullable, m_neg_tf, m_neg_tuple, m_neg_dotted, m_neg_json, m_virtual;
+DROP TABLE dist_neg, dist_neg_tuple, dist_neg_dotted, dist_neg_json, dist_virtual;
+DROP TABLE t_neg, src_null, t_neg_tuple, t_neg_dotted, t_neg_json, src_tuple_null, t_virtual;
