@@ -13285,9 +13285,12 @@ static void normalizePartitionNumbers(
         const auto * column = typeid_cast<const ColumnArray *>(source_column);
         size_t offset = column ? column->getOffset(source_row) : 0;
         for (auto & element : value.safeGet<Array>())
+        {
             normalizePartitionNumbers(element,
                 array ? array->getNestedType().get() : nullptr, source_array ? source_array->getNestedType().get() : nullptr,
-                column ? &column->getData() : nullptr, offset++);
+                column ? &column->getData() : nullptr, offset);
+            ++offset;
+        }
     }
     else if (value.getType() == Field::Types::Tuple)
     {
@@ -13315,8 +13318,11 @@ static void normalizePartitionNumbers(
         const auto * column = typeid_cast<const ColumnMap *>(source_column);
         size_t offset = column ? column->getNestedColumn().getOffset(source_row) : 0;
         for (auto & entry : value.safeGet<Map>())
+        {
             normalizePartitionNumbers(entry, entry_type, source_entry_type,
-                column ? &column->getNestedData() : nullptr, offset++);
+                column ? &column->getNestedData() : nullptr, offset);
+            ++offset;
+        }
     }
 }
 

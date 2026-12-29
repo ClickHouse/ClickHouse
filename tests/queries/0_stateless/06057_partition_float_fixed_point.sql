@@ -90,7 +90,18 @@ ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Float
 ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Float32), CAST(1000000.01 AS Float32)] AS Array(Variant(Float32, String)))); -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Dynamic), CAST(CAST(1000000.01 AS Float32) AS Dynamic)] AS Array(Dynamic))); -- { serverError INVALID_PARTITION_VALUE }
 SELECT count() FROM t_partition_wrapped_array;
+ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Dynamic), CAST(CAST(1000000.01 AS Float64) AS Dynamic)] AS Array(Dynamic)));
+SELECT d[2] = 1000000 FROM t_partition_wrapped_array;
 DROP TABLE t_partition_wrapped_array;
+
+-- The second map value has a different active type from the first.
+DROP TABLE IF EXISTS t_partition_wrapped_map;
+CREATE TABLE t_partition_wrapped_map (d Map(String, Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();
+INSERT INTO t_partition_wrapped_map VALUES (map('a', '1.00', 'b', '1000000.00'), 1), (map('a', '1.00', 'b', '1000000.01'), 2);
+ALTER TABLE t_partition_wrapped_map DROP PARTITION tuple(CAST(map('a', CAST(1 AS Dynamic), 'b', CAST(CAST(1000000.01 AS Float32) AS Dynamic)) AS Map(String, Dynamic))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_map DROP PARTITION tuple(CAST(map('a', CAST(1 AS Dynamic), 'b', CAST(CAST(1000000.01 AS Float64) AS Dynamic)) AS Map(String, Dynamic)));
+SELECT id FROM t_partition_wrapped_map;
+DROP TABLE t_partition_wrapped_map;
 
 DROP TABLE IF EXISTS t_partition_wrapped_tuple;
 CREATE TABLE t_partition_wrapped_tuple (d Decimal(38, 2), b UInt8) ENGINE = MergeTree PARTITION BY (d, b) ORDER BY tuple();
