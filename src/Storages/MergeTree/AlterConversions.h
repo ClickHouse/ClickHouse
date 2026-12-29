@@ -43,7 +43,8 @@ public:
     [[nodiscard]] bool isColumnRenamed(const std::string & new_name) const;
     /// Get column old name before rename (lookup by key in rename_map)
     [[nodiscard]] std::string getColumnOldName(const std::string & new_name) const;
-    [[nodiscard]] std::optional<std::string> getClearedColumnOldName(const std::string & new_name) const;
+    /// Columns cleared by a pending `CLEAR COLUMN` after a rename: new name -> name in the part.
+    [[nodiscard]] const auto & getClearedRenamedColumns() const { return cleared_renamed_columns; }
 
     /// Column was dropped by a pending mutation (data in part is stale).
     /// `name` is the name the column has in the part, not in the current metadata.

@@ -26,3 +26,6 @@ chain	1	0	1
 partition	1	0	1
 partition	2	0	1
 partition-index	2
+merged-pending	1
+merged	1	0	1
+merged	2	0	1

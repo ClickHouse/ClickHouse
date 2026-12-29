@@ -953,8 +953,10 @@ static void splitAndModifyMutationCommands(
     {
         if (command.type != MutationCommand::Type::DROP_COLUMN || !command.clear)
             return false;
-        auto old_name = alter_conversions->getClearedColumnOldName(command.column_name);
-        return old_name && (part_columns.has(*old_name) || part->getSerializationInfos().isMissingColumn(*old_name));
+        const auto & cleared_columns = alter_conversions->getClearedRenamedColumns();
+        auto it = cleared_columns.find(command.column_name);
+        return it != cleared_columns.end()
+            && (part_columns.has(it->second) || part->getSerializationInfos().isMissingColumn(it->second));
     };
 
     /// `a.b.x` can be a subcolumn of `a.b` even when a column `a` exists, so resolve by type, not by prefix.

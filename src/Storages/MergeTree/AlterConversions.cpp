@@ -364,14 +364,6 @@ std::string AlterConversions::getColumnOldName(const std::string & new_name) con
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} was not renamed", new_name);
 }
 
-std::optional<std::string> AlterConversions::getClearedColumnOldName(const std::string & new_name) const
-{
-    auto it = cleared_renamed_columns.find(new_name);
-    if (it == cleared_renamed_columns.end())
-        return std::nullopt;
-    return it->second;
-}
-
 NameSet AlterConversions::getColumnsInvalidatingIndexes() const
 {
     /// `rename_map` and `dropped_columns` are normalized (chained renames are collapsed, a drop after

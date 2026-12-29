@@ -162,3 +162,23 @@ ALTER TABLE t_partition CLEAR COLUMN x IN PARTITION tuple();
 SELECT 'partition', k, x, a FROM t_partition ORDER BY k;
 SELECT 'partition-index', count() FROM t_partition WHERE a = 1 SETTINGS force_data_skipping_indices = 'ia', use_skip_indexes = 1, use_query_condition_cache = 0;
 DROP TABLE t_partition SYNC;
+
+-- The attached parts are merged while the CLEAR is still pending.
+DROP TABLE IF EXISTS t_merged SYNC;
+CREATE TABLE t_merged (k UInt32, b UInt32, a UInt32 MATERIALIZED b + 1)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged', 'r1') ORDER BY k;
+SYSTEM STOP MERGES t_merged;
+INSERT INTO t_merged (k, b) VALUES (1, 41);
+INSERT INTO t_merged (k, b) VALUES (2, 41);
+ALTER TABLE t_merged DETACH PARTITION tuple();
+ALTER TABLE t_merged RENAME COLUMN b TO x;
+ALTER TABLE t_merged ATTACH PARTITION tuple();
+ALTER TABLE t_merged MODIFY SETTING max_replicated_mutations_in_queue = 0;
+ALTER TABLE t_merged CLEAR COLUMN x SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t_merged;
+OPTIMIZE TABLE t_merged FINAL SETTINGS optimize_throw_if_noop = 1;
+SELECT 'merged-pending', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_merged' AND command LIKE '%CLEAR COLUMN%' AND NOT is_done;
+ALTER TABLE t_merged MODIFY SETTING max_replicated_mutations_in_queue = 8;
+ALTER TABLE t_merged DELETE WHERE k = 3;
+SELECT 'merged', k, x, a FROM t_merged ORDER BY k;
+DROP TABLE t_merged SYNC;
