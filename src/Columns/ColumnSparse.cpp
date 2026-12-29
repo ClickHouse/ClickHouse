@@ -156,6 +156,14 @@ std::string_view ColumnSparse::getDataAt(size_t n) const
     return values->getDataAt(getValueIndex(n));
 }
 
+ColumnPtr ColumnSparse::getValuesWithoutPositions() const
+{
+    /// The values start with the default value, which counts only when a row holds it.
+    if (getNumberOfDefaultRows())
+        return values->getValuesWithoutPositions();
+    return values->cut(1, values->size() - 1)->getValuesWithoutPositions();
+}
+
 ColumnPtr ColumnSparse::convertToFullColumnIfSparse() const
 {
     return values->createWithOffsets(getOffsetsData(), *createColumnConst(values, 0), _size, /*shift=*/ 1);

@@ -326,6 +326,16 @@ ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
     return nested_column->index(*used.rows, 0);
 }
 
+ColumnPtr ColumnReplicated::getValuesWithoutPositions() const
+{
+    if (!hasManyRepeatedRows(0, size()))
+        return convertToFullColumnIfReplicated()->getValuesWithoutPositions();
+
+    const auto values = getUsedValues(0, size());
+    ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, size() - values->size());
+    return values->getValuesWithoutPositions();
+}
+
 /// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
 /// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
 /// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element

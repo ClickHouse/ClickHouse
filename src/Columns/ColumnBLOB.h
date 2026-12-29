@@ -117,6 +117,7 @@ public:
     }
 
     ColumnPtr convertToFullColumnIfDetached() const override { return convertFrom(); }
+    ColumnPtr getValuesWithoutPositions() const override { return convertFrom()->getValuesWithoutPositions(); }
 
     /// Creates serialized and compressed blob from the source column.
     static void toBLOB(
