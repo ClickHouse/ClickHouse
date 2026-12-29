@@ -89,7 +89,7 @@ public:
         {
             auto col_res = ColumnString::create();
 
-            const ColumnString::Chars & data = assert_cast<const ColumnString &>(col_query_const->getDataColumn()).getChars();
+            ColumnString::CharsView data = assert_cast<const ColumnString &>(col_query_const->getDataColumn()).getChars();
             const char * begin = reinterpret_cast<const char *>(data.data());
             const char * end = begin + data.size();
             ParserQuery parser(end, false, implicit_select);

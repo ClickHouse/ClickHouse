@@ -166,25 +166,25 @@ flowchart TD
     M -- yes --> P[Run on all replicas]
 ```
 
-1. **크기 검사.** ClickHouse는 쿼리가 읽을 데이터 양을 추정합니다. 레플리카당 N MiB 미만
-   (`automatic_parallel_replicas_min_bytes_per_replica`, 기본값 1 MiB)이면 병렬
-   레플리카를 사용해도 이점이 없으므로, 쿼리는 추가 작업 없이 하나의 레플리카에서 실행됩니다.
+1. **크기 검사.** ClickHouse는 쿼리가 읽을 데이터 양을 추정합니다. 레플리카당 임계값 미만
+   (`automatic_parallel_replicas_min_bytes_per_replica`, 기본값은 레플리카의 `max_threads`개
+   스레드 각각에 대해 16 MiB)이면 쿼리는 추가 작업 없이 하나의 레플리카에서 실행됩니다.
 2. **통계.** 해당 쿼리에 대한 통계가 아직 없으면 쿼리는 하나의 레플리카에서 실행되고, ClickHouse는
    두 가지 값을 기록합니다. 하나는 읽은 압축된 바이트 수이고, 다른 하나는 레플리카들이 반환해야 했을
    압축된 바이트 수입니다.
 3. **결정.** 통계가 있으면 ClickHouse는 하나의 레플리카에서 전체를 읽는 시간과, 각 레플리카에서 일부를 나누어 읽은 뒤 결과를 반환하는 시간을 비교하여 더 빠른 쪽을 선택합니다.
-   병렬 레플리카가 더 빠를 것으로 추정되더라도, 모든 레플리카에서 데이터 대부분을 전부 읽어야 하는 쿼리는 하나의 레플리카에서 실행됩니다.
+   병렬 복제본(Parallel replicas)이 더 빠를 것으로 추정되더라도, 모든 레플리카에서 데이터 대부분을 전부 읽어야 하는 쿼리는 하나의 레플리카에서 실행됩니다.
 
 <div className="ch-image-lg">
   <Frame>
-    ![쿼리를 처음 실행할 때는 하나의 레플리카에서 측정하여 통계를 저장하고, 같은 쿼리를 다음에 실행할 때는 이 통계를 조회하여 레플리카 1개와 레플리카 3개에서의 예상 비용을 비교한 후 병렬 레플리카로 전환합니다](/images/cloud/features/automatic-parallel-replicas/two-runs.webp)
+    ![쿼리를 처음 실행할 때는 하나의 레플리카에서 측정하여 통계를 저장하고, 같은 쿼리를 다음에 실행할 때는 이 통계를 조회하여 레플리카 1개와 레플리카 3개에서의 예상 비용을 비교한 후 병렬 복제본(Parallel replicas)으로 전환합니다](/images/cloud/features/automatic-parallel-replicas/two-runs.webp)
   </Frame>
 </div>
 
 통계는 각 레플리카의 메모리에 쿼리별로 보관됩니다(자세한 내용은 [제한 사항](#limitations)을 참조하십시오). 테이블이 커지는 등의 이유로 쿼리가 읽는 데이터 양이 크게 달라지면,
 다음 결정 전에 통계를 다시 수집합니다.
 
-결정을 내리는 데에는 시간이 소요됩니다. ClickHouse가 두 가지 실행 방식을 비교하기 위해 쿼리 계획을 (병렬 레플리카를 활성화한 상태로) 한 번 더 수립하기 때문입니다.
+결정을 내리는 데에는 시간이 소요됩니다. ClickHouse가 두 가지 실행 방식을 비교하기 위해 쿼리 계획을 (병렬 복제본(Parallel replicas)을 활성화한 상태로) 한 번 더 수립하기 때문입니다.
 결과적으로 하나의 레플리카에서 실행되는 쿼리에 드는 비용을 줄이기 위해, ClickHouse는 너무 작은 쿼리에 대해서는 이 과정을 건너뛰고,
 이미 하나의 레플리카에서 실행하기로 결정한 쿼리는 기억해 둡니다.
 
@@ -192,15 +192,15 @@ flowchart TD
 
 대부분의 워크로드에는 기본값이 적합합니다.
 
-| 설정                                                                                                                                                                       | 기본값   | 제어 대상                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- | ------------------------------------------------------------------------------------------------------------- |
-| [`automatic_parallel_replicas_mode`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`   | 자동 결정을 켜거나(`1`), 끄거나(`0`), 통계 수집만 수행하도록(`2`) 설정합니다.                                                           |
-| [`automatic_parallel_replicas_min_bytes_per_replica`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | 1 MiB | 레플리카당 읽는 양이 이 값보다 적은 쿼리는 항상 하나의 레플리카에서 실행됩니다. 더 많은 소규모 쿼리를 하나의 레플리카에서 처리하려면 이 값을 높이십시오. `0`으로 설정하면 제한이 없어집니다. |
-| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5` | 쿼리의 읽기 작업 중 모든 레플리카에서 중복 수행될 수 있는 최대 비율입니다. `1`로 설정하면 중복 양에 관계없이 허용합니다.                                       |
-| [`automatic_parallel_replicas_statistics_drift_ratio`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5` | 쿼리가 읽는 데이터 양이 얼마나 변해야 해당 쿼리의 통계를 다시 수집할지 결정합니다.                                                               |
-| [`automatic_parallel_replicas_remember_boundary`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`   | 하나의 레플리카에서 실행하기로 이미 결정된 쿼리를 기억하여, 같은 결정을 위한 비용이 다시 발생하지 않도록 합니다.                                              |
+| 설정                                                                                                                                                                       | 기본값    | 제어 대상                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`automatic_parallel_replicas_mode`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`    | 자동 결정을 켜거나(`1`), 끄거나(`0`), 통계 수집만 수행하도록(`2`) 설정합니다.                                                                                                                                                                                           |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | `auto` | 레플리카당 읽는 양이 이 값보다 적은 쿼리는 항상 하나의 레플리카에서 실행됩니다. `auto`는 `max_threads`개의 스레드마다 `automatic_parallel_replicas_min_bytes_per_replica_thread`(기본값 16 MiB)를 적용하여 임계값을 정하므로, 레플리카가 클수록 임계값도 높아집니다. 이 값을 재정의하려면 원하는 값을 직접 설정하십시오. `0`으로 설정하면 제한이 없어집니다. |
+| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5`  | 쿼리의 읽기 작업 중 모든 레플리카에서 중복 수행될 수 있는 최대 비율입니다. `1`로 설정하면 중복 양에 관계없이 허용합니다.                                                                                                                                                                       |
+| [`automatic_parallel_replicas_statistics_drift_ratio`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | 쿼리가 읽는 데이터 양이 얼마나 변해야 해당 쿼리의 통계를 다시 수집할지 결정합니다.                                                                                                                                                                                               |
+| [`automatic_parallel_replicas_remember_boundary`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 하나의 레플리카에서 실행하기로 이미 결정된 쿼리를 기억하여, 같은 결정을 위한 비용이 다시 발생하지 않도록 합니다.                                                                                                                                                                              |
 
-일반 병렬 레플리카 설정도 함께 적용됩니다.
+일반 병렬 복제본(Parallel replicas) 설정도 함께 적용됩니다.
 [`max_parallel_replicas`](/ko/reference/settings/session-settings/max#max_parallel_replicas),
 [`cluster_for_parallel_replicas`](/ko/reference/settings/session-settings/cluster#cluster_for_parallel_replicas),
 [`parallel_replicas_local_plan`](/ko/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)이 이에 해당하며,

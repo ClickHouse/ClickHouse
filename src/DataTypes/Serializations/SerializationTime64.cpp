@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/Serializations/SerializationTime64.h>
 
 #include <Columns/ColumnVector.h>
@@ -25,20 +26,19 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-/// 999:59:59, the largest `Time64` value in whole seconds.
-constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
-
-/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range.
+/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range,
+/// which is reported through FormatSettings::time_overflow_saturated.
 template <typename ReturnType>
-ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr)
+ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, const FormatSettings * settings = nullptr)
 {
     Int128 ticks = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
         readIntText128Saturating(ticks, istr);
     else if (!readIntText128Saturating<bool>(ticks, istr))
         return false;
-    const Int128 multiplier = DecimalUtils::scaleMultiplier<Time64::NativeType>(scale);
-    const Int128 max_ticks = max_time_seconds * multiplier + multiplier - 1;
+    const Int128 max_ticks = maxTicksForTime64(DecimalUtils::scaleMultiplier<Time64::NativeType>(scale));
+    if (settings && settings->time_overflow_saturated && (ticks < -max_ticks || ticks > max_ticks))
+        *settings->time_overflow_saturated = true;
     x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
     return ReturnType(true);
 }
@@ -218,7 +218,7 @@ bool SerializationTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuffer 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr, &settings))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x); /// It's important to do this at the end - for exception safety.
@@ -258,7 +258,7 @@ bool SerializationTime64::tryDeserializeTextJSON(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr, &settings))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);

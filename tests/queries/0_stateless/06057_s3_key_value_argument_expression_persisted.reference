@@ -1,5 +1,0 @@
-t_kv_expr	p
-CREATE TABLE default.t_kv_expr\n(\n    `p` UInt8,\n    `x` UInt8\n)\nENGINE = S3(\'http://localhost:11111/test/{_partition_id}.json\', \'NOSIGN\', \'JSONEachRow\', partition_strategy = \'wildcard\')\nPARTITION BY p
-CREATE TABLE default.t_kv_bool\n(\n    `p` UInt8,\n    `x` UInt8\n)\nENGINE = S3(\'http://localhost:11111/test/kv_bool/\', \'NOSIGN\', \'Parquet\', partition_strategy = \'hive\', partition_columns_in_data_file = 1)\nPARTITION BY p
-CREATE TABLE default.t_kv_secret\n(\n    `x` UInt8\n)\nENGINE = S3(\'http://localhost:11111/test/kv_secret.csv\', \'CSV\', access_key_id = \'test\', secret_access_key = \'[HIDDEN]\')
-CREATE TABLE default.t_kv_ident\n(\n    `p` UInt8,\n    `x` UInt8\n)\nENGINE = S3(\'http://localhost:11111/test/{_partition_id}.csv\', \'NOSIGN\', \'CSV\', partition_strategy = wildcard)\nPARTITION BY p

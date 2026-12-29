@@ -213,7 +213,7 @@ private:
     {
         if constexpr (!sharded)
             return 0;
-        return StringViewHash()(key) % configuration.shards;
+        return intHashCRC32(StringViewHash()(key)) % configuration.shards;
     }
 
     /// For every key, the index of its element in the containers of the attributes, or -1 if the dictionary does not

@@ -37,9 +37,9 @@
   *    Consumed cells are nulled, so later pops of the same group are skipped.
   * 3. The threshold: the not-yet-popped partial values of any unseen group are bounded by the
   *    current heap tops, so the merged value of any unseen group is bounded by their combination
-  *    - the sum for a `Subadditive` bound with descending order, the best top otherwise. As soon
-  *    as that bound cannot strictly beat the worst kept candidate, no unseen group can enter the
-  *    result, and the merge stops without touching the remaining groups.
+  *    - the sum for a `Subadditive` bound with descending order, the best top otherwise. The merge
+  *    stops when this bound fails `HAVING` or cannot beat the worst of n kept candidates. No unseen
+  *    group can then enter the result.
   *
   * The merge and the materialization become sublinear in the number of groups. The extremum
   * bounds (`max` descending, `min` ascending - the plan does not form the opposite directions,
@@ -269,12 +269,26 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 list.values_uint = assert_cast<const ColumnUInt64 &>(*list.values_column).getData().data();
         }
 
+        /// The sum of the heads must strictly beat this value even before the heap fills.
+        /// For `HAVING count() >= 10` the last rejected count is 9. A lower bound of 0 rejects none.
+        const auto & having = params.bucket_top_k.getHavingBound();
+        std::optional<UInt64> last_rejected;
+        if (values_are_uint64 && having)
+        {
+            const UInt64 value = having->value->getUInt(0);
+            if (having->strict)
+                last_rejected = value;
+            else if (value)
+                last_rejected = value - 1;
+        }
+
         /// The summing walk over a dominant table with leftovers elsewhere converges only if the
         /// leftovers are small next to the winners. Bound the pops before paying for the heaps:
         /// the k best merged values are at least the k-th best partial value `v_k` of the dominant
         /// table, and the heads of the other lists never exceed the sum `s` of their maximums, so
         /// once every cell above `v_k - s` is popped, the sum of the heads cannot beat the worst
-        /// candidate (an estimate only for a wrapping `sum`; a wrong one costs speed, not results).
+        /// candidate. A tighter cutoff from `HAVING` replaces `v_k`. For a wrapping `sum` this is
+        /// only an estimate, so an error can cost speed but cannot change the result.
         /// When the leftovers are tied with the winners (e.g. disjoint keys with a count
         /// of one everywhere), this bound covers the whole bucket and the walk would only trip the
         /// pop budget after half of it, so decline right away and count towards the verdict.
@@ -302,7 +316,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 std::nth_element(dominant_values.begin(), dominant_values.begin() + (k - 1), dominant_values.end(), std::greater<UInt64>());
                 kth_value = dominant_values[k - 1];
             }
-            const UInt64 stop_value = kth_value > others_max_sum ? kth_value - others_max_sum : 0;
+            const UInt64 cutoff = std::max(kth_value, last_rejected.value_or(0));
+            const UInt64 stop_value = cutoff > others_max_sum ? cutoff - others_max_sum : 0;
 
             size_t max_pops = 0;
             for (const List & list : lists)
@@ -351,7 +366,11 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
         if (!values_are_uint64)
         {
             const auto sort_direction = ascending ? IColumn::PermutationSortDirection::Ascending : IColumn::PermutationSortDirection::Descending;
-            const List * cutoff_list = nullptr;
+
+            /// A merged extremum equals one of its partial values, so at least one cell of a
+            /// qualifying group must pass `HAVING`. A tighter table cutoff admits ties.
+            const IColumn * cutoff = having ? having->value.get() : nullptr;
+            bool strict = having && having->strict;
             size_t cutoff_row = 0;
             IColumn::Permutation permutation;
             for (const List & list : lists)
@@ -361,26 +380,29 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 list.values_column->getPermutation(
                     sort_direction, IColumn::PermutationSortStability::Unstable, k, nan_direction_hint, permutation);
                 const size_t row = permutation[k - 1];
-                if (!cutoff_list || better_column(*list.values_column, row, *cutoff_list->values_column, cutoff_row))
+                if (!cutoff || better_column(*list.values_column, row, *cutoff, cutoff_row))
                 {
-                    cutoff_list = &list;
+                    cutoff = list.values_column.get();
                     cutoff_row = row;
+                    strict = false;
                 }
             }
 
-            if (cutoff_list)
+            if (cutoff)
             {
                 /// The entries are not permuted yet, so the entry `j` holds the value row `j`.
                 PaddedPODArray<Int8> compare_results;
                 for (List & list : lists)
                 {
                     compare_results.clear();
-                    list.values_column->compareColumn(
-                        *cutoff_list->values_column, cutoff_row, nullptr, compare_results, ascending ? -1 : 1, nan_direction_hint);
+                    list.values_column->compareColumn(*cutoff, cutoff_row, nullptr, compare_results, ascending ? -1 : 1, nan_direction_hint);
                     size_t kept = 0;
                     for (size_t j = 0; j < list.heap_size; ++j)
-                        if (compare_results[j] >= 0)
-                            list.entries[kept++] = list.entries[j];
+                        if (strict ? compare_results[j] > 0 : compare_results[j] >= 0)
+                        {
+                            list.entries[kept] = list.entries[j];
+                            ++kept;
+                        }
                     list.entries.resize(kept);
                     list.heap_size = kept;
                 }
@@ -544,7 +566,11 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
         /// Ranks a group by its exact merged value in the bounded candidate heap.
         const auto rank_candidate = [&](const Candidate & candidate)
         {
-            if (candidates.size() < k)
+            if (last_rejected && candidate.value <= *last_rejected)
+            {
+                destroy_place(candidate.place);
+            }
+            else if (candidates.size() < k)
             {
                 candidates.push_back(candidate);
                 std::push_heap(candidates.begin(), candidates.end(), candidate_worse);
@@ -663,33 +689,31 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     if (head_better(lists[i], lists[best_list]))
                         best_list = i;
 
-                if (candidates.size() == k)
+                const bool full = candidates.size() == k;
+                if (full || last_rejected)
                 {
-                    /// The threshold check: can any unseen group still strictly beat the worst
-                    /// kept candidate? An unseen group's partial values are bounded by the current
-                    /// heads of the lists it may still hide in, so for the descending `Subadditive`
+                    /// An unseen group must beat the worst kept candidate or, before the heap
+                    /// fills, the last value rejected by `HAVING`. Each list's head bounds the
+                    /// partial values still in that list, so for the descending `Subadditive`
                     /// bound its merged value is at most the sum of the heads, and for the exact
                     /// extremum bounds (where the merged value equals one of the partial values)
                     /// - the best head. `Subadditive` with the ascending order is not formed: the
                     /// bound is one-sided (see `MergedValueBound`) and the ascending direction
                     /// would need the half the wrapping `UInt64` accumulators cannot promise.
-                    const Candidate & worst = candidates.front();
                     bool can_beat = false;
-                    if (additive_descending)
+                    if (values_are_uint64)
                     {
                         UInt64 threshold = 0;
                         for (const List & list : lists)
                             threshold = saturatingAdd(threshold, list.values_uint[list.entries.front().value_index]);
-                        can_beat = threshold > worst.value;
+                        can_beat = threshold > (full ? candidates.front().value : *last_rejected);
                     }
-                    else if (values_are_uint64)
-                        can_beat = better_uint(lists[best_list].values_uint[lists[best_list].entries.front().value_index], worst.value);
                     else
                         can_beat = better_column(
                             *lists[best_list].values_column,
                             lists[best_list].entries.front().value_index,
                             *exact_values_column,
-                            worst.value);
+                            candidates.front().value);
 
                     if (!can_beat)
                         break;
@@ -710,7 +734,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     lists.pop_back();
                 }
 
-                if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                ++popped_cells;
+                if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                 {
                     destroy_candidates();
                     return AggregatedChunk{};
@@ -735,7 +760,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 {
                     for (size_t j = 0; j < list.heap_size; ++j)
                     {
-                        if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                        ++popped_cells;
+                        if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                         {
                             destroy_candidates();
                             return AggregatedChunk{};
@@ -757,8 +783,6 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 params, aggregate_functions, key_types, aggregate_state_types, *pools_for_output, /*final=*/true, keep);
             auto shuffled_key_sizes = method_object.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
 
             PaddedPODArray<AggregateDataPtr> places;
             places.reserve(keep);
@@ -767,7 +791,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 if (candidate.null_key)
                     out_cols.key_columns[0]->insertDefault();
                 else
-                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
                 places.push_back(candidate.place);
             }
             /// The states now belong to `insertResultsIntoColumns` (it destroys them after

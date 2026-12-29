@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Types.h>
 
