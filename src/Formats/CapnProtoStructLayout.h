@@ -108,7 +108,12 @@ private:
     public:
         void addVoid() override {}
         UInt32 addData(UInt32 lg_size) override;
-        UInt32 addPointer() override { return pointer_count++; }
+        UInt32 addPointer() override
+        {
+            const UInt32 res = pointer_count;
+            ++pointer_count;
+            return res;
+        }
         bool tryExpandData(UInt32 old_lg_size, UInt32 old_offset, UInt32 expansion_factor) override;
 
         UInt32 data_word_count = 0;
