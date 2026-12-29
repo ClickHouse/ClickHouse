@@ -2,6 +2,7 @@
 
 #if USE_SUBSTRAIT
 
+#include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/Substrait/ReadFromSubstraitBackend.h>
@@ -31,6 +32,12 @@ struct Subtree
     size_t step_count = 0;
 };
 
+/// Are we reading from the table that the query inserts into?
+bool readsInsertTarget(const ReadFromFile & read)
+{
+    return read.getStorageSnapshot()->storage.getStorageID() == read.getContext()->getInsertionTable();
+}
+
 Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNodes & blocking_nodes)
 {
     Subtree whole{.root = &node, .step_count = 1};
@@ -47,8 +54,9 @@ Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNode
 
     /// Of all reads, only `ReadFromFile` can go to the backend, and the serializer accepts it only for a Parquet file.
     const bool is_read = node.children.empty();
-    const bool reads_file = typeid_cast<const ReadFromFile *>(node.step.get()) != nullptr;
-    const bool node_is_offloadable = (!is_read || reads_file) && !blocking_nodes.contains(&node);
+    const auto * file_read = typeid_cast<const ReadFromFile *>(node.step.get());
+    const bool read_is_offloadable = file_read && !readsInsertTarget(*file_read);
+    const bool node_is_offloadable = (!is_read || read_is_offloadable) && !blocking_nodes.contains(&node);
     return node_is_offloadable && children_are_offloadable ? whole : largest_below;
 }
 

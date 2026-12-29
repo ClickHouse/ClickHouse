@@ -1,0 +1,26 @@
+-- Tags: no-fasttest
+-- no-fasttest: Substrait is not built in fast test
+
+-- The test profile sets limits, and a step with a limit is not offloaded.
+SET max_rows_to_read = 0, max_bytes_to_read = 0, max_bytes_to_read_leaf = 0;
+
+DROP TABLE IF EXISTS t_substrait_offload_self_insert;
+DROP TABLE IF EXISTS t_substrait_offload_other_target;
+CREATE TABLE t_substrait_offload_self_insert (k Int64) ENGINE = File(Parquet);
+CREATE TABLE t_substrait_offload_other_target (k Int64) ENGINE = Null;
+INSERT INTO t_substrait_offload_self_insert VALUES (1), (2);
+
+SELECT 'A SELECT offloads the read of the table';
+SELECT count() FROM (EXPLAIN SELECT k + 1 FROM t_substrait_offload_self_insert SETTINGS substrait_backend_url = 'http://localhost:1') WHERE explain LIKE '%ReadFromSubstraitBackend%';
+
+SELECT 'An insert into another table offloads it too';
+INSERT INTO t_substrait_offload_other_target SELECT k + 1 FROM t_substrait_offload_self_insert
+SETTINGS substrait_backend_url = 'http://localhost:1'; -- { serverError POCO_EXCEPTION }
+
+SELECT 'An insert into the table itself does not, so the read holds its lock and the insert cannot truncate the file';
+INSERT INTO t_substrait_offload_self_insert SELECT k + 1 FROM t_substrait_offload_self_insert
+SETTINGS engine_file_truncate_on_insert = 1, substrait_backend_url = 'http://localhost:1'; -- { serverError TIMEOUT_EXCEEDED }
+SELECT count() FROM t_substrait_offload_self_insert;
+
+DROP TABLE t_substrait_offload_self_insert;
+DROP TABLE t_substrait_offload_other_target;

@@ -1,0 +1,5 @@
+A SELECT offloads the read of the table
+1
+An insert into another table offloads it too
+An insert into the table itself does not, so the read holds its lock and the insert cannot truncate the file
+2
