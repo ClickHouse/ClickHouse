@@ -1166,7 +1166,6 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
                "deduplication_log_fail_durable_drop_sync",
                "delta_lake_commit_fail_before_log_write",
                "delta_lake_write_throw_before_commit",
-               "disk_object_storage_fail_commit_metadata_transaction",
                "disk_object_storage_fail_precommit_metadata_transaction",
                "drop_table_fail_after_metadata_drop",
                "drop_table_fail_before_metadata_drop",
