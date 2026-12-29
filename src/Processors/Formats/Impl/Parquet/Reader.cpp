@@ -55,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
+#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
@@ -445,8 +446,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not a Parquet file (wrong magic bytes at the end of file)");
 
-    int32_t metadata_size_i32 = 0;
-    memcpy(&metadata_size_i32, buf.data() + initial_read_size - 8, 4);
+    const int32_t metadata_size_i32 = unalignedLoadLittleEndian<int32_t>(buf.data() + initial_read_size - 8);
     if (metadata_size_i32 <= 0 || size_t(metadata_size_i32) + 8 > file_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Bad metadata size in parquet file: {} bytes", metadata_size_i32);
 
@@ -1949,7 +1949,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
 
     if (row_groups.empty())
+    {
+        approx_total_rows_to_read = 0;
         return; // all row groups were skipped
+    }
 
     /// prepareBloomFilterCondition computes the query-constant hashes used by both the bloom filter
     /// and the dictionary filter, so run it if either is enabled.
@@ -2020,6 +2023,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
 
+    initApproxTotalRowsToRead();
+
     /// A reader that only looks at the statistics does not read the file, see `serveFromColumnsCacheOnly`.
     if (only_by_statistics)
         return;
@@ -2028,6 +2033,25 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     initializePrefetches();
     cached_column_chunks.clear();
     shared_column_chunks.reset();
+}
+
+void Reader::initApproxTotalRowsToRead()
+{
+    /// TopN, bloom filters, dictionaries and the column index skip row groups or pages later, while the file is read.
+    if (format_filter_info->top_k_filter || bloom_filter_condition || join_runtime_filter_key_condition || columnIndexCanPruneRows())
+        return;
+
+    size_t rows = 0;
+    for (const RowGroup & row_group : row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (format_filter_info->rows_to_read)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    approx_total_rows_to_read = rows;
 }
 
 bool Reader::columnIndexCanPruneRows() const
@@ -3095,7 +3119,7 @@ bool Reader::BloomFilterLookup::probe(const VectorWithMemoryTracking<uint64_t> &
         for (size_t i = 0; i < 8; ++i)
         {
             size_t bit_idx = common::mulIgnoreOverflow(UInt32(h), salt[i]) >> 27;
-            UInt32 word = unalignedLoad<UInt32>(data.data() + i * 4);
+            UInt32 word = unalignedLoadLittleEndian<UInt32>(data.data() + i * 4);
             if (!(word & (1u << bit_idx)))
             {
                 miss = true;
@@ -4087,8 +4111,12 @@ void Reader::locatePagesFromHeaders(ColumnChunk & column, const RowGroup & row_g
         if (rows_in_page > num_rows - row_idx)
             return;
         /// With small pages the walk would read about the whole chunk, and then the pages again.
-        if (page_size < 16384 && pos + page_size < chunk_end && ++small_pages == 2)
-            return;
+        if (page_size < 16384 && pos + page_size < chunk_end)
+        {
+            ++small_pages;
+            if (small_pages == 2)
+                return;
+        }
         auto & location = locations.emplace_back();
         location.offset = Int64(pos);
         location.compressed_page_size = Int32(page_size);
@@ -4850,7 +4878,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
             {
                 if (page.data.size() < 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep size)");
-                memcpy(&n, page.data.data(), 4);
+                n = unalignedLoadLittleEndian<UInt32>(page.data.data());
                 if (n > page.data.size() - 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep)");
                 encoded_rep = page.data.data() + 4;
@@ -4860,7 +4888,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
 
             if (page.data.size() < 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def size)");
-            memcpy(&n, page.data.data(), 4);
+            n = unalignedLoadLittleEndian<UInt32>(page.data.data());
             if (n > page.data.size() - 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def)");
             encoded_def = page.data.data() + 4;
