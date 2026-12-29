@@ -255,7 +255,8 @@ bool MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool s
         auto & element = needles[i];
         if (should_process(element))
         {
-            const size_t current_row = row++;
+            const size_t current_row = row;
+            ++row;
             if (output->isNullAt(current_row))
                 continue;
 
