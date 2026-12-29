@@ -105,3 +105,154 @@ WHERE o_total > 10 GROUP BY c_region ORDER BY total DESC LIMIT 3;
 
 DROP TABLE t_plan_orders;
 DROP TABLE t_plan_customers;
+
+-- ------------------------------------------------------------
+
+-- Three forms of a plan document: a join of the kind `cross`, a node that returns no columns, and a result with one
+-- column name two times.
+
+DROP TABLE IF EXISTS t_doc_sizes;
+DROP TABLE IF EXISTS t_doc_colors;
+
+CREATE TABLE t_doc_sizes (s_id UInt64, s_name String) ENGINE = MergeTree ORDER BY s_id;
+CREATE TABLE t_doc_colors (c_id UInt64, c_name String) ENGINE = MergeTree ORDER BY c_id;
+INSERT INTO t_doc_sizes VALUES (1, 'small'), (2, 'large');
+INSERT INTO t_doc_colors VALUES (1, 'red'), (2, 'green'), (3, 'blue');
+
+SELECT '-- a cross join has no condition';
+RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+  {"id": "a", "op": "read", "table": "t_doc_sizes", "columns": ["s_name"]},
+  {"id": "b", "op": "read", "table": "t_doc_colors", "columns": ["c_name"]},
+  {"id": "j", "op": "join", "inputs": ["a", "b"], "kind": "cross"},
+  {"id": "s", "op": "sort", "input": "j", "by": ["s_name ASC", "c_name ASC"]}]}$plan$;
+
+SELECT '-- the document of a query with a cross join';
+EXPLAIN plan_document = 1 SELECT s_name, c_name FROM t_doc_sizes, t_doc_colors
+SETTINGS query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 0, query_plan_merge_expressions = 1,
+    query_plan_remove_unused_columns = 1, enable_join_runtime_filters = 0;
+
+SELECT '-- a cross join with a condition is not correct';
+RUN PLAN $plan${"version": 1, "result": "j", "nodes": [
+  {"id": "a", "op": "read", "table": "t_doc_sizes", "columns": ["s_id"]},
+  {"id": "b", "op": "read", "table": "t_doc_colors", "columns": ["c_id"]},
+  {"id": "j", "op": "join", "inputs": ["a", "b"], "kind": "cross", "on": "s_id = c_id"}]}$plan$; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- a read node without columns gives only the number of the rows';
+RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_colors", "columns": [], "filter": "c_id > 1"},
+  {"id": "a", "op": "aggregate", "input": "r", "aggregates": ["count() AS colors"]}]}$plan$;
+
+SELECT '-- the document of a query that reads no column';
+EXPLAIN plan_document = 1 SELECT count() FROM t_doc_colors
+SETTINGS query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1, optimize_aggregation_in_order = 0;
+
+SELECT '-- one aggregate two times in the result: the document computes it one time';
+EXPLAIN plan_document = 1 SELECT min(c_id), min(c_id), max(c_id) AS largest FROM t_doc_colors
+SETTINGS query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1, optimize_aggregation_in_order = 0;
+SELECT min(c_id), min(c_id), max(c_id) AS largest FROM t_doc_colors;
+RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_colors", "columns": ["c_id"]},
+  {"id": "a", "op": "aggregate", "input": "r", "aggregates": ["min(c_id) AS smallest", "max(c_id) AS largest"]},
+  {"id": "p", "op": "project", "input": "a", "columns": ["smallest AS `min(c_id)`", "smallest AS `min(c_id)`", "largest"]}]}$plan$
+FORMAT TSVWithNames;
+
+DROP TABLE t_doc_sizes;
+DROP TABLE t_doc_colors;
+
+-- ------------------------------------------------------------
+
+-- A limit and an offset of a plan document can be any `UInt64` number, as in a query in SQL.
+
+DROP TABLE IF EXISTS t_large_limit;
+CREATE TABLE t_large_limit (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_large_limit SELECT number, 9 - number FROM numbers(6);
+
+SELECT '-- the document of a query with a large limit, and its rows';
+EXPLAIN plan_document = 1 SELECT dummy FROM system.one LIMIT 18446744073709551615;
+RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
+  {"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "l", "op": "limit", "input": "r", "limit": 18446744073709551615}]}$plan$;
+
+SELECT '-- sort: the sum of the limit and the offset is larger than the largest number';
+RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+  {"id": "r", "op": "read", "table": "t_large_limit", "columns": ["b"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["b ASC"], "limit": 18446744073709551615, "offset": 3}]}$plan$;
+SELECT '-- the rows of the query';
+SELECT b FROM t_large_limit ORDER BY b LIMIT 18446744073709551615 OFFSET 3;
+
+SELECT '-- limit with ties above a sort';
+RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
+  {"id": "r", "op": "read", "table": "t_large_limit", "columns": ["b"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["b ASC"]},
+  {"id": "l", "op": "limit", "input": "s", "limit": 18446744073709551615, "offset": 4, "with_ties": ["b ASC"]}]}$plan$;
+
+SELECT '-- an offset without a limit: no rows';
+RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
+  {"id": "r", "op": "read", "table": "t_large_limit", "columns": ["b"]},
+  {"id": "l", "op": "limit", "input": "r", "offset": 18446744073709551615}]}$plan$;
+
+SELECT '-- limit_by, then the query';
+RUN PLAN $plan${"version": 1, "result": "c", "nodes": [
+  {"id": "r", "op": "read", "table": "t_large_limit", "columns": ["b"]},
+  {"id": "l", "op": "limit_by", "input": "r", "by": ["b"], "limit": 18446744073709551615},
+  {"id": "c", "op": "aggregate", "input": "l", "aggregates": ["count() AS n"]}]}$plan$;
+SELECT count() FROM (SELECT b FROM t_large_limit LIMIT 18446744073709551615 BY b);
+
+SELECT '-- a negative limit is refused';
+RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
+  {"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "l", "op": "limit", "input": "r", "limit": -1}]}$plan$; -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE t_large_limit;
+
+-- ------------------------------------------------------------
+
+-- The expressions of a plan document follow `sql_compatible_division_for_integers` and the limits for the size of a query
+-- as the text of a query does.
+
+DROP TABLE IF EXISTS big;
+CREATE TABLE big (x UInt64, y UInt64 ALIAS x / 1) ENGINE = MergeTree ORDER BY x;
+-- As `Float64` the two numbers are equal.
+INSERT INTO big VALUES (9007199254740992), (9007199254740993);
+CREATE VIEW big_view AS SELECT x / 1 AS q FROM big;
+
+SET sql_compatible_division_for_integers = 1;
+
+SELECT 'SQL';
+SELECT x / 1 AS q, toTypeName(x / 1) AS t FROM big ORDER BY q;
+
+SELECT 'A projection, a filter, a set and a scalar';
+RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"]},
+    {"id": "p", "op": "project", "input": "r", "columns": ["x / 1 AS q", "toTypeName(divide(x, 1)) AS t"]},
+    {"id": "s", "op": "sort", "input": "p", "by": ["q"]}]}$plan$;
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"], "filter": "x / 1 = 9007199254740993"}]}$plan$;
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+    {"id": "b", "op": "read", "table": "big", "columns": ["x"], "filter": "x > 9007199254740992"},
+    {"id": "__plan_set_b", "op": "project", "input": "b", "columns": ["x / 1 AS q"]},
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"], "filter": "x IN (__plan_set_b)", "sets": ["__plan_set_b"]}]}$plan$;
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+    {"id": "b", "op": "read", "table": "big", "columns": ["x"], "filter": "x > 9007199254740992"},
+    {"id": "__plan_scalar_b", "op": "project", "input": "b", "columns": ["x / 1 AS q"]},
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"], "filter": "x = __plan_scalar_b", "scalars": ["__plan_scalar_b"]}]}$plan$;
+
+SELECT 'A view and an `ALIAS` column keep the division that they were created with';
+SELECT DISTINCT toTypeName(q) FROM big_view;
+EXPLAIN plan_document = 1 SELECT q FROM big_view; -- { serverError NOT_IMPLEMENTED }
+EXPLAIN plan_document = 1 SELECT y FROM big; -- { serverError NOT_IMPLEMENTED }
+
+SET sql_compatible_division_for_integers = 0;
+EXPLAIN plan_document = 1 SELECT q FROM big_view;
+
+SELECT 'The limits for the size of a query';
+SET max_ast_elements = 60;
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"], "filter": "x > 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1"}]}$plan$; -- { serverError TOO_BIG_AST }
+SET max_ast_elements = 50000, max_ast_depth = 12;
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+    {"id": "r", "op": "read", "table": "big", "columns": ["x"], "filter": "x > negate(negate(negate(negate(negate(negate(negate(negate(1))))))))"}]}$plan$; -- { serverError TOO_DEEP_AST }
+SET max_ast_depth = 1000;
+
+DROP VIEW big_view;
+DROP TABLE big;

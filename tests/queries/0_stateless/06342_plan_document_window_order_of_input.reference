@@ -163,3 +163,11 @@ c0	2	210	630	2
 c0	3	90	720	1
 c0	3	240	960	2
 -- in a plan for a cluster a window node above rows that have no order
+-- the query in SQL
+1000	496000
+-- the column of the order has the same name above the sort
+1000	496000
+-- the column has a new name
+1000	496000
+-- the exchange does not merge the sorted rows
+-- the rows have another order

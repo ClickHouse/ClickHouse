@@ -68,3 +68,7 @@ Expression (Project names)
   {"id": "aggregate_12", "op": "aggregate", "input": "project_11", "aggregates": ["count() AS count_1"]},
   {"id": "project_13", "op": "project", "input": "aggregate_12", "columns": ["count_1 AS `count()`"]}]}
 -- shared nodes that are not correct
+-- a limit above the use that reads the saved rows
+1000
+-- a limit above the use that saves the rows: the other use would read the rows that came before the limit
+-- a join with an empty right input does not read its left input, which saves the rows

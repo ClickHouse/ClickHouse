@@ -1,4 +1,0 @@
--- two nodes and a scalar: rows, rows with another value in the second node, rows with another value in the scalar
-1000	0	0
--- the tasks of a distributed plan and the node above the gather
-1000	1	0

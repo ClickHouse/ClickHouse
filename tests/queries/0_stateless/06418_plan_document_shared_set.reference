@@ -88,3 +88,8 @@ CreatingSets (Create sets before main query execution)
   {"id": "join_13", "op": "join", "inputs": ["exchange_9", "project_12"], "on": "o_id = l_order_2"},
   {"id": "project_14", "op": "project", "input": "join_13", "columns": ["o_id", "o_total", "l_order_2 AS l_order", "l_qty_2 AS l_qty"]},
   {"id": "exchange_15", "op": "exchange", "input": "project_14", "kind": "gather"}]}
+1000	499500
+1000	499500
+-- the distributed plans that the query ran: the plan of the set and the plan of the result
+set_without_key	2
+set_with_key	2

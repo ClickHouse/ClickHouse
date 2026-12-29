@@ -1,0 +1,82 @@
+-- the second filter is stateful
+2
+4
+6
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+-- the first filter is stateful
+1
+5
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "(rowNumberInAllBlocks() % 2) = 0"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInAllBlocks() % 2) = 0"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+-- `PREWHERE` and a stateful `WHERE`
+2
+4
+6
+{"version": 1, "result": "sort_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "sort_3", "op": "sort", "input": "filter_2", "by": ["x ASC"]}]}
+-- a document with the two filters
+2
+4
+6
+{"version": 1, "result": "sort_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "sort_3", "op": "sort", "input": "filter_2", "by": ["x ASC"]}]}
+-- filters without a stateful function are one condition
+{"version": 1, "result": "sort_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "(y > 1) AND (x < 5)"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["x ASC"]}]}
+-- the bits of NaN values
+2
+-- the constants of an `IN`
+0
+-- a parameter of an aggregate function
+-- constants with an exact text
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constants", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["if(x = 0, nan, -0.) AS a", "if(x = 0, -inf, 5e-324) AS b", "if(x = 0, _CAST(0.10000000149011612, \'Float32\'), _CAST(nan, \'Float32\')) AS c", "if(x = 0, _CAST(\'1.1\', \'Decimal(9, 2)\'), _CAST(\'2\', \'Decimal(9, 2)\')) AS d", "if(x = 0, _CAST([1, NULL], \'Array(Nullable(UInt8))\'), _CAST([], \'Array(Nothing)\')) AS e", "if(x = 0, \'a\\\\\'b\\\\n\', _CAST(\'c\', \'LowCardinality(String)\')) AS f", "x IN _CAST((nan, 1.), \'Tuple(Float64, Float64)\') AS g"]}]}
+-- constants whose text needs a cast to keep the type
+UUID	Int128	Map(String, UInt8)
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constants", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["if(x = 0, _CAST(\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'UUID\'), _CAST(\'00000000-0000-0000-0000-000000000001\', \'UUID\')) AS a", "if(x = 0, _CAST(\'-7\', \'Int128\'), _CAST(\'7\', \'Int128\')) AS b", "if(x = 0, _CAST([(\'a\', 1)], \'Map(String, UInt8)\'), _CAST([(\'b\', 2)], \'Map(String, UInt8)\')) AS c", "if(x = 0, _CAST(\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'UUID\'), _CAST(\'00000000-0000-0000-0000-000000000001\', \'UUID\')) IN _CAST((\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'00000000-0000-0000-0000-000000000002\'), \'Tuple(UUID, UUID)\') AS d"]}]}
+0
+one call with two uses, and calls with different arguments
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.some_rows", "columns": []},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["rand() AS a", "rand() AS b", "rand(1) = rand(2) AS c"]}]}
+-- a random value and a hash in the filter of a read
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.filter_rows", "columns": ["x", "r"], "filter": "(((rand() AS r) % 2) = 0) AND (x < 100)"}]}
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.filter_rows", "columns": ["sipHash64_1", "x"], "filter": "((sipHash64(v) AS sipHash64_1) % 2) = 0"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "sipHash64_1 AS h"]}]}
+-- two values, in the order of the condition
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.filter_rows", "columns": ["x", "v", "sipHash64_1", "equals_1", "s"], "filter": "((((sipHash64(v) AS sipHash64_1) % 2) = 0 AS equals_1)) AND (equals_1 AND (((x + v AS s) % 3) = 0))"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "sipHash64_1 AS h", "s"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["x", "s", "h"]}]}
+-- the whole condition is returned
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.filter_rows", "columns": ["x", "c"], "filter": "((x % 2) = 1 AS c)"}]}
+-- a filter above an aggregation, with a value of `grouping`
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.filter_rows", "columns": ["v", "x"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["v"], "aggregates": ["sum(x) AS sum_1", "grouping(v) AS grouping_1"], "grouping": "rollup"},
+  {"id": "filter_3", "op": "filter", "input": "aggregate_2", "condition": "(((sum_1 + rand() AS d) % 2) = 0) AND (grouping_1 = 0)", "columns": ["v", "sum_1", "d", "grouping_1"]},
+  {"id": "project_4", "op": "project", "input": "filter_3", "columns": ["v AS k", "grouping_1 AS g", "d"]}]}
+-- the returned values pass the condition, and the read uses the primary key: rows with a wrong value, rows with a wrong key
+0	0
+-- the same in a filter node
+0

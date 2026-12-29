@@ -1,5 +1,0 @@
-0
-one call with two uses, and calls with different arguments
-{"version": 1, "result": "project_2", "nodes": [
-  {"id": "read_1", "op": "read", "table": "default.some_rows", "columns": []},
-  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["rand() AS a", "rand() AS b", "rand(1) = rand(2) AS c"]}]}

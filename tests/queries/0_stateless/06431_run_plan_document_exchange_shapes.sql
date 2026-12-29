@@ -2,7 +2,6 @@
 -- All parts of the plans run on this server. Small granules: the parallel reads must split the rows between the tasks.
 
 SET allow_experimental_query_plan_document = 1;
-SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 -- These limits are for the rows of all tasks, so with them an aggregation or a distinct cannot run in several tasks.
@@ -148,7 +147,6 @@ RUN PLAN '{"version": 1, "result": "ts", "nodes": [{"id": "o", "op": "read", "ta
   {"id": "ts", "op": "sort", "input": "f", "by": ["s DESC", "o_cust"], "limit": 3}]}';
 SELECT o_cust, count() AS c, sum(o_total) AS s FROM orders WHERE o_id < 100 GROUP BY o_cust ORDER BY s DESC, o_cust LIMIT 3;
 
-
 SELECT '-- Distinct by the column of a replicated input that the join makes equal to the shuffle key';
 RUN PLAN '{"version": 1, "result": "r", "nodes": [{"id": "o", "op": "read", "table": "orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
   {"id": "xo", "op": "exchange", "kind": "shuffle", "input": "o", "keys": ["o_cust"]},
@@ -186,3 +184,42 @@ SELECT count() AS c, sum(o_total) AS s FROM orders WHERE o_cust IN (SELECT c_id 
 DROP TABLE orders;
 DROP TABLE customers;
 DROP TABLE empty_orders;
+
+-- ------------------------------------------------------------
+
+-- A plan document can have an aggregation in one phase above a shuffle of the input rows. The optimizer does not
+-- choose such a plan when it does not know the number of the groups, but a document with it is a correct plan.
+
+DROP TABLE IF EXISTS t_doc_orders;
+
+CREATE TABLE t_doc_orders (o_id UInt64, o_cust UInt64, o_total UInt64) ENGINE = MergeTree ORDER BY o_id;
+-- A merge between the planning and the read of a worker would change the parts that the plan names.
+SYSTEM STOP MERGES t_doc_orders;
+INSERT INTO t_doc_orders SELECT number, number % 100, number % 1000 FROM numbers(10000);
+
+-- A document with `exchange` nodes is a plan for a cluster. Here all its parts run on this server.
+-- With a limit of the groups, the optimizer keeps every aggregation on one node.
+
+-- Each equality of a column with itself divides the row estimate by the number of the column's values, so the
+-- estimate is less than one row and the number of the groups is not known.
+RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_cust", "o_total"],
+   "filter": "o_cust = o_cust AND o_total = o_total", "mode": "parallel"},
+  {"id": "sh", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_cust"]},
+  {"id": "a", "op": "aggregate", "input": "sh", "keys": ["o_cust"], "aggregates": ["sum(o_total) AS total"]},
+  {"id": "f", "op": "filter", "input": "a", "condition": "o_cust < 3"},
+  {"id": "g", "op": "exchange", "input": "f", "kind": "gather"},
+  {"id": "s", "op": "sort", "input": "g", "by": ["o_cust ASC"]}]}$plan$;
+SELECT o_cust, sum(o_total) FROM t_doc_orders WHERE o_cust < 3 GROUP BY o_cust ORDER BY o_cust;
+
+-- The plans show where the filter of a `read` node runs.
+SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+
+EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
+  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_cust", "o_total"],
+   "filter": "o_cust = o_cust AND o_total = o_total", "mode": "parallel"},
+  {"id": "sh", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_cust"]},
+  {"id": "a", "op": "aggregate", "input": "sh", "keys": ["o_cust"], "aggregates": ["sum(o_total) AS total"]},
+  {"id": "g", "op": "exchange", "input": "a", "kind": "gather"}]}$plan$;
+
+DROP TABLE t_doc_orders;

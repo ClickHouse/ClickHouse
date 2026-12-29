@@ -1,0 +1,42 @@
+-- One input of the join is not split
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step JoinLogical needs the rows that match in one task. In its left input the rows are split by [__table1.o_cust], in its right input the rows are not split by columns. (BAD_ARGUMENTS)
+-- The inputs of the join are split by other columns
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step JoinLogical needs the rows that match in one task. In its left input the rows are split by [__table1.o_id], in its right input the rows are split by [__table2.c_id]. (BAD_ARGUMENTS)
+-- Copies of the right input of a right join
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step JoinLogical of the kind RIGHT ALL cannot have all rows of its right input in each of 4 tasks. (BAD_ARGUMENTS)
+-- Copies of the left input of a left join
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step JoinLogical of the kind LEFT ALL cannot have all rows of its left input in each of 4 tasks. (BAD_ARGUMENTS)
+-- A node that is not an exchange is between the two phases
+Plan document: the node 'f' has the phase 'final', so it must have a node of the same kind with the phase 'partial' below it, with only exchange nodes between them. The node 'p2' is there. (BAD_ARGUMENTS)
+-- An aggregation in tasks without a shuffle
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Aggregating needs the rows of each group [__table1.o_cust] in one task, and its input is in 4 tasks: the rows are not split by columns. (BAD_ARGUMENTS)
+-- An aggregation without keys in tasks
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Aggregating needs the rows of each group [] in one task, and its input is in 4 tasks: the rows are not split by columns. (BAD_ARGUMENTS)
+-- The rows are split by a column that is not a key
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Aggregating needs the rows of each group [__table1.o_cust] in one task, and its input is in 4 tasks: the rows are split by [a column that is not in the rows]. (BAD_ARGUMENTS)
+-- A distinct in tasks without a shuffle
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Distinct (DISTINCT) needs the equal rows in one task, and its input is in 4 tasks: the rows are not split by columns. (BAD_ARGUMENTS)
+-- A limit in tasks
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Limit needs all rows in one task, and its input is in 4 tasks. (BAD_ARGUMENTS)
+-- A sort with a limit in tasks, and no limit above
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step GatherExchange (g) gets only the first rows of each task, and no limit has selected the first rows of all tasks. (BAD_ARGUMENTS)
+-- The limit above needs another order
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step Sorting (r) gets only the first rows of each task, and no limit has selected the first rows of all tasks. (BAD_ARGUMENTS)
+-- The window has no shuffle
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Window needs the rows of each partition in one task, and its input is in 4 tasks: the rows are not split by columns. (BAD_ARGUMENTS)
+-- The gather merges rows that are not sorted
+Plan document: the node 'g' needs the rows of its input 'o' in the order of 'sorted_by'. The server cannot show that the rows come so: it does not find this order for them. A `sort` node below the node gives the order. (BAD_ARGUMENTS)
+-- A union of rows in tasks and rows in one task
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Union needs its inputs in the same number of tasks, each row in one task. One input is in 4 tasks, another in 1. (BAD_ARGUMENTS)
+-- A gather of copies
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step GatherExchange (g) gets a copy of the same rows from each of 4 tasks, so it would multiply the rows. (BAD_ARGUMENTS)
+-- The result is in more than one task
+Plan document: the exchanges of the plan of the node 'xo' would give a wrong result. The step ShuffleExchange (xo) returns the result of the plan from 4 tasks, and it must be in one task. (BAD_ARGUMENTS)
+-- A function that depends on the rows of the task
+Plan document: the exchanges of the plan of the node 'g' would give a wrong result. The step Expression (Projection) has a function whose value depends on the rows of the task, and it runs in 4 tasks. (BAD_ARGUMENTS)
+-- A partial node without a final node
+Plan document: the node 'p' has the phase 'partial', so it must have a node of the same kind with the phase 'final' above it, with only exchange nodes between them. (BAD_ARGUMENTS)
+-- After a left join the column of the replicated input is not equal to the shuffle key in all rows
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step Distinct (DISTINCT) needs the equal rows in one task, and its input is in 4 tasks: the rows are split by [a column that is not in the rows]. (BAD_ARGUMENTS)
+-- Copies of the left input of an `asof` join: each task would return its own row of the right input for a left row
+Plan document: the exchanges of the plan of the node 'r' would give a wrong result. The step JoinLogical of the kind INNER ASOF cannot have all rows of its left input in each of 4 tasks. (BAD_ARGUMENTS)
