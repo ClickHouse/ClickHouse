@@ -40,6 +40,15 @@ sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
 
+<Tip>
+  如果已安装 Rust，使用 Ninja 1.12 或更高版本可以加快全新构建的速度，因为它会更早启动 Rust 构建。
+  Ubuntu 24.04 自带的是 Ninja 1.11.1。
+
+  如需获取更新的版本，请运行 `sudo apt-get install pipx` 和 `pipx install ninja`。
+  这会将 `ninja` 安装到 `~/.local/bin`，Ubuntu 会在你下次登录时将该目录放在 `PATH` 的最前面。
+  请确认 `ninja --version` 输出的版本为 1.12 或更高。
+</Tip>
+
 ## 安装 Clang 编译器 {#install-the-clang-compiler}
 
 要在 Ubuntu/Debian 上安装 Clang，请使用 LLVM 提供的自动安装脚本，脚本可从[这里](https://apt.llvm.org/)获取。
@@ -50,14 +59,9 @@ chmod +x llvm.sh
 sudo ./llvm.sh 23
 ```
 
-<Note>
-  `apt.llvm.org` 为 Ubuntu 24.04 (Noble) 及更高版本以及 Debian 12 (Bookworm) 及更高版本提供 Clang 23 软件包。
-  Ubuntu 22.04 (Jammy) 没有 Clang 23 代码仓库；在 Jammy 上，请改为运行 `sudo ./llvm.sh 21` 安装 Clang 21。
-</Note>
-
 对于其他 Linux 发行版，请确认是否可以安装 LLVM 的任一[预编译软件包](https://releases.llvm.org/download.html)。
 
-截至 2026 年 2 月，需要使用 Clang 21 或更高版本。
+需要使用 Clang 22 或更高版本。
 不支持 GCC 或其他编译器。
 
 <Tip>
@@ -83,6 +87,15 @@ rustup toolchain install nightly-2026-11-02
 rustup default nightly-2026-11-02
 rustup component add rust-src
 ```
+
+在 Linux x86&#95;64 和 aarch64 上，ClickHouse 默认静态链接 musl，因此 Rust 也必须以 musl 为编译目标。
+`rustup` 默认只安装 `*-unknown-linux-gnu` 目标，因此需要额外添加 musl 目标，否则 `cmake` 会失败并报错 `Target x86_64-unknown-linux-musl is not installed for toolchain nightly-2026-11-02`：
+
+```bash
+rustup target add --toolchain nightly-2026-11-02 "$(uname -m)-unknown-linux-musl"
+```
+
+使用 `-DUSE_MUSL=OFF` (glibc) 的构建版本会使用 `*-unknown-linux-gnu` 目标，`rustup` 默认会安装该目标。
 
 <Tip>
   ccache 不会缓存 Rust，因此在新的构建目录中会重新编译所有 Rust crate。

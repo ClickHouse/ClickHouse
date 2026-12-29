@@ -1,6 +1,7 @@
 #pragma once
 
 #include <list>
+#include <string_view>
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
@@ -8,6 +9,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/SelectUnionMode.h>
 #include <Common/IntervalKind.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc99-extensions"
@@ -194,7 +196,7 @@ class ParserExpression : public IParserBase
 public:
     explicit ParserExpression(bool allow_trailing_commas_ = false) : allow_trailing_commas(allow_trailing_commas_) {}
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "lambda expression"; }
@@ -346,6 +348,9 @@ protected:
 /// `from IN ('a')`, and the subquery `SELECT * FROM IN('a')` over a table function named `IN`. The
 /// column reading is older than the FROM-first form, so it wins the ambiguity.
 bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos);
+
+/// Whether `name`, in any case, is parsed as the function `dateDiff`, whose first argument can be a bare interval kind.
+bool isDateDiffFunctionName(std::string_view name);
 
 }
 

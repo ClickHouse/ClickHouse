@@ -28,7 +28,7 @@ TEST(MergeTreeDataPart, ExistingBytesOnDiskAfterLightweightDelete)
 
     auto context = Context::createCopy(getContext().context);
     StorageInMemoryMetadata metadata;
-    metadata.setColumns({{"id", std::make_shared<DataTypeUInt64>()}});
+    metadata.setColumns({{"id", DB::make_intrusive<DataTypeUInt64>()}});
     metadata.sorting_key = KeyDescription::getKeyFromAST(makeASTFunction("tuple"), metadata.columns, {}, context);
     metadata.primary_key = metadata.sorting_key;
     metadata.primary_key.definition_ast = nullptr;

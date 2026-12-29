@@ -2,6 +2,7 @@
 #include <Backups/IBackup.h>
 #include <Backups/IBackupEntry.h>
 #include <Common/CurrentThread.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -85,6 +86,73 @@ namespace
 }
 
 
+namespace
+{
+    /// A group is allocated on its first write. A read of an unallocated group sees a shared empty one and allocates
+    /// nothing, so the callers keep seeing the empty value the field used to hold inline. Kept in one place so that a
+    /// field added to a group later needs neither an empty constant of its own nor another null-checked branch.
+    template <typename Pointer>
+    const auto & getOrEmpty(const Pointer & extras)
+    {
+        static const typename Pointer::element_type empty;
+        return extras ? *extras : empty;
+    }
+
+    template <typename Pointer>
+    auto & getOrCreate(Pointer & extras)
+    {
+        using Extras = typename Pointer::element_type;
+        if (!extras)
+            extras = std::make_unique<Extras>();
+        return *extras;
+    }
+}
+
+const String & BackupFileInfo::referenceTarget() const
+{
+    return getOrEmpty(reference_extras).reference_target;
+}
+
+void BackupFileInfo::setReferenceTarget(String target)
+{
+    /// An empty target means the file is not a reference, which is what an unallocated group already says.
+    if (target.empty() && !reference_extras)
+        return;
+
+    getOrCreate(reference_extras).reference_target = std::move(target);
+}
+
+const Strings & BackupFileInfo::dataFileCopies() const
+{
+    return getOrEmpty(reference_extras).data_file_copies;
+}
+
+void BackupFileInfo::addDataFileCopy(String copy_file_name)
+{
+    getOrCreate(reference_extras).data_file_copies.push_back(std::move(copy_file_name));
+}
+
+void BackupFileInfo::clearDataFileCopies()
+{
+    if (reference_extras)
+        reference_extras->data_file_copies.clear();
+}
+
+const String & BackupFileInfo::objectKey() const
+{
+    return getOrEmpty(snapshot_extras).object_key;
+}
+
+void BackupFileInfo::setObjectKey(String key)
+{
+    /// An empty key means the backup stores this file's data itself, which is what an unallocated group already says.
+    if (key.empty() && !snapshot_extras)
+        return;
+
+    getOrCreate(snapshot_extras).object_key = std::move(key);
+}
+
+
 /// Note: this format doesn't allow to parse data back
 /// It is useful only for debugging purposes
 String BackupFileInfo::describe() const
@@ -92,15 +160,15 @@ String BackupFileInfo::describe() const
     String result;
     result += fmt::format("file_name: {};\n", file_name);
     result += fmt::format("size: {};\n", size);
-    result += fmt::format("object_key: {};\n", object_key);
+    result += fmt::format("object_key: {};\n", objectKey());
     result += fmt::format("checksum: {};\n", getHexUIntLowercase(checksum));
     result += fmt::format("base_size: {};\n", base_size);
     result += fmt::format("base_checksum: {};\n", getHexUIntLowercase(base_checksum));
     result += fmt::format("data_file_name: {};\n", data_file_name);
     result += fmt::format("data_file_index: {};\n", data_file_index);
     result += fmt::format("encrypted_by_disk: {};\n", encrypted_by_disk);
-    if (!reference_target.empty())
-        result += fmt::format("reference_target: {};\n", reference_target);
+    if (isReference())
+        result += fmt::format("reference_target: {};\n", referenceTarget());
     return result;
 }
 
@@ -125,8 +193,9 @@ BackupFileInfo buildFileInfoForBackupEntry(
     /// If it's a "reference" just set the target to a concrete file
     if (backup_entry->isReference())
     {
-        info.reference_target = backup_entry->getReferenceTarget();
-        removeLeadingSlash(info.reference_target);
+        String reference_target = backup_entry->getReferenceTarget();
+        removeLeadingSlash(reference_target);
+        info.setReferenceTarget(std::move(reference_target));
         return info;
     }
 
@@ -135,7 +204,7 @@ BackupFileInfo buildFileInfoForBackupEntry(
 
     if (backup_entry->isFromRemoteFile())
     {
-        info.object_key = backup_entry->getRemotePath();
+        info.setObjectKey(backup_entry->getRemotePath());
         return info;
     }
 
@@ -299,6 +368,9 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
     catch (...)
     {
+        /// Not every failure comes from a task that has set `failed`: scheduling in `add` can throw (`CANNOT_SCHEDULE_TASK`
+        /// when the pool cannot start a thread, or `std::bad_alloc`), so set it here to stop the tasks that have not started yet.
+        failed = true;
         /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to
         /// drain it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds.
         task_tracker.safeWaitAll();
@@ -306,6 +378,30 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
 
     return res;
+}
+
+VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> selectPackMembers(const BackupFileInfos & file_infos)
+{
+    /// Any entry of a data file can be its member: `prepare` gives every duplicate its representative's base_size,
+    /// so all of them write the same suffix. The second pass buckets the picks by pack_id.
+    MapWithMemoryTracking<size_t, size_t> member_index_by_data_file_index;
+    for (size_t i = 0; i != file_infos.size(); ++i)
+    {
+        const auto & info = file_infos[i];
+        if (info.pack_id < 0)
+            continue;
+        member_index_by_data_file_index.try_emplace(info.data_file_index, i);
+    }
+
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> member_indices_by_pack_id;
+    for (const auto & [data_file_index, member_index] : member_index_by_data_file_index)
+    {
+        const auto pack_id = static_cast<size_t>(file_infos[member_index].pack_id);
+        if (pack_id >= member_indices_by_pack_id.size())
+            member_indices_by_pack_id.resize(pack_id + 1);
+        member_indices_by_pack_id[pack_id].push_back(member_index);
+    }
+    return member_indices_by_pack_id;
 }
 
 }
