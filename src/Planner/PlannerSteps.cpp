@@ -82,7 +82,9 @@
 #include <Parsers/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 
 #include <Columns/IColumn.h>
 
@@ -763,14 +765,14 @@ void addInToJoinStepsIfPossible(
         }
 
         /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
-        auto [in_actions, rest_actions, split_nodes_mapping] = actions.split(
+        auto split = actions.split(
             {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
-        in_subquery->in_node = split_nodes_mapping.at(in_subquery->in_node);
-        in_subquery->actions = std::move(in_actions);
+        in_subquery->in_node = split.split_nodes_mapping.at(in_subquery->in_node);
+        in_subquery->actions = std::move(split.first);
 
         buildQueryPlanForUncorrelatedInSubquery(planner_context, query_plan, std::move(*in_subquery), std::move(subquery_plan), useful_sets);
 
-        actions = std::move(rest_actions);
+        actions = std::move(split.second);
     }
 
     /// Drop the extra columns the joins output, such as the key of the `IN`.
@@ -1088,9 +1090,11 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
 
     bool produces_mergeable_state = false;
 
+    /// Walk every entry rather than gating on size() == 1: ARRAY JOIN / JOIN / subqueries
+    /// each add an entry, but only TableNode/TableFunctionNode entries set producesMergeableState.
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
-    if (table_expression_node_to_data.size() == 1)
-        produces_mergeable_state = table_expression_node_to_data.begin()->second.producesMergeableState();
+    for (const auto & [_, table_expression_data] : table_expression_node_to_data)
+        produces_mergeable_state |= table_expression_data.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
         query_plan.getCurrentHeader(),
@@ -1161,6 +1165,40 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         reconstruct_step->setStepDescription("Reconstruct collapsed duplicate-ALIAS GROUP BY keys");
         query_plan.addStep(std::move(reconstruct_step));
     }
+}
+
+/// With group_by_use_nulls and WITH TOTALS, GROUP BY keys are analyzed as Nullable (see
+/// PlannerExpressionAnalysis), but the aggregation step emits them non-nullable. Convert here, before
+/// TotalsHaving, so the data matches the analyzed type and the TOTALS row (filled from default values)
+/// reports the keys as NULL. Runs for CUBE/ROLLUP WITH TOTALS too: their own nullable conversion happens
+/// after TotalsHaving and would otherwise leave the TOTALS row non-NULL. Already-nullable keys are skipped.
+void addConvertGroupByKeysToNullableStep(QueryPlan & query_plan,
+    const AggregationAnalysisResult & aggregation_analysis_result)
+{
+    const auto & keys = aggregation_analysis_result.aggregation_keys;
+    if (keys.empty())
+        return;
+
+    ActionsDAG dag(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+    auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
+
+    bool any_converted = false;
+    for (const auto & key : keys)
+    {
+        const auto * node = dag.tryFindInOutputs(key);
+        if (node && removeLowCardinality(node->result_type)->canBeInsideNullable())
+        {
+            dag.addOrReplaceInOutputs(dag.addFunction(to_nullable, {node}, key));
+            any_converted = true;
+        }
+    }
+
+    if (!any_converted)
+        return;
+
+    auto expression_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
+    expression_step->setStepDescription("Convert GROUP BY keys to Nullable for WITH TOTALS");
+    query_plan.addStep(std::move(expression_step));
 }
 
 void addTotalsHavingStep(QueryPlan & query_plan,

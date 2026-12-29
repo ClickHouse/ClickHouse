@@ -95,7 +95,7 @@ MergingAggregatedTransform::MergingAggregatedTransform(
                 params.min_hit_rate_to_use_consecutive_keys_optimization,
                 params.enable_packed_string_keys,
                 params.enable_fixed_and_packed_string_keys);
-            set_params.enable_nullable_fixed_and_packed_string_keys = params.enable_nullable_fixed_and_packed_string_keys;
+            set_params.hash_version = params.hash_version;
 
             auto transform_params = std::make_shared<AggregatingTransformParams>(std::make_shared<const Block>(reordering.updateHeader(in_header)), std::move(set_params), final);
 
@@ -312,12 +312,16 @@ Chunk MergingAggregatedTransform::generate()
     if (next_chunk == chunks.end())
         return {};
 
-    auto info = std::make_shared<AggregatedChunkInfo>();
-    info->bucket_num = next_chunk->bucket_num;
-    info->is_overflows = next_chunk->is_overflows;
-
     Chunk chunk = std::move(next_chunk->chunk);
-    chunk.getChunkInfos().add(std::move(info));
+
+    /// All grouping sets have the same `final` and `overflow_row`.
+    if (grouping_sets.front().params->resultNeedsAggregatedChunkInfo())
+    {
+        auto info = std::make_shared<AggregatedChunkInfo>();
+        info->bucket_num = next_chunk->bucket_num;
+        info->is_overflows = next_chunk->is_overflows;
+        chunk.getChunkInfos().add(std::move(info));
+    }
 
     ++next_chunk;
 
