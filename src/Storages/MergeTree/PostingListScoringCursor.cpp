@@ -35,11 +35,16 @@ PostingListScoringCursor::PostingListScoringCursor(
 }
 
 PostingListScoringCursor::PostingListScoringCursor(
-    std::span<const UInt32> row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_)
-    : PostingListCursor(row_ids)
+    PaddedPODArrayPtr row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_)
+    : PostingListCursor(std::move(row_ids))
     , doc_lengths(doc_lengths_)
 {
     chassert(doc_lengths);
+
+    if (decoded_count > std::size(decoded_tfs))
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list without a block index has {} row ids, the maximum is {}",
+            decoded_count, std::size(decoded_tfs));
 
     if (weights.empty())
     {

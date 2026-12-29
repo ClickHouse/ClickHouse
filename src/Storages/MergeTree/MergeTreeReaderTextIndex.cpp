@@ -432,7 +432,8 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
         if (token_info.embedded_postings.empty())
             return nullptr;
 
-        return std::make_shared<PostingListScoringCursor>(token_info.embedded_postings, token_info.embedded_weights, score_doc_lengths.get());
+        auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
+        return std::make_shared<PostingListScoringCursor>(std::move(row_ids), token_info.embedded_weights, score_doc_lengths.get());
     }
 
     if (!postings_serialization.has_value())
@@ -448,10 +449,10 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
         const auto [postings, weights] = MergeTreeIndexGranuleText::readPostingsWithWeights(
             *stream_it->second, *deserialization_state, token_info, *postings_serialization, granule->getIndexIdForCaches());
 
-        PaddedPODArray<UInt32> row_ids(postings->cardinality());
-        postings->toUint32Array(row_ids.data());
+        auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings->cardinality());
+        postings->toUint32Array(row_ids->data());
         return std::make_shared<PostingListScoringCursor>(
-            row_ids, weights ? std::span<const UInt32>(*weights) : std::span<const UInt32>{}, score_doc_lengths.get());
+            std::move(row_ids), weights ? std::span<const UInt32>(*weights) : std::span<const UInt32>{}, score_doc_lengths.get());
     }
 
     return std::make_shared<PostingListScoringCursor>(

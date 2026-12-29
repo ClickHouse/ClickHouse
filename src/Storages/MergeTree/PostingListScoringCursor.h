@@ -25,9 +25,9 @@ public:
         TextIndexPostingsCache * postings_cache_ = nullptr,
         const String & index_id_for_cache_ = {});
 
-    /// Embedded cursor over a short posting list without a block index. It copies the row ids and their weights.
+    /// Embedded cursor over a short posting list without a block index. It copies the weights.
     /// Empty `weights` mean that all of them are 1, as in a posting list that stores no weights.
-    PostingListScoringCursor(std::span<const UInt32> row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_);
+    PostingListScoringCursor(PaddedPODArrayPtr row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_);
 
     /// Exact term frequency of the current row.
     [[nodiscard]] UInt32 termFrequency() const;
