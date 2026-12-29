@@ -1244,7 +1244,9 @@ FailingRequestResult sendRequestToFailingServer(
         DB::S3::PutObjectRequest request;
         request.bucket = uri.bucket;
         request.key = uri.key;
-        request.body = std::make_shared<DB::ReadBufferFromOwnString>("content");
+        const String content = "content";
+        request.body = std::make_shared<DB::ReadBufferFromOwnString>(content);
+        request.content_length = content.size();
         record(client->putObject(request));
     }
     else
