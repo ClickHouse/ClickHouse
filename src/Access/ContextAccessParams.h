@@ -3,6 +3,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Core/UUID.h>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 
@@ -30,7 +31,8 @@ public:
         const Settings & settings_,
         const String & current_database_,
         const ClientInfo & client_info_,
-        const std::optional<UUID> & initial_user_id_);
+        const std::optional<UUID> & initial_user_id_,
+        const std::shared_ptr<const AccessRightsElements> & replay_named_collection_rights_ = nullptr);
 
     const std::optional<UUID> user_id;
 
@@ -45,6 +47,11 @@ public:
     /// If not null, the access rights are limited to the intersection with these elements.
     /// This comes from the GRANTS clause of the authentication method the user logged in with.
     const std::shared_ptr<const AccessRightsElements> authentication_grants;
+
+    /// If not null, `full_access` does not include the rights to use and to see named collections, but only these
+    /// elements of them. Set for a query that a host replays without its user (`ON CLUSTER`, a `Replicated` database),
+    /// see `Context::setReplayNamedCollectionRights`.
+    const std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
 
     const UInt64 readonly;
     const bool allow_ddl;
@@ -78,6 +85,9 @@ public:
     friend bool operator >(const ContextAccessParams & left, const ContextAccessParams & right) { return right < left; }
     friend bool operator <=(const ContextAccessParams & left, const ContextAccessParams & right) { return !(right < left); }
     friend bool operator >=(const ContextAccessParams & left, const ContextAccessParams & right) { return !(left < right); }
+
+    /// The settings that the access rights depend on.
+    static constexpr std::string_view setting_names[] = {"readonly", "allow_ddl", "allow_introspection_functions"};
 
     static bool dependsOnSettingName(std::string_view setting_name);
 };

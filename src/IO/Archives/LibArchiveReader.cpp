@@ -284,10 +284,9 @@ private:
             archive_read_support_filter_lz4(archive);
             archive_read_support_filter_zstd(archive);
             archive_read_support_filter_lzma(archive);
-            // Support tar, 7zip and zip
+            // Support tar and 7zip. Zip archives are read by `ZipArchiveReader`, and the zip format of libarchive is not linked.
             archive_read_support_format_tar(archive);
             archive_read_support_format_7zip(archive);
-            archive_read_support_format_zip(archive);
 
             archive_read_set_seek_callback(archive, StreamInfo::seek);
             if (archive_read_open(archive, read_stream_, nullptr, StreamInfo::read, nullptr) != ARCHIVE_OK)
@@ -323,10 +322,9 @@ private:
             archive_read_support_filter_lz4(archive);
             archive_read_support_filter_zstd(archive);
             archive_read_support_filter_lzma(archive);
-            // Support tar, 7zip and zip
+            // Support tar and 7zip. Zip archives are read by `ZipArchiveReader`, and the zip format of libarchive is not linked.
             archive_read_support_format_tar(archive);
             archive_read_support_format_7zip(archive);
-            archive_read_support_format_zip(archive);
             if (archive_read_open_filename(archive, path_to_archive_.c_str(), 10240) != ARCHIVE_OK)
                 throw Exception(
                     ErrorCodes::CANNOT_UNPACK_ARCHIVE,
@@ -409,13 +407,16 @@ public:
     {
     }
 
-    off_t seek(off_t /* off */, int /* whence */) override
+    /// Only a seek to the current position, which `ConcatReadBufferFromFile` does before it reads a buffer.
+    off_t seek(off_t off, int whence) override
     {
+        if (whence == SEEK_SET && off == getPosition())
+            return off;
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Seek is not supported when reading from archive");
     }
     bool checkIfActuallySeekable() override { return false; }
 
-    off_t getPosition() override { throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "getPosition not supported when reading from archive"); }
+    off_t getPosition() override { return static_cast<off_t>(count()); }
     String getFileName() const override { return handle.getFileName(); }
 
     std::optional<size_t> tryGetFileSize() override { return handle.getFileInfo().uncompressed_size; }
@@ -437,8 +438,6 @@ private:
         if (!bytes_read)
             return false;
 
-        total_bytes_read += bytes;
-
         setWorkingBufferFromInternal();
         working_buffer.resize(bytes_read);
         return true;
@@ -446,7 +445,6 @@ private:
 
     Handle handle;
     const String path_to_archive;
-    size_t total_bytes_read = 0;
 };
 
 LibArchiveReader::LibArchiveReader(std::string archive_name_, bool lock_on_reading_, std::string path_to_archive_)

@@ -351,7 +351,7 @@ private:
     {
         if constexpr (!sharded_)
             return 0;
-        return StringViewHash()(key) % configuration.shards;
+        return intHashCRC32(StringViewHash()(key)) % configuration.shards;
     }
 
     UInt64 getShard(UInt64 key) const { return sharded() ? getShard<true>(key) : 0; }
@@ -813,7 +813,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
-ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getHierarchy(ColumnPtr key_column [[maybe_unused]], const DataTypePtr &) const
+ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getHierarchy(ColumnPtr key_column, const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -885,8 +885,8 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getHierarchy(ColumnPtr 
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::isInHierarchy(
-    ColumnPtr key_column [[maybe_unused]],
-    ColumnPtr in_key_column [[maybe_unused]],
+    ColumnPtr key_column,
+    ColumnPtr in_key_column,
     const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
@@ -997,10 +997,10 @@ DictionaryHierarchyParentToChildIndexPtr HashedDictionary<dictionary_key_type, s
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getDescendants(
-    ColumnPtr key_column [[maybe_unused]],
+    ColumnPtr key_column,
     const DataTypePtr &,
-    size_t level [[maybe_unused]],
-    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index [[maybe_unused]]) const
+    size_t level,
+    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -1210,7 +1210,8 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&attribute_column))
             {
                 values_column = &nullable_column->getNestedColumn();
-                null_map = nullable_column->getNullMapData().data();
+                if (auto map = nullable_column->tryGetNullMapData())
+                    null_map = map->data();
             }
         }
 
@@ -1396,7 +1397,7 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     char * __restrict values,
     UInt8 * __restrict states,
-    [[maybe_unused]] UInt32 * __restrict shards,
+    UInt32 * __restrict shards,
     size_t & null_keys) const
 {
     using Stored = StoredTypeOf<Collections>;
@@ -1630,7 +1631,7 @@ Pipe HashedDictionary<dictionary_key_type, sparse>::read(const Names & column_na
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
         auto keys_column = getColumnFromPODArray(std::move(keys));
-        key_columns = {ColumnWithTypeAndName(std::move(keys_column), std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
+        key_columns = {ColumnWithTypeAndName(std::move(keys_column), make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
     }
 
     std::shared_ptr<const IDictionary> dictionary = shared_from_this();

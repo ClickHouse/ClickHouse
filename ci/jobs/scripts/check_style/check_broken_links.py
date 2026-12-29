@@ -45,7 +45,16 @@ USER_AGENT = (
 
 # Test data and third-party code are full of fake or placeholder URLs. Vendored copies of
 # third-party libraries are kept identical to upstream, so their links cannot be fixed here.
-EXCLUDED_PATH_PREFIXES = ("contrib/", "tests/", "programs/server/js/")
+# The changelog of a release is generated, and every entry of it links to a pull request and to
+# the profile of its author: hundreds of links to GitHub, thousands for the first release of a
+# version. It comes in a pull request of the release job (`ci/jobs/scripts/release_changelog.py`),
+# which nobody is there to fix when an author has deleted the account.
+EXCLUDED_PATH_PREFIXES = (
+    "contrib/",
+    "tests/",
+    "programs/server/js/",
+    "docs/changelogs/",
+)
 EXCLUDED_PATH_PATTERNS = ("/tests/", "/gtest", "/examples/", "/vendor/")
 
 # In documentation, bare URLs are mostly placeholders in code blocks; check only the actual links.
@@ -58,7 +67,9 @@ APT_SOURCE_RE = re.compile(r"\bdeb(?:-src)?\s+(?:\[[^\]]*\]\s+)?$")
 BROKEN_STATUSES = {404, 410}
 DEFINITE_ERRORS = {f"HTTP {status}" for status in BROKEN_STATUSES}
 
-URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+")
+# Keep the opening brace of an attached replacement field for the template filter.
+# Leave closing braces as delimiters so they can enclose an otherwise concrete URL.
+URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+(?:\{(?=[^}\n]*\}))?")
 TEMPLATE_MARKERS = ("$", "*", "%s", "%d", "...", "{", "}")
 TRAILING_PUNCTUATION = ".,;:!?'\""
 RESERVED_SUFFIXES = (

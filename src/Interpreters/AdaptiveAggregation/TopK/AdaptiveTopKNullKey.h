@@ -1,58 +1,79 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #include <base/types.h>
+#include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 
 namespace DB
 {
 
 class AdaptiveTopKThreshold;
 
-/// The NULL key of a top-K (see `Aggregator::Params::bucket_top_k`) over a method that keeps the NULL key in
-/// a slot of its own (see `keeps_null_key_slot`). The NULL key is a group outside the cells of the table, and
-/// it has no hash, so no count bin bounds it (see `AdaptiveTopKPruning`). Its ranks in the producers' tables
-/// bound its final rank instead: the final rank of a `count` is the sum of these ranks once every producer
-/// finished, and a `uniqExact` merges to at least the largest and at most the sum of them, because a union
-/// has no more elements than its parts together. By these bounds, the merge takes the NULL key into the top-K
-/// like a group of the bins: the threshold takes a rank of it before any unit is converted
-/// (`offerBeforeMerge`), the unit that holds it merges it only while it can reach the top (`canReachTop`),
-/// and its exact rank replaces the offered one once its unit is converted (`replaceOffer`). The rules of the
-/// three share one invariant: the threshold counts the offered rank only while the unit would still merge the
-/// NULL key.
+/// A table with a separate slot for the NULL key (see `keeps_null_key_slot`) stores every NULL row
+/// there. The key has no hash, so no bin bounds its rank (see `AdaptiveTopKPruning`). Instead,
+/// each producer reports the rank in every table it spills and in the table it keeps in memory.
+/// After the finish barrier the ranks give the following bounds.
+/// - The sum of the counts is the exact `count` or `countIf`.
+/// - The largest rank is exact for `max` and `min`, whose ranks increase towards the better value.
+/// - The best partial `avg` bounds the final mean from above in rank order, allowing for rounding.
+/// - A `uniqExact` union has at least as many elements as the largest set and at most their sum.
+/// - The magnitude of a `sum` or a `sumIf` is at most the sum of the magnitudes of its partial sums, which bound nothing
+///   from below.
+///
+/// The threshold can use a bound before any unit merges (see `offerBeforeMerge`). The unit holding
+/// the NULL key must then keep it while that rank can reach the top (see `canReachTop`). The exact
+/// rank replaces the bound after conversion, so the threshold counts this group only once.
 class AdaptiveTopKNullKey
 {
 public:
-    /// Adds the rank of the NULL key in a producer's table. The caller holds the session's
-    /// `producer_buffers_mutex`.
-    void addProducerRank(UInt64 rank)
+    /// The ranks of the NULL key in the tables that hold it.
+    struct TableRanks
     {
-        held = true;
-        rank_sum += rank;
-        rank_max = std::max(rank_max, rank);
+        /// Whether some table holds the NULL key. Its rank there can be 0.
+        bool held = false;
+        UInt64 sum = 0;
+        UInt64 max = 0;
+
+        void add(const TableRanks & other)
+        {
+            held |= other.held;
+            max = std::max(max, other.max);
+            if (__builtin_add_overflow(sum, other.sum, &sum))
+                sum = std::numeric_limits<UInt64>::max();
+        }
+
+        void add(UInt64 contribution)
+        {
+            add(TableRanks{.held = true, .sum = contribution, .max = contribution});
+        }
+    };
+
+    /// Adds the ranks of the NULL key in the tables of a producer. The caller holds the session's
+    /// `producer_buffers_mutex`.
+    void addProducerRanks(const TableRanks & producer_ranks) { ranks.add(producer_ranks); }
+
+    /// The exact rank for `count`, `countIf`, `max` and `min`, and a bound for `uniqExact`, `sum`,
+    /// `sumIf` and `avg`. A signed sum stores magnitudes and compares by its rank key.
+    [[nodiscard]] UInt64 upperBound(BucketTopK::Bound bound) const
+    {
+        if (bound == BucketTopK::Bound::Maximum)
+            return ranks.max;
+        return adaptiveSumBoundToKey(ranks.sum, bound == BucketTopK::Bound::SignedSum);
     }
 
-    /// A rank that the NULL key does not exceed once every producer finished: the sum of its ranks in the
-    /// producers' tables, 0 when no producer held it.
-    [[nodiscard]] UInt64 upperBound() const { return rank_sum; }
-
-    /// Offers `threshold` a rank of the NULL key before the merge, so the threshold rises before any unit is
-    /// converted, and a large NULL key drops more of the units that the merge tasks merge first. A descending
-    /// order takes a bound from below: the sum of the counts, which is the exact count once every producer
-    /// finished, or the largest distinct count in one table. An ascending order takes only the exact count,
-    /// the sum of the counts once every producer finished, because `canReachTop` judges an ascending NULL key
-    /// by its offered rank. A producer without the adaptive context, another aggregator of a mixed projection
-    /// pipeline, does not add its NULL key. The caller calls it once, after the finish barrier and before the
-    /// merge starts.
-    void offerBeforeMerge(AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks, bool every_producer_finished);
+    /// Offers the exact rank in either order. For distinct counts only a descending top-K can use
+    /// the largest individual set as a floor. The caller has finished every producer.
+    void offerBeforeMerge(AdaptiveTopKThreshold & threshold, const BucketTopK & top_k, bool exact_count);
 
     /// Whether the unit that holds the NULL key merges it, at the threshold of the moment. With the count
-    /// bins of a descending order (`pruned`), it can reach the top while its upper bound reaches the
+    /// bins of a descending order (`pruning`), it can reach the top while its upper bound reaches the
     /// threshold. The threshold counts the exact rank that an ascending order offered, so the NULL key must
     /// reach the output while that rank is not worse than the threshold, even once the threshold settled.
     /// Otherwise it is merged unless a settled threshold skips every unit left.
-    [[nodiscard]] bool canReachTop(const AdaptiveTopKThreshold & threshold, bool pruned) const;
+    [[nodiscard]] bool canReachTop(const AdaptiveTopKThreshold & threshold, const AdaptiveTopKPruning * pruning) const;
 
     /// Replaces the rank offered before the merge by `rank`, the exact rank of the NULL key in the output of
     /// its unit (see `AdaptiveTopKThreshold::replaceOffer`). Returns whether the NULL key had an offered
@@ -61,10 +82,9 @@ public:
     bool replaceOffer(AdaptiveTopKThreshold & threshold, UInt64 rank) const;
 
 private:
-    bool held = false;
+    TableRanks ranks;
     bool ascending = false;
-    UInt64 rank_sum = 0;
-    UInt64 rank_max = 0;
+
     /// The rank that `offerBeforeMerge` offered.
     std::optional<UInt64> offered;
 };

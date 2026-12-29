@@ -21,6 +21,7 @@ Contiene las entradas del registro de cambios curado de ClickHouse (el archivo `
 * `description` ([String](/es/reference/data-types/string)) — Texto de la entrada del registro de cambios.
 * `pull_requests` ([Array(UInt32)](/es/reference/data-types/array)) — Números de los pull requests a los que hace referencia la entrada.
 * `authors` ([Array(String)](/es/reference/data-types/array)) — Autores de los pull requests referenciados.
+* `merged_by` ([Array(String)](/es/reference/data-types/array)) — En el caso de los pull requests referenciados escritos por agentes de IA, las personas que los fusionaron: los miembros de la organización de ClickHouse que aprobaron el pull request o, si nadie lo aprobó, la persona que lo fusionó. Vacío en las demás entradas.
 
 ## Ejemplo {#example}
 

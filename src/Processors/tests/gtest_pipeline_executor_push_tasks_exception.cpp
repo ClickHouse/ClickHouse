@@ -69,7 +69,7 @@ TEST(PipelineExecutor, PushTasksFailureIsRecordedBeforeCancellingProcessors)
 {
     bool exception_callback_called = false;
 
-    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "x")});
+    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "x")});
     auto source = std::make_shared<ThrowingScheduleSource>(header, exception_callback_called);
     auto sink = std::make_shared<EmptySink>(header);
     connect(source->getOutputs().front(), sink->getPort());

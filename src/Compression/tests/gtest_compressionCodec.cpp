@@ -33,6 +33,7 @@
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <IO/BufferWithOwnMemory.h>
 
+#include <array>
 #include <bit>
 #include <bitset>
 #include <cmath>
@@ -137,7 +138,7 @@ template <typename T>
 DataTypePtr makeDataType()
 {
 #define MAKE_DATA_TYPE(TYPE) \
-    if constexpr (std::is_same_v<T, TYPE>) return std::make_shared<DataType ## TYPE>()
+    if constexpr (std::is_same_v<T, TYPE>) return make_intrusive<DataType ## TYPE>()
 
     MAKE_DATA_TYPE(UInt8);
     MAKE_DATA_TYPE(UInt16);
@@ -261,7 +262,8 @@ template <typename T, typename ContainerLeft, typename ContainerRight>
                 result = ::testing::AssertionFailure();
             }
 
-            if (++mismatching_items <= MAX_MISMATCHING_ITEMS)
+            ++mismatching_items;
+            if (mismatching_items <= MAX_MISMATCHING_ITEMS)
             {
                 result << "\nmismatching " << sizeof(T) << "-byte item #" << i
                    << "\nexpected: " << bin(left_value) << " (0x" << std::hex << size_t(left_value) << ")"
@@ -323,8 +325,8 @@ struct CodecTestSequence
     DataTypePtr data_type;
 
     CodecTestSequence(std::string name_, std::vector<char> serialized_data_, DataTypePtr data_type_)
-        : name(name_),
-          serialized_data(serialized_data_),
+        : name(std::move(name_)),
+          serialized_data(std::move(serialized_data_)),
           data_type(data_type_)
     {}
 
@@ -476,7 +478,7 @@ private:
     std::vector<std::tuple<const char*, UInt64>> results;
 };
 
-CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr data_type)
+CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr & data_type)
 {
     const std::string codec_statement = "(" + codec_string + ")";
     Tokens tokens(codec_statement.data(), codec_statement.data() + codec_statement.size());
@@ -788,7 +790,9 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        if (step++ % 2 == 0)
+        const int old_step = step;
+        ++step;
+        if (old_step % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }
@@ -1380,16 +1384,16 @@ TEST(LZ4Test, DecompressMalformedInput)
 TEST(DoubleDeltaTest, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>(),
     };
 
     for (const auto & type : types)
@@ -1423,14 +1427,14 @@ TEST(DoubleDeltaTest, TranscodeRawInput)
 TEST(T64Test, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
     };
 
     for (const auto & type : types)
@@ -1463,10 +1467,6 @@ TEST(T64Test, TranscodeRawInput)
 
 TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
 {
-    /// The payloads below are little-endian, and so are the transposes they pin.
-    if constexpr (std::endian::native == std::endian::big)
-        return;
-
     /// These payloads are the `T64` on-disk format, produced by the scalar transposes. Every
     /// implementation of either transpose has to keep reproducing them byte for byte, including
     /// one that changes encode and decode together.
@@ -1619,21 +1619,22 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
         ASSERT_EQ(memcmp(decoded.data(), values, values_size), 0) << label;
     };
 
-    std::vector<UInt64> u64_nb16;
-    std::vector<UInt64> u64_nb20;
-    std::vector<UInt64> u64_nb64;
-    std::vector<Int64> i64_sign;
-    std::vector<UInt32> u32_nb16;
+    /// The input to the codec is the serialized little-endian stream on all hosts.
+    std::array<UInt64, 64> u64_nb16{};
+    std::array<UInt64, 64> u64_nb20{};
+    std::array<UInt64, 64> u64_nb64{};
+    std::array<Int64, 64> i64_sign{};
+    std::array<UInt32, 64> u32_nb16{};
     for (size_t i = 0; i < 64; ++i)
     {
-        u64_nb16.push_back(i * 613 + 7);
-        u64_nb20.push_back(i * 16000 + 5);
-        u64_nb64.push_back(i * 0x0123456789ABCDEFULL);
-        i64_sign.push_back(static_cast<Int64>(i) * 613 - 19000);
-        u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
+        unalignedStoreLittleEndian<UInt64>(&u64_nb16[i], i * 613 + 7);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb20[i], i * 16000 + 5);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb64[i], i * 0x0123456789ABCDEFULL);
+        unalignedStoreLittleEndian<Int64>(&i64_sign[i], static_cast<Int64>(i) * 613 - 19000);
+        unalignedStoreLittleEndian<UInt32>(&u32_nb16[i], static_cast<UInt32>(i * 613 + 7));
     }
 
-    const auto u64 = std::make_shared<DataTypeUInt64>();
+    const auto u64 = make_intrusive<DataTypeUInt64>();
 
     /// `num_bits` = 16: two whole-byte bit-transpose passes, no partial byte.
     check("bit_u64_nb16", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb16.data()),
@@ -1648,10 +1649,10 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
     check("byte_u64_nb16", "T64", u64, reinterpret_cast<const char *>(u64_nb16.data()),
           u64_nb16.size() * sizeof(UInt64), byte_u64_nb16, std::size(byte_u64_nb16));
     /// Signed values crossing zero take the `sign_bit` path.
-    check("bit_i64_sign", "T64('bit')", std::make_shared<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
+    check("bit_i64_sign", "T64('bit')", make_intrusive<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
           i64_sign.size() * sizeof(Int64), bit_i64_sign, std::size(bit_i64_sign));
     /// A width narrower than 64 bits keeps the scalar matrix helpers.
-    check("bit_u32_nb16", "T64('bit')", std::make_shared<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
+    check("bit_u32_nb16", "T64('bit')", make_intrusive<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
           u32_nb16.size() * sizeof(UInt32), bit_u32_nb16, std::size(bit_u32_nb16));
 }
 
@@ -1673,7 +1674,7 @@ TEST(T64Test, DecompressMalformedInputBytesToSkip)
     DB::Memory<> dest;
     dest.resize(26757);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -1695,7 +1696,7 @@ TEST(T64Test, DecompressMalformedInputShortHeader)
     DB::Memory<> dest;
     dest.resize(8);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -2254,7 +2255,7 @@ TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)
     /// matches the trusted output size could still declare an arbitrary inner-buffer size and force a raw
     /// `malloc` of that size before any validation. The decompressor must reject such a block before it
     /// allocates the declared size.
-    auto codec = makeCodec("SZ3", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible sequence so SZ3 keeps the lossy (generic) algorithm rather than falling
     /// back to the bit-exact lossless path; the lossy round-trip below confirms which path was taken.
@@ -2377,7 +2378,7 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
     /// `config.dims`. A crafted block can keep `config.num` equal to the trusted output size while declaring
     /// larger interpolation dimensions, which would make the decompressor iterate past the end of the output
     /// buffer (and past the decoded quantization vector). The decompressor must reject the mismatch first.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible ramp so the forced `ALGO_INTERP` is not downgraded to the plain lossless
     /// fallback (which happens for poorly compressible data); the config check below confirms the algorithm.
@@ -2429,6 +2430,124 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
         << "Decompression must reject tampered interpolation dimensions before any out-of-bounds access";
 }
 
+template <typename T>
+void checkSZ3InterpolationHeaderField(
+    size_t field_offset, T invalid_value, const char * field_name, size_t num_values = 8192, size_t vector_dimension = 32)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+    codec->setAndCheckVectorDimension(vector_dimension);
+
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 2u);
+    ASSERT_EQ(config.num, num_values);
+
+    PODArray<char> decoded(source_size);
+    ASSERT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    ASSERT_GE(inner.size(), field_offset + sizeof(T));
+    memcpy(inner.data() + field_offset, &invalid_value, sizeof(T));
+    auto tampered = sz3RebuildBlockWithInner(encoded.data(), encoded_size, inner);
+
+    try
+    {
+        codec->decompress(tampered.data(), static_cast<UInt32>(tampered.size()), decoded.data());
+        FAIL() << "Invalid " << field_name << " was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find(field_name), std::string::npos) << e.message();
+    }
+}
+
+constexpr size_t sz3BlocksizeOffset = 2 * sizeof(size_t);
+constexpr size_t sz3InterpIdOffset = sz3BlocksizeOffset + sizeof(unsigned int);
+constexpr size_t sz3DirectionIdOffset = sz3InterpIdOffset + sizeof(int);
+constexpr size_t sz3AnchorStrideOffset = sz3DirectionIdOffset + sizeof(int);
+
+TEST(SZ3Test, DecompressRejectsInvalidAnchorStride)
+{
+    checkSZ3InterpolationHeaderField(sz3AnchorStrideOffset, size_t{3}, "anchor_stride");
+}
+
+TEST(SZ3Test, DecompressRejectsZeroBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 0u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsOddBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 3u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsHugeEvenBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 1u << 31, "blocksize", 262144, 131072);
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, -1, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, 2, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, -1, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, 2, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressAcceptsZeroAnchorStride)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+
+    constexpr size_t num_values = 4096;
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 1u);
+    ASSERT_EQ(config.num, num_values);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    constexpr size_t anchor_stride_offset = sizeof(size_t) + sizeof(unsigned int) + 2 * sizeof(int);
+    ASSERT_GE(inner.size(), anchor_stride_offset + sizeof(size_t));
+    size_t anchor_stride = 1;
+    memcpy(&anchor_stride, inner.data() + anchor_stride_offset, sizeof(anchor_stride));
+    ASSERT_EQ(anchor_stride, 0u);
+
+    PODArray<char> decoded(source_size);
+    EXPECT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+}
+
 TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
 {
     /// Regression for a memory leak (and a check that no parse step reads out of bounds) in the SZ3 generic
@@ -2437,7 +2556,7 @@ TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
     /// the quantization-index count read/check, `encoder.decode`). The scratch buffer must be freed on every
     /// such path - verified here under ASan/LSan by truncating a valid inner buffer to many lengths and
     /// feeding each back, so the parser fails at different stages without leaking or crashing.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     constexpr size_t num_values = 8192;
     std::vector<Float64> values(num_values);
@@ -2493,7 +2612,7 @@ TEST(SZ3Test, LorenzoRegSerializesAndDecodesRegressionCoefficients)
     /// `decode` consumed, not by the uncompressed index count). A plain round trip could silently pass
     /// through the bit-exact `ALGO_LOSSLESS` fallback, or through a lossy block in which no block selected
     /// the regression predictor, and then a regression in the fixed loaders would go unnoticed.
-    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", make_intrusive<DataTypeFloat64>());
 
     /// The same data shape as the SQL test: a smooth signal with a linear trend, so the per-block predictor
     /// selection picks the regression predictor for the blocks.
@@ -2969,7 +3088,7 @@ protected:
         try
         {
             std::vector<UInt8> source_with_header = constructSourceWithHeader(source, dest_size);
-            auto codec = makeCodec("ALP(STD)", std::make_shared<T>());
+            auto codec = makeCodec("ALP(STD)", make_intrusive<T>());
             std::vector<char> dest(dest_size);
 
             codec->decompress(reinterpret_cast<const char *>(source_with_header.data()), static_cast<UInt32>(source_with_header.size()), dest.data());
@@ -2986,8 +3105,8 @@ protected:
 TEST_F(ALPTest, SupportedFloatTypes)
 {
     DataTypes supported_types = {
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>()
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>()
     };
 
     for (const auto & type : supported_types)
@@ -2997,11 +3116,11 @@ TEST_F(ALPTest, SupportedFloatTypes)
 TEST_F(ALPTest, UnsupportedFloatTypes)
 {
     DataTypes unsupported_types = {
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeBFloat16>()
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeBFloat16>()
     };
 
     for (const auto & type : unsupported_types)
@@ -3011,10 +3130,10 @@ TEST_F(ALPTest, UnsupportedFloatTypes)
 TEST_F(ALPTest, CompressProducesCorrectHeader)
 {
     const std::vector<std::tuple<std::string, DataTypePtr, UInt8, UInt8>> test_cases = {
-        {"ALP(STD)", std::make_shared<DataTypeFloat64>(), 0x01, 0x08},
-        {"ALP(STD)", std::make_shared<DataTypeFloat32>(), 0x01, 0x04},
-        {"ALP(RD)", std::make_shared<DataTypeFloat64>(), 0x11, 0x08},
-        {"ALP(RD)", std::make_shared<DataTypeFloat32>(), 0x11, 0x04}
+        {"ALP(STD)", make_intrusive<DataTypeFloat64>(), 0x01, 0x08},
+        {"ALP(STD)", make_intrusive<DataTypeFloat32>(), 0x01, 0x04},
+        {"ALP(RD)", make_intrusive<DataTypeFloat64>(), 0x11, 0x08},
+        {"ALP(RD)", make_intrusive<DataTypeFloat32>(), 0x11, 0x04}
     };
 
     for (const auto & [codec_name, data_type, expected_meta_byte, expected_float_width] : test_cases)
@@ -3039,7 +3158,7 @@ TEST_F(ALPTest, CompressProducesCorrectHeader)
 
 UInt8 alpAutoFloat64MetaByte(const std::vector<Float64> & values)
 {
-    auto codec = makeCodec("ALP(AUTO)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("ALP(AUTO)", make_intrusive<DataTypeFloat64>());
 
     const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
 
@@ -3440,8 +3559,8 @@ protected:
     static CompressionCodecPtr codecFor(size_t float_width)
     {
         if (float_width == sizeof(Float32))
-            return makeCodec("Wallaby", std::make_shared<DataTypeFloat32>());
-        return makeCodec("Wallaby", std::make_shared<DataTypeFloat64>());
+            return makeCodec("Wallaby", make_intrusive<DataTypeFloat32>());
+        return makeCodec("Wallaby", make_intrusive<DataTypeFloat64>());
     }
 
     /// Compresses the values (plus optional trailing bytes that do not form a whole value) with the codec,
