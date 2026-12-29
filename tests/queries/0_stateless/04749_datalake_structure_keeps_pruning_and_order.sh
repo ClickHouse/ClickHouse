@@ -109,6 +109,11 @@ SELECT countIf(explain LIKE '%Optimized trivial%') FROM (EXPLAIN SELECT count(p)
 -- The same declaration with the metadata's own nullability still answers from the manifests.
 SELECT count(p), min(p), max(p) FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d String') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0;
 SELECT countIf(explain LIKE '%Optimized trivial%') FROM (EXPLAIN SELECT count(p), min(p), max(p) FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d String') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0);
+SELECT '-- iceberg: a column that has NULLs only under the declared type is not counted from the manifest statistics';
+-- No value of the column is a number, so all of them are NULL.
+SELECT count(d), count() FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d Nullable(Int32)') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0;
+SELECT count(d), count() FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d LowCardinality(Nullable(String))') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0;
+SELECT countIf(explain LIKE '%Optimized trivial%') FROM (EXPLAIN SELECT count(d), count() FROM icebergLocal('${ICE}27/', 'Parquet', 'p Nullable(Int64), d LowCardinality(Nullable(String))') SETTINGS optimize_trivial_count_query = 1, optimize_trivial_min_max_query = 1, parallel_replicas_for_cluster_engines = 0);
 SELECT '-- iceberg: a nullable column declared non-nullable reads the same from a file written before a schema change';
 -- The bounds 5..7 of the row group leave the NULL out, although it reads as the 0 that the filter looks for.
 CREATE TABLE ice28 (p Nullable(Int64), arr Array(Nullable(Int64)), d String) ENGINE = IcebergLocal('${ICE}28/', 'Parquet');

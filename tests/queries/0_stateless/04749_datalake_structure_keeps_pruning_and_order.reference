@@ -23,6 +23,10 @@
 0
 2	5	7
 1
+-- iceberg: a column that has NULLs only under the declared type is not counted from the manifest statistics
+0	4
+4	4
+1
 -- iceberg: a nullable column declared non-nullable reads the same from a file written before a schema change
 ['n']
 ['n']
