@@ -23,6 +23,12 @@ struct RelationStatsOptions
     /// finds already has, or from that read's last `selectRangesToReadForEstimation`, and without either it has no
     /// estimate.
     const FindSingleNodeRead * find_single_node_read = nullptr;
+    /// The output columns whose statistics are used, null for all of them. A `MergeTree` read loads the statistics only of
+    /// these and of the columns of its conditions, which does not change the estimated rows. Other reads ignore it.
+    const NameSet * required_columns = nullptr;
+    /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation already estimated in this plan. A `MergeTree`
+    /// read skips its condition columns and, under a throwing read limit, reuses that analysis; the estimated rows are meaningless.
+    bool only_avg_bytes = false;
     /// If false, a read without an analysis of its own is not analyzed here either: its statistics come from the parts
     /// that partition pruning keeps.
     bool analyze_reads = true;
@@ -37,5 +43,8 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions
 /// Copies of the lookup share one cache, so the plan must not change while it is used.
 using ConstantColumnLookup = std::function<bool(const QueryPlan::Node & node, const String & column_name)>;
 ConstantColumnLookup makeConstantColumnLookup();
+
+/// The `String` columns of `header`, whose `ColumnStats::avg_bytes` a hash join reads for its right side.
+NameSet getStringColumnNames(const Block & header);
 
 }
