@@ -30,6 +30,10 @@ SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(CACHE(SIZE_IN_CELLS 
 INSERT INTO dist_direct SELECT number FROM numbers(2); -- { serverError BAD_ARGUMENTS }
 INSERT INTO dist_cache SELECT number FROM numbers(2); -- { serverError BAD_ARGUMENTS }
 
+CREATE OR REPLACE DICTIONARY d_cache (k UInt64, a String) PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'src' DB currentDatabase())) LAYOUT(CACHE(SIZE_IN_CELLS 16)) LIFETIME(1000);
+INSERT INTO dist_cache SELECT number FROM numbers(2); -- { serverError TYPE_MISMATCH }
+
 SELECT k, count() FROM data GROUP BY k ORDER BY k;
 
 DROP TABLE dist_direct, dist_cache, data;
