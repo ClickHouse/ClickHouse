@@ -11,7 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 trap '$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT wide_part_writer_fail_in_add_streams"' EXIT
 
 # All parts are Wide, also the empty part that covers the detached ones, so writing it hits the failpoint.
+# Keeper faults would give the parts other names.
 $CLICKHOUSE_CLIENT --query "
+    SET insert_keeper_fault_injection_probability = 0;
     DROP TABLE IF EXISTS t SYNC;
     CREATE TABLE t (x UInt64)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t', 'r1') ORDER BY x

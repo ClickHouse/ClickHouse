@@ -10533,7 +10533,7 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
     auto inactive_parts_to_remove_immediately = getDataPartsVectorInPartitionForInternalUsage(
         {DataPartState::Outdated, DataPartState::Deleting}, drop_range.getPartitionId(), lock);
 
-    std::vector<std::pair<DataPartPtr, DataPartStoragePtr>> clones_in_detached;
+    VectorWithMemoryTracking<std::pair<DataPartPtr, DataPartStoragePtr>> clones_in_detached;
 
     /// If the operation fails while a part is still active, its retry clones the part again.
     scope_guard remove_clones_of_active_parts = [&]
@@ -10546,6 +10546,7 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
             try
             {
                 getStoragePolicy()->getDiskByName(clone->getDiskName())->removeRecursive(clone->getRelativePath());
+                LOG_DEBUG(log, "Removed {}, the copy of a part that is still active", clone->getFullPath());
             }
             catch (...)
             {
