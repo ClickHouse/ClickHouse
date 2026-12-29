@@ -313,6 +313,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
+    std::function<bool(const String &)> has_own_text_index_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
@@ -320,6 +321,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
+    , has_own_text_index(std::move(has_own_text_index_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
@@ -2724,8 +2726,9 @@ bool MergeTreeIndexConditionText::traverseMapElementValueNode(
         return false;
 
     /// The plan applies the index tokenizer and postprocessor to these only when the index takes them.
+    /// An index on the map element itself takes precedence.
     if (is_rewritten_token_search || function_name == "hasToken")
-        return true;
+        return !has_own_text_index(index_column_node.getColumnName());
 
     /// A map element reads the value type's default for a key the map does not hold, while the index
     /// stores terms only for the elements it does hold.

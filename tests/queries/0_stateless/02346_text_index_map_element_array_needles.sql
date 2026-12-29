@@ -14,6 +14,10 @@ DROP TABLE IF EXISTS tab_preprocessor;
 DROP TABLE IF EXISTS tab_fixed_string;
 DROP TABLE IF EXISTS tab_nullable;
 DROP TABLE IF EXISTS tab_both;
+DROP TABLE IF EXISTS tab_fixed_string_positions;
+DROP TABLE IF EXISTS tab_own_index;
+DROP TABLE IF EXISTS tab_own_index_separator;
+DROP TABLE IF EXISTS tab_own_index_postprocessor;
 
 SELECT '-- ngrams';
 CREATE TABLE tab_ngrams (id UInt32, m Map(String, String), INDEX idx mapValues(m) TYPE text(tokenizer = ngrams(3)))
@@ -74,6 +78,10 @@ INSERT INTO tab_fixed_string VALUES (1, {}), (2, {'k': 'abc'});
 SELECT groupArray(id) FROM (SELECT id FROM tab_fixed_string WHERE hasAnyTokens(m['k'], [repeat(char(0), 3)]) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_fixed_string WHERE hasAllTokens(m['k'], [repeat(char(0), 3)]) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_fixed_string WHERE hasPhrase(m['k'], [repeat(char(0), 3)]) ORDER BY id);
+CREATE TABLE tab_fixed_string_positions (id UInt32, m Map(String, FixedString(3)), INDEX idx mapValues(m) TYPE text(tokenizer = array, support_phrase_search = 1))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_fixed_string_positions VALUES (1, {}), (2, {'k': 'abc'});
+SELECT groupArray(id) FROM (SELECT id FROM tab_fixed_string_positions WHERE hasPhrase(m['k'], [repeat(char(0), 3)]) ORDER BY id);
 
 SELECT '-- Nullable';
 CREATE TABLE tab_nullable (id UInt32, m Map(String, Nullable(String)), INDEX idx mapValues(m) TYPE text(tokenizer = array))
@@ -90,6 +98,33 @@ SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], [
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], ['rate']) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], ['rate']) ORDER BY id SETTINGS use_skip_indexes = 0);
 
+SELECT '-- an index on the map element itself takes precedence over the one on mapValues';
+-- A bucketed `Map` turns `m['msg']` into a subcolumn, which an index on `m['msg']` does not match.
+SET optimize_functions_to_subcolumns = 0;
+CREATE TABLE tab_own_index (id UInt32, m Map(String, String), INDEX idx_msg m['msg'] TYPE text(tokenizer = splitByNonAlpha), INDEX idx_vals mapValues(m) TYPE text(tokenizer = array))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_own_index VALUES (1, {'msg': 'connection timeout'}), (2, {'msg': 'timeout'}), (3, {'msg': 'ok'});
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasAnyTokens(m['msg'], ['timeout']) ORDER BY id);
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasAnyTokens(m['msg'], ['timeout']) ORDER BY id SETTINGS use_skip_indexes = 0);
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasAllTokens(m['msg'], ['timeout']) ORDER BY id);
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasPhrase(m['msg'], ['connection', 'timeout']) ORDER BY id);
+SELECT 'string', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasAnyTokens(m['msg'], 'timeout') ORDER BY id);
+SELECT 'string', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasAllTokens(m['msg'], 'timeout') ORDER BY id);
+SELECT 'string', groupArray(id) FROM (SELECT id FROM tab_own_index WHERE hasPhrase(m['msg'], 'timeout') ORDER BY id);
+
+CREATE TABLE tab_own_index_separator (id UInt32, m Map(String, String), INDEX idx_msg m['msg'] TYPE text(tokenizer = splitByString([','])), INDEX idx_vals mapValues(m) TYPE text(tokenizer = array))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_own_index_separator VALUES (1, {'msg': 'a b,c d'}), (2, {'msg': 'a b'}), (3, {'msg': 'a'});
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasAnyTokens(m['msg'], ['a b']) ORDER BY id);
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasAnyTokens(m['msg'], ['a b']) ORDER BY id SETTINGS use_skip_indexes = 0);
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasPhrase(m['msg'], ['a b', 'c d']) ORDER BY id);
+SELECT 'string', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasAnyTokens(m['msg'], 'a b') ORDER BY id);
+
+CREATE TABLE tab_own_index_postprocessor (id UInt32, m Map(String, String), INDEX idx_msg m['msg'] TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(m['msg'])), INDEX idx_vals mapValues(m) TYPE text(tokenizer = splitByNonAlpha))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_own_index_postprocessor VALUES (1, {'msg': 'connection TIMEOUT'}), (2, {'msg': 'timeout'}), (3, {'msg': 'ok'});
+SELECT 'hasToken', groupArray(id) FROM (SELECT id FROM tab_own_index_postprocessor WHERE hasToken(m['msg'], 'timeout') ORDER BY id);
+
 DROP TABLE tab_ngrams;
 DROP TABLE tab_low_cardinality;
 DROP TABLE tab_separator;
@@ -99,3 +134,7 @@ DROP TABLE tab_preprocessor;
 DROP TABLE tab_fixed_string;
 DROP TABLE tab_nullable;
 DROP TABLE tab_both;
+DROP TABLE tab_fixed_string_positions;
+DROP TABLE tab_own_index;
+DROP TABLE tab_own_index_separator;
+DROP TABLE tab_own_index_postprocessor;

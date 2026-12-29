@@ -23,6 +23,7 @@
 [1]
 [1]
 [1]
+[1]
 -- Nullable
 []
 -- indexes on mapKeys and mapValues
@@ -30,3 +31,16 @@
 [1]
 []
 []
+-- an index on the map element itself takes precedence over the one on mapValues
+array	[1,2]
+array	[1,2]
+array	[1,2]
+array	[1]
+string	[1,2]
+string	[1,2]
+string	[1,2]
+array	[1,2]
+array	[1,2]
+array	[1]
+string	[1,2]
+hasToken	[1,2]
