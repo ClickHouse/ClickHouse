@@ -2,7 +2,6 @@
 description: 'System table containing metrics that are calculated periodically in
   the background. For example, the amount of RAM in use.'
 keywords: ['system table', 'asynchronous_metrics']
-slug: /operations/system-tables/asynchronous_metrics
 title: 'system.asynchronous_metrics'
 doc_type: 'reference'
 ---
@@ -340,6 +339,30 @@ Used bytes on the volume where the main ClickHouse path is mounted.
 ### FilesystemMainPathUsedINodes {#filesystemmainpathusedinodes}
 
 The number of used inodes on the volume where the main ClickHouse path is mounted. This value mostly corresponds to the number of files.
+
+### GPUMemoryFreeBytes {#gpumemoryfreebytes}
+
+Free memory of the GPU, in bytes, as the driver tells it, after the memory of every process on the device.
+
+### GPUMemoryPoolReservedBytes {#gpumemorypoolreservedbytes}
+
+Device memory that the device's memory pool took from the driver, in bytes: what the queries hold, and the freed memory that the pool keeps for reuse, up to `gpu_memory_pool_release_threshold`.
+
+### GPUMemoryPoolUsedBytes {#gpumemorypoolusedbytes}
+
+Device memory that the queries on the GPU hold, in bytes, of the device's memory pool, which all of their device memory is from.
+
+### GPUMemoryTotalBytes {#gpumemorytotalbytes}
+
+Total memory of the GPU, in bytes.
+
+### GPUPinnedMemoryReservedBytes {#gpupinnedmemoryreservedbytes}
+
+Pinned host memory that the pool of it took from the system, in bytes: what the queries hold, and the freed memory that the pool keeps for reuse, up to `gpu_pinned_memory_pool_release_threshold`.
+
+### GPUPinnedMemoryUsedBytes {#gpupinnedmemoryusedbytes}
+
+Pinned host memory that the queries on the GPU hold, in bytes, which the device copies to and from.
 
 ### GRPCRejectedConnections {#grpcrejectedconnections}
 
@@ -819,7 +842,7 @@ The total number of parts detached from MergeTree tables by users with the `ALTE
 
 ### NumberOfDetachedParts {#numberofdetachedparts}
 
-The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. The server does not care about detached parts and they can be removed.
+The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. Every entry in the `detached` directories is counted, including entries whose names cannot be parsed as part names (for example, parts detached by a newer server version after a downgrade). The server does not care about detached parts and they can be removed.
 
 ### NumberOfPendingMutations {#numberofpendingmutations}
 
