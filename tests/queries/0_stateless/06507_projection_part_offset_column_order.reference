@@ -1,19 +1,19 @@
 merge()
-2	all_1_1_0
-all_1_1_0	2
-all_1_1_0	2	102
-102	2
-0	2
-2
+1	all_1_1_0
+all_1_1_0	1
+all_1_1_0	1	101
+101	1
+0	1
+1
 Merge
-2	all_1_1_0
-all_1_1_0	2
-all_1_1_0	2	102
-102	2
-0	2
-2
+1	all_1_1_0
+all_1_1_0	1
+all_1_1_0	1	101
+101	1
+0	1
+1
 PREWHERE
-all_1_1_0	2
-102	2
+all_1_1_0	1
+101	1
 some parts have no projection
 102	2

@@ -1,5 +1,6 @@
 -- A normal projection that stores `_part_offset` must give the columns in the order of the read that it replaces.
 SET optimize_use_projections = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS m;
@@ -11,24 +12,24 @@ INSERT INTO t SELECT 100 + number, 10 - number FROM numbers(5);
 CREATE TABLE m AS t ENGINE = Merge(currentDatabase(), '^t$');
 
 SELECT 'merge()';
-SELECT _part_offset, _part FROM merge(currentDatabase(), '^t$') WHERE j = 8;
-SELECT _part, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 8;
-SELECT _part, _part_offset, i FROM merge(currentDatabase(), '^t$') WHERE j = 8;
-SELECT i, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 8;
-SELECT _part_starting_offset, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 8;
-SELECT _part_starting_offset + _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 8;
+SELECT _part_offset, _part FROM merge(currentDatabase(), '^t$') WHERE j = 9;
+SELECT _part, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 9;
+SELECT _part, _part_offset, i FROM merge(currentDatabase(), '^t$') WHERE j = 9;
+SELECT i, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 9;
+SELECT _part_starting_offset, _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 9;
+SELECT _part_starting_offset + _part_offset FROM merge(currentDatabase(), '^t$') WHERE j = 9;
 
 SELECT 'Merge';
-SELECT _part_offset, _part FROM m WHERE j = 8;
-SELECT _part, _part_offset FROM m WHERE j = 8;
-SELECT _part, _part_offset, i FROM m WHERE j = 8;
-SELECT i, _part_offset FROM m WHERE j = 8;
-SELECT _part_starting_offset, _part_offset FROM m WHERE j = 8;
-SELECT _part_starting_offset + _part_offset FROM m WHERE j = 8;
+SELECT _part_offset, _part FROM m WHERE j = 9;
+SELECT _part, _part_offset FROM m WHERE j = 9;
+SELECT _part, _part_offset, i FROM m WHERE j = 9;
+SELECT i, _part_offset FROM m WHERE j = 9;
+SELECT _part_starting_offset, _part_offset FROM m WHERE j = 9;
+SELECT _part_starting_offset + _part_offset FROM m WHERE j = 9;
 
 SELECT 'PREWHERE';
-SELECT _part, _part_offset FROM t PREWHERE j = 8 SETTINGS force_optimize_projection = 1;
-SELECT i, _part_offset FROM t PREWHERE j = 8 SETTINGS force_optimize_projection = 1;
+SELECT _part, _part_offset FROM t PREWHERE j = 9 SETTINGS force_optimize_projection = 1;
+SELECT i, _part_offset FROM t PREWHERE j = 9 SETTINGS force_optimize_projection = 1;
 
 SELECT 'some parts have no projection';
 CREATE TABLE partial (i Int32, j Int32)
