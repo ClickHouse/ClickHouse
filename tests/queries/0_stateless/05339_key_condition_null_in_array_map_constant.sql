@@ -29,24 +29,21 @@ INSERT INTO t_pk VALUES (['x']), (['y']), (['x', 'z']), ([NULL]);
 SELECT a FROM t_pk WHERE a < [NULL] ORDER BY a;
 
 DROP TABLE IF EXISTS t_minmax;
-CREATE TABLE t_minmax
-(
-    k UInt64,
-    a Array(Nullable(String)),
-    j JSON(x Nullable(String)),
-    aj Array(JSON(x Nullable(String))),
-    INDEX ia a TYPE minmax GRANULARITY 1,
-    INDEX ij j TYPE minmax GRANULARITY 1,
-    INDEX iaj aj TYPE minmax GRANULARITY 1
-)
-ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, allow_minmax_index_for_json = 1;
-INSERT INTO t_minmax VALUES (1, ['x'], '{"x":"a"}', ['{"x":"a"}']), (2, ['y'], '{"x":"b"}', ['{"x":"b"}']), (3, [NULL], '{"x":null}', ['{"x":null}']);
+CREATE TABLE t_minmax (k UInt64, a Array(Nullable(String)), INDEX ia a TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_minmax VALUES (1, ['x']), (2, ['y']), (3, [NULL]);
 SELECT k FROM t_minmax WHERE a < [NULL] ORDER BY k;
-SELECT k FROM t_minmax WHERE j < '{"x":null}'::JSON(x Nullable(String)) ORDER BY k;
-SELECT k FROM t_minmax WHERE aj < ['{"x":null}']::Array(JSON(x Nullable(String))) ORDER BY k;
+
+DROP TABLE IF EXISTS t_json;
+CREATE TABLE t_json (k UInt64, j JSON(x Nullable(String)), aj Array(JSON(x Nullable(String))))
+ENGINE = MergeTree PARTITION BY (length(toString(j)), length(toString(aj))) ORDER BY k;
+INSERT INTO t_json VALUES (1, '{"x":"a"}', ['{"x":"a"}']), (2, '{"x":"bbb"}', ['{"x":"bbb"}']), (3, '{"x":null}', ['{"x":null}']);
+SELECT k FROM t_json WHERE j < '{"x":null}'::JSON(x Nullable(String)) ORDER BY k;
+SELECT k FROM t_json WHERE aj < ['{"x":null}']::Array(JSON(x Nullable(String))) ORDER BY k;
 
 DROP TABLE t_arr;
 DROP TABLE t_map;
 DROP TABLE t_tuple;
 DROP TABLE t_pk;
 DROP TABLE t_minmax;
+DROP TABLE t_json;
