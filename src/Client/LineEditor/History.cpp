@@ -218,7 +218,10 @@ void History::save(const std::string & path)
 #if !defined(OS_WINDOWS)
         /// On Windows the access to a file is not a matter of its mode: the file is in the profile of the user,
         /// which the other users cannot read.
-        ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
+        /// A device, such as `/dev/null`, is not ours: its mode is for the whole system.
+        struct stat file_stat {};
+        if (0 == ::fstat(out.getFD(), &file_stat) && S_ISREG(file_stat.st_mode))
+            ::fchmod(out.getFD(), S_IRUSR | S_IWUSR);
 #endif
 
         std::string line;

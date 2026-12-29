@@ -138,6 +138,8 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         Functions/checkHyperscanRegexp.cpp
         Functions/CastOverloadResolver.cpp
         Functions/FunctionsConversion.cpp
+        Functions/FunctionsConversionCastToDateTime.cpp
+        Functions/FunctionsConversionCastToNumber.cpp
         Functions/extractTimeZoneFromFunctionArguments.cpp
         Functions/GatherUtils/createArraySource.cpp
         Functions/GatherUtils/createValueSource.cpp
@@ -259,6 +261,7 @@ add_headers_and_sources(dbms Storages/MSSQL)
 add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Core/Streaming/QuerySnapshots)
 add_headers_and_sources(dbms Core/Streaming/QuerySnapshots/Local)
+add_headers_and_sources(dbms Core/Streaming/Time)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
@@ -1126,6 +1129,10 @@ if (ENABLE_TESTS)
 
     if (TARGET ch_contrib::brotli)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::brotli)
+    endif()
+
+    if (TARGET ch_contrib::vectorscan)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::vectorscan)
     endif()
 
     if (TARGET ch_contrib::simdjson)

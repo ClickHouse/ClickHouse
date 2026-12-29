@@ -23,6 +23,12 @@ macro(set_rust_target)
             set(Rust_CARGO_TARGET "loongarch64-unknown-linux-gnu" CACHE INTERNAL "Rust config")
         elseif(CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-s390x")
             set(Rust_CARGO_TARGET "s390x-unknown-linux-gnu" CACHE INTERNAL "Rust config")
+        elseif(CMAKE_TOOLCHAIN_FILE MATCHES "windows/toolchain-x86_64")
+            # `gnullvm`, not `gnu`: the mingw-w64 target whose runtime is the one we link, LLVM libunwind and
+            # compiler-rt, rather than libgcc. Corrosion requires the target to be installed in the toolchain
+            # (`rustup target add`), although the standard library is built from its sources (see
+            # RUST_CARGO_BUILD_STD).
+            set(Rust_CARGO_TARGET "x86_64-pc-windows-gnullvm" CACHE INTERNAL "Rust config")
         else()
             message(FATAL_ERROR "Unknown rust target for toolchain ${CMAKE_TOOLCHAIN_FILE}")
         endif()
@@ -352,8 +358,7 @@ else()
 endif()
 
 # Use v0 symbol mangling for shorter symbol names.
-# The legacy mangling produces extremely long symbols (up to 165 KB) from deeply nested
-# generic types in parser combinator libraries like chumsky (used by prqlc).
+# The legacy mangling produces very long symbols from deeply nested generic types.
 # v0 mangling uses backreference compression for repeated type paths.
 list(APPEND RUSTFLAGS "-C" "symbol-mangling-version=v0")
 
@@ -675,14 +680,6 @@ function(clickhouse_postprocess_rust_lib target_name)
     ")
 endfunction()
 
-# The build script of `prqlc` takes its version from `git describe --tags --dirty` of the repository around it, which is ours:
-# the binary would depend on the commit, the tags that the clone has and the changes in the working tree, and `prqlc` would
-# report a version derived from ours. With `VERGEN_GIT_DESCRIBE` set, it is the version of the crate.
-file(READ "${ClickHouse_SOURCE_DIR}/contrib/Cargo.lock" _cargo_lock)
-string(REGEX MATCH "name = \"prqlc\"\nversion = \"([^\"]+)\"" _prqlc_version_match "${_cargo_lock}")
-set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
-unset(_cargo_lock)
-
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
 # `delta_kernel_ffi` writes its headers there. With RUST_BUILD_CACHE_DIR they are in the cache, one directory per key and
 # checkout like the Cargo build directory, which says whether they are current.
@@ -754,9 +751,6 @@ function(clickhouse_config_crate_env target_name)
     #
     # Refs: https://github.com/rust-lang/cargo/issues/15099#issuecomment-2732847355
     corrosion_set_env_vars(${target_name} "CARGO_NET_OFFLINE=true")
-    if (RUST_PRQLC_VERSION)
-        corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
-    endif()
     # Build scripts must not depend on the Git repository around the sources: the one of `cranelift-codegen` appends
     # `git rev-parse HEAD` to its version, which is the commit of the submodule, of ClickHouse for a copy of the sources
     # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
@@ -797,8 +791,8 @@ function(clickhouse_config_crate_flags target_name)
         set(_rust_lib_path "${CMAKE_CURRENT_BINARY_DIR}/lib${target_name}.a")
     endif()
 
-    # Skip on Darwin (Mach-O), ppc64le (broken .eh_frame), and dummy builds.
-    if (CMAKE_OBJCOPY AND NOT OS_DARWIN
+    # Skip on Darwin (Mach-O), Windows (COFF), ppc64le (broken .eh_frame), and dummy builds.
+    if (CMAKE_OBJCOPY AND NOT OS_DARWIN AND NOT OS_WINDOWS
         AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "ppc64le"
         AND NOT CMAKE_AR MATCHES "dummy_compiler_linker")
         # Verify the library path looks plausible at configure time.  The file
