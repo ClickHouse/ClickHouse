@@ -214,7 +214,7 @@ def run_with_timeout(program, argv, name, history, keystrokes, check):
 def main():
     program = os.environ["CLICKHOUSE_LOCAL"]
     base = shlex.split(program)
-    args = base + ["--wait_for_suggestions_to_load", "--hints", "1"]
+    args = base + ["--wait_for_suggestions_to_load", "--hints", "1", "--output_format_pretty_color", "0"]
 
     # A line displayed programmatically (recalled from history, pasted) must not pop the
     # as-you-type hints by itself: with hints visible, the next Up/Down press would navigate

@@ -279,7 +279,7 @@ def main():
 
         # What makes the comparison meaningful: the results are decorated.
         pretty = by_agent[0] if by_agent else b""
-        check("pretty_row_numbers_colored", b"\x1b[90m1. \x1b[0m" in pretty, pretty)
+        check("pretty_row_numbers_colored", b"\x1b[90m1\x1b[0m" in pretty, pretty)
         check("pretty_names_bold", b"\x1b[1mn\x1b[0m" in pretty, pretty)
         check("pretty_chunk_glued", b"\x1b[1A\x1b[2K\x1b[G" in pretty, pretty)
     finally:

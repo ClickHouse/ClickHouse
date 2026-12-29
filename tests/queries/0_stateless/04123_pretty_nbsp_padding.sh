@@ -4,6 +4,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The row numbers are to the left of the table, with a dot: the expected bytes below start with that gutter.
+GUTTER="--output_format_pretty_row_numbers_inside_table=0 --output_format_pretty_dots_after_row_numbers=1"
+
 # Pick the first output line that starts with the literal `1. ` (the row-numbered
 # data line for the first row), then return the line bytes as a single hex string.
 # Avoids loose `grep` matches against intermediate borders.
@@ -34,7 +37,7 @@ run_pretty()
 {
     local format=$1
     shift
-    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 "$@" \
+    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 $GUTTER "$@" \
         --query="SELECT toUInt64(7) AS number, 'x' AS label FORMAT ${format}"
 }
 
@@ -67,10 +70,20 @@ actual_ps_nbsp=$(run_pretty PrettySpace --output_format_pretty_use_nbsp_for_padd
 # pad before `1.`, `2.`, ..., `9.`. Line 2 of the output is the data row for `1.`;
 # its first two bytes should be `U+00A0` when the setting is on.
 single_digit_row_lead_hex=$(
-    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 \
+    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 $GUTTER \
         --output_format_pretty_use_nbsp_for_padding=1 \
         --query="SELECT number FROM numbers(12) FORMAT PrettyCompact" \
         | sed -n '2p' | head -c 2 | od -An -v -tx1 | tr -d ' \n'
+)
+
+# The same table with the row numbers in a cell of their own: the padding of this cell is NBSP too.
+#   │<1N leading><1N pad>1<1N trailing>│
+expected_cell_nbsp="${BAR}${N}${N}31${N}${BAR}"
+actual_cell_nbsp=$(
+    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 \
+        --output_format_pretty_use_nbsp_for_padding=1 \
+        --query="SELECT number FROM numbers(12) FORMAT PrettyCompact" \
+        | sed -n '2p' | head -c 13 | od -An -v -tx1 | tr -d ' \n'
 )
 
 # `Pretty` header names row, NBSP setting on. The value `1234567890` is wider
@@ -80,7 +93,7 @@ single_digit_row_lead_hex=$(
 #   <3N gutter>┃<1N><9N pad>n<1N>┃<1N>s<1N pad><1N>┃
 expected_header_nbsp="${N}${N}${N}${BOLD_BAR}${N}${N}${N}${N}${N}${N}${N}${N}${N}${N}6e${N}${BOLD_BAR}${N}73${N}${N}${BOLD_BAR}"
 actual_header_nbsp=$(
-    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 \
+    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 $GUTTER \
         --output_format_pretty_use_nbsp_for_padding=1 \
         --query="SELECT toUInt64(1234567890) AS n, 'xy' AS s FORMAT Pretty" \
         | first_bold_bar_line_hex
@@ -92,7 +105,7 @@ actual_header_nbsp=$(
 #   <3N gutter>┃<1N><9N pad>n<1N>┃
 expected_footer_nbsp="${N}${N}${N}${BOLD_BAR}${N}${N}${N}${N}${N}${N}${N}${N}${N}${N}6e${N}${BOLD_BAR}"
 actual_footer_nbsp=$(
-    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 \
+    $CLICKHOUSE_CLIENT --output_format_pretty_color=0 $GUTTER \
         --output_format_pretty_use_nbsp_for_padding=1 \
         --output_format_pretty_display_footer_column_names=1 \
         --output_format_pretty_display_footer_column_names_min_rows=1 \
@@ -111,6 +124,7 @@ ascii_charset_hex=$(run_pretty PrettyCompact \
 [[ "$expected_p_nbsp"      == "$actual_p_nbsp"      ]] && echo "Pretty NBSP data row matches expected bytes"        || echo "Pretty NBSP data row MISMATCH: $actual_p_nbsp vs $expected_p_nbsp"
 [[ "$expected_ps_nbsp"     == "$actual_ps_nbsp"     ]] && echo "PrettySpace NBSP data row matches expected bytes"   || echo "PrettySpace NBSP data row MISMATCH: $actual_ps_nbsp vs $expected_ps_nbsp"
 [[ "$single_digit_row_lead_hex" == "$N" ]] && echo "Row-number left pad on single-digit row is NBSP" || echo "Row-number left pad MISMATCH: $single_digit_row_lead_hex"
+[[ "$expected_cell_nbsp"   == "$actual_cell_nbsp"   ]] && echo "Row-number cell NBSP padding matches expected bytes" || echo "Row-number cell NBSP padding MISMATCH: $actual_cell_nbsp vs $expected_cell_nbsp"
 [[ "$expected_header_nbsp"  == "$actual_header_nbsp"  ]] && echo "Pretty NBSP header row matches expected bytes"      || echo "Pretty NBSP header row MISMATCH: $actual_header_nbsp vs $expected_header_nbsp"
 [[ "$expected_footer_nbsp"  == "$actual_footer_nbsp"  ]] && echo "Pretty NBSP footer row matches expected bytes"      || echo "Pretty NBSP footer row MISMATCH: $actual_footer_nbsp vs $expected_footer_nbsp"
 

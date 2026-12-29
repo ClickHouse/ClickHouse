@@ -29,7 +29,7 @@ expect ":) "
 
 # Make a query
 send -- "SELECT 1 as Hello\r"
-expect -re "\\\[1mHello.*\\\[90m1\\\."
+expect -re "\\\[1mHello.*\\\[90m1\033"
 expect ":) "
 
 send -- "exit\r"

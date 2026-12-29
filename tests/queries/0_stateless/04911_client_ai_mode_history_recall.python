@@ -130,7 +130,7 @@ def run_with_timeout(program, argv, name, keystrokes, check):
 def main():
     program = os.environ["CLICKHOUSE_LOCAL"]
     base = shlex.split(program)
-    args = base + ["--wait_for_suggestions_to_load"]
+    args = base + ["--wait_for_suggestions_to_load", "--output_format_pretty_color", "0"]
 
     # An entry brought from the history that is an AI question (stored with a `? ` prefix) must
     # switch the client into AI-chat mode: the prompt becomes the magenta `:?` and the editable

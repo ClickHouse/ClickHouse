@@ -25,7 +25,7 @@ if ![info exists env(CLICKHOUSE_PORT_TCP)] {set env(CLICKHOUSE_PORT_TCP) 9000}
 
 set env(EDITOR) [file dirname [file normalize [info script]]]/01610_client_spawn_editor_open.editor
 
-spawn clickhouse-client --disable_suggestion
+spawn clickhouse-client --disable_suggestion --output_format_pretty_color 0
 expect ":) "
 
 # Open EDITOR
@@ -33,7 +33,7 @@ send -- "\033E"
 # Send return
 send -- "\r"
 expect {
-    "│ 1 │" { }
+    "│ 1 │ 1 │" { }
     timeout { exit 1 }
 }
 expect ":) "

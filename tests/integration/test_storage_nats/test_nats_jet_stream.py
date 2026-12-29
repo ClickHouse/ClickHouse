@@ -1576,7 +1576,7 @@ def test_block_based_formats_1(nats_cluster):
         splitted = message.split("\n")
 
         assert len(splitted) >= 3
-        assert splitted[0] == "    key   value"
+        assert splitted[0] == " №   key   value"
         assert splitted[1] == ""
         assert splitted[-1] == ""
 

@@ -40,7 +40,7 @@ ascii_row='| ab  |'
 grid_charset() {
     # Run one query on a pty with LC_ALL, LC_CTYPE and LANG removed and the given assignments
     # applied instead, and print the grid charset that the client chose for the result.
-    /usr/bin/script -qc "env -u LC_ALL -u LC_CTYPE -u LANG $1 ${CLICKHOUSE_CLIENT} --progress off -q \"SELECT 'ab' AS col FORMAT PrettyCompact\"" /dev/null > "${tty_out}" 2>&1
+    /usr/bin/script -qc "env -u LC_ALL -u LC_CTYPE -u LANG $1 ${CLICKHOUSE_CLIENT} --progress off --output_format_pretty_color 0 -q \"SELECT 'ab' AS col FORMAT PrettyCompact\"" /dev/null > "${tty_out}" 2>&1
     if grep -qF -- "${utf8_row}" "${tty_out}"; then
         echo "UTF-8"
     elif grep -qF -- "${ascii_row}" "${tty_out}"; then

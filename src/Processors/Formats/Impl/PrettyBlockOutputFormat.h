@@ -78,7 +78,7 @@ protected:
         bool split_by_lines, std::optional<String> & serialized_value, size_t & start_from_offset,
         size_t value_width, size_t pad_to_width, size_t cut_to_width, size_t prefix, bool align_right, bool is_number);
 
-    /// The position on the line where the first cell starts.
+    /// The position on the line where the cell of the first column starts.
     size_t firstCellPrefix() const;
 
     /// Writes one cell-padding character: `U+00A0` when `use_nbsp_for_padding` is on, ASCII space otherwise.
@@ -108,6 +108,9 @@ private:
 
     /// True iff `format_settings.pretty.use_nbsp_for_padding` AND charset is `UTF-8`.
     bool use_nbsp_for_padding = false;
+
+    /// True iff the row numbers are displayed in a table cell of their own.
+    bool row_number_cell = false;
 
     /// For mono_block == true only
     Chunk mono_chunk;
