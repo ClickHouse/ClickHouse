@@ -995,7 +995,7 @@ private:
     NodeNameAndNodeMinLevel visitIndexHintFunction(const QueryTreeNodePtr & node);
 
     /// An ALIAS column (a column with an expression) of a table or a table function that has no column identifier in the planner context.
-    bool isUnregisteredTableAliasColumn(const ColumnNodePtr & column_node) const
+    [[nodiscard]] bool isUnregisteredTableAliasColumn(const ColumnNodePtr & column_node) const
     {
         auto column_source = column_node->getColumnSourceOrNull();
         if (!column_source)
