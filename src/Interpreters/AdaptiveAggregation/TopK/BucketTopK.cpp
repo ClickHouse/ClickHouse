@@ -1,6 +1,7 @@
 #include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnNullable.h>
@@ -104,7 +105,12 @@ BucketTopK::Kind BucketTopK::rankOf(const AggregateDescription & aggregate, bool
     return isNarrowIntegerType(removeNullable(arguments.front())) ? Kind::SumIf : Kind::Result;
 }
 
-BucketTopK BucketTopK::forAggregate(size_t limit, size_t index, const AggregateDescription & aggregate, const SortColumnDescription & sort)
+BucketTopK BucketTopK::forAggregate(
+    size_t limit,
+    size_t index,
+    const AggregateDescription & aggregate,
+    const SortColumnDescription & sort,
+    std::optional<HavingBound> having)
 {
     BucketTopK selection;
     selection.kind = rankOf(aggregate, sort.direction > 0, sort.nulls_direction == sort.direction);
@@ -124,6 +130,22 @@ BucketTopK BucketTopK::forAggregate(size_t limit, size_t index, const AggregateD
         selection.argument_type = removeNullable(function.getArgumentTypes().front())->getTypeId();
         selection.signed_sum = (selection.kind == Kind::Sum || selection.kind == Kind::SumIf) && selection.result_type == TypeIndex::Int64;
     }
+
+    if (having && selection.hasRank())
+    {
+        /// Move a strict cutoff one rank inward. At an endpoint keep the tie for `HAVING` to
+        /// reject so the key cannot wrap. Only ascending counts use smaller ranks for better values.
+        UInt64 cutoff = selection.rank(*having->value);
+        if (having->strict)
+        {
+            if (selection.rankAscending() && cutoff > 0)
+                --cutoff;
+            else if (!selection.rankAscending() && cutoff < std::numeric_limits<UInt64>::max())
+                ++cutoff;
+        }
+        selection.having_rank = cutoff;
+    }
+    selection.having = std::move(having);
     return selection;
 }
 
@@ -274,7 +296,7 @@ void BucketTopK::addToBins(
         for (size_t i = 0; i < total; ++i)
             add(i, scratch.conditions[i] != 0 ? scratch.values[i] : 0);
     }
-    bins.countPositiveSumRecords(total);
+    bins.countPositiveSumRecords(total, having_rank.value_or(0), signed_sum);
 }
 
 }
