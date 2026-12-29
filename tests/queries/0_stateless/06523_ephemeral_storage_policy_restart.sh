@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# Issue #148026: A table persisting `storage_policy = '__<configured_disk>'`
+# must still load cleanly after restart even when no `disk = '<configured_disk>'`
+# table remains to pre-register `__<configured_disk>`.
+
+data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}_148026"
+rm -rf "$data_dir"
+trap 'rm -rf "$data_dir"' EXIT
+
+# Variant A: CREATE with `disk = 'default'`, persist `storage_policy = '__default'`,
+# permanently detach the triggering table, then reopen.
+$CLICKHOUSE_LOCAL --path "$data_dir/a" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_trigger (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default';
+    CREATE TABLE db.t_poison (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__default';
+    INSERT INTO db.t_poison VALUES (1), (2);
+    DETACH TABLE db.t_trigger PERMANENTLY;
+"
+$CLICKHOUSE_LOCAL --path "$data_dir/a" --query "SELECT 'variant_a', x FROM db.t_poison ORDER BY x"
+
+# Variant B: Failed CREATE leaks `__default` in the same process, persist `storage_policy = '__default'`, then reopen.
+$CLICKHOUSE_LOCAL --path "$data_dir/b" --ignore-error --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_fail (x Nullable(UInt8)) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default', allow_nullable_key = 0;
+    CREATE TABLE db.t_poison (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__default';
+    INSERT INTO db.t_poison VALUES (42);
+" 2>&1 | grep -o -m1 'ILLEGAL_COLUMN'
+$CLICKHOUSE_LOCAL --path "$data_dir/b" --query "SELECT 'variant_b', x FROM db.t_poison"
+
+# Variant C: ALTER TABLE ... MODIFY SETTING storage_policy = '__default', then reopen.
+$CLICKHOUSE_LOCAL --path "$data_dir/c" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_alter (x UInt8) ENGINE = MergeTree ORDER BY x;
+    ALTER TABLE db.t_alter MODIFY SETTING storage_policy = '__default';
+    INSERT INTO db.t_alter VALUES (7);
+"
+$CLICKHOUSE_LOCAL --path "$data_dir/c" --query "SELECT 'variant_c', x FROM db.t_alter"
+
+# Variant D: Direct `storage_policy = '__default'` on a fresh instance + Log engine + reopen.
+$CLICKHOUSE_LOCAL --path "$data_dir/d" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_direct (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__default';
+    CREATE TABLE db.t_disk (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default';
+    CREATE TABLE db.t_log (x UInt8) ENGINE = Log SETTINGS storage_policy = '__default';
+    INSERT INTO db.t_direct VALUES (10);
+    INSERT INTO db.t_disk VALUES (20);
+    INSERT INTO db.t_log VALUES (30);
+"
+$CLICKHOUSE_LOCAL --path "$data_dir/d" --query "
+    SELECT 'variant_d_policy', name, storage_policy FROM system.tables WHERE database = 'db' ORDER BY name;
+    SELECT 'variant_d_rows', (SELECT sum(x) FROM db.t_direct), (SELECT sum(x) FROM db.t_disk), (SELECT sum(x) FROM db.t_log);
+"
+
+# Variant E: Empty suffix and unknown disk names must still fail with UNKNOWN_POLICY (not UNKNOWN_DISK).
+$CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_empty (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__';
+" 2>&1 | grep -o -m1 'UNKNOWN_POLICY'
+$CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
+    CREATE TABLE db.t_missing (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__nonexistent_disk_148026';
+" 2>&1 | grep -o -m1 'UNKNOWN_POLICY'
+
+# Variant F: Named configured disk + explicitly configured `__*` policy must not be shadowed.
+mkdir -p "$data_dir/f_disk_extra" "$data_dir/f_disk_other"
+cat > "$data_dir/f_config.xml" <<EOF
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_extra>
+                <type>local</type>
+                <path>$data_dir/f_disk_extra/</path>
+            </disk_extra>
+            <disk_other>
+                <type>local</type>
+                <path>$data_dir/f_disk_other/</path>
+            </disk_other>
+        </disks>
+        <policies>
+            <__disk_other>
+                <volumes>
+                    <main>
+                        <disk>disk_extra</disk>
+                    </main>
+                </volumes>
+            </__disk_other>
+        </policies>
+    </storage_configuration>
+</clickhouse>
+EOF
+
+$CLICKHOUSE_LOCAL --config-file "$data_dir/f_config.xml" --path "$data_dir/f" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_trig (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'disk_extra';
+    CREATE TABLE db.t_extra (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__disk_extra';
+    CREATE TABLE db.t_cfg (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__disk_other';
+    INSERT INTO db.t_extra VALUES (30);
+    INSERT INTO db.t_cfg VALUES (50);
+    DETACH TABLE db.t_trig PERMANENTLY;
+"
+$CLICKHOUSE_LOCAL --config-file "$data_dir/f_config.xml" --path "$data_dir/f" --query "
+    SELECT 'variant_f_extra', x FROM db.t_extra;
+    SELECT 'variant_f_cfg', x FROM db.t_cfg;
+    SELECT 'variant_f_cfg_disks', disks FROM system.storage_policies WHERE policy_name = '__disk_other';
+"
