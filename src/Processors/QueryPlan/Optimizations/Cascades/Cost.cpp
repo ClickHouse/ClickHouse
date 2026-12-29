@@ -605,7 +605,8 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         if (distinct_step && distinct_step->isPreliminary() && !inputs.input_stats.empty() && inputs.input_stats[0])
         {
             const auto & distribution = expression->properties.distribution;
-            const NameSet distinct_columns(distinct_step->getColumnNames().begin(), distinct_step->getColumnNames().end());
+            const auto column_names = distinct_step->getColumnNames();
+            const NameSet distinct_columns(column_names.begin(), column_names.end());
             const bool split_by_distinct_columns = !distribution.columns.empty()
                 && std::ranges::all_of(distribution.columns, [&](const NameSet & equivalent_columns)
                     {

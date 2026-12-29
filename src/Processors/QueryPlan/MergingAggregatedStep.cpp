@@ -273,7 +273,7 @@ bool MergingAggregatedStep::memoryBoundMergingWillBeUsed() const
     return memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty();
 }
 
-const SortDescription & MergingAggregatedStep::getSortDescription() const
+SortDescription MergingAggregatedStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed() && should_produce_results_in_order_of_bucket_number)
         return group_by_sort_description;
