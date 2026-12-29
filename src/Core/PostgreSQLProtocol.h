@@ -2039,8 +2039,15 @@ private:
     LoggerPtr log = getLogger("AuthenticationManager");
     UnorderedMapWithMemoryTracking<AuthenticationType, std::shared_ptr<AuthenticationMethod>> type_to_method = {};
 
+    /// Ask every client for its password and let the access control check it, as the native and HTTP protocols do.
+    /// See the `postgresql_cleartext_password_authentication` server setting.
+    bool cleartext_password_authentication = false;
+
 public:
-    explicit AuthenticationManager(const VectorWithMemoryTracking<std::shared_ptr<AuthenticationMethod>> & auth_methods)
+    explicit AuthenticationManager(
+        const VectorWithMemoryTracking<std::shared_ptr<AuthenticationMethod>> & auth_methods,
+        bool cleartext_password_authentication_ = false)
+        : cleartext_password_authentication(cleartext_password_authentication_)
     {
         for (const std::shared_ptr<AuthenticationMethod> & method : auth_methods)
         {
@@ -2056,6 +2063,15 @@ public:
     {
         try
         {
+            if (cleartext_password_authentication)
+            {
+                /// The user is not looked up before the password arrives, so the request is the same for every name.
+                CleartextPasswordAuth().authenticate(user_name, session, mt, address);
+                mt.send(Messaging::AuthenticationOk(), true);
+                LOG_DEBUG(log, "Authentication for user {} was successful.", user_name);
+                return;
+            }
+
             const auto user_authentication_types = session.getAuthenticationTypesOrLogInFailure(user_name);
 
             for (auto user_authentication_type : user_authentication_types)
