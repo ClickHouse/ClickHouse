@@ -3,3 +3,14 @@ SET input_format_try_infer_variants = 1, schema_inference_make_columns_nullable 
 SELECT d FROM format(JSONEachRow, '{"d":{"a":1}}, {"d":2}, {"d":{"b":3}}') FORMAT JSONEachRow;
 SELECT d FROM format(JSONEachRow, '{"d":2}, {"d":{"b":3}}, {"d":{"a":1}}, {"d":{"b":4}}') FORMAT JSONEachRow;
 SELECT d FROM format(JSONEachRow, '{"d":{"x":{"a":1}}}, {"d":2}, {"d":{"x":{"b":3}}}') FORMAT JSONEachRow;
+
+SELECT d FROM format(JSONEachRow, '{"d":[{"a":1}]}, {"d":2}, {"d":[{"b":3}]}') FORMAT JSONEachRow;
+SELECT d FROM format(JSONEachRow, '{"d":{"a":1}}, {"d":2}, {"d":{"a":{"b":3}}}')
+SETTINGS input_format_json_use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects = 1
+FORMAT JSONEachRow;
+
+SET engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_union_1.jsonl'), LineAsString, 'line String') SELECT '{"d":{"a":1}}\n{"d":2}';
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_union_2.jsonl'), LineAsString, 'line String') SELECT '{"d":{"b":3}}\n{"d":4}';
+SELECT d FROM file(concat(currentDatabase(), '_variant_union_{1,2}.jsonl'), JSONEachRow)
+ORDER BY _file, toJSONString(d) SETTINGS schema_inference_mode = 'union' FORMAT JSONEachRow;

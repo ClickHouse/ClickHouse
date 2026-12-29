@@ -84,14 +84,13 @@ namespace
 
         using Paths = UnorderedMapWithMemoryTracking<VectorWithMemoryTracking<String>, DataTypePtr, PathHash>;
 
-        explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
+        DataTypeJSONPaths(Paths paths_, bool use_string_for_ambiguous_paths_)
+            : paths(std::move(paths_)), use_string_for_ambiguous_paths(use_string_for_ambiguous_paths_)
         {
         }
 
-        DataTypeJSONPaths() = default;
-
         const char * getFamilyName() const override { return "JSONPaths"; }
-        String doGetName() const override { return finalize()->getName(); }
+        String doGetName() const override { return finalize(use_string_for_ambiguous_paths)->getName(); }
         TypeIndex getTypeId() const override { return TypeIndex::JSONPaths; }
 
         bool isParametric() const override
@@ -233,6 +232,7 @@ namespace
         };
 
         Paths paths;
+        bool use_string_for_ambiguous_paths;
     };
 
     void updateTypeIndexes(DataTypes & data_types, TypeIndexesSet & type_indexes)
@@ -611,7 +611,8 @@ namespace
         if (!type_indexes.contains(TypeIndex::JSONPaths))
             return;
 
-        boost::intrusive_ptr<DataTypeJSONPaths> merged_type = make_intrusive<DataTypeJSONPaths>();
+        boost::intrusive_ptr<DataTypeJSONPaths> merged_type = make_intrusive<DataTypeJSONPaths>(
+            DataTypeJSONPaths::Paths{}, settings.json.use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects);
         auto transform_func = [&](DataTypePtr & type1, DataTypePtr & type2){ transformInferredJSONTypesIfNeeded(type1, type2, settings, json_info); };
         for (auto & type : data_types)
         {
@@ -625,44 +626,6 @@ namespace
             if (type->getTypeId() == TypeIndex::JSONPaths)
                 type = merged_type;
         }
-    }
-
-    /// if setting 'try_infer_variant' is true then we convert to type variant.
-    void transformVariant(
-        DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings * json_settings = nullptr, JSONInferenceInfo * json_info = nullptr)
-    {
-        if (checkIfTypesAreEqual(data_types))
-            return;
-
-        DataTypes variant_types;
-        for (const auto & type : data_types)
-        {
-            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
-            {
-                const auto & current_variants = variant_type->getVariants();
-                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
-            }
-            else
-            {
-                variant_types.push_back(type);
-            }
-        }
-
-        /// A previous sample may have put an object inside a Variant. Merge its paths
-        /// with the new objects too, or a permissive named tuple parser can accept a
-        /// different object alternative and silently discard its fields.
-        if (json_settings && json_settings->json.try_infer_objects_as_tuples && type_indexes.contains(TypeIndex::Variant))
-        {
-            TypeIndexesSet alternatives;
-            updateTypeIndexes(variant_types, alternatives);
-            mergeJSONPaths(variant_types, alternatives, *json_settings, json_info);
-        }
-
-        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
-
-        for (auto & type : data_types)
-            type = variant_type;
-        type_indexes = {TypeIndex::Variant};
     }
 
     void mergeNamedTuples(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings, JSONInferenceInfo * json_info)
@@ -711,6 +674,71 @@ namespace
             if (tuple_type && tuple_type->hasExplicitNames())
                 type = result_tuple;
         }
+    }
+
+    void mergeVariantObjectTypes(DataTypes & types, const FormatSettings & settings, JSONInferenceInfo * json_info)
+    {
+        TypeIndexesSet indexes;
+        updateTypeIndexes(types, indexes);
+        mergeJSONPaths(types, indexes, settings, json_info);
+        /// During schema union the files have already finalized their object paths as named tuples.
+        if (json_info && json_info->allow_merging_named_tuples)
+            mergeNamedTuples(types, indexes, settings, json_info);
+
+        /// Scalar alternatives prevent the ordinary recursive pass from descending into arrays.
+        /// Merge only object alternatives at corresponding depths, leaving other array types distinct.
+        DataTypes elements;
+        for (const auto & type : types)
+            if (isArray(type))
+                elements.push_back(assert_cast<const DataTypeArray &>(*type).getNestedType());
+
+        if (elements.size() < 2)
+            return;
+
+        mergeVariantObjectTypes(elements, settings, json_info);
+        size_t i = 0;
+        for (auto & type : types)
+        {
+            if (!isArray(type))
+                continue;
+            if (elements[i] != assert_cast<const DataTypeArray &>(*type).getNestedType())
+                type = make_intrusive<DataTypeArray>(elements[i]);
+            ++i;
+        }
+    }
+
+    /// if setting 'try_infer_variant' is true then we convert to type variant.
+    void transformVariant(
+        DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings * json_settings = nullptr, JSONInferenceInfo * json_info = nullptr)
+    {
+        if (checkIfTypesAreEqual(data_types))
+            return;
+
+        DataTypes variant_types;
+        for (const auto & type : data_types)
+        {
+            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
+            {
+                const auto & current_variants = variant_type->getVariants();
+                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
+            }
+            else
+            {
+                variant_types.push_back(type);
+            }
+        }
+
+        /// A previous sample may have put an object inside a Variant. Merge its paths
+        /// with the new objects too, or a permissive named tuple parser can accept a
+        /// different object alternative and silently discard its fields.
+        if (json_settings && json_settings->json.try_infer_objects_as_tuples && type_indexes.contains(TypeIndex::Variant))
+            mergeVariantObjectTypes(variant_types, *json_settings, json_info);
+
+        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
+
+        for (auto & type : data_types)
+            type = variant_type;
+        type_indexes = {TypeIndex::Variant};
     }
 
     template <bool is_json>
@@ -1339,7 +1367,8 @@ namespace
         DataTypeJSONPaths::Paths paths;
         if (!tryReadJSONObject(buf, settings, paths, {}, json_info, depth))
             return nullptr;
-        return make_intrusive<DataTypeJSONPaths>(std::move(paths));
+        return make_intrusive<DataTypeJSONPaths>(
+            std::move(paths), settings.json.use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects);
     }
 
     template <bool is_json>
