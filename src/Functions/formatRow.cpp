@@ -1,6 +1,5 @@
 #include <Columns/ColumnString.h>
 #include <Common/SipHash.h>
-#include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
@@ -8,7 +7,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
-#include <Functions/formatRow.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -134,8 +132,6 @@ public:
         }
     }
 
-    [[nodiscard]] const Names & getArgumentsColumnNames() const { return arguments_column_names; }
-
 private:
     const char * function_name;
     bool no_newline;
@@ -192,15 +188,6 @@ private:
     bool no_newline;
 };
 
-}
-
-const Names * tryGetFormatRowArgumentNames(const IFunctionBase & function)
-{
-    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
-    if (!adaptor)
-        return nullptr;
-    const auto * format_row = typeid_cast<const FunctionFormatRow *>(adaptor->getFunction().get());
-    return format_row ? &format_row->getArgumentsColumnNames() : nullptr;
 }
 
 REGISTER_FUNCTION(FormatRow)
