@@ -33,6 +33,7 @@
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/Keys.h>
+#include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -85,7 +86,7 @@ Set::~Set() = default;
 
 bool Set::hasExplicitSetElements() const
 {
-    return fill_set_elements || (!set_elements.empty() && set_elements.front()->size() == data->getTotalRowCount());
+    return fill_set_elements;
 }
 
 void Set::setSpillSettings(SetSpillSettings spill_settings_)
@@ -196,8 +197,7 @@ void Set::spillWhileBuilding(std::string_view reason, bool requested)
     /// `fill_set_elements` mainly serves index analysis. Since the set itself has to be spilled, it is safe
     /// to assume that its elements would not fit in memory for index analysis later either. Index analysis
     /// could possibly work on disk, but this is not implemented yet.
-    fill_set_elements = false;
-    set_elements.clear();
+    dropSetElements();
 
     data->callOnMethod([&]<typename Method>(const Method & method)
     {
@@ -335,18 +335,40 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
+bool Set::checkSizeLimits(size_t rows, size_t bytes) const
+{
+    return limits.check(rows, bytes, "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+}
+
+/// Turns `vec_res`, which tells for each row whether the set has its key, into the result of `Set::execute`:
+/// a row of `non_members` is never in the set, and `negative` inverts the result.
+static void finishLookup(ColumnUInt8::Container & vec_res, std::optional<NullMapView> non_members, bool negative)
+{
+    /// Keys with a `NULL` component are not in the set, as in `executeImplCase`. The loops read through local
+    /// pointers: a store of a byte could change the pointer inside a column, so the compiler would load it
+    /// again for every row and not vectorize the loop.
+    UInt8 * __restrict result = vec_res.data();
+    const size_t rows = vec_res.size();
+    if (non_members)
+    {
+        const UInt8 * __restrict excluded = non_members->data();
+        for (size_t row = 0; row < rows; ++row)
+            result[row] = negative ^ (result[row] & !excluded[row]);
+    }
+    else
+    {
+        for (size_t row = 0; row < rows; ++row)
+            result[row] = negative ^ result[row];
+    }
+}
+
 void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
     auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
-
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
-
-    /// Keys with a `NULL` component are not in the set, as in `executeImplCase`.
-    for (size_t row = 0; row < rows; ++row)
-        vec_res[row] = negative ^ (vec_res[row] && !(null_map && (*null_map)[row]));
+    finishLookup(vec_res, null_map, negative);
 }
-
 
 template <typename Method>
 size_t NO_INLINE Set::insertFromBlockImpl(
@@ -549,6 +571,37 @@ void Set::fillSetElements(const SizeLimits & elements_limits)
         set_elements.emplace_back(type->createColumn());
 }
 
+void Set::updateSetElements(size_t rows, auto && add_elements)
+{
+    if (max_elements_to_fill && rows > max_elements_to_fill)
+    {
+        LOG_DEBUG(
+            log,
+            "Dropping the explicit elements of the set: {} keys exceed use_index_for_in_with_subqueries_max_values = {}",
+            rows,
+            max_elements_to_fill);
+    }
+    else if (set_elements_limits.max_rows && rows > set_elements_limits.max_rows)
+    {
+        LOG_DEBUG(log, "Dropping the explicit elements of the set: {} rows exceed the caller's limit of {}", rows, set_elements_limits.max_rows);
+    }
+    else
+    {
+        add_elements();
+        if (!set_elements_limits.max_bytes || getSetElementsBytes() <= set_elements_limits.max_bytes)
+            return;
+
+        LOG_DEBUG(
+            log,
+            "Dropping the explicit elements of the set: {} exceed the caller's limit of {}",
+            formatReadableSizeWithBinarySuffix(getSetElementsBytes()),
+            formatReadableSizeWithBinarySuffix(set_elements_limits.max_bytes));
+    }
+
+    dropSetElements();
+    ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
+}
+
 bool Set::insertFromBlock(const ColumnsWithTypeAndName & columns)
 {
     Columns cols;
@@ -583,40 +636,13 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
     }
 
     bool inserted = insertFromColumnsImpl(columns, holder, max_keys, rows_taken);
-    /// The block is inserted into the hash table before the size limits are checked, so even when the set
-    /// reaches a limit with `set_overflow_mode = 'break'`, the rows of this block must be added to the set elements.
+
+    /// Even with `set_overflow_mode = 'break'`, the block that reached the limit has already added keys.
     if (fill_set_elements)
     {
-        if (max_elements_to_fill && max_elements_to_fill < data->getTotalRowCount())
-        {
-            /// Drop filled elementes
-            LOG_DEBUG(
-                log,
-                "Dropping the explicit elements of the set: {} keys exceed use_index_for_in_with_subqueries_max_values = {}",
-                data->getTotalRowCount(),
-                max_elements_to_fill);
-            dropSetElements();
-        }
-        else
-        {
-            appendSetElements(holder);
-            find_new_set_elements_by_filter = (data->getTotalRowCount() - keys_before) * 8 >= rows;
-
-            /// Elements at a limit are within it.
-            const size_t elements_rows = set_elements.empty() ? 0 : set_elements.front()->size();
-            if ((set_elements_limits.max_rows && elements_rows > set_elements_limits.max_rows)
-                || (set_elements_limits.max_bytes && getSetElementsBytes() > set_elements_limits.max_bytes))
-            {
-                LOG_DEBUG(
-                    log,
-                    "Dropping the explicit elements of the set: {} rows, {} exceed the limits of the caller: max_rows = {}, max_bytes = {}",
-                    elements_rows,
-                    formatReadableSizeWithBinarySuffix(getSetElementsBytes()),
-                    set_elements_limits.max_rows,
-                    formatReadableSizeWithBinarySuffix(set_elements_limits.max_bytes));
-                dropSetElements();
-            }
-        }
+        const size_t keys_after = data->getTotalRowCount();
+        updateSetElements(keys_after, [&] { appendSetElements(holder); });
+        find_new_set_elements_by_filter = (keys_after - keys_before) * 8 >= rows;
     }
 
     return inserted;
@@ -634,27 +660,9 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     if (data && data->empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Method Set::setHeader must be called before Set::insertFromBlock");
 
-    holder.key_columns.reserve(keys_size);
-    holder.materialized_columns.reserve(keys_size);
-
-    /// Remember the columns we will work with
-    for (size_t i = 0; i < keys_size; ++i)
-    {
-        holder.materialized_columns.emplace_back(recursiveRemoveLowCardinality(columns.at(i)->convertToFullIfWrapped()));
-        holder.key_columns.emplace_back(holder.materialized_columns.back().get());
-    }
-
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(holder.key_columns, holder.materialized_columns);
-
-    size_t rows = columns.at(0)->size();
+    const std::optional<NullMapView> null_map = prepareKeyColumns(columns, holder);
+    const size_t rows = columns.at(0)->size();
     rows_taken = rows;
-
-    /// We will insert to the Set only keys, where all components are not NULL.
-    std::optional<NullMapView> null_map;
-    ColumnPtr null_map_holder;
-    if (!transform_null_in)
-        null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
         spillWhileBuilding("the projected growth of the set exceeds the memory left under the spill threshold");
@@ -680,13 +688,90 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
             max_keys);
     });
 
-    bool within_limits = limits.check(data->getTotalRowCount(), data->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    bool within_limits = checkSizeLimits(data->getTotalRowCount(), data->getTotalByteCount());
     if (!within_limits)
         is_truncated = true;
     /// Actual allocations and concurrent operators can consume more memory than projected before insertion.
     else if (isSpillNeeded())
         spillWhileBuilding("query memory exceeds the spill threshold after insertion");
     return within_limits;
+}
+
+std::optional<NullMapView> Set::prepareKeyColumns(const Columns & columns, SetKeyColumns & holder) const
+{
+    holder.key_columns.reserve(keys_size);
+    holder.materialized_columns.reserve(keys_size);
+
+    /// Remember the columns we will work with
+    for (size_t i = 0; i < keys_size; ++i)
+    {
+        holder.materialized_columns.emplace_back(recursiveRemoveLowCardinality(columns.at(i)->convertToFullIfWrapped()));
+        holder.key_columns.emplace_back(holder.materialized_columns.back().get());
+    }
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(holder.key_columns, holder.materialized_columns);
+
+    /// We will insert to the Set only keys, where all components are not NULL.
+    std::optional<NullMapView> null_map;
+    if (!transform_null_in)
+        holder.null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
+    return null_map;
+}
+
+const SetVariants & Set::getTable() const
+{
+    if (!data)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The table of a set is read after an adaptive build or a spill replaced it");
+    return *data;
+}
+
+void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_, ColumnPtr distinct_keys)
+{
+    std::lock_guard lock(rwlock);
+    chassert(!isCreated() && data && !data->getTotalRowCount() && !disk_set_builder);
+    chassert(limits.overflow_mode == OverflowMode::THROW);
+
+    const size_t rows = adaptive_set_->getTotalRowCount();
+    /// The limits throw, so a set over them never gets past here.
+    checkSizeLimits(rows, adaptive_set_->getTotalByteCount());
+
+    if (fill_set_elements)
+    {
+        updateSetElements(rows, [&]
+        {
+            /// The keys are decoded into new columns, so the elements stay as they are if decoding throws.
+            MutableColumns decoded;
+            decoded.reserve(set_elements.size());
+            for (const auto & column : set_elements)
+                decoded.push_back(column->cloneEmpty());
+            adaptive_set_->decode(decoded, distinct_keys.get());
+            set_elements = std::move(decoded);
+        });
+    }
+
+    adaptive_set = std::move(adaptive_set_);
+    data.reset();
+    is_created = true;
+}
+
+bool Set::skipsEveryRow(const Block & header) const
+{
+    return !transform_null_in
+        && std::ranges::any_of(header, [](const ColumnWithTypeAndName & column) { return column.column->onlyNull(); });
+}
+
+void Set::finishWithoutAdaptiveSet(bool received_rows)
+{
+    if (received_rows)
+        checkSizeLimits(0, getTotalByteCount());
+    finishInsert();
+}
+
+void Set::dropSetElements()
+{
+    fill_set_elements = false;
+    set_elements.clear();
 }
 
 void Set::appendSetElements(SetKeyColumns & holder)
@@ -707,13 +792,6 @@ void Set::appendSetElements(SetKeyColumns & holder)
         if (transform_null_in && holder.null_map_holder)
             set_elements[i]->insert(Null{});
     }
-}
-
-void Set::dropSetElements()
-{
-    fill_set_elements = false;
-    set_elements.clear();
-    ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
 }
 
 void Set::checkIsCreated() const
@@ -942,6 +1020,12 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bo
         return res;
     }
 
+    if (adaptive_set)
+    {
+        executeAdaptiveSet(key_columns, vec_res, negative, null_map);
+        return res;
+    }
+
     data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, vec_res, negative, vec_res.size(), null_map); });
 
     /// The set is usually built before the rest of the query takes its memory, so it also spills while it is
@@ -956,6 +1040,12 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bo
         spillAfterBuild(reason);
     }
     return res;
+}
+
+void Set::executeAdaptiveSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
+{
+    adaptive_set->containsBatch(key_columns, {vec_res.data(), vec_res.size()});
+    finishLookup(vec_res, null_map, negative);
 }
 
 bool Set::hasNull() const
@@ -987,6 +1077,9 @@ size_t Set::getTotalRowCount() const
 {
     std::shared_lock lock(rwlock);
 
+    if (adaptive_set)
+        return adaptive_set->getTotalRowCount();
+
     if (disk_set)
         return disk_set->getTotalRowCount();
 
@@ -997,6 +1090,9 @@ size_t Set::getTotalRowCount() const
 size_t Set::getTotalByteCount() const
 {
     std::shared_lock lock(rwlock);
+
+    if (adaptive_set)
+        return adaptive_set->getTotalByteCount();
 
     if (disk_set)
         return disk_set->getTotalByteCount();
