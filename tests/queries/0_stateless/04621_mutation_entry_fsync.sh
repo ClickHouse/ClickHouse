@@ -8,6 +8,9 @@
 #   plain-MergeTree mutation or directory sync (same reason as 04308 and 05315).
 # Tag no-replicated-database: the kill case reloads the table with `DETACH TABLE`, which Replicated databases reject.
 
+# fatal: the server log of a directory sync failure that is only logged must not match CANNOT_FSYNC below.
+CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
+
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
@@ -155,8 +158,7 @@ run_create_sync_error() {
     "
     # ONCE: only the sync after the commit rename fails.
     $CLICKHOUSE_CLIENT -q "system enable failpoint local_directory_sync_fail"
-    # fatal: the server log of a sync failure that is only logged must not match.
-    $CLICKHOUSE_CLIENT --send_logs_level=fatal -q "alter table t_me_ce delete where id >= 0 settings mutations_sync = 0" 2>&1 | grep -o -m1 'CANNOT_FSYNC'
+    $CLICKHOUSE_CLIENT -q "alter table t_me_ce delete where id >= 0 settings mutations_sync = 0" 2>&1 | grep -o -m1 'CANNOT_FSYNC'
     $CLICKHOUSE_CLIENT -q "system disable failpoint local_directory_sync_fail"
     $CLICKHOUSE_CLIENT -q "detach table t_me_ce"
     $CLICKHOUSE_CLIENT -q "attach table t_me_ce"
@@ -176,7 +178,7 @@ run_kill_sync_error() {
     "
     # Merges are stopped, so no background mutation syncs a directory before the KILL.
     $CLICKHOUSE_CLIENT -q "system enable failpoint local_directory_sync_fail"
-    $CLICKHOUSE_CLIENT --send_logs_level=fatal -q "kill mutation where database = currentDatabase() and table = 't_me_ke' sync" 2>&1 | grep -o -m1 'CANNOT_FSYNC'
+    $CLICKHOUSE_CLIENT -q "kill mutation where database = currentDatabase() and table = 't_me_ke' sync" 2>&1 | grep -o -m1 'CANNOT_FSYNC'
     $CLICKHOUSE_CLIENT -q "system disable failpoint local_directory_sync_fail"
     $CLICKHOUSE_CLIENT -q "select count() from system.mutations where database = currentDatabase() and table = 't_me_ke'"
     $CLICKHOUSE_CLIENT -q "drop table t_me_ke"
