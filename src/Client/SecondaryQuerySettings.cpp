@@ -36,7 +36,6 @@ void prepareSecondaryQuerySettings(Settings & settings)
     settings.markSettingsChangedByCompatibilityAsUnchanged();
     settings[Setting::dialect] = Dialect::clickhouse;
 
-    /// The connection goes back to a pool that other users share, so these settings of this user must not stay on it.
     settings[Setting::idle_connection_timeout].changed = false;
     settings[Setting::poll_interval].changed = false;
 }

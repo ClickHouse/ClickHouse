@@ -537,7 +537,7 @@ void TCPHandler::runImpl()
         if (is_interserver_mode)
         {
             session.reset();
-            /// The next query on this connection can be from another user, so the settings of the last one must not apply to the wait.
+            /// The next query on this connection can be from another user.
             extractConnectionSettingsFromContext(server.context());
         }
 
