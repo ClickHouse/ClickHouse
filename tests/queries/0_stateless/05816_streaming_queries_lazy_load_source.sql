@@ -4,6 +4,7 @@
 -- A `STREAM` query and an incremental refresh work on a `MergeTree` table that has not been loaded yet.
 
 SET enable_streaming_queries = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
@@ -30,8 +31,8 @@ USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT 'cold engine', engine FROM system.tables WHERE database = currentDatabase() AND name = 'src';
 SELECT 'stream', count(), sum(k) FROM src STREAM BOUNDED;
 SELECT count() FROM t_log STREAM BOUNDED; -- { serverError ILLEGAL_STREAM }
-SELECT 'cold watermark', count(), min(timeAttribute()), max(timeAttribute()) FROM src_ts STREAM BOUNDED WATERMARK FOR ts AS ts;
-SELECT 'loaded watermark', count(), min(timeAttribute()), max(timeAttribute()) FROM src_ts STREAM BOUNDED WATERMARK FOR ts AS ts;
+SELECT 'cold watermark', k, timeAttribute() FROM src_ts STREAM WATERMARK FOR ts AS ts LIMIT 3;
+SELECT 'loaded watermark', k, timeAttribute() FROM src_ts STREAM WATERMARK FOR ts AS ts LIMIT 3;
 
 CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY AS SELECT k FROM src;
 
