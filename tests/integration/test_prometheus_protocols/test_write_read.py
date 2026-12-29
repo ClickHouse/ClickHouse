@@ -385,6 +385,162 @@ def test_remote_write_invalid_utf8():
     )
 
 
+def test_remote_write_zstd_label_longer_than_buffer():
+    """A label value longer than the server's buffer (1 MiB) is read across several zstd buffers.
+    It must be stored verbatim, not truncated at the first buffer."""
+    # No part of the value repeats, so bytes taken from a wrong place of a buffer change the checksum.
+    long_value = "".join(f"{i:07d}," for i in range(312500))
+    write_request = convert_time_series_to_protobuf(
+        [({"__name__": "split_label", "job": long_value}, {1724117000: 1.0})]
+    )
+    response = get_response_to_remote_write(
+        node.ip_address, 9093, "/write", write_request, content_encoding="zstd"
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(
+            "SELECT length(tags['job']) = 2500000 AND hex(MD5(tags['job'])) = '"
+            + hashlib.md5(long_value.encode()).hexdigest().upper()
+            + "' FROM timeSeriesTags(prometheus) WHERE metric_name = 'split_label'"
+        )
+        == "1\n"
+    )
+    assert (
+        node.query(
+            "SELECT count() FROM timeSeriesData(prometheus) WHERE id IN "
+            "(SELECT id FROM timeSeriesTags(prometheus) WHERE metric_name = 'split_label')"
+        )
+        == "1\n"
+    )
+
+
+def _varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _length_delimited(field, payload):
+    return _varint((field << 3) | 2) + _varint(len(payload)) + payload
+
+
+def _sample(timestamp_ms, value):
+    return _varint((1 << 3) | 1) + struct.pack("<d", value) + _varint((2 << 3) | 0) + _varint(timestamp_ms)
+
+
+def _label(name, value):
+    return _length_delimited(1, name) + _length_delimited(2, value)
+
+
+# Sends a body encoded by hand, to send what the protobuf library never makes.
+def _post_write_request(serialized):
+    return requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compress_remote_write_request(serialized, "snappy"),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+
+
+def test_remote_write_child_longer_than_series():
+    """A label claiming more bytes than its enclosing series holds must be rejected, and no series
+    of the request is written, even though valid series follow it in the body."""
+    good_label = _length_delimited(1, b"__name__") + _length_delimited(2, b"child_longer_than_series")
+    # The label field declares 50 bytes more than the label that follows it.
+    lying_label = _varint((1 << 3) | 2) + _varint(len(good_label) + 50) + good_label
+    lying_series = lying_label + _length_delimited(2, _sample(1724117000000, 1.0))
+    follower = _length_delimited(
+        1, _length_delimited(1, b"__name__") + _length_delimited(2, b"child_longer_follower")
+    ) + _length_delimited(2, _sample(1724117000000, 2.0))
+    response = _post_write_request(_length_delimited(1, lying_series) + _length_delimited(1, follower))
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Cannot parse WriteRequest" in response.text
+    assert (
+        node.query(
+            "SELECT count() FROM timeSeriesTags(prometheus) "
+            "WHERE metric_name IN ('child_longer_than_series', 'child_longer_follower')"
+        )
+        == "0\n"
+    )
+
+
+def test_remote_write_unknown_fields():
+    """The fields of a message go in any order, and the fields a receiver doesn't know are skipped:
+    the ones with an unknown number, and the known ones written with another wire type."""
+    unknown_fields = (
+        b"\x38\x05"  # A varint.
+        + b"\x39" + b"\x00" * 8  # 8 bytes.
+        + b"\x3a\x02ab"  # A string.
+        + b"\x3b\x38\x01\x3c"  # A group with a field in it.
+        + b"\x3d" + b"\x00" * 4  # 4 bytes.
+    )
+    time_series = (
+        unknown_fields
+        + _length_delimited(2, unknown_fields + _sample(1724118000000, 1.0))
+        + _length_delimited(1, unknown_fields + _label(b"job", b"any_order"))
+        + b"\x08\x05"  # The field `labels` written as a varint.
+        + _length_delimited(1, _length_delimited(2, b"unknown_fields_test") + _length_delimited(1, b"__name__"))
+        + _length_delimited(2, b"\x08\x05" + _sample(1724118001000, 2.0))
+    )
+    response = _post_write_request(unknown_fields + _length_delimited(1, time_series) + unknown_fields)
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query("SELECT tags['job'] FROM timeSeriesTags(prometheus) WHERE metric_name = 'unknown_fields_test'")
+        == "any_order\n"
+    )
+    assert (
+        node.query(
+            "SELECT arrayMap(x -> (toUnixTimestamp64Milli(x.1), x.2), arraySort(groupArrayArray(samples))) "
+            "FROM timeSeriesData(prometheus) WHERE id IN "
+            "(SELECT id FROM timeSeriesTags(prometheus) WHERE metric_name = 'unknown_fields_test')"
+        )
+        == "[(1724118000000,1),(1724118001000,2)]\n"
+    )
+
+
+def test_remote_write_malformed_request():
+    """A body which is not a valid message gets 400 and nothing of it is written, wherever the damage is:
+    at the top level, in a time series, in a label or in a sample."""
+    damages = {
+        "varint_not_ended": b"\x10\xff",
+        "varint_too_long": b"\x10" + b"\xff" * 10 + b"\x01",
+        "length_beyond_the_end": b"\x12\x05abc",
+        "fixed64_not_ended": b"\x11\x01\x02\x03",
+        "field_number_zero": b"\x02\x00",
+        "group_not_ended": b"\x3b\x38\x01",
+        "end_of_group_without_group": b"\x3c",
+        "unknown_wire_type": b"\x3f\x00",
+    }
+    for place in ("body", "time_series", "label", "sample"):
+        for name, damage in damages.items():
+            label = _label(b"__name__", f"malformed_{place}_{name}".encode())
+            sample = _sample(1724118000000, 1.0)
+            if place == "label":
+                label += damage
+            elif place == "sample":
+                sample += damage
+            time_series = _length_delimited(1, label) + _length_delimited(2, sample)
+            if place == "time_series":
+                time_series += damage
+            body = _length_delimited(1, time_series)
+            if place == "body":
+                body += damage
+            response = _post_write_request(body)
+            assert response.status_code == requests.codes.bad_request, f"{place}, {name}: {response.text}"
+            assert "Cannot parse WriteRequest" in response.text, f"{place}, {name}"
+    assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE startsWith(metric_name, 'malformed_')") == "0\n"
+
+
 def test_remote_read_undecodable_body():
     response = requests.get(
         f"http://{node.ip_address}:9093/read_auth_ok",
