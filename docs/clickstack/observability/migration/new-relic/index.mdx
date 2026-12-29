@@ -1,5 +1,4 @@
 ---
-slug: /clickstack/observability/migration/new-relic
 title: 'Migrating from New Relic OTLP'
 sidebarTitle: 'Migrating from New Relic OTLP'
 description: 'Move OpenTelemetry data you send to New Relic over to managed or self-managed ClickHouse Observability by changing the endpoint and header.'
@@ -50,11 +49,12 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
 ```
 
-Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS`. Also remove any signal-specific variables left over from New Relic: signal-specific settings take precedence over the general ones, so an old `api-key` header in a signal-specific header variable replaces the new `authorization` header for that signal, and an old signal-specific endpoint keeps sending that signal to New Relic:
+Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS`. Also remove any signal-specific variables left over from New Relic, because they take precedence over the general ones. An old endpoint keeps sending that signal to New Relic, an old `api-key` header replaces the new `authorization` header, and an old `grpc` protocol doesn't work with this endpoint, which accepts OTLP over HTTP:
 
 ```shell
 unset OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_METRICS_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
 unset OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+unset OTEL_EXPORTER_OTLP_TRACES_PROTOCOL OTEL_EXPORTER_OTLP_METRICS_PROTOCOL OTEL_EXPORTER_OTLP_LOGS_PROTOCOL
 ```
 
 ## From an OpenTelemetry Collector or NRDOT {#from-a-collector}
