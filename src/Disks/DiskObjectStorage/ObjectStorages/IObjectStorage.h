@@ -599,6 +599,9 @@ public:
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual String getObjectsNamespace() const = 0;
 
+    /// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
+    [[nodiscard]] String getStorageHash() const;
+
     /// Get unique id for passed absolute path in object storage.
     [[nodiscard]] virtual std::string getUniqueId(const std::string & path) const { return path; }
 
@@ -725,8 +728,5 @@ private:
 };
 
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
-
-/// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
-String getObjectStorageHash(const IObjectStorage & object_storage);
 
 }

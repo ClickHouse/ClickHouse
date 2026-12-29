@@ -143,8 +143,7 @@ LocalObjectStorage::LocalObjectStorage(LocalObjectStorageSettings settings_)
     : settings(std::move(settings_))
     , log(getLogger("LocalObjectStorage"))
 {
-    /// The object paths are absolute, so nothing else is needed to identify the objects. The description is a part of the
-    /// filesystem cache keys, so it must stay the same after a restart.
+    /// Must stay the same after a restart, because the description is a part of the filesystem cache keys.
     description = "/";
 
     if (!settings.read_only)

@@ -491,7 +491,7 @@ namespace
         const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
     {
         if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+            return fmt::format("s3:{}:{}:{}", object_storage->getStorageHash(), credentials_identity, object_info.getPath());
         return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
     }
 
@@ -513,7 +513,7 @@ namespace
 
 FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
 {
-    return FileCacheKey::fromObject(getObjectStorageHash(object_storage), path, content_token);
+    return FileCacheKey::fromObject(object_storage.getStorageHash(), path, content_token);
 }
 
 namespace Setting
@@ -3246,7 +3246,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
             if (object_storage->getType() != ObjectStorageType::Web)
                 object_with_metadata->path_for_content_cache
-                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+                    = object_storage->getStorageHash() + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
             else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);

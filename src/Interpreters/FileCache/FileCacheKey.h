@@ -16,9 +16,6 @@ struct FileCacheKey
 
     static FileCacheKey random();
     static FileCacheKey fromPath(const std::string & path);
-    /// The key of an object of an object storage. The cache can be shared with other object storages, which can have an object
-    /// with the same path, so `storage_hash` (see `getObjectStorageHash`) is a part of the key. `content_token` identifies
-    /// the content of an object that can be rewritten without removing it from the cache.
     static FileCacheKey fromObject(const std::string & storage_hash, const std::string & path, const std::string & content_token = {});
     static FileCacheKey fromKey(const UInt128 & key);
     static constexpr size_t KEY_STRING_SIZE = 32;
