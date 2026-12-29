@@ -1088,8 +1088,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
-        /// The expression must give the header of the steps it replaces, but the read columns that are not its inputs pass
-        /// through after its outputs. So read them all, and return only the columns of that header, in its order.
+        /// Read columns that are not inputs pass through after the outputs, which is not their order in the replaced header.
         const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
         const auto & read_header = *projection_reading_node.step->getOutputHeader();
         const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
