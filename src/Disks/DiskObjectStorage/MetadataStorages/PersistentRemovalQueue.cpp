@@ -24,6 +24,8 @@ namespace ProfileEvents
 {
     extern const Event PersistentRemovalQueueWriterElapsedMicroseconds;
     extern const Event PersistentRemovalQueueFollowerWaitMicroseconds;
+    extern const Event PersistentRemovalQueueWriterRequests;
+    extern const Event PersistentRemovalQueueFollowerRequests;
 }
 
 namespace DB
@@ -208,6 +210,10 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
         return;
 
     auto [first, done] = group_commit->add(blobs);
+
+    ProfileEvents::increment(
+        first ? ProfileEvents::PersistentRemovalQueueWriterRequests
+              : ProfileEvents::PersistentRemovalQueueFollowerRequests);
 
     ProfileEventTimeIncrement<Microseconds> submitting_time(
         first ? ProfileEvents::PersistentRemovalQueueWriterElapsedMicroseconds

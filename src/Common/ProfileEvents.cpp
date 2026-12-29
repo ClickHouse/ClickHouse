@@ -1353,6 +1353,8 @@ The server successfully detected this situation and will download merged part fr
     \
     M(PersistentRemovalQueueWriterElapsedMicroseconds, "Total time batch writers spent waiting for the persistent removal log lock and flushing their batches, including log sync and in-memory queue updates.", ValueType::Microseconds) \
     M(PersistentRemovalQueueFollowerWaitMicroseconds, "Total time other submitters spent waiting for the batch writer to complete their removal requests.", ValueType::Microseconds) \
+    M(PersistentRemovalQueueWriterRequests, "Number of removal requests that started a new batch.", ValueType::Number) \
+    M(PersistentRemovalQueueFollowerRequests, "Number of removal requests that joined an existing batch.", ValueType::Number) \
     M(BlobKillerThreadRuns, "Number of BlobKiller thread executes", ValueType::Number) \
     M(BlobKillerThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobKillerThreadLockedSingleBlobs, "Number of blobs returned from metadata storage one by one", ValueType::Number) \
