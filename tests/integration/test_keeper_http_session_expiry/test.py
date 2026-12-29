@@ -56,47 +56,78 @@ def get_last_log_idx(node):
 
 
 def test_pending_requests_fail_on_session_expiry(started_cluster):
+    # node2 has priority 0, so node1 is the leader.
     keeper_utils.wait_nodes(cluster, [node1, node2])
-    leader = keeper_utils.get_leader(cluster, [node1, node2])
-    follower = node2 if leader == node1 else node1
 
     prefix = "/" + uuid.uuid4().hex
     find_command = f"find_big_family '{prefix}'"
 
-    response = requests.post(storage_url(leader, prefix), timeout=30)
+    response = requests.post(storage_url(node1, prefix), timeout=30)
     assert response.status_code == 201, response.text
 
-    response = run_command(leader, find_command, timeout=30)
+    response = run_command(node1, find_command, timeout=30)
     assert response.status_code == 200, response.text
     assert prefix in response.json()["result"]
 
     with PartitionManager() as pm:
-        pm.partition_instances(leader, follower)
-        response = requests.get(storage_url(leader, prefix), timeout=30)
+        pm.partition_instances(node1, node2)
+        response = requests.get(storage_url(node1, prefix), timeout=30)
         assert response.status_code == 200, response.text
-        last_log_idx = get_last_log_idx(leader)
+        last_log_idx = get_last_log_idx(node1)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            # The write cannot commit without the follower, so the 5 s session expires while it is pending.
+            # The write cannot commit without node2, so the 5 s session expires while it is pending.
             write = executor.submit(
-                requests.post, storage_url(leader, prefix + "/child"), timeout=20
+                requests.post, storage_url(node1, prefix + "/child"), timeout=20
             )
             # Wait until the write is in the leader's log, so the command's reads are queued behind it.
             deadline = time.monotonic() + 3
-            while get_last_log_idx(leader) <= last_log_idx:
+            while get_last_log_idx(node1) <= last_log_idx:
                 assert (
                     time.monotonic() < deadline
                 ), "The write is not in the leader's log"
                 time.sleep(0.05)
-            find = executor.submit(run_command, leader, find_command, 20)
+            find = executor.submit(run_command, node1, find_command, 20)
             write_response = write.result()
             find_response = find.result()
 
     assert write_response.status_code == 500, write_response.text
-    assert "Session expired" in write_response.text
+    assert "Connection loss" in write_response.text
     assert find_response.status_code == 200, find_response.text
-    assert "Session expired" in find_response.json()["result"]
+    assert "Connection loss" in find_response.json()["result"]
 
+    # The write was in the leader's log, so it commits after the partition heals.
     keeper_utils.wait_nodes(cluster, [node1, node2])
-    response = requests.get(storage_url(node1, prefix), timeout=30)
+    response = requests.get(storage_url(node1, prefix + "/child"), timeout=30)
     assert response.status_code == 200, response.text
+
+
+def test_queued_requests_are_not_executed_after_timeout(started_cluster):
+    keeper_utils.wait_nodes(cluster, [node1, node2])
+
+    prefix = "/" + uuid.uuid4().hex
+    response = requests.post(storage_url(node2, prefix), timeout=30)
+    assert response.status_code == 201, response.text
+
+    with PartitionManager() as pm:
+        pm.partition_instances(node1, node2)
+        # This write is sent to the leader. After it fails, node2 keeps new requests in its queue.
+        response = requests.post(storage_url(node2, prefix + "/sent"), timeout=60)
+        assert response.status_code == 500, response.text
+        assert "Connection loss" in response.text
+
+        # The first of these writes to time out (30 s) finalizes the session of both.
+        urls = [storage_url(node2, f"{prefix}/queued{i}") for i in range(2)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(
+                executor.map(lambda url: requests.post(url, timeout=60), urls)
+            )
+        assert [response.status_code for response in responses] == [500, 500]
+        assert any("Operation timeout" in response.text for response in responses)
+
+    # node2 takes this write from the same queue after the ones above.
+    keeper_utils.wait_nodes(cluster, [node1, node2])
+    response = requests.post(storage_url(node2, prefix + "/last"), timeout=60)
+    assert response.status_code == 201, response.text
+    for url in urls:
+        assert requests.get(url, timeout=30).status_code == 404

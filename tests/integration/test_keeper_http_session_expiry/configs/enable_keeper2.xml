@@ -9,7 +9,7 @@
         <coordination_settings>
             <operation_timeout_ms>5000</operation_timeout_ms>
             <session_timeout_ms>10000</session_timeout_ms>
-            <leadership_expiry_ms>60000</leadership_expiry_ms>
+            <leadership_expiry_ms>120000</leadership_expiry_ms>
             <raft_logs_level>trace</raft_logs_level>
         </coordination_settings>
 
@@ -23,13 +23,13 @@
                 <id>2</id>
                 <hostname>node2</hostname>
                 <port>9234</port>
-                <start_as_follower>true</start_as_follower>
+                <priority>0</priority>
             </server>
         </raft_configuration>
         <http_control>
             <port>9182</port>
             <storage>
-                <session_timeout_ms>5000</session_timeout_ms>
+                <session_timeout_ms>120000</session_timeout_ms>
             </storage>
         </http_control>
     </keeper_server>

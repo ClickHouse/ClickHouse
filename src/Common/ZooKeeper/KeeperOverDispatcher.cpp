@@ -11,6 +11,7 @@
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include <Coordination/KeeperContext.h>
+#include <base/scope_guard.h>
 
 namespace DB::ErrorCodes
 {
@@ -44,7 +45,8 @@ void KeeperOverDispatcher::CallbackState::expire()
                 response = pending_request.request->makeResponse();
             }
             response->xid = xid;
-            response->error = Error::ZSESSIONEXPIRED;
+            /// The request may already be in the Raft log or committed, so its result is unknown.
+            response->error = Error::ZCONNECTIONLOSS;
             pending_request.callback(response);
         }
         catch (...)
@@ -115,7 +117,9 @@ KeeperOverDispatcher::~KeeperOverDispatcher()
 
 void KeeperOverDispatcher::finalize(const String & /* reason */)
 {
-    callback_state->expire();
+    /// `expire` goes last, so that the dispatcher skips the requests that are still queued.
+    SCOPE_EXIT(callback_state->expire());
+    keeper_dispatcher->finishSession(session_id);
 }
 
 silk::FiberEvent & KeeperOverDispatcher::getExpiredEvent()

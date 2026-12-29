@@ -153,7 +153,7 @@ private:
         std::mutex callbacks_mutex;
         std::unordered_map<XID, PendingRequest> callbacks;
 
-        /// Marks the session expired and answers every pending request with ZSESSIONEXPIRED.
+        /// Marks the session expired and answers every pending request with ZCONNECTIONLOSS.
         void expire();
     };
 
