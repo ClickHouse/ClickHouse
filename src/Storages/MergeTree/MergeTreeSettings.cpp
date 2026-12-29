@@ -1139,18 +1139,27 @@ until the delay ends. Tables created by `CREATE TABLE`, attached by
 `ATTACH TABLE` or restored by `UNDROP TABLE` are not delayed. Merges are not
 delayed while a partition has at least `parts_to_delay_insert` active parts.
 0 disables the delay.
-
-Since version 27.1, a non-replicated `MergeTree` table also loads its Outdated
-parts later after the server startup: at a random moment between one and two
-times this delay, and one at a time. That moment is chosen at the startup, so a
-later change of this setting does not move it. An `INSERT` does not end this
-delay. A query that needs these parts, for example `SYSTEM WAIT LOADING PARTS`,
-`TRUNCATE` or a partition command, loads them at once. Until they are loaded,
-`system.parts` does not show them and their disk space is not freed. Tables with
-a unique key, `table_disk` or `leader_election`, and all tables of a server that
-allows transactions, load them at once.
 )", 0, \
         {"26.12", 0, 60, "New setting to delay background merges after the server startup"}) \
+    DECLARE(UInt64, delay_outdated_parts_loading_after_startup_seconds, 60, R"(
+A non-replicated `MergeTree` table that the server loads at startup starts to
+load its Outdated parts at a random moment between one and two times this many
+seconds after the startup, and loads them one at a time. This way they do not
+compete with the first queries for the disk. The moment is chosen at the
+startup, so a later change of this setting does not move it.
+
+A query that needs these parts loads them at once, for example
+`SYSTEM WAIT LOADING PARTS`, `TRUNCATE` or a partition command. Until they are
+loaded, `system.parts` does not show them and their disk space is not freed.
+
+There is no delay for tables with a unique key, `table_disk` or
+`leader_election`, for all tables of a server that allows transactions, and for
+tables created by `CREATE TABLE`, attached by `ATTACH TABLE` or restored by
+`UNDROP TABLE`. 0 disables the delay.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", 0, 60, "New setting to delay the loading of the Outdated parts of non-replicated `MergeTree` tables after the server startup"}) \
     DECLARE(UInt64, merge_tree_clear_old_temporary_directories_interval_seconds, 60, R"(
 Sets the interval in seconds for ClickHouse to execute the cleanup of old
 temporary directories.

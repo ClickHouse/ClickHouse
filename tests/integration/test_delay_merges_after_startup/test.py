@@ -331,13 +331,17 @@ def test_outdated_parts_are_loaded_later(started_cluster):
         node.query(
             f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY x "
             f"{'UNIQUE KEY x' if table == 'o_unique' else ''} "
-            f"SETTINGS old_parts_lifetime = 3600, delay_merges_after_startup_seconds = {delay}",
+            f"SETTINGS old_parts_lifetime = 3600, delay_outdated_parts_loading_after_startup_seconds = {delay}",
             settings={"enable_unique_key": 1},
         )
         insert_parts(table)
         node.query(f"OPTIMIZE TABLE {table} FINAL")
         outdated[table] = outdated_parts(table)
         assert int(outdated[table]) >= 3
+    # The delay of merges does not postpone the load.
+    node.query(
+        "ALTER TABLE o_control MODIFY SETTING delay_merges_after_startup_seconds = 3600"
+    )
     outdated_part = node.query(
         "SELECT name FROM system.parts WHERE database = 'default' AND table = 'o_check' AND NOT active LIMIT 1"
     ).strip()

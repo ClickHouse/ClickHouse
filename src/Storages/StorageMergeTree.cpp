@@ -179,7 +179,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
     extern const MergeTreeSettingsBool assign_part_uuids;
     extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
-    extern const MergeTreeSettingsUInt64 delay_merges_after_startup_seconds;
+    extern const MergeTreeSettingsUInt64 delay_outdated_parts_loading_after_startup_seconds;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
@@ -5975,7 +5975,7 @@ UInt64 StorageMergeTree::getOutdatedPartsLoadingDelayMs() const
         return 0;
 
     const UInt64 delay_ms = std::min<UInt64>(
-        (*settings)[MergeTreeSetting::delay_merges_after_startup_seconds], std::numeric_limits<UInt64>::max() / 2000) * 1000;
+        (*settings)[MergeTreeSetting::delay_outdated_parts_loading_after_startup_seconds], std::numeric_limits<UInt64>::max() / 2000) * 1000;
     return delay_ms + std::uniform_int_distribution<UInt64>(0, delay_ms)(thread_local_rng);
 }
 
