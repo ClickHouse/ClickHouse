@@ -102,6 +102,13 @@ INSERT INTO t_match_typed_shadow VALUES ('{"a.c.b":"hit"}', '{}');
 SELECT count() FROM t_match_typed_shadow WHERE j.a.c.b::String = 'hit';
 DROP TABLE t_match_typed_shadow;
 
+-- Nor does a typed `JSON` path own a longer typed path next to it.
+DROP TABLE IF EXISTS t_match_typed_sibling;
+CREATE TABLE t_match_typed_sibling (j JSON(a JSON, a.b String), INDEX i JSONAllValues(j.a) TYPE text(tokenizer = 'array') GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_typed_sibling VALUES ('{"a.b":"hit", "a":{}}');
+SELECT count() FROM t_match_typed_sibling WHERE j.a.b = 'hit';
+DROP TABLE t_match_typed_sibling;
+
 -- Only the comparison on `s` can be rewritten to `notEmpty`.
 DROP TABLE IF EXISTS t_match_enum;
 CREATE TABLE t_match_enum
