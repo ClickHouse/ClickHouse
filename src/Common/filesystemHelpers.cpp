@@ -397,7 +397,8 @@ fs::path canonicalPathFollowingDanglingSymlinks(const fs::path & path, std::erro
 
         if (status.type() == fs::file_type::symlink)
         {
-            if (++symlinks_followed > max_symlinks_to_follow)
+            ++symlinks_followed;
+            if (symlinks_followed > max_symlinks_to_follow)
             {
                 ec = std::make_error_code(std::errc::too_many_symbolic_link_levels);
                 return {};
