@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
 #include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Common/typeid_cast.h>
@@ -10,7 +11,8 @@ namespace DB
 {
 
 /// Implements the writer and the reader of the result of a common subplan (`SaveSubqueryResultToBufferStep`,
-/// `ReadFromCommonBufferStep`), which a distributed plan replaces with a `Persisted` exchange.
+/// `ReadFromCommonBufferStep`) with temporary files: the writer becomes a `CommonBufferExchangeStep`, and the reader
+/// reads the same exchange.
 ///
 /// The writer and the reader have one fixed output: the result split into the same number of exchange buckets,
 /// with no keys, no order and no copies, whatever the parent requires. An exchange above gives a parent what it
@@ -35,6 +37,7 @@ protected:
     GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
         const size_t cluster_node_count = std::max<size_t>(1, memo.getContext().cluster_node_count);
+        const auto & strategy = strategySingleton<TemporaryFilesCommonBufferStrategy>();
         GroupExpressions result;
 
         ExpressionProperties output_properties;
@@ -44,6 +47,7 @@ protected:
         if (!writer)
         {
             auto implementation_expression = std::make_shared<GroupExpression>(*expression);
+            implementation_expression->strategy = strategy;
             implementation_expression->properties = output_properties;
             addPhysicalToMemo(implementation_expression, required_properties, memo, result);
             return result;
@@ -58,7 +62,11 @@ protected:
         for (size_t input_node_count : input_node_counts)
         {
             auto implementation_expression = std::make_shared<GroupExpression>(*expression);
-            implementation_expression->plan_step = writer->cloneForExchange(cluster_node_count);
+            auto exchange_step = std::make_unique<CommonBufferExchangeStep>(
+                writer->getInputHeaders().front(), writer->getBufferId(), input_node_count, cluster_node_count);
+            exchange_step->setStepDescription(*writer);
+            implementation_expression->plan_step = std::move(exchange_step);
+            implementation_expression->strategy = strategy;
 
             auto & input_properties = implementation_expression->inputs[0].required_properties;
             input_properties = {};

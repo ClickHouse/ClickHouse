@@ -14,14 +14,14 @@ namespace DB
 namespace
 {
 
-constexpr ITransformingStep::Traits getTraits(bool is_exchange)
+constexpr ITransformingStep::Traits getTraits()
 {
     return ITransformingStep::Traits
     {
         {
             .returns_single_stream = false,
-            .preserves_number_of_streams = !is_exchange,
-            .preserves_sorting = !is_exchange,
+            .preserves_number_of_streams = true,
+            .preserves_sorting = true,
         },
         {
             .preserves_number_of_rows = true,
@@ -34,20 +34,11 @@ constexpr ITransformingStep::Traits getTraits(bool is_exchange)
 SaveSubqueryResultToBufferStep::SaveSubqueryResultToBufferStep(
     const SharedHeader & header_,
     ColumnIdentifiers columns_to_save_,
-    UUID buffer_id_,
-    size_t exchange_bucket_count_
-) : ITransformingStep(header_, header_, getTraits(exchange_bucket_count_ != 0))
+    UUID buffer_id_
+) : ITransformingStep(header_, header_, getTraits())
     , columns_to_save(std::move(columns_to_save_))
     , buffer_id(buffer_id_)
-    , exchange_bucket_count(exchange_bucket_count_)
 {}
-
-std::unique_ptr<SaveSubqueryResultToBufferStep> SaveSubqueryResultToBufferStep::cloneForExchange(size_t bucket_count) const
-{
-    auto step = std::make_unique<SaveSubqueryResultToBufferStep>(input_headers.front(), columns_to_save, buffer_id, bucket_count);
-    step->setStepDescription(*this);
-    return step;
-}
 
 void SaveSubqueryResultToBufferStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {

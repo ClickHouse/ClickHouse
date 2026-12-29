@@ -26,16 +26,11 @@ public:
     SaveSubqueryResultToBufferStep(
         const SharedHeader & header_,
         ColumnIdentifiers columns_to_save_,
-        UUID buffer_id_,
-        size_t exchange_bucket_count_ = 0);
+        UUID buffer_id_);
 
     [[nodiscard]] String getName() const override { return "SaveSubqueryResultToBuffer"; }
 
     [[nodiscard]] QueryPlanStepPtr clone() const override { return std::make_unique<SaveSubqueryResultToBufferStep>(*this); }
-
-    /// The same step for a distributed plan, where an exchange with `bucket_count` buckets carries the rows.
-    /// An exchange does not keep the order of the rows.
-    [[nodiscard]] std::unique_ptr<SaveSubqueryResultToBufferStep> cloneForExchange(size_t bucket_count) const;
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
@@ -46,13 +41,9 @@ public:
 
     [[nodiscard]] const UUID & getBufferId() const { return buffer_id; }
 
-    /// Zero if no exchange is chosen for the rows.
-    [[nodiscard]] size_t getExchangeBucketCount() const { return exchange_bucket_count; }
-
 private:
     ColumnIdentifiers columns_to_save;
     UUID buffer_id;
-    size_t exchange_bucket_count;
 };
 
 }

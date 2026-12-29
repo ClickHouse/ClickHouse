@@ -48,7 +48,6 @@
 #include <Processors/QueryPlan/ScatterExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
-#include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
@@ -56,6 +55,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
 #include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
@@ -148,7 +148,7 @@ std::optional<PreformattedMessage> getReasonColumnDefaultsCannotBeShipped(
 /// connection: its callback holds the connection's protocol version and codec. A `ReadFromMergeTree`
 /// is serialized specially as a bucketed worker read, and a logical exchange becomes a stage
 /// boundary and is never serialized itself, so the generic `isSerializable` answer does not apply
-/// to those two, nor to the steps of a common subplan result, which the cutter replaces with an exchange.
+/// to those two, nor to the steps of a common subplan result, which a distributed plan replaces with an exchange.
 std::optional<PreformattedMessage> getReasonStepUnsupportedForRemoteExecution(const IQueryPlanStep & step)
 {
 
@@ -1690,16 +1690,14 @@ MapWithMemoryTracking<UUID, SharedResultExchange> reserveSharedResultExchanges(Q
     UInt32 next_id = 0;
     for (const auto * node : preorder | std::views::reverse)
     {
-        const auto * writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(node->step.get());
+        const auto * writer = typeid_cast<const CommonBufferExchangeStep *>(node->step.get());
         if (!writer)
             continue;
-        if (writer->getExchangeBucketCount() == 0)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The writer of the common subplan result {} has no bucket count", writer->getBufferId());
         SharedResultExchange exchange;
         exchange.id = next_id++;
         exchange.exchange_name = "exchange_" + std::to_string(exchange.id);
         exchange.stage_name = "stage_" + std::to_string(exchange.id);
-        exchange.bucket_count = writer->getExchangeBucketCount();
+        exchange.bucket_count = writer->getResultBucketCount();
         exchange.header = writer->getOutputHeader();
         if (!exchanges.emplace(writer->getBufferId(), std::move(exchange)).second)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {}", writer->getBufferId());
@@ -1952,9 +1950,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
 
                 const auto * exchange_step = dynamic_cast<const LogicalExchangeStep *>(frame.node->step.get());
                 /// The writer of a common subplan result is always cut: its readers read the result from files.
-                const auto * result_writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(frame.node->step.get());
+                const auto * result_writer = typeid_cast<const CommonBufferExchangeStep *>(exchange_step);
 
-                if (result_writer || (exchange_step && !optimization_settings.distributed_plan_single_stage))
+                if (exchange_step && (result_writer || !optimization_settings.distributed_plan_single_stage))
                 {
                     if (frame.shards_are_copies)
                         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -1972,7 +1970,6 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                         exchange_description.id = shared_result->id;
                         /// The readers start after the writer finished, which only a `Persisted` exchange gives.
                         exchange_description.kind = ExchangeDescription::Kind::Persisted;
-                        exchange_description.destination_bucket_count = shared_result->bucket_count;
                     }
                     else
                     {
@@ -1981,8 +1978,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                         ++exchange_id;
                         exchange_description.kind = optimization_settings.distributed_plan_force_exchange_kind == "Persisted" ?
                             ExchangeDescription::Kind::Persisted : ExchangeDescription::Kind::Streaming;
-                        exchange_description.destination_bucket_count = exchange_step->getResultBucketCount();
                     }
+                    exchange_description.destination_bucket_count = exchange_step->getResultBucketCount();
                     const String stage_name = "stage_" + std::to_string(exchange_description.id);
                     exchange_description.source_bucket_count = frame.list_of_shards.size();
                     exchange_description.exchange_step_name = frame.node->step->getName();
@@ -1990,8 +1987,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                         exchange_description.keys = shuffle_step->getKeys();
                     else if (const auto * scatter_step = typeid_cast<const ScatterExchangeStep *>(exchange_step))
                         exchange_description.keys = scatter_step->getKeys();
-                    if (exchange_step)
-                        exchange_description.sort_description = exchange_step->getMaintainSortDescription();
+                    exchange_description.sort_description = exchange_step->getMaintainSortDescription();
 
                     distributed_plan.exchange_descriptions[exchange_description.name] = exchange_description;
 
@@ -1999,20 +1995,10 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     for (auto & [source_shard, _] : frame.list_of_shards)
                         source_shards.push_back(source_shard);
 
-                    std::pair<QueryPlanStepPtr, QueryPlanStepPtr> send_and_receive_steps;
                     if (shared_result)
-                    {
-                        /// A shuffle without keys sends each chunk to one of the buckets in turn.
-                        send_and_receive_steps.first = std::make_unique<ShuffleSendStep>(
-                            result_writer->getInputHeaders().front(), exchange_description.name, Names{}, exchange_description.destination_bucket_count);
-                        send_and_receive_steps.second = std::make_unique<ShuffleReceiveStep>(
-                            result_writer->getOutputHeader(), exchange_description.name, source_shards);
                         shared_result->source_shards = source_shards;
-                    }
-                    else
-                    {
-                        send_and_receive_steps = exchange_step->createSinkAndSourcePair(exchange_description.name, source_shards);
-                    }
+
+                    auto send_and_receive_steps = exchange_step->createSinkAndSourcePair(exchange_description.name, source_shards);
                     send_and_receive_steps.first->setStepDescription(exchange_description.name, optimization_settings.max_step_description_length);
                     send_and_receive_steps.second->setStepDescription(exchange_description.name, optimization_settings.max_step_description_length);
 
@@ -2069,7 +2055,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     current_plan = std::make_unique<QueryPlan>();
                     current_plan->addStep(std::move(send_and_receive_steps.second));
                     frame.list_of_shards = std::move(destination_stage_tasks);
-                    frame.shards_are_copies = exchange_step && typeid_cast<const BroadcastExchangeStep *>(exchange_step) != nullptr;
+                    frame.shards_are_copies = typeid_cast<const BroadcastExchangeStep *>(exchange_step) != nullptr;
                 }
                 else
                 {

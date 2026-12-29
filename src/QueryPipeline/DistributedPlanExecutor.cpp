@@ -762,7 +762,7 @@ ExchangeLookupPtr createExchangeLookup(
         LOG_DEBUG(getLogger("createExchangeLookup"), "`distributed_plan_execute_locally` setting is enabled, using in-memory queues for all exchanges");
         NameSet shared_result_exchanges;
         for (const auto & [exchange_id, exchange] : exchanges_)
-            if (exchange.exchange_step_name == "SaveSubqueryResultToBuffer")
+            if (exchange.exchange_step_name == "CommonBufferExchange")
                 shared_result_exchanges.insert(exchange_id);
         return std::make_shared<ExchangeViaChunks>(query_id, std::move(shared_result_exchanges));
     }
