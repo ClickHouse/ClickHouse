@@ -530,7 +530,10 @@ ALWAYS_INLINE inline size_t multiplyByLimb(Limb * x, size_t size, Limb multiplie
     }
 
     if (carry)
-        x[size++] = carry;
+    {
+        x[size] = carry;
+        ++size;
+    }
     return size;
 }
 
