@@ -8,7 +8,7 @@
 -- on the other hashes into different shards, and hash sharding would scatter equal keys apart, making the
 -- per-shard merge join miss the match and return fewer rows than `full_sorting_merge`.
 --
--- A plain `Dynamic` join key is rejected earlier by `TableJoin::inferJoinKeyCommonType`, but only when
+-- A plain `Dynamic` join key is rejected earlier by `predicateOperandsToCommonType`, but only when
 -- `allow_dynamic_type_in_join_keys = 0` (the default); with that compatibility setting enabled a `Dynamic`
 -- key (or a compound key containing `Dynamic`) reaches this rewrite. The optimizer must therefore skip
 -- sharding whenever a join key is (or contains) a `Dynamic` type and run a single merge join instead.
