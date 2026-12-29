@@ -2,18 +2,15 @@
 
 #if USE_AWS_S3
 
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Silk/FiberScheduler.h>
-#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
-
-#include <Poco/Exception.h>
+#include <Storages/MergeTree/checkDataPart.h>
 
 #include <algorithm>
-#include <new>
+#include <exception>
 
 namespace ProfileEvents
 {
@@ -26,12 +23,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_ALLOCATE_MEMORY;
-    extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int QUERY_WAS_CANCELLED;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int S3_ERROR;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace S3
@@ -47,17 +39,6 @@ std::chrono::seconds getBackoff(UInt64 failures)
 {
     chassert(failures > 0);
     return std::chrono::seconds(failures > 6 ? MAX_BACKOFF_SECONDS : std::min(MAX_BACKOFF_SECONDS, UInt64{1} << (failures - 1)));
-}
-
-/// Not failures of the source: they propagate as they are, and change no state.
-bool isNotFailureOfSource(std::optional<int> code)
-{
-    if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
-        return true;
-    return code
-        && (*code == ErrorCodes::QUERY_WAS_CANCELLED || *code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
-            || *code == ErrorCodes::TIMEOUT_EXCEEDED || *code == ErrorCodes::MEMORY_LIMIT_EXCEEDED
-            || *code == ErrorCodes::CANNOT_ALLOCATE_MEMORY);
 }
 
 /// Why `fetched` cannot replace the current credentials, if it cannot.
@@ -110,29 +91,18 @@ std::optional<Aws::Auth::AWSCredentials> RefreshableCredentialsProvider::fetchCr
     {
         return callFetch();
     }
-    catch (const Exception & e)
+    catch (...)
     {
-        if (isNotFailureOfSource(e.code()))
-            throw;
-        failure = Failure{.code = e.code(), .message = e.message()};
-    }
-    catch (const Poco::Exception & e)
-    {
-        if (isNotFailureOfSource(std::nullopt))
+        const int code = getCurrentExceptionCode();
+        /// Not failures of the source: they propagate as they are, and change no state.
+        if (isQueryCancellation(std::current_exception()) || isNotEnoughMemoryErrorCode(code))
             throw;
         /// Not rethrown as is: e.g. a `Poco::Net::NetException` of the source would be retried by `S3::Client` as a network
         /// error of S3.
-        failure = Failure{.code = ErrorCodes::S3_ERROR, .message = e.displayText()};
-    }
-    catch (const std::bad_alloc &)
-    {
-        throw;
-    }
-    catch (...)
-    {
-        if (isNotFailureOfSource(std::nullopt))
-            throw;
-        failure = Failure{.code = getCurrentExceptionCode(), .message = getCurrentExceptionMessage(/* with_stacktrace = */ false)};
+        failure = Failure{
+            .code = code,
+            .message = getCurrentExceptionMessage(
+                /* with_stacktrace = */ false, /* check_embedded_stacktrace = */ false, /* with_extra_info = */ false, /* with_version = */ false)};
     }
     return std::nullopt;
 }

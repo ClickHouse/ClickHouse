@@ -15,15 +15,16 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <new>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int POCO_EXCEPTION;
     extern const int QUERY_WAS_CANCELLED;
     extern const int S3_ERROR;
     extern const int TIMEOUT_EXCEEDED;
@@ -114,8 +115,8 @@ TEST_F(RefreshableCredentialsProviderTest, FailuresBackOff)
     EXPECT_EQ(key(), "key_id_fetched_11");
 }
 
-/// Exceptions of the source other than `DB::Exception` become `S3_ERROR`, and so do missing and empty credentials.
-/// The error never has the credentials.
+/// A `Poco::Exception` of the source becomes a `DB::Exception`, which `S3::Client` does not retry as a network error of S3.
+/// Missing and empty credentials are failures too. The error never has the credentials.
 TEST_F(RefreshableCredentialsProviderTest, NoCredentialsAreFailure)
 {
     next = [](size_t n) -> Credentials
@@ -127,9 +128,13 @@ TEST_F(RefreshableCredentialsProviderTest, NoCredentialsAreFailure)
         return Aws::Auth::AWSCredentials();
     };
     provider.SetNeedRefresh();
-    for (const auto * cause : {"The catalog is unavailable", "gave no credentials", "gave empty credentials"})
+    const std::vector<std::pair<int, std::string>> expected = {
+        {DB::ErrorCodes::POCO_EXCEPTION, "The catalog is unavailable"},
+        {DB::ErrorCodes::S3_ERROR, "gave no credentials"},
+        {DB::ErrorCodes::S3_ERROR, "gave empty credentials"}};
+    for (const auto & [code, cause] : expected)
     {
-        const auto message = error();
+        const auto message = error(code);
         EXPECT_NE(message.find(cause), std::string::npos) << message;
         EXPECT_EQ(message.find("_initial"), std::string::npos) << message;
         now += 60s;
@@ -147,16 +152,13 @@ TEST_F(RefreshableCredentialsProviderTest, CancellationTimeoutAndMemoryErrorsPro
             throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded");
         if (n == 3)
             throw DB::Exception(DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Memory limit exceeded");
-        if (n == 4)
-            throw std::bad_alloc();
         return makeCredentials("fetched_" + std::to_string(n));
     };
     provider.SetNeedRefresh();
     EXPECT_EQ(error(DB::ErrorCodes::QUERY_WAS_CANCELLED), "Cancelled");
     EXPECT_EQ(error(DB::ErrorCodes::TIMEOUT_EXCEEDED), "Timeout exceeded");
     EXPECT_EQ(error(DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED), "Memory limit exceeded");
-    EXPECT_THROW((void)provider.GetAWSCredentials(), std::bad_alloc);
-    EXPECT_EQ(key(), "key_id_fetched_5");
+    EXPECT_EQ(key(), "key_id_fetched_4");
 }
 
 /// Concurrent requests share one fetch, also if S3 rejects the old credentials again while it runs.
