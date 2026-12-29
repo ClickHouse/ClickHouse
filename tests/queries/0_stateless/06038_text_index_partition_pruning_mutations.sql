@@ -15,6 +15,8 @@ CREATE TABLE tab_mut_update (id UInt64, s String, v UInt8 DEFAULT 0, INDEX idx(s
 INSERT INTO tab_mut_update (id, s) VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo'), (4, 'Hello world');
 UPDATE tab_mut_update SET v = 1 WHERE id = 2 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS enable_lightweight_update = 1;
 SELECT 'lightweight_update', groupArray((id, v)) FROM (SELECT id, v FROM tab_mut_update ORDER BY id);
+ALTER TABLE tab_mut_update UPDATE v = 2 WHERE id = 4 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS mutations_sync = 2;
+SELECT 'alter_update', groupArray((id, v)) FROM (SELECT id, v FROM tab_mut_update ORDER BY id);
 
 CREATE TABLE tab_mut_repl_delete (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/06038/tab_mut_repl_delete', 'r1') PARTITION BY s ORDER BY id;
 INSERT INTO tab_mut_repl_delete VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
@@ -25,6 +27,8 @@ CREATE TABLE tab_mut_repl_update (id UInt64, s String, v UInt8 DEFAULT 0, INDEX 
 INSERT INTO tab_mut_repl_update (id, s) VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo'), (4, 'Hello world');
 UPDATE tab_mut_repl_update SET v = 1 WHERE id = 2 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS enable_lightweight_update = 1;
 SELECT 'replicated_lightweight_update', groupArray((id, v)) FROM (SELECT id, v FROM tab_mut_repl_update ORDER BY id);
+ALTER TABLE tab_mut_repl_update UPDATE v = 2 WHERE id = 4 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS mutations_sync = 2;
+SELECT 'replicated_alter_update', groupArray((id, v)) FROM (SELECT id, v FROM tab_mut_repl_update ORDER BY id);
 
 DROP TABLE tab_mut_delete;
 DROP TABLE tab_mut_update;
