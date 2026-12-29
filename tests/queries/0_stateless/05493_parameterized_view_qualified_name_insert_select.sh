@@ -120,6 +120,13 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT x FROM \`${a}.t_local\`(p = 7);
 "
 
+echo 'SELECT finds it also when the split names an Alias'
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE ${a}.src_alias ENGINE = Alias('${a}', 'src');
+    CREATE VIEW \`${a}.src_alias\` AS SELECT {p:UInt8} AS x;
+    SELECT x FROM \`${a}.src_alias\`(p = 7);
+"
+
 echo 'an unquoted v.y(...) is the view y of database v, not the view v.y'
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM v.y(p = 7)" 2>&1 | grep -o -m1 'UNKNOWN_FUNCTION'
 

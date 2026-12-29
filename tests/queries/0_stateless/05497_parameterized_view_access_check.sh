@@ -14,6 +14,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     DROP VIEW IF EXISTS v_over_pv;
     DROP TABLE IF EXISTS pv_alias;
     DROP TABLE IF EXISTS sink_alias;
+    DROP TABLE IF EXISTS \`${CLICKHOUSE_DATABASE}.sink_alias\`;
     DROP VIEW IF EXISTS pv_definer;
     DROP VIEW IF EXISTS pv_invoker;
     DROP VIEW IF EXISTS pv_sorted;
@@ -174,6 +175,22 @@ ${CLICKHOUSE_CLIENT} -m --query "
     REVOKE ALL ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${username};
 "
 
+echo "-- a hidden Alias does not hide a visible one whose name has a dot"
+${CLICKHOUSE_CLIENT} -m --query "
+    CREATE TABLE \`${CLICKHOUSE_DATABASE}.sink_alias\` ENGINE = Alias('pv_definer');
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.\`${CLICKHOUSE_DATABASE}.sink_alias\`, SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${username};
+"
+as_user "SELECT * FROM \`${CLICKHOUSE_DATABASE}.sink_alias\`(secret_param = 3) ORDER BY 1 FORMAT TSV"
+echo "-- once the user sees it, the name db.table wins"
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.sink_alias TO ${username}"
+expect_denied "SELECT * FROM \`${CLICKHOUSE_DATABASE}.sink_alias\`(secret_param = 3)"
+${CLICKHOUSE_CLIENT} -m --query "
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.sink_alias FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.\`${CLICKHOUSE_DATABASE}.sink_alias\` FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${username};
+    DROP TABLE \`${CLICKHOUSE_DATABASE}.sink_alias\`;
+"
+
 echo "-- a SQL SECURITY DEFINER view reads the parameterized view as its definer"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_over_pv TO ${username}"
 as_user "SELECT count() FROM v_over_pv"
@@ -185,6 +202,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     DROP VIEW IF EXISTS v_over_pv;
     DROP TABLE IF EXISTS pv_alias;
     DROP TABLE IF EXISTS sink_alias;
+    DROP TABLE IF EXISTS \`${CLICKHOUSE_DATABASE}.sink_alias\`;
     DROP VIEW IF EXISTS pv_definer;
     DROP VIEW IF EXISTS pv_invoker;
     DROP VIEW IF EXISTS pv_sorted;

@@ -33,6 +33,8 @@ x	UInt8
 1
 SELECT finds it also when the split names a table that is not a parameterized view
 7
+SELECT finds it also when the split names an Alias
+7
 an unquoted v.y(...) is the view y of database v, not the view v.y
 UNKNOWN_FUNCTION
 the query tree keeps the name of the view v.y in one part

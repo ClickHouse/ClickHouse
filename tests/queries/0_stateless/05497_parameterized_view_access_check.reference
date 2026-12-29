@@ -54,6 +54,11 @@ denied
 ACCESS_DENIED
 -- LATERAL over an Alias of a view needs access to the view too
 denied
+-- a hidden Alias does not hide a visible one whose name has a dot
+1	a
+2	b
+-- once the user sees it, the name db.table wins
+denied
 -- a SQL SECURITY DEFINER view reads the parameterized view as its definer
 2
 ok
