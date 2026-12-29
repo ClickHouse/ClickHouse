@@ -116,8 +116,14 @@ StoragePtr StorageAlias::resolveChain(
 
         if (alias_ids)
             alias_ids->push_back(alias->getStorageID());
-        /// As in `read`, the target is looked up only once the user may see it.
-        storage = query_context ? alias->getTargetTable(TargetAccess{query_context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
+        /// The target is looked up only once the user may see it. The error names the alias, because the user may be unable
+        /// to see its definition.
+        if (query_context && !alias->isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges to access the table that {} points to",
+                alias->getStorageID().getNameForLogs());
+        storage = query_context ? alias->getTargetTable() : alias->tryGetTargetTable();
     }
 
     return storage;

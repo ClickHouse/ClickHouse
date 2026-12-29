@@ -71,6 +71,12 @@ $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias_oute
 $CLICKHOUSE_CLIENT -m -q "REVOKE SELECT ON $db.join_table_alias FROM $user; GRANT SHOW TABLES ON $db.join_table_alias TO $user;"
 $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias_outer', 'secret', 1); -- { serverError ACCESS_DENIED }"
 
+# The error names the alias, not a table that the user cannot see.
+$CLICKHOUSE_CLIENT -m -q "REVOKE SELECT ON $db.join_table FROM $user;"
+for table in "'$db.join_table_alias'" join_table_alias_outer; do
+    $CLICKHOUSE_CLIENT --user $user -q "SELECT joinGet($table, 'secret', 1)" 2>&1 | grep -o "the table that $db\.join_table_alias\b" | uniq | sed "s/$db/db/"
+done
+
 $CLICKHOUSE_CLIENT -m -q "DROP TABLE join_table_alias_outer"
 $CLICKHOUSE_CLIENT -m -q "DROP TABLE join_table_alias"
 
