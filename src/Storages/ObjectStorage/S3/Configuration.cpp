@@ -166,8 +166,23 @@ void StorageS3Configuration::check(ContextPtr context)
 {
     validateNamespace(url.bucket);
     url.checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
     StorageObjectStorageConfiguration::check(context);
+}
+
+void StorageS3Configuration::checkHeaders(ContextPtr context, IObjectStorage & object_storage) const
+{
+    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+
+    /// The client also sends headers that are not in the definition: the `Authorization` of `gcp_oauth`, the endpoint config.
+    if (auto client = object_storage.tryGetS3StorageClient())
+    {
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+    }
 }
 
 void StorageS3Configuration::validateNamespace(const String & name) const
@@ -201,7 +216,8 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
 
     auto client = getClient(
         url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
-        is_loading_from_existing_metadata, force_anonymous_load_fallback);
+        is_loading_from_existing_metadata, force_anonymous_load_fallback,
+        is_replayed_definition || arguments_from_stored_definition);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
     if (refresh_credentials_callback)
@@ -210,7 +226,8 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         {
             return getClient(
                 url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback);
+                is_loading_from_existing_metadata, force_anonymous_load_fallback,
+                is_replayed_definition || arguments_from_stored_definition);
         };
     }
     return std::make_shared<S3ObjectStorage>(
@@ -427,7 +444,11 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
         || !s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token].value.empty();
 
     format = collection.getOrDefault<String>("format", format);
-    compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    if (collection.hasAny({"compression_method", "compression"}))
+    {
+        compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+        compression_method_user_provided = true;
+    }
     structure = collection.getOrDefault<String>("structure", "auto");
 
     s3_settings->request_settings = S3::S3RequestSettings(collection, settings, /* validate_settings */ true);
@@ -926,7 +947,10 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         compression_method_value.has_value())
     {
         compression_method = compression_method_value.value();
+        compression_method_user_provided = true;
     }
+    if (auto it = key_value_args.find("compression"); it != key_value_args.end())
+        it->second.tryGet(ignored_compression_argument);
 
     if (auto partition_strategy_value = getFromPositionOrKeyValue<String>("partition_strategy", args, engine_args_to_idx, key_value_args);
         partition_strategy_value.has_value())

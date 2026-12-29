@@ -3,6 +3,7 @@
 -- Requires Parquet and `IcebergLocal` (USE_AVRO).
 -- A Parquet `LIST` or `MAP` used as a `MAP` key is read as `Array` or `Map`: https://github.com/ClickHouse/ClickHouse/issues/130000
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET engine_file_truncate_on_insert = 1;
 
 INSERT INTO FUNCTION file(currentDatabase() || '_map_keys.parquet')

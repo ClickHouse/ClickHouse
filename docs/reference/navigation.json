@@ -183,6 +183,7 @@
                 "reference/statements/select/replace_modifier",
                 "reference/statements/select/sample",
                 "reference/statements/select/shuffle",
+                "reference/statements/select/streaming",
                 "reference/statements/select/union",
                 "reference/statements/select/where",
                 "reference/statements/select/with"
@@ -686,6 +687,7 @@
                 "reference/functions/aggregate-functions/sumMapWithOverflow",
                 "reference/functions/aggregate-functions/sumWithOverflow",
                 "reference/functions/aggregate-functions/theilsU",
+                "reference/functions/aggregate-functions/timeSeriesAvg",
                 "reference/functions/aggregate-functions/timeSeriesAvgToGrid",
                 "reference/functions/aggregate-functions/timeSeriesBottomKMasks",
                 "reference/functions/aggregate-functions/timeSeriesChangesToGrid",
