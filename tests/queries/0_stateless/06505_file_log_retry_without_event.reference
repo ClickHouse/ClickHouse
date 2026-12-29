@@ -1,0 +1,9 @@
+-- failed: the destination has too many parts, then the limit is raised
+1
+2
+-- skipped: a direct SELECT still reads when the view is attached, then it is killed
+60
+-- read: a failed round that has read a record is repeated only after a file changes
+1
+-- backoff: the wait grows while the cause stays
+1
