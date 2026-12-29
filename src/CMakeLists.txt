@@ -138,6 +138,8 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         Functions/checkHyperscanRegexp.cpp
         Functions/CastOverloadResolver.cpp
         Functions/FunctionsConversion.cpp
+        Functions/FunctionsConversionCastToDateTime.cpp
+        Functions/FunctionsConversionCastToNumber.cpp
         Functions/extractTimeZoneFromFunctionArguments.cpp
         Functions/GatherUtils/createArraySource.cpp
         Functions/GatherUtils/createValueSource.cpp

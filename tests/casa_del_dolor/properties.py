@@ -2992,6 +2992,8 @@ keeper_settings = {
         "snapshot_zstd_compression_level": lambda: random.choice(
             [-5, -1, 1, 3, 9, 19, 22]
         ),
+        # Used with `compress_snapshots_with_zstd_format` and `snapshot_nodes_per_chunk`; 0 is the window of the level
+        "snapshot_zstd_window_log": lambda: random.choice([0, 10, 19, 21, 23, 25, 27]),
         "snapshots_to_keep": threshold_generator(0.2, 0.2, 0, 5),
         "sorted_file_uncompressed_size": threshold_generator(
             0.2, 0.2, 4 * 1024 * 1024, 128 * 1024 * 1024, 27
