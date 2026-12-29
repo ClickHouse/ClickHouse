@@ -429,12 +429,10 @@ void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Log
     // Global logging level (it can be overridden for specific loggers).
     logger.setLevel(max_log_level);
 
-    // Set level to all already created loggers
-    DB::Strings names;
-
-    logger.root().names(names);
-    for (const auto & name : names)
-        logger.root().get(name).setLevel(max_log_level);
+    // Set level to all already created loggers, in one pass under the mutex of the logger registry.
+    // Not `Poco::Logger::get` for each of them: it makes a logger owned by shared pointers permanent,
+    // so the loggers of dropped tables and finished sessions would never leave the registry.
+    Poco::Logger::setLevel(Poco::Logger::ROOT, max_log_level);
 
     logger.root().setLevel(max_log_level);
 
