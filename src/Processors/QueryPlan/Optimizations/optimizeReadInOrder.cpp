@@ -4,16 +4,20 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/Field.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -53,6 +57,11 @@
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB::Setting
+{
+extern const SettingsBool parallel_replicas_plan_based;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -229,9 +238,10 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
     if (data.read_in_order_through_join)
     {
         const IJoin * join_ptr = nullptr;
-        if (const auto * join_step = typeid_cast<const JoinStep *>(step))
+        /// A sort column above a join with private labels can have the spelling of a column of the reading step.
+        if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step && !join_step->hasPrivateLabels())
             join_ptr = join_step->getJoin().get();
-        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
+        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step); join_step && !join_step->hasPrivateLabels())
         {
             join_ptr = join_step->getJoin().get();
             /// FilledJoinStep is expected to preserve left block order, thus no need to call
@@ -241,9 +251,9 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
         if (join_ptr)
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
+            const auto & join_spec = join_ptr->getJoinSpec();
+            auto kind = join_spec.kind;
+            auto strictness = join_spec.strictness;
             /// Grace hash join scatters rows into buckets by hash, destroying the input order, so
             /// it never preserves the left stream's order. `MergeJoin` and `SpillingHashJoin`
             /// preserve it only on request: `canPreserveLeftBlockOrder` reports whether the later
@@ -352,13 +362,8 @@ bool equalsMatchesSeveralValues(
     return false;
 }
 
-/// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
-/// so that `probe IN set` fixes `probe` to a single value.
-/// Only `FutureSetFromTuple` is filled at planning time; sets from subqueries or storages are not.
-/// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
-/// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
-/// and this conversion may be non-injective, so require the key type to be the probe type
-/// (up to `LowCardinality` and `Nullable`), so that the conversion is an identity.
+/// Whether `probe IN set_node` fixes `probe` to one value: the set is already built with one element (a tuple set, or a subquery
+/// set shipped to replicas as its values), and its element type equals the type of `probe`, ignoring `LowCardinality` and `Nullable`.
 bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const ActionsDAG::Node & probe)
 {
     if (set_node.type != ActionsDAG::ActionType::COLUMN || !set_node.column)
@@ -368,21 +373,27 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!column_set)
         return false;
 
-    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
-    if (!set_from_tuple)
+    const auto & future_set = column_set->getData();
+    const auto * tuple_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+    const auto * subquery_set = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+    if (!tuple_set && !(subquery_set && subquery_set->isShippedAsValues()))
         return false;
 
-    auto set = set_from_tuple->get();
-    if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
+    auto set = future_set->get();
+    if (!set || !set->isCreated() || set->getTotalRowCount() != 1 || set->getElementsTypes().size() != 1)
         return false;
 
-    const auto & set_types = set->getDataTypes();
-    if (set_types.size() != 1)
+    auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
+    auto set_type = removeNullable(set->getElementsTypes().front());
+    /// `IN` casts the probe to a `Bool` key, which turns every non-zero value into `true`.
+    if (isBool(set_type) || !isSameType(*probe_type, *set_type))
         return false;
 
-    auto probe_type = removeLowCardinalityAndNullable(probe.result_type);
-    auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    return probe_type->equals(*set_type);
+    /// A float zero matches both signs.
+    if (!hasTypeThatCanContainFloat(probe_type))
+        return true;
+    const auto elements = tuple_set ? tuple_set->getKeyColumns() : set->getSetElements();
+    return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)
@@ -1505,6 +1516,12 @@ InputOrderInfoPtr buildInputOrderInfo(
         if (reading->isParallelReadingFromReplicas() && !find_reading_ctx.traversed_joins.empty())
             return nullptr;
 
+        /// With classic parallel replicas each replica plans the joins itself, so a merge join input that one replica sorts
+        /// may be a hash join input on another one: the coordinated read must be read the same way by all of them.
+        if (reading->isParallelReadingFromReplicas() && sorting.isSortingForMergeJoin()
+            && !reading->getContext()->getSettingsRef()[Setting::parallel_replicas_plan_based])
+            return nullptr;
+
         auto order_info = buildInputOrderFromSortDescription(
             reading,
             fixed_columns,
@@ -1536,9 +1553,9 @@ InputOrderInfoPtr buildInputOrderInfo(
                 find_reading_ctx.traversed_joins,
                 [](const IJoin * join)
                 {
-                    const auto & table_join = join->getTableJoin();
-                    const auto strictness = table_join.strictness();
-                    return table_join.kind() != JoinKind::Left
+                    const auto & join_spec = join->getJoinSpec();
+                    const auto strictness = join_spec.strictness;
+                    return join_spec.kind != JoinKind::Left
                         || (strictness != JoinStrictness::All && strictness != JoinStrictness::Any);
                 });
             if (join_requires_virtual_rows && optimization_settings.read_in_order_through_join != 2
@@ -1788,7 +1805,7 @@ bool canStopReadingEarly(const Stack & stack)
             return false;
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+            && stack[i + 1].node != node.children[0])
             return false;
     }
     return false;
@@ -2288,7 +2305,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
             /// A parallel join resizes its probe side to `max_streams`.
             const auto & join = join_step->getJoin();
             if (child->children.size() == 2 && join->pipelineType() == JoinPipelineType::FillRightFirst && !join->supportParallelJoin())
-                stack.push_back(child->children[join_step->swap_streams ? 1 : 0]);
+                stack.push_back(child->children[0]);
         }
         else if (!child->children.empty()
                  && (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step)
