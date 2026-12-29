@@ -137,6 +137,8 @@ public:
     [[nodiscard]] virtual std::optional<String> getRefreshCursor(ContextPtr, const UUID & /*view_uuid*/) const { return std::nullopt; }
     /// True when the current table snapshot has a refresh cursor that is not bound to a view.
     [[nodiscard]] virtual bool hasOnlyLegacyRefreshCursor(ContextPtr) const { return false; }
+    /// True when the current table snapshot has refresh cursors, but none that the view would resume from.
+    [[nodiscard]] virtual bool hasNoRefreshCursorOfView(ContextPtr, const UUID & /*view_uuid*/) const { return false; }
 
     virtual void modifyFormatSettings(FormatSettings &, const Context &) const {}
 

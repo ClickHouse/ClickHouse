@@ -624,6 +624,12 @@ bool IcebergMetadata::hasOnlyLegacyRefreshCursor(ContextPtr local_context) const
     return state.first && DB::hasOnlyLegacyRefreshCursor(state.first->refresh_cursors);
 }
 
+bool IcebergMetadata::hasNoRefreshCursorOfView(ContextPtr local_context, const UUID & view_uuid) const
+{
+    auto state = getRelevantState(local_context);
+    return state.first && DB::hasNoRefreshCursorOfView(state.first->refresh_cursors, view_uuid);
+}
+
 IcebergDataSnapshotPtr
 IcebergMetadata::getIcebergDataSnapshot(const IcebergMetadataFilesCacheCellPtr & metadata_cell, Int64 snapshot_id, ContextPtr local_context) const
 {

@@ -125,6 +125,7 @@ public:
 
     std::optional<String> getRefreshCursor(ContextPtr local_context, const UUID & view_uuid) const override;
     bool hasOnlyLegacyRefreshCursor(ContextPtr local_context) const override;
+    bool hasNoRefreshCursorOfView(ContextPtr local_context, const UUID & view_uuid) const override;
 
     IcebergHistory getHistory(ContextPtr local_context) const;
     IcebergMetadataLogEntries getMetadataLogEntries(ContextPtr local_context) const;

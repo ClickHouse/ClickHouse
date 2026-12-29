@@ -68,6 +68,11 @@ bool hasOnlyLegacyRefreshCursor(const std::map<String, String> & cursors)
     return cursors.size() == 1 && cursors.contains(Iceberg::f_refresh_cursor);
 }
 
+bool hasNoRefreshCursorOfView(const std::map<String, String> & cursors, const UUID & view_uuid)
+{
+    return !cursors.empty() && !selectRefreshCursor(cursors, view_uuid).has_value();
+}
+
 namespace
 {
 

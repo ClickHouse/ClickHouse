@@ -352,17 +352,27 @@ StorageMaterializedView::StorageMaterializedView(
                 "CREATE OR REPLACE and REPLACE are not supported for incremental refreshable materialized views");
         validateIncrementalDefinition(select.select_query, mv_db_context);
 
-        /// A new view cannot tell the cursor of another view from its own, and would skip source rows.
-        if (mode == LoadingStrictnessLevel::CREATE && !has_inner_table)
+        if ((mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::RESTORE) && !has_inner_table)
         {
             auto target = DatabaseCatalog::instance().tryGetTable(to_table_id, mv_db_context);
-            if (auto * object_storage = target ? castStorage<StorageObjectStorage>(target, DeferredTable::Load).get() : nullptr;
-                object_storage && object_storage->isTransactionalRefreshTarget() && object_storage->hasOnlyLegacyRefreshCursor(mv_db_context))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Cannot create incremental refreshable materialized view {}: its target {} has a refresh cursor of another view "
-                    "that is not bound to that view, so the new view would resume from it. "
-                    "That view stores its own cursor at its next refresh that appends rows",
-                    table_id_.getFullTableName(), to_table_id.getFullTableName());
+            auto * object_storage = target ? castStorage<StorageObjectStorage>(target, DeferredTable::Load).get() : nullptr;
+            if (object_storage && object_storage->isTransactionalRefreshTarget())
+            {
+                /// A new view cannot tell the cursor of another view from its own, and would skip source rows.
+                if (mode == LoadingStrictnessLevel::CREATE && object_storage->hasOnlyLegacyRefreshCursor(mv_db_context))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Cannot create incremental refreshable materialized view {}: its target {} has a refresh cursor of another view "
+                        "that is not bound to that view, so the new view would resume from it. "
+                        "That view stores its own cursor at its next refresh that appends rows",
+                        table_id_.getFullTableName(), to_table_id.getFullTableName());
+
+                /// A restored view has a new UUID, so it would not find its cursor and would append its source again.
+                if (mode == LoadingStrictnessLevel::RESTORE && object_storage->hasNoRefreshCursorOfView(mv_db_context, table_id_.uuid))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Cannot restore incremental refreshable materialized view {}: its target {} has refresh cursors of other views only, "
+                        "so the restored view would append all rows of its source again",
+                        table_id_.getFullTableName(), to_table_id.getFullTableName());
+            }
         }
     }
 
