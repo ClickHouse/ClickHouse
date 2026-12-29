@@ -7,6 +7,7 @@
 #include <Interpreters/AdaptiveSet/Builders/Builds/BitmapSetBuild.h>
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Prefilter/RepeatFilter.h>
+#include <Interpreters/AdaptiveSet/Prefilter/SharedKeyCache.h>
 #include <Interpreters/AdaptiveSet/Builders/Builds/DiskSetBuild.h>
 #include <Interpreters/AdaptiveSet/Utils/DistinctKeyEstimator.h>
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintEncoding.h>
@@ -96,9 +97,12 @@ void addChange(std::atomic<size_t> & total, size_t before, size_t after)
 template <typename Key, typename Hashes>
 class AdaptiveSetBuilder final : public AdaptiveSetBuilderBase
 {
+    using Cache = SharedKeyCache<Key, Hashes>;
+
 public:
     AdaptiveSetBuilder(SetPtr set_, FingerprintEncoding encoding_, size_t num_streams, size_t max_build_workers_)
         : AdaptiveSetBuilderBase(std::move(set_), std::move(encoding_), max_build_workers_)
+        , shared_cache(num_streams, log)
         , streams(num_streams)
     {
     }
@@ -144,6 +148,7 @@ public:
         routeHeldStreams();
         if (spilling.load(std::memory_order_relaxed))
             return finishSpilledInput();
+        shared_cache.finish();
 
         /// Without fingerprints, every row had a `NULL` key, and `publish` leaves the set its empty table.
         BufferedFingerprintsWithStats<Key, Hashes> buffered = collectBufferedFingerprints();
@@ -191,7 +196,8 @@ public:
         /// An automatic spill drains only the stream that trips the threshold, so the buffers of the other
         /// streams stay spillable. Once the streams spill, so do the runs that they sort and the runs that
         /// wait for a write.
-        size_t bytes = buffered_bytes.load(std::memory_order_relaxed) + run_bytes.load(std::memory_order_relaxed);
+        size_t bytes = buffered_bytes.load(std::memory_order_relaxed)
+            + run_bytes.load(std::memory_order_relaxed) + shared_cache.allocatedBytes();
         if (spilling.load(std::memory_order_acquire))
             bytes += disk_set_builder->getBytesInMemoryRuns();
         if (!bytes)
@@ -245,49 +251,57 @@ private:
         Chunks chunks;
     };
 
-    /// The filter that drops the repeats of the fingerprints of a stream, and the buckets of the others, both
-    /// created by its first fingerprints. The filter keeps the keys of its local set until `finishAppending`,
-    /// so the functions below count, drain and finish the two together.
+    /// The first fingerprints create the stream's filter and buckets. Only the filter is released at
+    /// the end of the stream. Other streams can still find this stream's keys in the shared cache,
+    /// which points into the buckets for wide keys.
     struct Routed
     {
         std::unique_ptr<RepeatFilter<Key, Hashes>> filter;
         std::unique_ptr<BufferedKeys<Key, Hashes>> keys;
 
-        void append(std::span<const Key> fingerprints)
+        void append(std::span<const Key> fingerprints, Cache & cache)
         {
             if (!keys)
             {
-                filter = std::make_unique<RepeatFilter<Key, Hashes>>();
+                filter = std::make_unique<RepeatFilter<Key, Hashes>>(cache);
                 keys = std::make_unique<BufferedKeys<Key, Hashes>>();
             }
             filter->append(fingerprints, *keys);
         }
 
-        /// The bytes of the fingerprints in the buckets and in the set of the filter.
-        [[nodiscard]] size_t getByteCount() const { return keys ? keys->getByteCount() + filter->getByteCount() : 0; }
+        /// Counts the bytes in the buckets and any keys still in the local set.
+        [[nodiscard]] size_t getByteCount() const
+        {
+            return (keys ? keys->getByteCount() : 0) + (filter ? filter->getByteCount() : 0);
+        }
 
         /// Whether the stream kept no fingerprint.
-        [[nodiscard]] bool empty() const { return !keys || (!keys->getKeyCount() && !filter->getLocalDistinctCount()); }
+        [[nodiscard]] bool empty() const
+        {
+            return (!keys || !keys->getKeyCount()) && (!filter || !filter->getLocalDistinctCount());
+        }
 
-        /// A lower bound of the distinct fingerprints of the stream. The caller guarantees that it appended some.
-        [[nodiscard]] size_t getDistinctKeysLowerBound() const { return filter->getDistinctKeysLowerBound(); }
-
-        /// Moves the keys of the set of the filter to the buckets, and ends the appends.
+        /// Moves the remaining local keys to the buckets after the last append.
         void finishAppending()
         {
             if (!keys)
                 return;
             filter->finish(*keys);
+            filter.reset();
             keys->finishAppending();
         }
 
-        /// Passes every fingerprint that the stream kept to `consume`, in spans of at most `max_rows`: the keys
-        /// of the set of the filter, without a copy in the buckets, and then the buckets. The caller guarantees
-        /// that the stream kept some.
+        /// Passes the stream's fingerprints to `consume` in spans of at most `max_rows`. A spill during
+        /// input takes local keys directly, without copying them to the buckets. After `finishAppending`
+        /// only the buckets remain. The caller guarantees that the stream kept some fingerprints.
         template <typename Consume>
         void drain(size_t max_rows, Consume && consume)
         {
-            filter->drainLocalKeys(max_rows, consume);
+            if (filter)
+            {
+                filter->drainLocalKeys(max_rows, consume);
+                filter.reset();
+            }
             keys->drain(max_rows, consume);
         }
     };
@@ -456,15 +470,6 @@ private:
     void accountBufferedBytes(const Stream & stream, size_t before) { addChange(buffered_bytes, before, bufferedBytes(stream)); }
     void accountRunBytes(const Stream & stream, size_t before) { addChange(run_bytes, before, runBytes(stream)); }
 
-    void spillStreamIfNeeded(Stream & stream)
-    {
-        if (set->isSpillNeededFor(buffered_bytes.load(std::memory_order_relaxed)))
-        {
-            startSpilling("query memory exceeds the spill threshold", /*requested=*/false);
-            spillStream(stream, spill_run_bytes);
-        }
-    }
-
     /// Routes fingerprints to the buffers of the stream or to its runs. The caller holds the mutex of the
     /// stream, or no stream is active.
     void routeColumns(Stream & stream, const Columns & columns)
@@ -484,13 +489,21 @@ private:
         stream.input_fingerprints += fingerprint_data.size();
         const size_t bytes_before = bufferedBytes(stream);
         auto & routed = std::get<Routed>(stream.phase);
-        routed.append(fingerprint_data);
+        routed.append(fingerprint_data, shared_cache);
         accountBufferedBytes(stream, bytes_before);
 
         /// The distinct keys of the stream bound those of the set from below. The bytes are checked on the
         /// final form, because a bitmap can hold a key in one bit.
-        set->checkSizeLimits(routed.getDistinctKeysLowerBound(), 0);
-        spillStreamIfNeeded(stream);
+        set->checkSizeLimits(routed.filter->getDistinctKeysLowerBound(), 0);
+
+        /// Account for the current block and honor a spill before allocating the shared cache.
+        if (set->isSpillNeededFor(buffered_bytes.load(std::memory_order_relaxed)))
+        {
+            startSpilling("query memory exceeds the spill threshold", /*requested=*/false);
+            spillStream(stream, spill_run_bytes);
+        }
+        else
+            routed.filter->mergeCacheSample();
     }
 
     /// Ends the appends of `stream`: the keys in the set of its filter move to its buckets. Different streams
@@ -519,6 +532,7 @@ private:
             formatReadableSizeWithBinarySuffix(buffered_bytes.load(std::memory_order_relaxed)),
             formatReadableSizeWithBinarySuffix(std::max<Int64>(0, getCurrentQueryMemoryUsage())),
             formatReadableSizeWithBinarySuffix(set->getSpillSettings().max_bytes_before_external_set));
+        shared_cache.finish();
         disk_set_builder = set->createEmptyDiskSetBuilder(encoding.getBytes(), encoding.hasFixedSizeKeys(), requested);
         spill_run_bytes = disk_set_builder->getBytesInSortedRun(streams.size());
         spilling.store(true, std::memory_order_release);
@@ -595,6 +609,7 @@ private:
         disk_set_builder->addSortedRun(std::move(column));
     }
 
+    Cache shared_cache;
     VectorWithMemoryTracking<Stream> streams;
 
     /// The bytes of the chunks that the streams received, as the phase `Held` counts them (see

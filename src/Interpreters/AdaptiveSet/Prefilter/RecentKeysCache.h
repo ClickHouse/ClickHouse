@@ -7,25 +7,26 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 
 
 namespace DB
 {
 
-/// The keys that a stream of an `AdaptiveSetBuilder` routed last, so that the stream skips a key that it
-/// routed a moment ago (see `RepeatFilter`). The keys fall into `num_lanes` lanes by the top bits of
-/// `Hashes::hash`, and each lane holds the last two keys that entered it. A key equal to one of them is
-/// a repeat. Otherwise the key enters its lane and pushes the older key out. For example, keys of one lane
-/// that alternate as `a b a b` are repeats from the third key on.
+/// The last keys a stream checked before probing the shared cache or appending to a bucket (see
+/// `RepeatFilter`). The top bits of `Hashes::hash` divide the keys into `num_lanes` lanes. Each lane
+/// holds the last two keys that entered it. A key equal to either is a repeat. Otherwise the key enters
+/// its lane and pushes the older key out. For example, keys of one lane that alternate as `a b a b` are
+/// repeats from the third key on.
 ///
-/// The cache finds a key only when it repeats within about a thousand other keys, so the keys look it up only
-/// while its gate finds that this pays (see `RecentKeysCacheGate`).
+/// The cache usually catches repeats within about a thousand other keys. While it finds few repeats,
+/// only a sample of its lanes stays active (see `RecentKeysCacheGate`).
 template <typename Key, typename Hashes>
 class RecentKeysCache
 {
 public:
-    /// 4,096 lanes of two keys take 64 KiB of `UInt64` keys. More lanes catch repeats farther apart, and the
-    /// gate keeps the cache closed while it finds few keys, so a larger cache costs distinct keys nothing.
+    /// With two `UInt64` keys per lane, 4,096 lanes take 64 KiB. More lanes catch repeats farther apart.
+    /// When the keys are mostly distinct, the gate limits lookups to a sample of the lanes.
     static constexpr size_t lane_bits = 12;
     static constexpr size_t num_lanes = 1ULL << lane_bits;
 
@@ -34,23 +35,56 @@ public:
     /// The lane of a key whose `Hashes::hash` is `hash`.
     static size_t laneOf(UInt64 hash) { return topHashBits(hash, lane_bits); }
 
-    /// Whether `key`, whose lane is `lane`, is one of the two keys of its lane. Otherwise `key` enters the
-    /// lane in place of its older key.
-    ALWAYS_INLINE bool isRepeat(size_t lane, Key key)
+    /// While the cache is closed, each batch checks only the watched group of lanes. The gate judges
+    /// the whole batch at once, so the routing loop can keep its counters in registers.
+    class Batch
     {
-        Key * const keys = lanes.data() + lane * ways;
-        if (keys[0] == key || keys[1] == key)
-            return true;
-        keys[1] = keys[0];
-        keys[0] = key;
-        return false;
-    }
+    public:
+        explicit Batch(RecentKeysCache & cache_) : cache(cache_), open(cache.gate.isOpen()) {}
 
-    /// Whether the keys look the cache up.
-    RecentKeysCacheGate gate{num_lanes * ways};
+        /// The caller passes the lane of `key`. A miss replaces the older key of a checked lane.
+        ALWAYS_INLINE bool isRepeat(size_t lane, Key key)
+        {
+            if (!open && lane % watch_stride != cache.watched_group)
+                return false;
+            ++stats.lookups;
+            Key * const keys = cache.lanes.data() + lane * ways;
+            if (keys[0] == key || keys[1] == key)
+            {
+                ++stats.hits;
+                return true;
+            }
+            keys[1] = keys[0];
+            keys[0] = key;
+            return false;
+        }
+
+        /// A cold or empty sample switches to a group that receives keys. Varying the position lets
+        /// alternating keys supply both groups even when every chunk is the same size.
+        void finish(std::span<const Key> keys)
+        {
+            if (open)
+                cache.gate.addLookups(stats);
+            else if (cache.gate.addWatched(stats, keys.size()))
+            {
+                const Key key = keys[cache.watch_offset % keys.size()];
+                ++cache.watch_offset;
+                cache.watched_group = laneOf(Hashes::hash(key)) % watch_stride;
+            }
+        }
+
+    private:
+        RecentKeysCache & cache;
+        const bool open;
+        RecentKeysCacheLookups stats;
+    };
 
 private:
     static constexpr size_t ways = 2;
+
+    /// A closed cache checks one lane in this many, so it sees every copy of a watched key.
+    static constexpr size_t watch_stride = 64;
+    static_assert(num_lanes % watch_stride == 0);
 
     /// Gives every lane two keys of another lane, which no key of its own can match. The second key is found
     /// in steps of an odd constant with high bits set in every word. So a step changes the lane of a
@@ -73,8 +107,12 @@ private:
                 lanes[lane * ways + way] = lane == first_lane ? second : first;
     }
 
+    RecentKeysCacheGate gate{num_lanes * ways};
+
     /// The two keys of every lane, the one that entered last first.
     std::array<Key, num_lanes * ways> lanes{};
+    size_t watched_group = 0;
+    size_t watch_offset = 0;
 };
 
 }

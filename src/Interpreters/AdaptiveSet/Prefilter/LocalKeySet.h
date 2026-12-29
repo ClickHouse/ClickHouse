@@ -21,8 +21,8 @@ namespace DB
 /// - While the set is inactive, a sample of the keys tells when a set would catch them again: a sampled key
 ///   sets a bit in a small bitmap, and a key whose bit is already set counts as a repeat. When at least half
 ///   of the last `sample_keys_to_judge` sampled keys were repeats, the set is active again. For example, a
-///   stream that repeats 5,000 keys in a fixed order gives the set up after its first 4,096 keys, and the
-///   sample brings it back after about 16,000 keys.
+///   stream that cycles through 20,000 keys gives the set up after its first 4,096 distinct keys. A sample
+///   of the keys that pass both caches can bring it back on a later cycle.
 ///
 /// The set does not grow to catch repeats far apart: a set of several MiB per stream leaves the cache, and
 /// its lookups then cost more than buffering the keys.
@@ -30,7 +30,7 @@ template <typename Key, typename Hashes>
 class LocalKeySet
 {
 public:
-    /// The caller samples one key in this many while the set is inactive (see `sampleKey`).
+    /// The sample follows one of this many groups of hash lanes while the set is inactive.
     static constexpr size_t sample_rate = 64;
 
     [[nodiscard]] bool isActive() const { return active; }
@@ -76,10 +76,21 @@ public:
         set.reset();
     }
 
-    /// Takes a sampled key, whose `Hashes::hash` is `hash`, while the set is inactive. Returns true
-    /// when the sample brings the set back: it is active again, empty, with the bound of `modeled_set_bytes`.
-    ALWAYS_INLINE bool sampleKey(UInt64 hash)
+    /// Returns true when repeats in the sample bring back the set. Keep the same group for the life
+    /// of the bitmap so that all copies of a sampled key count. If a change in the input leaves that
+    /// group empty, follow a key that reached the buckets instead.
+    ALWAYS_INLINE bool sampleKey(UInt64 hash, size_t lane)
     {
+        const size_t group = lane % sample_rate;
+        if (group != sample_group) [[likely]]
+        {
+            ++unsampled_keys;
+            if (unsampled_keys < max_unsampled_keys)
+                return false;
+            restartSample();
+            sample_group = group;
+        }
+        unsampled_keys = 0;
         const size_t bit = hash % sample_bitmap_bits;
         const UInt64 mask = 1ULL << (bit % 64);
 
@@ -120,6 +131,9 @@ private:
     static constexpr size_t sample_keys_to_judge = 256;
     static constexpr size_t max_sample_distinct_keys = modeled_set_bytes / (2 * sizeof(Key)) / sample_rate;
 
+    /// A uniform stream would have supplied about 16 samples by then.
+    static constexpr size_t max_unsampled_keys = 16 * sample_rate;
+
     using Set = HashSet<Key, typename Hashes::KeyHash>;
 
     /// Doubles the bound of the full set and returns true when at least half of the `probes` keys that
@@ -158,14 +172,15 @@ private:
         }
         if (back || sample_distinct_keys >= max_sample_distinct_keys)
         {
-            std::fill(sample_bitmap.begin(), sample_bitmap.end(), 0);
-            sample_distinct_keys = 0;
+            restartSample();
+            sample_group = (sample_group + 1) % sample_rate;
         }
         return back;
     }
 
     void restartSample()
     {
+        unsampled_keys = 0;
         std::fill(sample_bitmap.begin(), sample_bitmap.end(), 0);
         sample_distinct_keys = 0;
         sample_keys = 0;
@@ -186,6 +201,8 @@ private:
     /// started over, their number, and since the last judgment the sampled keys and those that found their
     /// bit set.
     std::array<UInt64, sample_bitmap_bits / 64> sample_bitmap{};
+    size_t sample_group = 0;
+    size_t unsampled_keys = 0;
     size_t sample_distinct_keys = 0;
     size_t sample_keys = 0;
     size_t sample_repeats = 0;

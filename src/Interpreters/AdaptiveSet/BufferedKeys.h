@@ -61,10 +61,12 @@ public:
             keys.num_keys += count;
         }
 
-        /// Appends `key`, whose `Hashes::hash` is `hash`.
-        ALWAYS_INLINE void add(UInt64 hash, Key key)
+        /// Appends `key`, whose `Hashes::hash` is `hash`. Its bytes stay at this address until the bucket
+        /// is released, even as the stream appends more keys.
+        ALWAYS_INLINE const char * add(UInt64 hash, Key key)
         {
-            unalignedStore<Key>(keys.buffers.append(topHashBits(hash, route_bucket_bits), sizeof(Key)), key);
+            char * place = keys.buffers.append(topHashBits(hash, route_bucket_bits), sizeof(Key));
+            unalignedStore<Key>(place, key);
             keys.estimator.add(hash);
             ++count;
             if constexpr (tracks_bounds<Key, Hashes>)
@@ -72,10 +74,8 @@ public:
                 low = std::min(low, key);
                 high = std::max(high, key);
             }
+            return place;
         }
-
-        /// The keys added so far.
-        [[nodiscard]] size_t added() const { return count; }
 
     private:
         BufferedKeys & keys;

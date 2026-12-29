@@ -3,6 +3,7 @@
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Prefilter/LocalKeySet.h>
 #include <Interpreters/AdaptiveSet/Prefilter/RecentKeysCache.h>
+#include <Interpreters/AdaptiveSet/Prefilter/SharedKeyCache.h>
 #include <base/defines.h>
 #include <Common/PODArray.h>
 
@@ -13,29 +14,25 @@
 namespace DB
 {
 
-/// Drops the repeated keys of one stream of an `AdaptiveSetBuilder` as they arrive, in front of its
-/// `BufferedKeys`, and reads no key twice:
-/// - A key equal to the one before it is skipped. That drops the runs of equal keys that a subquery over a
-///   table sorted by the key gives.
-/// - While the keys repeat, they go into an exact set of the stream, which holds each key once and hands its
-///   keys to the buckets when it gives up (see `LocalKeySet`).
-/// - Otherwise the keys go to their buckets. On the way, a cache of the keys that the stream routed last
-///   skips a key that it routed a moment ago, while its gate finds that this pays (see `RecentKeysCache`),
-///   and a sample of the keys tells when the set would catch them again. The sampled keys are those of one
-///   lane of the cache in `LocalKeySet::sample_rate`, which look the cache up even while its gate is closed,
-///   so that the gate watches them.
-///
-/// Repeats that none of these catch reach the build, which inserts each key once. For example, 300,000 keys
-/// in random order over 100M rows leave the streams with all 100M keys.
+/// Drops repeated keys in one pass over a stream of an `AdaptiveSetBuilder`.
+/// - The stream skips adjacent repeats, such as runs from a table sorted by the key.
+/// - While keys repeat often enough, an exact `LocalKeySet` keeps each key once. When it gives up or
+///   the stream ends, the set sends its keys straight to the buckets.
+/// - Otherwise the stream checks its `RecentKeysCache` and then the `SharedKeyCache`, when enabled.
+///   Only misses reach the buckets. The final build removes any remaining repeats.
 template <typename Key, typename Hashes>
 class RepeatFilter
 {
 public:
     using Buffered = BufferedKeys<Key, Hashes>;
+    using Cache = SharedKeyCache<Key, Hashes>;
 
-    /// Appends the keys that are not repeats to `buffered`, or keeps them in the set.
+    explicit RepeatFilter(Cache & shared_cache_) : shared_cache(shared_cache_) {}
+
+    /// Routes keys to the buckets or keeps them in the local set.
     void append(std::span<const Key> keys, Buffered & buffered)
     {
+        typename Cache::Reader reader(shared_cache, sample);
         const Key * pos = keys.data();
         const Key * const end = pos + keys.size();
         while (pos != end)
@@ -43,9 +40,12 @@ public:
             if (local_keys.isActive())
                 pos = appendToLocalKeys(pos, end, buffered);
             else
-                pos = appendRouted(pos, end, buffered);
+                pos = appendRouted(pos, end, buffered, reader);
         }
     }
+
+    /// Offers the stream's sample once the builder has checked whether the buffered keys should spill.
+    void mergeCacheSample() { shared_cache.mergeSample(sample); }
 
     /// Moves the keys of the set to `buffered`. Call it before the buckets are read.
     void finish(Buffered & buffered) { moveLocalKeys(buffered); }
@@ -117,23 +117,18 @@ private:
         sink.finish();
     }
 
-    /// Appends the keys from `pos` to their buckets, past the set, up to `end` or up to the key after which
-    /// the sample brings the set back. Returns the position after the last key that it took.
-    const Key * appendRouted(const Key * pos, const Key * end, Buffered & buffered)
+    /// The exact set samples only keys that would otherwise keep accumulating in the buckets.
+    /// Counting hits in either cache could bring back a private copy in every stream.
+    const Key * appendRouted(const Key * pos, const Key * end, Buffered & buffered, typename Cache::Reader & reader)
     {
         Key previous = previousKeyBefore(pos);
         typename Buffered::Sink sink(buffered);
-        bool set_is_back = false;
-        while (pos != end && !set_is_back)
+        while (pos != end && !local_keys.isActive())
         {
-            /// The gate decides for each chunk whether all its keys look the recent keys up, or only the
-            /// sampled ones, and takes what they found after the chunk.
-            const bool open = recent_keys.gate.startChunk();
+            typename RecentKeys::Batch recent(recent_keys);
+            auto shared = reader.startBatch();
             const Key * const chunk_begin = pos;
             const Key * const chunk_end = pos + std::min(static_cast<size_t>(end - pos), RecentKeysCacheGate::chunk_keys);
-            const size_t added_before = sink.added();
-            size_t sampled_lookups = 0;
-            size_t hits = 0;
             for (; pos != chunk_end; ++pos)
             {
                 const Key key = *pos;
@@ -141,38 +136,21 @@ private:
                     continue;
                 previous = key;
 
-                /// The top bits of the hash give the lane and the bucket, and the low ones the bit of a
-                /// sampled key.
                 const UInt64 hash = Hashes::hash(key);
                 const size_t lane = RecentKeys::laneOf(hash);
-                if (lane % LocalKeys::sample_rate == 0) [[unlikely]]
-                {
-                    ++sampled_lookups;
-                    const bool hit = recent_keys.isRepeat(lane, key);
-                    hits += hit;
-                    if (!hit)
-                        sink.add(hash, key);
-                    if (local_keys.sampleKey(hash))
-                    {
-                        set_is_back = true;
-                        ++pos;
-                        break;
-                    }
+                if (recent.isRepeat(lane, key) || shared.findOrInsert(hash, key, sink))
                     continue;
-                }
-                if (open && recent_keys.isRepeat(lane, key))
-                {
-                    ++hits;
-                    continue;
-                }
+
                 sink.add(hash, key);
+                if (local_keys.sampleKey(hash, lane))
+                {
+                    ++pos;
+                    break;
+                }
             }
 
-            /// Through the open cache, every key that looked it up either hit or went to its bucket.
-            if (open)
-                recent_keys.gate.addLookups({.lookups = hits + sink.added() - added_before, .hits = hits});
-            else
-                recent_keys.gate.addWatched({.lookups = sampled_lookups, .hits = hits}, static_cast<size_t>(pos - chunk_begin));
+            recent.finish({chunk_begin, pos});
+            shared.finish();
         }
         sink.finish();
         setPreviousKey(previous);
@@ -188,9 +166,9 @@ private:
     /// The most keys that the set held when it gave them up (see `getDistinctKeysLowerBound`).
     size_t max_local_distinct_count = 0;
 
-    /// The keys that the stream routed last, which it holds, and the gate that decides whether keys look them
-    /// up.
     RecentKeys recent_keys;
+    Cache & shared_cache;
+    typename Cache::Sample sample;
 };
 
 }
