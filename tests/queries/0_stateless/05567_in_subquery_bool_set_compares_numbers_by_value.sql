@@ -108,6 +108,13 @@ SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT b F
 -- A literal number other than 0 and 1 is not a `Bool`.
 SELECT true IN (2), true NOT IN (2), true IN (2, 1), (true, 1) IN ((2, 1)), ((true, 1), 2) IN (((2, 1), 2)), true IN (NULL, 2);
 
+-- A nested tuple in a literal is converted by position, and only its numbers in place of a `Bool` are checked.
+WITH tuple(CAST((2, true), 'Tuple(a UInt8, b Bool)')) AS key, tuple(CAST((2, true), 'Tuple(b UInt8, a Bool)')) AS literal
+SELECT key IN (literal), key NOT IN (literal);
+WITH tuple(CAST((true, 1), 'Tuple(a Bool, b UInt8)')) AS key, tuple(CAST((2, true), 'Tuple(b Float64, a Bool)')) AS literal
+SELECT key IN (literal), key NOT IN (literal);
+SELECT ((true, [reinterpret(toUInt8(2), 'Bool')]), 1) IN (((true, [2]), 1));
+
 -- A JOIN compares the bytes of a `Bool` in a tuple too, also through the `Set` of its exact runtime filter.
 SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS l LEFT ANTI JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) < 2) AS r ON l.t = r.t
 SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,

@@ -1,7 +1,6 @@
 #include <Analyzer/SetUtils.h>
 
 #include <Core/Block.h>
-#include <Core/ConstantValue.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -20,7 +19,6 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
-#include <Interpreters/getDateTime64CastLossMap.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
@@ -102,6 +100,31 @@ struct SetMember
 };
 using SetMembers = std::vector<SetMember>;
 
+/// Whether `converted`, a value of `from_type` converted to `to_type`, holds a number other than 0 and 1 in a `Bool`: the conversion keeps
+/// its byte, which the set would take for `true`. The elements of tuples are paired by position, as in the conversion.
+bool holdsNumberInBool(const ColumnPtr & converted, const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    if (!hasBoolThroughTuples(to_type) || converted->isNullAt(0))
+        return false;
+
+    ColumnPtr column = converted->convertToFullColumnIfLowCardinality();
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
+        column = nullable->getNestedColumnPtr();
+
+    const DataTypePtr from = removeLowCardinalityAndNullable(from_type);
+    const DataTypePtr to = removeLowCardinalityAndNullable(to_type);
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!to_tuple)
+        return column->getUInt(0) > 1 && !hasBoolThroughTuples(from);
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto & elements = assert_cast<const ColumnTuple &>(*column).getColumns();
+    for (size_t i = 0; i < elements.size(); ++i)
+        if (holdsNumberInBool(elements[i], from_tuple ? from_tuple->getElement(i) : from, to_tuple->getElement(i)))
+            return true;
+    return false;
+}
+
 /// Column-native twin of the previous `convertFieldToTypeCheckEnum`. Converts row 0 of the size-1
 /// `member` column of type `from_type` into `to_type` with `strict=true` (so values not exactly
 /// representable in `to_type` are excluded from the set - e.g. `33.33 :: Decimal(9,2)` for a
@@ -115,17 +138,8 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
     try
     {
         ColumnPtr result = convertColumnToTypeOrNull(member, from_type, to_type, {}, /*strict=*/true);
-        if (!result)
+        if (!result || holdsNumberInBool(result, from_type, to_type))
             return std::nullopt;
-
-        /// The conversion keeps a `UInt8` such as 2 as the byte of a `Bool`, which the set would take for `true`.
-        if (hasBoolThroughTuples(to_type))
-        {
-            const auto value = resolveActiveAlternative(ConstantValue{ConstantValue::wrapToColumnConst(member.getPtr()), from_type});
-            const auto loss_map = getDateTime64CastLossMap({value.getColumn(), value.getType(), ""}, to_type);
-            if (loss_map && loss_map->getBool(0))
-                return std::nullopt;
-        }
         return result;
     }
     catch (const Exception & e)
