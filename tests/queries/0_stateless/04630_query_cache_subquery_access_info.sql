@@ -8,6 +8,11 @@
 
 SET enable_analyzer = 1;
 
+-- The subquery query result cache is not used with plan-based parallel replicas
+-- (https://github.com/ClickHouse/ClickHouse/issues/131463), and with query-based parallel replicas
+-- the `QueryCacheHits` of the replicas are added to the profile events of the initial query.
+SET enable_parallel_replicas = 0;
+
 SYSTEM CLEAR QUERY CACHE;
 
 DROP TABLE IF EXISTS t_subquery_access;
