@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Poco/Net/SecureServerSocket.h>
@@ -27,6 +23,38 @@
 #include <vector>
 
 
+namespace
+{
+
+/// Writes to a peer that does not read until a write times out. Returns false if none did.
+/// Socket buffers take the first megabytes, and how many depends on the host: Linux can open
+/// a loopback connection with the send buffer already at the `tcp_wmem` maximum, 4 MiB by default.
+bool sendUntilTimeout(Poco::Net::SecureStreamSocket & socket)
+{
+    static constexpr size_t max_bytes = 256 * 1024 * 1024;
+    const std::vector<char> data(1024 * 1024, 'X');
+
+    try
+    {
+        size_t total = 0;
+        while (total < max_bytes)
+        {
+            const int sent = socket.sendBytes(data.data(), static_cast<int>(data.size()));
+            if (sent <= 0)
+                return false;
+            total += sent;
+        }
+    }
+    catch (const Poco::TimeoutException &)
+    {
+        return true;
+    }
+    return false;
+}
+
+}
+
+
 /// Test that a blocking SSL socket write throws TimeoutException
 /// when the peer stops reading and the send timeout expires.
 TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
@@ -42,7 +70,7 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
     std::atomic<bool> server_done{false};
 
     /// Server thread: accept and handshake, then sit idle (never read).
-    std::thread server_thread([&]
+    std::jthread server_thread([&]
     {
         try
         {
@@ -57,6 +85,10 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
         catch (...) {} /// Ok: server thread cleanup, test checks client-side behavior. NOLINT(bugprone-empty-catch)
     });
 
+    /// Declared after the thread so that it runs before the thread is joined, on every exit path.
+    /// Closing the listening socket also unblocks acceptConnection if the client never connected.
+    SCOPE_EXIT(server_done.store(true); server_socket.close());
+
     try
     {
         Poco::Net::SecureStreamSocket client(
@@ -65,45 +97,13 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
         /// Very short send timeout so the test doesn't wait long.
         client.setSendTimeout(Poco::Timespan(0, 200'000)); /// 200ms
 
-        /// Write enough data to fill the TCP send buffer and SSL buffer.
-        /// Typical TCP buffer is 128KB-256KB. Write 4MB to be sure.
-        std::vector<char> data(4 * 1024 * 1024, 'X');
-
-        bool got_timeout = false;
-        try
-        {
-            size_t offset = 0;
-            while (offset < data.size())
-            {
-                int sent = client.sendBytes(data.data() + offset, static_cast<int>(data.size() - offset));
-                if (sent > 0)
-                    offset += sent;
-                else
-                    break;
-            }
-        }
-        catch (const Poco::TimeoutException &)
-        {
-            got_timeout = true;
-        }
-
-        ASSERT_TRUE(got_timeout) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
+        ASSERT_TRUE(sendUntilTimeout(client)) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
     }
     catch (const Poco::Exception & e)
     {
         /// Connection setup can fail on some systems; skip gracefully.
-        /// Clean up the server thread before GTEST_SKIP returns from the function.
-        server_done.store(true);
-        server_socket.close();
-        server_thread.join();
         GTEST_SKIP() << "SSL setup failed: " << e.displayText();
     }
-
-    server_done.store(true);
-    /// Close the listening socket to unblock acceptConnection if the client
-    /// failed before connecting (e.g. SSL context error).
-    server_socket.close();
-    server_thread.join();
 }
 
 
@@ -158,27 +158,7 @@ void checkShutdownAfterSendTimeout(bool receive_timeout_before_shutdown)
     /// Very short send timeout so the test doesn't wait long.
     client->setSendTimeout(Poco::Timespan(0, 200'000)); /// 200ms
 
-    /// Write enough data to fill the TCP send buffer and SSL buffer.
-    /// Typical TCP buffer is 128KB-256KB. Write 4MB to be sure.
-    std::vector<char> data(4 * 1024 * 1024, 'X');
-
-    bool got_timeout = false;
-    try
-    {
-        size_t offset = 0;
-        while (offset < data.size())
-        {
-            int sent = client->sendBytes(data.data() + offset, static_cast<int>(data.size() - offset));
-            if (sent > 0)
-                offset += sent;
-            else
-                break;
-        }
-    }
-    catch (const Poco::TimeoutException &)
-    {
-        got_timeout = true;
-    }
+    const bool got_timeout = sendUntilTimeout(*client);
 
     /// Without a timed out write there is no unsent data left behind and nothing to test.
     ASSERT_TRUE(got_timeout) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
@@ -270,6 +250,3 @@ TEST(SSLSocketTimeout, HandshakeThrowsTimeoutOnNonSSLPeer)
 
     ASSERT_TRUE(got_timeout) << "Expected exception when SSL handshake times out against a non-SSL peer";
 }
-
-
-#endif /// USE_SSL

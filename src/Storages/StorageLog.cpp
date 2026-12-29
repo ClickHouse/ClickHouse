@@ -11,6 +11,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
+#include <Common/quoteString.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 
@@ -59,7 +60,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -78,6 +79,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int TIMEOUT_EXCEEDED;
     extern const int LOGICAL_ERROR;
     extern const int DUPLICATE_COLUMN;
@@ -144,7 +146,7 @@ private:
     /// from the underlying file stream.
     String getCacheKey(const NameAndTypePair & name_and_type_on_disk) const;
     void fillPhysicalColumns(Columns & result_columns, size_t max_rows_to_read);
-    void fillVirtualColumns(Columns & result_columns, UInt64 num_rows) const;
+    void fillVirtualColumns() const;
 
     const NamesAndTypesList physical_columns;
     const NamesAndTypesList virtual_columns;
@@ -168,7 +170,7 @@ private:
             size_t offset,
             size_t file_size,
             bool limited_by_file_size,
-            ReadSettings read_settings_)
+            const ReadSettings & read_settings_)
         {
             auto settings = read_settings_.adjustBufferSize(file_size);
             if (file_opener)
@@ -249,7 +251,7 @@ Chunk LogSource::generate()
 
     UInt64 num_rows = result_columns.empty() ? 0 : result_columns.front()->size();
     if (!result_columns.empty())
-        fillVirtualColumns(result_columns, num_rows);
+        fillVirtualColumns();
 
     if (num_rows)
         rows_read += num_rows;
@@ -318,7 +320,7 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     }
 }
 
-void LogSource::fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+void LogSource::fillVirtualColumns() const
 {
     if (!virtual_columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
@@ -567,7 +569,7 @@ void LogSink::consume(Chunk & chunk)
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -584,7 +586,7 @@ void LogSink::onFinish()
     if (done)
         return;
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -600,7 +602,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.finalize();
     streams.clear();
 
@@ -816,7 +818,7 @@ StorageLog::StorageLog(
 
     /// Enumerate data files.
     for (const auto & column : storage_metadata.getColumns().getAllPhysical())
-        addDataFiles(column);
+        addDataFiles(column, mode);
 
     /// Ensure the file checker is initialized.
     if (file_checker.empty())
@@ -856,7 +858,7 @@ VirtualColumnsDescription StorageLog::createVirtuals()
     return desc;
 }
 
-void StorageLog::addDataFiles(const NameAndTypePair & column)
+void StorageLog::addDataFiles(const NameAndTypePair & column, LoadingStrictnessLevel mode)
 {
     if (data_files_by_names.contains(column.name))
         throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Duplicate column with name {} in constructor of StorageLog.",
@@ -865,12 +867,21 @@ void StorageLog::addDataFiles(const NameAndTypePair & column)
     ISerialization::StreamCallback stream_callback = [&] (const ISerialization::SubstreamPath & substream_path)
     {
         String data_file_name = ISerialization::getFileNameForStream(column, substream_path, {});
+
+        /// The value of `NAME_MAX`, which MinGW does not define.
+        static constexpr size_t max_file_name_length = 255;
+        String full_name = data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
+        if (mode == LoadingStrictnessLevel::CREATE && full_name.size() > max_file_name_length)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of a file name is {}, but the file {} of column {} has length {}",
+                max_file_name_length, full_name, backQuote(column.name), full_name.size());
+
         if (!data_files_by_names.contains(data_file_name))
         {
             DataFile & data_file = data_files.emplace_back();
             data_file.name = data_file_name;
             data_file.path = table_path + data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
-            data_file.index = num_data_files++;
+            data_file.index = num_data_files;
+            ++num_data_files;
             data_files_by_names.emplace(data_file_name, nullptr);
         }
     };
@@ -1469,6 +1480,7 @@ void registerStorageLog(StorageFactory & factory)
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
     };
 

@@ -14,15 +14,12 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <base/IPv4andIPv6.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <Common/TargetSpecific.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Common/Crypto/OpenSSLInitializer.h>
-#endif
+#include <Common/Crypto/OpenSSLInitializer.h>
 
 /// Not tied to USE_X86_64_MULTITARGET_CODE: the AVX2 kernel below is compiled whenever the build target has
 /// AVX2, which is independent of whether multi-target dispatch is on.
@@ -30,7 +27,7 @@
 #include <immintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #include <arm_neon.h>
 #endif
 
@@ -40,7 +37,7 @@
 #include <memory>
 #include <base/sanitizer_defs.h>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #define USE_MD5_AARCH64_ASIMD 1
 #else
 #define USE_MD5_AARCH64_ASIMD 0
@@ -940,10 +937,8 @@ class FunctionMD5 : public TargetSpecific::Default::FunctionMD5Impl
 public:
     explicit FunctionMD5([[maybe_unused]] ContextPtr context)
     {
-#if USE_SSL
         if (OpenSSLInitializer::instance().isFIPSEnabled())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} is not available in FIPS mode", name);
-#endif
 
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))

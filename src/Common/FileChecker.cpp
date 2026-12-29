@@ -13,7 +13,7 @@
 #include <IO/ReadHelpers.h>
 #include <base/JSON.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace fs = std::filesystem;
@@ -115,7 +115,7 @@ size_t FileChecker::getFileSize(const String & full_file_path) const
 size_t FileChecker::getTotalSize() const
 {
     size_t total_size = 0;
-    for (auto size : map | boost::adaptors::map_values)
+    for (auto size : map | std::views::values)
         total_size += size;
     return total_size;
 }

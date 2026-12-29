@@ -16,18 +16,14 @@
 
 #include <Poco/ConsoleChannel.h>
 #include <Poco/Logger.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/URI.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
 
 #include <zstd.h>
 
@@ -55,7 +51,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_BLOCK_SIGNAL;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 }
@@ -134,7 +129,8 @@ Options parseOptions(int argc, char ** argv)
         {
             if (i + 1 >= argc)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} requires a value", arg);
-            return argv[++i];
+            ++i;
+            return argv[i];
         };
         auto positive = [&]() -> unsigned
         {
@@ -284,10 +280,6 @@ public:
     {
         if (uri.getScheme() != "http" && uri.getScheme() != "https")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The URL must start with http:// or https://, got '{}'", options.url);
-#if !USE_SSL
-        if (uri.getScheme() == "https")
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS is not supported: the agent is built without SSL");
-#endif
 
         /// `Poco::URI` keeps an empty path for a URL like `https://host:8443`, and the request target
         /// would then start with `?`, while HTTP requires it to start with `/`.
@@ -393,7 +385,6 @@ private:
         if (session)
             return *session;
 
-#if USE_SSL
         if (uri.getScheme() == "https")
         {
             Poco::Net::Context::Ptr context = new Poco::Net::Context(
@@ -401,7 +392,6 @@ private:
             session = std::make_unique<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), context);
         }
         else
-#endif
             session = std::make_unique<Poco::Net::HTTPClientSession>(uri.getHost(), uri.getPort());
 
         session->setTimeout(Poco::Timespan(30, 0));
@@ -428,16 +418,17 @@ private:
 
         auto & http = getSession();
         Stopwatch watch;
-        http.sendRequest(request).write(compressed.data(), static_cast<std::streamsize>(compressed.size()));
+        Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
+        request_body.write(compressed.data(), compressed.size());
+        request_body.finish();
 
         Poco::Net::HTTPResponse response;
-        auto & response_body = http.receiveResponse(response);
+        Poco::Net::HTTPResponseBodyReader response_body(http, http.receiveResponseHeaders(response));
         std::string body;
-        Poco::StreamCopier::copyToString(response_body, body);
-        /// A premature end of a chunked or fixed-length body is reported by the stream state, not by an exception.
-        if (response_body.bad())
-            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-                "The response from the server is incomplete (HTTP {}): {}", static_cast<int>(response.getStatus()), body);
+        /// A premature end of a chunked or fixed-length body is an exception of the reader.
+        char buffer[8192];
+        while (size_t size = response_body.read(buffer, sizeof(buffer)))
+            body.append(buffer, size);
 
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
@@ -529,7 +520,7 @@ int run(int argc, char ** argv)
         return 0;
     }
 
-    Poco::Logger::root().setChannel(new Poco::ConsoleChannel(std::cerr));
+    Poco::Logger::root().setChannel(new Poco::ConsoleChannel);
     Poco::Logger::root().setLevel(options.log_level);
     auto log = getLogger("MetricsAgent");
 

@@ -169,7 +169,7 @@ public:
             test_log_level = test_log_level_env;
 
         Poco::AutoPtr<OwnPatternFormatter> pf(new OwnPatternFormatter(/*color_=*/true));
-        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr)));
+        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(test_log_level);
 
@@ -233,7 +233,7 @@ public:
         std::string prefix = "storage_configuration.disks." + name;
         auto disk = factory.create(
             name,
-            getContext().context->getConfigRef(),
+            getContext().context->getConfigRefSlow(),
             prefix,
             getContext().context,
             initialized_disks,
@@ -1185,7 +1185,6 @@ catch (...)
 }
 
 
-#if USE_SSL
 TEST_F(DiskObjectStorageTest, ReadPipelineEncrypted)
 try
 {
@@ -1235,4 +1234,3 @@ catch (...)
 {
     FAIL() << DB::getCurrentExceptionMessage(true);
 }
-#endif

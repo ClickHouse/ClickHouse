@@ -106,7 +106,17 @@ FileCacheSettings & FileCacheSettings::operator=(FileCacheSettings && settings) 
 
 bool FileCacheSettings::operator==(const FileCacheSettings & settings) const noexcept
 {
-    return *impl == *settings.impl;
+    /// Compare the values of all settings. The comparison of `BaseSettings` looks only at the changed ones,
+    /// so an implicit default would not be equal to the same value set explicitly.
+    const auto other_settings = settings.impl->all();
+    auto other_setting = other_settings.begin();
+    for (const auto & setting : impl->all())
+    {
+        if (setting != *other_setting)
+            return false;
+        ++other_setting;
+    }
+    return true;
 }
 
 ColumnsDescription FileCacheSettings::getColumnsDescription()
@@ -195,22 +205,35 @@ void FileCacheSettings::dumpToSystemSettingsColumns(
 {
     MutableColumns & res_columns = params.res_columns;
     size_t i = 0;
-    res_columns[i++]->insert(cache_name);
+    res_columns[i]->insert(cache_name);
+    ++i;
 
     for (const auto & setting : impl->all())
-        res_columns[i++]->insert(setting.getValue());
+    {
+        res_columns[i]->insert(setting.getValue());
+        ++i;
+    }
 
-    res_columns[i++]->insert(cache->isInitialized());
-    res_columns[i++]->insert(cache->getUsedCacheSize());
-    res_columns[i++]->insert(cache->getFileSegmentsNum());
+    res_columns[i]->insert(cache->isInitialized());
+    ++i;
+    res_columns[i]->insert(cache->getUsedCacheSize());
+    ++i;
+    res_columns[i]->insert(cache->getFileSegmentsNum());
+    ++i;
 
     const auto efficiency = cache->getEfficiency().getSnapshot();
-    res_columns[i++]->insert(efficiency.active_bytes);
-    res_columns[i++]->insert(efficiency.passive_bytes);
-    res_columns[i++]->insert(efficiency.idle_bytes);
-    res_columns[i++]->insert(efficiency.large_active_bytes);
-    res_columns[i++]->insert(efficiency.large_passive_bytes);
-    res_columns[i++]->insert(efficiency.large_idle_bytes);
+    res_columns[i]->insert(efficiency.active_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.passive_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.idle_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_active_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_passive_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_idle_bytes);
+    ++i;
 
     Map segments_by_size;
     Map bytes_by_size;
@@ -221,8 +244,10 @@ void FileCacheSettings::dumpToSystemSettingsColumns(
         segments_by_size.push_back(Tuple{name, buckets[bucket].segments});
         bytes_by_size.push_back(Tuple{name, buckets[bucket].bytes});
     }
-    res_columns[i++]->insert(segments_by_size);
-    res_columns[i++]->insert(bytes_by_size);
+    res_columns[i]->insert(segments_by_size);
+    ++i;
+    res_columns[i]->insert(bytes_by_size);
+    ++i;
 }
 
 void FileCacheSettings::loadFromConfig(
@@ -262,7 +287,7 @@ void FileCacheSettings::loadFromConfig(
             (*this)[FileCacheSetting::path] = pathToGenericString(pathFromString(cache_path_prefix_if_relative) / pathFromString((*this)[FileCacheSetting::path].value));
         }
     }
-    else
+    else if (!default_cache_path.empty())
     {
         (*this)[FileCacheSetting::path] = default_cache_path;
     }

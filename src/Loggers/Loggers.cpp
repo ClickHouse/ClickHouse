@@ -4,6 +4,7 @@
 #include <base/unit.h>
 #include <Loggers/Loggers.h>
 
+#include <Common/IO.h>
 #include <Core/Types.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnJSONPatternFormatter.h>
@@ -11,7 +12,6 @@
 #include <Loggers/OwnSplitChannel.h>
 
 #include <algorithm>
-#include <iostream>
 #include <sstream>
 
 #include <Poco/ConsoleChannel.h>
@@ -167,7 +167,9 @@ void Loggers::buildLoggers(
         if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging " << log_level_string << " to " << pathToGenericString(log_path) << ext << std::endl;
+        /// A failure to write is ignored: the server must start when its stderr is closed or full, too.
+        const auto message = fmt::format("Logging {} to {}{}\n", log_level_string, pathToGenericString(log_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         auto log_level = Poco::Logger::parseLevel(log_level_string);
         max_log_level = std::max(log_level, max_log_level);
@@ -205,7 +207,8 @@ void Loggers::buildLoggers(
         if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging errors to " << pathToGenericString(errorlog_path) << ext << std::endl;
+        const auto message = fmt::format("Logging errors to {}{}\n", pathToGenericString(errorlog_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         error_log_file = new Poco::FileChannel;
         error_log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(errorlog_path)));
@@ -429,12 +432,10 @@ void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Log
     // Global logging level (it can be overridden for specific loggers).
     logger.setLevel(max_log_level);
 
-    // Set level to all already created loggers
-    DB::Strings names;
-
-    logger.root().names(names);
-    for (const auto & name : names)
-        logger.root().get(name).setLevel(max_log_level);
+    // Set level to all already created loggers, in one pass under the mutex of the logger registry.
+    // Not `Poco::Logger::get` for each of them: it makes a logger owned by shared pointers permanent,
+    // so the loggers of dropped tables and finished sessions would never leave the registry.
+    Poco::Logger::setLevel(Poco::Logger::ROOT, max_log_level);
 
     logger.root().setLevel(max_log_level);
 
