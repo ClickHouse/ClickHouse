@@ -2695,7 +2695,6 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             static constexpr auto access_key_id_str = "s3.access-key-id";
             static constexpr auto secret_access_key_str = "s3.secret-access-key";
             static constexpr auto session_token_str = "s3.session-token";
-            static constexpr auto session_token_expires_at_ms_str = "s3.session-token-expires-at-ms";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
 
             String gcs_token;
@@ -2717,14 +2716,11 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
                 secret_access_key = object->get(secret_access_key_str).extract<String>();
             if (object->has(session_token_str))
                 session_token = object->get(session_token_str).extract<String>();
-            std::optional<Int64> expires_at_ms;
-            if (object->has(session_token_expires_at_ms_str) && !object->isNull(session_token_expires_at_ms_str))
-                expires_at_ms = object->getValue<Int64>(session_token_expires_at_ms_str);
             if (object->has(storage_endpoint_str))
                 storage_endpoint = object->get(storage_endpoint_str).extract<String>();
 
             LOG_DEBUG(log, "get tokens for location {}", location);
-            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token, expires_at_ms), storage_endpoint};
+            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token), storage_endpoint};
         }
         case StorageType::Azure:
         {

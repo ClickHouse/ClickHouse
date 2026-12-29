@@ -239,12 +239,9 @@ def proxy_control(node, route):
     )
 
 
-def vend_credentials(node, access_key=minio_access_key, secret_key=minio_secret_key, ttl=None):
-    """Without arguments, restores the MinIO root credentials, which have no expiration time."""
-    params = {"access_key": access_key, "secret_key": secret_key}
-    if ttl is not None:
-        params["ttl"] = ttl
-    query = urllib.parse.urlencode(params)
+def vend_credentials(node, access_key=minio_access_key, secret_key=minio_secret_key):
+    """Without arguments, restores the MinIO root credentials."""
+    query = urllib.parse.urlencode({"access_key": access_key, "secret_key": secret_key})
     proxy_control(node, f"vend?{query}")
 
 
@@ -638,36 +635,6 @@ def test_expired_vended_credentials_are_refreshed_mid_scan(started_cluster, use_
         )
         assert int(read_errors) >= 1
         assert len(json.loads(proxy_control(node, "credential_operations"))) > requests_without_refresh
-
-
-@pytest.mark.parametrize("use_v2", [0, 1])
-def test_vended_credentials_are_refreshed_before_expiration(started_cluster, use_v2):
-    node = started_cluster.instances["node1"]
-    skip_if_no_delta_kernel(node)
-    with vended_s3_delta_table(started_cluster, use_v2) as table:
-        node.query(f"INSERT INTO {table} VALUES (1, 'a'), (2, 'b')", settings=DELTA_WRITE_SETTINGS)
-
-        def count_credential_requests(ttl):
-            vend_credentials(node, ttl=ttl)
-            proxy_control(node, "reset_credential_operations")
-            query_id = uuid.uuid4().hex
-            assert node.query(f"SELECT * FROM {table} ORDER BY id", query_id=query_id) == "1\ta\n2\tb\n"
-            requests = len(json.loads(proxy_control(node, "credential_operations")))
-            node.query("SYSTEM FLUSH LOGS query_log")
-            read_errors = node.query(
-                "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
-                f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
-            )
-            assert read_errors == "0\n"
-            return requests
-
-        try:
-            requests_without_expiration = count_credential_requests(ttl=None)
-            assert count_credential_requests(ttl=3600) == requests_without_expiration
-            # Still valid, but within the default `expiration_window_seconds` of 120.
-            assert count_credential_requests(ttl=60) > requests_without_expiration
-        finally:
-            vend_credentials(node)
 
 
 @pytest.mark.parametrize("use_v2", [0, 1])

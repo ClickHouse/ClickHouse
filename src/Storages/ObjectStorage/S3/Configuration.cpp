@@ -208,7 +208,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-static std::optional<S3::ExpiringCredentials> toExpiringCredentials(const std::shared_ptr<DataLake::IStorageCredentials> & credentials)
+static std::optional<Aws::Auth::AWSCredentials> toAWSCredentials(const std::shared_ptr<DataLake::IStorageCredentials> & credentials)
 {
     if (!credentials)
         return std::nullopt;
@@ -219,12 +219,10 @@ static std::optional<S3::ExpiringCredentials> toExpiringCredentials(const std::s
     if (s3_credentials->isEmpty())
         return std::nullopt;
 
-    return S3::ExpiringCredentials{
-        .credentials = Aws::Auth::AWSCredentials(
-            Aws::String(s3_credentials->getAccessKeyId()),
-            Aws::String(s3_credentials->getSecretAccessKey()),
-            Aws::String(s3_credentials->getSessionToken())),
-        .expires_at_ms = s3_credentials->getExpiresAtMs()};
+    return Aws::Auth::AWSCredentials(
+        Aws::String(s3_credentials->getAccessKeyId()),
+        Aws::String(s3_credentials->getSecretAccessKey()),
+        Aws::String(s3_credentials->getSessionToken()));
 }
 
 ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
@@ -239,14 +237,11 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
     if (refresh_credentials_callback && !auth_settings[S3AuthSetting::access_key_id].value.empty())
     {
         credentials_provider = std::make_shared<S3::RefreshableCredentialsProvider>(
-            S3::ExpiringCredentials{
-                .credentials = Aws::Auth::AWSCredentials(
-                    Aws::String(auth_settings[S3AuthSetting::access_key_id].value),
-                    Aws::String(auth_settings[S3AuthSetting::secret_access_key].value),
-                    Aws::String(auth_settings[S3AuthSetting::session_token].value)),
-                .expires_at_ms = vended_credentials_expire_at_ms},
-            auth_settings[S3AuthSetting::expiration_window_seconds],
-            [refresh_credentials_callback] { return toExpiringCredentials((*refresh_credentials_callback)()); });
+            Aws::Auth::AWSCredentials(
+                Aws::String(auth_settings[S3AuthSetting::access_key_id].value),
+                Aws::String(auth_settings[S3AuthSetting::secret_access_key].value),
+                Aws::String(auth_settings[S3AuthSetting::session_token].value)),
+            [refresh_credentials_callback] { return toAWSCredentials((*refresh_credentials_callback)()); });
     }
 
     auto client = getClient(
