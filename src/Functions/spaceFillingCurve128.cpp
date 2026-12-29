@@ -205,22 +205,21 @@ REGISTER_FUNCTION(SpaceFillingCurve128)
         {"y", "The second coordinate.", {"(U)Int8/16/32/64", "Date", "Date32", "DateTime", "DateTime64"}},
     };
     const FunctionDocumentation::Arguments decode_arguments = {
-        {"code", "The code of a point on the curve.", {"UInt128"}},
+        {"code", "The code of a point on the curve.", {"UInt8", "UInt16", "UInt32", "UInt64", "UInt128"}},
     };
-    const FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    const FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     const FunctionDocumentation::Category category = FunctionDocumentation::Category::Encoding;
 
     factory.registerFunction<FunctionSpaceFillingCurveEncode128<Curve::Morton>>(FunctionDocumentation{
         .description = R"(
-Calculates the Morton code (Z-order) of a point with two coordinates of up to 64 bits each, as a `UInt128`.
-Unlike [`mortonEncode`](#mortonEncode), it does not truncate `UInt64` coordinates to 32 bits.
+Computes the Morton (Z-order) code of a two-dimensional point. Each coordinate can use all 64 bits.
+For unsigned coordinates below 2^32, the result equals `mortonEncode(x, y)`.
 
-A signed coordinate, such as `Int64` or `DateTime64`, is encoded with its sign bit flipped, so codes sort the
-same way as the coordinates. So the code depends on whether the type of a coordinate is signed, and
-`mortonEncode128(toInt64(5), 0)` is not equal to `mortonEncode128(toUInt64(5), 0)`. For unsigned coordinates
-below 2^32, the code is equal to `mortonEncode(x, y)`.
+The function sign-extends signed coordinates to 64 bits and flips the high bit to preserve the order
+of values along each axis. For example, `mortonEncode128(toInt64(5), 0)` and
+`mortonEncode128(toUInt64(5), 0)` give different codes.
 
-The primary key analysis supports `ORDER BY mortonEncode128(x, y)` the same way as `ORDER BY mortonEncode(x, y)`.
+With `ORDER BY mortonEncode128(x, y)`, ClickHouse can use conditions on `x` and `y` for primary key pruning.
 )",
         .syntax = "mortonEncode128(x, y)",
         .arguments = encode_arguments,
@@ -231,15 +230,14 @@ The primary key analysis supports `ORDER BY mortonEncode128(x, y)` the same way 
 
     factory.registerFunction<FunctionSpaceFillingCurveEncode128<Curve::Hilbert>>(FunctionDocumentation{
         .description = R"(
-Calculates the Hilbert curve code of a point with two coordinates of up to 64 bits each, as a `UInt128`.
-Unlike [`hilbertEncode`](#hilbertEncode), it does not return 0 for coordinates of 2^32 and above.
+Computes the Hilbert code of a two-dimensional point. Each coordinate can use all 64 bits.
+For unsigned coordinates below 2^32, the result equals `hilbertEncode(x, y)`.
 
-A signed coordinate, such as `Int64` or `DateTime64`, is encoded with its sign bit flipped, so neighboring
-coordinates have neighboring positions on the curve. So the code depends on whether the type of a coordinate is
-signed, and `hilbertEncode128(toInt64(5), 0)` is not equal to `hilbertEncode128(toUInt64(5), 0)`. For unsigned
-coordinates below 2^32, the code is equal to `hilbertEncode(x, y)`.
+The function sign-extends signed coordinates to 64 bits and flips the high bit to preserve the order
+of values along each axis. For example, `hilbertEncode128(toInt64(5), 0)` and
+`hilbertEncode128(toUInt64(5), 0)` give different codes.
 
-The primary key analysis supports `ORDER BY hilbertEncode128(x, y)` the same way as `ORDER BY hilbertEncode(x, y)`.
+With `ORDER BY hilbertEncode128(x, y)`, ClickHouse can use conditions on `x` and `y` for primary key pruning.
 )",
         .syntax = "hilbertEncode128(x, y)",
         .arguments = encode_arguments,
@@ -250,8 +248,8 @@ The primary key analysis supports `ORDER BY hilbertEncode128(x, y)` the same way
 
     factory.registerFunction<FunctionSpaceFillingCurveDecode128<Curve::Morton>>(FunctionDocumentation{
         .description = R"(
-Decodes a code of [`mortonEncode128`](#mortonEncode128) to the tuple of its two 64-bit coordinates.
-A signed coordinate is returned with its sign bit flipped.
+Returns the two `UInt64` coordinates encoded by [`mortonEncode128`](#mortonEncode128).
+For signed inputs the high bit stays flipped. For example, the coordinate for `toInt64(0)` is 2^63.
 )",
         .syntax = "mortonDecode128(code)",
         .arguments = decode_arguments,
@@ -262,8 +260,8 @@ A signed coordinate is returned with its sign bit flipped.
 
     factory.registerFunction<FunctionSpaceFillingCurveDecode128<Curve::Hilbert>>(FunctionDocumentation{
         .description = R"(
-Decodes a code of [`hilbertEncode128`](#hilbertEncode128) to the tuple of its two 64-bit coordinates.
-A signed coordinate is returned with its sign bit flipped.
+Returns the two `UInt64` coordinates encoded by [`hilbertEncode128`](#hilbertEncode128).
+For signed inputs the high bit stays flipped. For example, the coordinate for `toInt64(0)` is 2^63.
 )",
         .syntax = "hilbertDecode128(code)",
         .arguments = decode_arguments,
