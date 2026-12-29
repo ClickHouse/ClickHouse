@@ -42,3 +42,14 @@ Expression ((Project names + Projection))
               ReadFromMergeTree (RangePartitionedRead default.t_range_borders_few)
 2	300	24850
 2	300	24850
+-- 7. Bool keys: a value that the reader would get as another value is not a border
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+      Aggregating
+        Expression ((Before GROUP BY + Change column names to column identifiers))
+          ReadFromMergeTree (default.t_range_borders_bool)
+256	4096	8386560
+256	4096	8386560
+256	4096	8386560
+256	4096	8386560

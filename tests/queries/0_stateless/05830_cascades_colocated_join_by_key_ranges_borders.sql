@@ -33,6 +33,8 @@ SET param__internal_cascades_cluster_node_count = 4;
 DROP TABLE IF EXISTS t_range_borders_left;
 DROP TABLE IF EXISTS t_range_borders_right;
 DROP TABLE IF EXISTS t_range_borders_few;
+DROP TABLE IF EXISTS t_range_borders_bool;
+DROP TABLE IF EXISTS t_range_borders_bool_tuple;
 
 CREATE TABLE t_range_borders_left (key UInt64, value UInt64)
 ENGINE = MergeTree ORDER BY key SETTINGS auto_statistics_types = '', index_granularity = 8, index_granularity_bytes = '10Mi';
@@ -40,11 +42,17 @@ CREATE TABLE t_range_borders_right (key UInt64, weight UInt64)
 ENGINE = MergeTree ORDER BY key SETTINGS auto_statistics_types = '', index_granularity = 16, index_granularity_bytes = '10Mi';
 CREATE TABLE t_range_borders_few (key UInt64, value UInt64)
 ENGINE = MergeTree ORDER BY key SETTINGS auto_statistics_types = '', index_granularity = 8, index_granularity_bytes = '10Mi';
+CREATE TABLE t_range_borders_bool (key Bool, value UInt64)
+ENGINE = MergeTree ORDER BY key SETTINGS auto_statistics_types = '', index_granularity = 8, index_granularity_bytes = '10Mi';
+CREATE TABLE t_range_borders_bool_tuple (key Tuple(Bool, UInt8), value UInt64)
+ENGINE = MergeTree ORDER BY key SETTINGS auto_statistics_types = '', index_granularity = 8, index_granularity_bytes = '10Mi';
 
 -- A merge between planning and the read of a task would invalidate the planned part names.
 SYSTEM STOP MERGES t_range_borders_left;
 SYSTEM STOP MERGES t_range_borders_right;
 SYSTEM STOP MERGES t_range_borders_few;
+SYSTEM STOP MERGES t_range_borders_bool;
+SYSTEM STOP MERGES t_range_borders_bool_tuple;
 
 -- Left: two parts with keys in common, the key 700 with 400 rows (50 granules), and four small parts.
 INSERT INTO t_range_borders_left SELECT number % 1000, number FROM numbers(3000);
@@ -61,8 +69,11 @@ INSERT INTO t_range_borders_right SELECT 700, number FROM numbers(3);
 -- Two keys only: three of the four ranges are empty.
 INSERT INTO t_range_borders_few SELECT number % 2, number FROM numbers(200);
 INSERT INTO t_range_borders_few SELECT number % 2, number FROM numbers(100);
+-- `Bool` values that are stored as bytes other than 0 and 1.
+INSERT INTO t_range_borders_bool SELECT reinterpret(toUInt8(number % 256), 'Bool'), number FROM numbers(4096);
+INSERT INTO t_range_borders_bool_tuple SELECT (reinterpret(toUInt8(number % 256), 'Bool'), 1), number FROM numbers(4096);
 
-SET param__internal_join_table_stat_hints = '{"t_range_borders_left": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_right": {"cardinality": 100000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_few": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}}';
+SET param__internal_join_table_stat_hints = '{"t_range_borders_left": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_right": {"cardinality": 100000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_few": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_bool": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}, "t_range_borders_bool_tuple": {"cardinality": 1000000000, "avg_row_bytes": 32, "distinct_keys": {"key": 100000000}}}';
 -- The ranges are not equal here: one key has a large part of the rows. The network weight makes each plan with an
 -- exchange of table rows more expensive than the plan that reads by ranges.
 SET param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1000,"sequential_weight":32}';
@@ -102,6 +113,17 @@ SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s F
 SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_few GROUP BY key)
 SETTINGS make_distributed_plan = 0;
 
+SELECT '-- 7. Bool keys: a value that the reader would get as another value is not a border';
+EXPLAIN SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_bool GROUP BY key);
+SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_bool GROUP BY key);
+SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_bool GROUP BY key)
+SETTINGS make_distributed_plan = 0;
+SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_bool_tuple GROUP BY key);
+SELECT count(), sum(c), sum(s) FROM (SELECT key, count() AS c, sum(value) AS s FROM t_range_borders_bool_tuple GROUP BY key)
+SETTINGS make_distributed_plan = 0;
+
 DROP TABLE t_range_borders_left;
 DROP TABLE t_range_borders_right;
 DROP TABLE t_range_borders_few;
+DROP TABLE t_range_borders_bool;
+DROP TABLE t_range_borders_bool_tuple;

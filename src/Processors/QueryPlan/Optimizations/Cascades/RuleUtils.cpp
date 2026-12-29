@@ -15,6 +15,14 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/FieldToDataType.h>
+#include <Formats/FormatSettings.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromString.h>
+#include <Interpreters/castColumn.h>
 #include <fmt/format.h>
 #include <algorithm>
 #include <iterator>
@@ -310,6 +318,38 @@ static bool requiredKeyRangesFit(const DistributionDescription & required, const
         && std::equal(types.begin(), types.end(), reads.key_types.begin(), [](const auto & left, const auto & right) { return left->equals(*right); });
 }
 
+/// Whether the reader of a range gets this border with the same value. The border is written into the task and is a literal
+/// with a cast in the row filter (see `DistributedReadBucket::serialize` and `addLayerRangeFilterToPipe`). Both change a
+/// `Bool` that is stored as a byte other than 0 and 1. The reader would then remove rows that no other range has.
+static bool isUnchangedForReader(const VectorWithMemoryTracking<Field> & border, const DataTypes & key_types)
+{
+    const FormatSettings format_settings;
+    for (size_t i = 0; i < border.size(); ++i)
+    {
+        const auto & type = key_types[i];
+        const auto serialization = type->getDefaultSerialization();
+
+        WriteBufferFromOwnString out;
+        serialization->serializeBinary(border[i], out, format_settings);
+        ReadBufferFromString in(out.str());
+        Field read_value;
+        serialization->deserializeBinary(read_value, in, format_settings);
+
+        const auto literal_type = applyVisitor(FieldToDataType(), read_value);
+        const ColumnWithTypeAndName literal(literal_type->createColumnConst(1, read_value), literal_type, "border");
+        const auto cast_value = castColumn(literal, removeNullable(removeLowCardinality(type)));
+
+        /// Compared as column values: a `Bool` can be a number in one `Field` and a boolean in another.
+        auto values = type->createColumn();
+        values->insert(border[i]);
+        values->insert(read_value);
+        values->insert((*cast_value)[0]);
+        if (values->compareAt(0, 1, *values, 1) != 0 || values->compareAt(0, 2, *values, 1) != 0)
+            return false;
+    }
+    return true;
+}
+
 StorageLayoutFunctionPtr getLayoutFunction(
     Memo & memo, const StorageLayout & layout, size_t node_count, const DistributionDescription & required)
 {
@@ -341,6 +381,8 @@ StorageLayoutFunctionPtr getLayoutFunction(
     {
         auto split = splitIntersectingPartsRangesIntoLayers(
             std::move(all_parts), node_count, reads->key_types.size(), reads->in_reverse_order, getLogger("KeyRangeLayout"));
+        /// Any borders give correct results. With fewer of them, some nodes have nothing to read.
+        std::erase_if(split.borders, [&](const auto & border) { return !isUnchangedForReader(border, reads->key_types); });
         function = StorageLayoutFunction::createKeyRanges(reads->key_types, reads->in_reverse_order, std::move(split.borders));
     }
 
