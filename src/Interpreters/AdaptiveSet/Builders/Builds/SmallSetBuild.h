@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnVector.h>
 #include <Common/HashTable/HashSet.h>
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/AdaptiveSet/Builders/FormPlan.h>
@@ -34,10 +35,11 @@ namespace DB
 ///   of a table of 2 MiB and a pass over it;
 /// - otherwise one `HashSet` of the fingerprints (see `FingerprintEncoding`), which grows to
 ///   `cells_per_key` cells per key, as far as its cells fit half of the L2 cache and `max_bytes`,
-///   the size limit of the set. Keys with tags also get the filter of their tags, which the fill notes as it
-///   inserts their keys. When some keys have no tag, a table that could not grow so far gets a filter of
-///   their hashes, filled with the table (see `chooseHashFilter`). The filters do not count toward the
-///   limit (see `AdaptiveSet::getTotalByteCount`).
+///   the size limit of the set. Keys with tags also get the filter of their tags. When some keys have no
+///   tag, a table that could not grow so far gets a filter of their hashes (see `chooseHashFilter`). The
+///   filters do not count toward the limit (see `AdaptiveSet::getTotalByteCount`).
+/// The build records each key once as it fills the table. The filters and the explicit elements of the set
+/// use this list to avoid scanning the empty cells of a sparse table.
 /// When no row gave a key, `finish` returns null.
 template <typename Key, typename Hashes, typename ForEachColumn>
 class SmallSetBuild final : public IFormBuild
@@ -70,6 +72,8 @@ public:
             return std::nullopt;
         return std::move(*keys);
     }
+
+    ColumnPtr takeDistinctFingerprints() override { return std::move(distinct_fingerprints); }
 
     [[nodiscard]] std::string_view name() const override { return form_name; }
 
@@ -108,18 +112,17 @@ private:
         return HashFilter::choose(table.size(), cells, /*bucket_bits=*/0);
     }
 
-    /// Returns the filter of hashes of the form `plan` of the keys of `table` that have no tag, filled on
-    /// this thread.
-    static std::unique_ptr<HashFilter> fillHashFilter(const Table & table, HashFilter::Plan plan)
+    /// Fills the hash filter with the keys that have no tag.
+    static std::unique_ptr<HashFilter> fillHashFilter(std::span<const Key> distinct_keys, HashFilter::Plan plan)
     {
         using Keys = FilteredKeys<Table, Hashes>;
         auto hash_filter = std::make_unique<HashFilter>(plan);
         HashFilter::Batch batch;
-        table.forEachValue([&](Key key)
+        for (const Key key : distinct_keys)
         {
             if (!Keys::hasTag(key))
                 Keys::addToHashFilter(*hash_filter, batch, key);
-        });
+        }
         hash_filter->flush(batch);
         return hash_filter;
     }
@@ -157,15 +160,13 @@ private:
             return;
         }
 
+        auto distinct = ColumnVector<Key>::create();
+        bitmap->appendKeysTo(distinct->getData());
         auto table = std::make_unique<Table>();
-        table->reserve(bitmap->size());
-        typename Table::LookupResult it;
-        bool inserted = false;
-        bitmap->forEachValue([&](Key key) { table->emplace(key, it, inserted); });
-
-        /// Fingerprints with bounds are fixed-size keys, which carry no tags.
-        static_assert(!Hashes::has_tags);
-        finishTable(std::move(table), /*tags=*/{});
+        table->reserve(distinct->size());
+        for (const Key key : distinct->getData())
+            table->insert(key);
+        finishTable(std::move(table), std::move(distinct));
     }
 
     /// Inserts the fingerprints into a table, which counts them exactly. With bounds, dense fingerprints then
@@ -182,9 +183,8 @@ private:
         [[maybe_unused]] Key min_fingerprint = std::numeric_limits<Key>::max();
         [[maybe_unused]] Key max_fingerprint{};
 
-        /// The tags of the new keys that have one, for the filter of tags, which takes its size from the
-        /// table once it is filled.
-        [[maybe_unused]] PODArray<UInt32> tags;
+        auto distinct = ColumnVector<Key>::create();
+        auto & distinct_keys = distinct->getData();
         for_each_column([&](std::span<const Key> fingerprints)
         {
             if constexpr (tracks_bounds<Key, Hashes>)
@@ -201,11 +201,8 @@ private:
             for (const Key fingerprint : fingerprints)
             {
                 table->emplace(fingerprint, it, inserted);
-                if constexpr (Hashes::has_tags)
-                {
-                    if (inserted && FilteredKeys<Table, Hashes>::hasTag(fingerprint))
-                        tags.push_back(Hashes::tag(fingerprint));
-                }
+                if (inserted)
+                    distinct_keys.push_back(fingerprint);
             }
         });
         if (!table->size())
@@ -222,29 +219,38 @@ private:
             }
         }
 
-        finishTable(std::move(table), {tags.data(), tags.size()});
+        finishTable(std::move(table), std::move(distinct));
     }
 
-    /// Gives `table`, which holds the keys, its final size and its filters. `tags` are the tags of its keys
-    /// that have one.
-    void finishTable(std::unique_ptr<Table> table, [[maybe_unused]] std::span<const UInt32> tags)
+    /// Gives `table` its final size and filters. The caller supplies each key of the table once in `distinct`.
+    void finishTable(std::unique_ptr<Table> table, typename ColumnVector<Key>::MutablePtr distinct)
     {
         growTable(*table, max_bytes);
+        const std::span<const Key> distinct_keys{distinct->getData().data(), distinct->getData().size()};
 
         std::unique_ptr<TagFilter> tag_filter;
         if constexpr (Hashes::has_tags)
-            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), tags);
+        {
+            PODArray<UInt32> tags;
+            for (const Key key : distinct_keys)
+            {
+                if (FilteredKeys<Table, Hashes>::hasTag(key))
+                    tags.push_back(Hashes::tag(key));
+            }
+            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), {tags.data(), tags.size()});
+        }
 
         std::unique_ptr<HashFilter> hash_filter;
         if constexpr (Hashes::has_untagged_keys)
         {
             if (const HashFilter::Plan filter_plan = chooseHashFilter(*table))
             {
-                hash_filter = fillHashFilter(*table, filter_plan);
+                hash_filter = fillHashFilter(distinct_keys, filter_plan);
                 form_name = "a small set behind a filter";
             }
         }
         keys = std::make_unique<SmallSetKeys<Key, Hashes>>(std::move(table), std::move(hash_filter), std::move(tag_filter));
+        distinct_fingerprints = std::move(distinct);
     }
 
     ForEachColumn for_each_column;
@@ -255,6 +261,9 @@ private:
     /// The keys once the stage has filled them, and the name of their form. No keys when no row gave one.
     std::optional<KeysInMemory> keys;
     std::string_view form_name = "a small set";
+
+    /// A bitmap needs no separate list because it enumerates its keys in one pass over its bits.
+    ColumnPtr distinct_fingerprints;
 };
 
 }

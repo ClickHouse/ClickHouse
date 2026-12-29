@@ -786,7 +786,7 @@ const SetVariants & Set::getTable() const
     return *data;
 }
 
-void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_)
+void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_, ColumnPtr distinct_keys)
 {
     std::lock_guard lock(rwlock);
     chassert(!isCreated() && data && !data->getTotalRowCount() && !disk_set_builder);
@@ -807,7 +807,7 @@ void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_)
                 decoded.reserve(set_elements.size());
                 for (const auto & column : set_elements)
                     decoded.push_back(column->cloneEmpty());
-                adaptive_set_->decode(decoded);
+                adaptive_set_->decode(decoded, distinct_keys.get());
                 set_elements = std::move(decoded);
             });
         }

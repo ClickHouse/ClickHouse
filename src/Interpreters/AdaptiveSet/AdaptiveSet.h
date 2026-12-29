@@ -98,9 +98,10 @@ public:
     /// `NULL` key itself.
     void containsBatch(const ColumnRawPtrs & key_columns, std::span<UInt8> found) const;
 
-    /// Appends the keys to `key_columns`, one row per key. The caller guarantees that the keys are in memory
-    /// and that their fingerprints decode (see `FingerprintEncoding::canDecode`).
-    void decode(MutableColumns & key_columns) const;
+    /// Appends one row per key to `key_columns`. If the builder saved the distinct fingerprints, decoding
+    /// them directly avoids reading the keys back from the table. The caller guarantees that the keys are
+    /// in memory and their fingerprints decode (see `FingerprintEncoding::canDecode`).
+    void decode(MutableColumns & key_columns, const IColumn * distinct_fingerprints) const;
 
     /// Writes the fingerprints to `builder` in columns of at most `max_rows` fingerprints and returns an
     /// `AdaptiveSet` of the same keys in the `DiskSet` that `builder` finishes. The caller guarantees that

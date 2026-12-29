@@ -59,7 +59,7 @@ void AdaptiveSetBuilderBase::publish()
     {
         auto adaptive_set = std::make_unique<AdaptiveSet>(encoding, std::move(*keys));
         LOG_TRACE(log, "The set holds its {} keys as {}", adaptive_set->getTotalRowCount(), form_build->name());
-        set->finishWithAdaptiveSet(std::move(adaptive_set));
+        set->finishWithAdaptiveSet(std::move(adaptive_set), form_build->takeDistinctFingerprints());
     }
     else
     {

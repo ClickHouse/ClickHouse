@@ -70,9 +70,15 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
     }, std::get<KeysInMemory>(keys));
 }
 
-void AdaptiveSet::decode(MutableColumns & key_columns) const
+void AdaptiveSet::decode(MutableColumns & key_columns, const IColumn * distinct_fingerprints) const
 {
     chassert(isInMemory());
+    if (distinct_fingerprints)
+    {
+        encoding.decode(*distinct_fingerprints, key_columns);
+        return;
+    }
+
     std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
     {
         /// The decoded columns hold every key, so the fingerprints are read into one column as well.

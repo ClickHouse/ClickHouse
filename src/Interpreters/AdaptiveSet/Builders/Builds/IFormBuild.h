@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/IColumn_fwd.h>
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 
 #include <optional>
@@ -28,6 +29,9 @@ public:
 
     /// Returns the keys, or nothing when the build found no key. Call it once, after the last stage.
     [[nodiscard]] virtual std::optional<AdaptiveSetKeys> finish() = 0;
+
+    /// Returns the distinct fingerprints if the build collected them, or null. Call it once after `finish`.
+    [[nodiscard]] virtual ColumnPtr takeDistinctFingerprints() { return nullptr; }
 
     /// The name of the form in the log.
     [[nodiscard]] virtual std::string_view name() const = 0;

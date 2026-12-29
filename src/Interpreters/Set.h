@@ -185,13 +185,11 @@ public:
     /// `estimateMemoryToSpillKeys`.
     [[nodiscard]] std::unique_ptr<DiskSetBuilder> createEmptyDiskSetBuilder(size_t key_bytes, bool fixed_size_keys, bool requested) const;
 
-    /// Makes the set created with `adaptive_set_`, which holds all the keys of an adaptive build, in memory
-    /// or on disk. The caller guarantees that the set has no keys yet and that its size limits throw: they
-    /// apply to keys in memory here, which throws `SET_SIZE_LIMIT_EXCEEDED` when the keys exceed them, and
-    /// the builder of keys on disk applied them already. Explicit elements are decoded from keys in memory,
-    /// unless there are more than `max_elements_to_fill`, and the caller guarantees that they decode when the
-    /// set keeps them. Keys on disk drop the elements, as when a set spills while it is filled.
-    void finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_);
+    /// Publishes the keys of an adaptive build. The caller guarantees that the set is empty and its size
+    /// limits throw. This method checks the limits for keys in memory. The disk builder checks them on disk.
+    /// For explicit elements, the caller supplies `distinct_keys` if the build collected each key once.
+    /// Keys in memory must decode when the set keeps explicit elements. Keys on disk drop the elements.
+    void finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_, ColumnPtr distinct_keys);
 
     /// Makes the set created after an adaptive build that found no key: the set keeps its empty table. As in
     /// the ordinary build, the size limits apply to that table only when the subquery gave rows
