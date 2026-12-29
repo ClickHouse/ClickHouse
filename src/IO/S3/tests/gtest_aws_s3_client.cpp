@@ -3098,7 +3098,7 @@ struct RefreshableCredentialsTest
             response.setContentType("application/xml");
             const bool is_head = request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD;
             sendHTTPBody(response, error_status, is_head ? "" :
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + error_code + "</Code><Message>Rejected</Message></Error>");
+                R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code + "</Code><Message>Rejected</Message></Error>");
         })
         , uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt")
     {
