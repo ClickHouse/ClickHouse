@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YAML_CPP
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -140,5 +137,3 @@ clickhouse:
     ASSERT_EQ("ENGINE MergeTree", configuration->getString("clickhouse.text_log.engine"));
     ASSERT_FALSE(configuration->has("clickhouse.text_log.partition_by"));
 }
-
-#endif

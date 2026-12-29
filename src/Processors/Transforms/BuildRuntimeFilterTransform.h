@@ -49,7 +49,6 @@ private:
 
     UniqueRuntimeFilterPtr built_filter;
     ContextPtr query_context;
-    bool left_to_join_checked = false;
 
     void finish();
 };

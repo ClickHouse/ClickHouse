@@ -161,8 +161,7 @@ void NATSJetStreamConsumer::drainBeforeUnsubscribe(std::vector<String> & replies
         {
             if (!message->reply.empty())
                 (message->data.empty() ? empty_replies : replies).push_back(message->reply);
-            --pull_remaining;
-            if (pull_remaining == 0)
+            if (--pull_remaining == 0)
                 pull_outstanding = false;
         }
         else if (message->status != 100)

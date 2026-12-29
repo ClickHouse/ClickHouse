@@ -66,31 +66,23 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
             const auto & insert_query = key.query->as<const ASTInsertQuery &>();
             size_t i = 0;
 
-            res_columns[i]->insert(insert_query.formatForLogging());
-            ++i;
+            res_columns[i++]->insert(insert_query.formatForLogging());
 
             /// If query is "INSERT INTO FUNCTION" then table_id is empty.
             if (insert_query.table_id)
             {
-                res_columns[i]->insert(insert_query.table_id.getDatabaseName());
-                ++i;
-                res_columns[i]->insert(insert_query.table_id.getTableName());
-                ++i;
+                res_columns[i++]->insert(insert_query.table_id.getDatabaseName());
+                res_columns[i++]->insert(insert_query.table_id.getTableName());
             }
             else
             {
-                res_columns[i]->insertDefault();
-                ++i;
-                res_columns[i]->insertDefault();
-                ++i;
+                res_columns[i++]->insertDefault();
+                res_columns[i++]->insertDefault();
             }
 
-            res_columns[i]->insert(insert_query.format);
-            ++i;
-            res_columns[i]->insert(time_in_microseconds(first_update));
-            ++i;
-            res_columns[i]->insert(data->size_in_bytes);
-            ++i;
+            res_columns[i++]->insert(insert_query.format);
+            res_columns[i++]->insert(time_in_microseconds(first_update));
+            res_columns[i++]->insert(data->size_in_bytes);
 
             Array arr_query_id;
             Array arr_bytes;
@@ -101,10 +93,8 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
                 arr_bytes.push_back(entry->chunk.byteSize());
             }
 
-            res_columns[i]->insert(arr_query_id);
-            ++i;
-            res_columns[i]->insert(arr_bytes);
-            ++i;
+            res_columns[i++]->insert(arr_query_id);
+            res_columns[i++]->insert(arr_bytes);
         }
     }
 }

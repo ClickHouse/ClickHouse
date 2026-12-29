@@ -64,10 +64,6 @@ using TableFunctionAzureBlobCluster = TableFunctionObjectStorageCluster<AzureClu
 using TableFunctionHDFSCluster = TableFunctionObjectStorageCluster<HDFSClusterDefinition, StorageHDFSConfiguration>;
 #endif
 
-#if USE_SSH
-using TableFunctionSFTPCluster = TableFunctionObjectStorageCluster<SFTPClusterDefinition, StorageSFTPConfiguration>;
-#endif
-
 #if USE_AVRO
 using TableFunctionIcebergLocalCluster = TableFunctionObjectStorageCluster<IcebergLocalClusterDefinition, StorageLocalIcebergConfiguration, true>;
 #endif

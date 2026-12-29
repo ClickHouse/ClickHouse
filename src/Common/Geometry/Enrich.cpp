@@ -7,7 +7,6 @@
 #include <Common/Geometry/SortLikeStd.h>
 
 #include <Common/Exception.h>
-#include <Interpreters/CancellationBudget.h>
 #include <base/defines.h>
 
 #include <algorithm>
@@ -313,11 +312,10 @@ struct PositionByX
 
 /// The first of the clusters `0 ... count - 1` whose representative point is equal to the point, or -1.
 /// The representative points are in descending order of `y`, so only the last clusters can have an equal one.
-Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, const SweepPoint & point, Float64 reach, CancellationBudget * cancellation)
+Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, const SweepPoint & point, Float64 reach)
 {
     Int64 cluster = -1;
-    size_t k = count;
-    for (; k > 0; --k)
+    for (size_t k = count; k > 0; --k)
     {
         const ClusterSeed & seed = seeds[k - 1];
         if (seed.y - point.y > reach)
@@ -325,7 +323,6 @@ Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, co
         if (approximatelyEquals(seed.x, seed.y, point.x, point.y))
             cluster = static_cast<Int64>(k - 1);
     }
-    charge(cancellation, count - k);
     return cluster;
 }
 
@@ -366,7 +363,7 @@ void makeClusters(size_t cluster_count, ScratchVector<UInt64, 64> & memberships,
 /// With a `y` that is not a number the comparison of the sort is not an ordering (the order is what `std::sort` makes
 /// of it, and the turns are not from top to bottom then), and the difference of two `y` is not a number, so
 /// the search does not stop at such a turn and goes on to the turns after it.
-void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns, TurnClusters & clusters, CancellationBudget * cancellation)
+void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns, TurnClusters & clusters)
 {
     sortLikeStd(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; });
 
@@ -390,8 +387,7 @@ void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns
     for (size_t i = 0; i < size; ++i)
     {
         const SweepPoint & first = points[i];
-        size_t j = i + 1;
-        for (; j < size; ++j)
+        for (size_t j = i + 1; j < size; ++j)
         {
             const SweepPoint & second = points[j];
             if (first.y - second.y > max_distance)
@@ -403,13 +399,11 @@ void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns
             size_t cluster = 0;
             while (cluster < seeds.size() && !approximatelyEquals(seeds[cluster].x, seeds[cluster].y, first.x, first.y))
                 ++cluster;
-            charge(cancellation, cluster);
             if (cluster == seeds.size())
                 seeds.push_back(ClusterSeed{first.x, first.y});
             add_to_cluster(static_cast<Int64>(cluster), i);
             add_to_cluster(static_cast<Int64>(cluster), j);
         }
-        charge(cancellation, j - i);
     }
 
     makeClusters(seeds.size(), memberships, turns, clusters);
@@ -433,7 +427,7 @@ void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns
 /// Boost.Geometry compares every turn to all turns that are less than 0.01 below it, and looks for the cluster
 /// among all clusters. Here a turn is compared only to the turns that can be equal to it, which gives the same,
 /// if the coordinates are finite and the tolerance of the equality is as well; otherwise see `getClustersStepByStep`.
-void getClusters(Turns & turns, TurnClusters & clusters, CancellationBudget * cancellation)
+void getClusters(Turns & turns, TurnClusters & clusters)
 {
     ScratchVector<SweepPoint, 32> points;
     bool is_finite = true;
@@ -458,7 +452,7 @@ void getClusters(Turns & turns, TurnClusters & clusters, CancellationBudget * ca
     /// What is below relies on how far apart equal points can be (`reachOfEquality`) and on the order by `y`.
     if (!is_finite || !std::isfinite(max_magnitude * approximately_equals_multiplier))
     {
-        getClustersStepByStep(points, turns, clusters, cancellation);
+        getClustersStepByStep(points, turns, clusters);
         return;
     }
 
@@ -526,7 +520,7 @@ void getClusters(Turns & turns, TurnClusters & clusters, CancellationBudget * ca
 
                     if (cluster < 0)
                     {
-                        cluster = findCluster(seeds, seeds.size(), first, reach, cancellation);
+                        cluster = findCluster(seeds, seeds.size(), first, reach);
                         if (cluster < 0)
                         {
                             cluster = static_cast<Int64>(seeds.size());
@@ -583,7 +577,6 @@ void getClusters(Turns & turns, TurnClusters & clusters, CancellationBudget * ca
                     --candidates_begin;
                 while (candidates_end != by_x.data() + run_size && candidates_end->x <= first.x + reach)
                     ++candidates_end;
-                charge(cancellation, candidates_end - candidates_begin);
 
                 Int64 cluster = -1;
                 for (const PositionByX * candidate = candidates_begin; candidate != candidates_end; ++candidate)
@@ -599,7 +592,7 @@ void getClusters(Turns & turns, TurnClusters & clusters, CancellationBudget * ca
 
                     if (cluster < 0)
                     {
-                        cluster = findCluster(seeds, clusters_before_run, first, reach, cancellation);
+                        cluster = findCluster(seeds, clusters_before_run, first, reach);
                         if (cluster < 0)
                         {
                             for (const PositionByX * other = candidates_begin; other != candidates_end; ++other)
@@ -657,7 +650,7 @@ struct StartOperation
     UInt32 turn_index;
 };
 
-void discardDuplicateStartTurns(const Sources & sources, Turns & turns, const RingOperation * operations, CancellationBudget * cancellation)
+void discardDuplicateStartTurns(const Sources & sources, Turns & turns, const RingOperation * operations)
 {
     /// A corresponding start turn has an operation on the same segment as an operation of the turn or on the next one.
     ScratchVector<StartOperation, 16> start_operations;
@@ -684,9 +677,8 @@ void discardDuplicateStartTurns(const Sources & sources, Turns & turns, const Ri
         const bool is_touch = turn.method == TurnMethod::Touch;
         auto check_start_turns_on = [&](UInt64 first_key, UInt64 last_key)
         {
-            const StartOperation * const first_candidate = std::lower_bound(start_operations.begin(), start_operations.end(), first_key,
+            const StartOperation * candidate = std::lower_bound(start_operations.begin(), start_operations.end(), first_key,
                 [](const StartOperation & item, UInt64 key) { return item.segment_key < key; });
-            const StartOperation * candidate = first_candidate;
             for (; candidate != start_operations.end() && candidate->segment_key <= last_key; ++candidate)
             {
                 Turn & start_turn = turns[candidate->turn_index];
@@ -696,7 +688,6 @@ void discardDuplicateStartTurns(const Sources & sources, Turns & turns, const Ri
                     (is_touch ? turn : start_turn).discarded = true;
                 }
             }
-            charge(cancellation, candidate - first_candidate);
         };
 
         for (size_t j = 0; j < 2; ++j)
@@ -744,7 +735,7 @@ void discardTouchInteriorAfterTouchTurns(const Sources & sources, Turns & turns,
     }
 }
 
-void discardDuplicateTurns(const Sources & sources, Turns & turns, const RingOperation * operations, CancellationBudget * cancellation)
+void discardDuplicateTurns(const Sources & sources, Turns & turns, const RingOperation * operations)
 {
     size_t start_count = 0;
     size_t touch_count = 0;
@@ -757,7 +748,7 @@ void discardDuplicateTurns(const Sources & sources, Turns & turns, const RingOpe
     }
 
     if (start_count > 0)
-        discardDuplicateStartTurns(sources, turns, operations, cancellation);
+        discardDuplicateStartTurns(sources, turns, operations);
     if (touch_count > 0 && touch_interior_count > 0)
         discardTouchInteriorAfterTouchTurns(sources, turns, operations);
 }
@@ -784,8 +775,8 @@ template <typename CS>
 class PointLocator
 {
 public:
-    PointLocator(const ArealGeometry & geometry_, size_t expected_points, CancellationBudget * cancellation_)
-        : geometry(geometry_), cancellation(cancellation_)
+    PointLocator(const ArealGeometry & geometry_, size_t expected_points)
+        : geometry(geometry_)
     {
         if constexpr (Winding<CS>::only_segments_at_x_matter)
         {
@@ -817,7 +808,6 @@ private:
             if (slab_count != 0)
                 return locateInSlab(point);
         }
-        charge(cancellation, geometry.pointCount());
         return pointInGeometry<CS>(point, geometry);
     }
 
@@ -827,7 +817,6 @@ private:
         const size_t slab = slabOf(point.x);
         const SegmentInSlab * position = segments.data() + slab_begin[slab];
         const SegmentInSlab * end = segments.data() + slab_begin[slab + 1];
-        charge(cancellation, end - position);
 
         /// The polygon whose exterior ring has the point inside, while its interior rings are looked at.
         Int64 polygon_with_point = -1;
@@ -895,7 +884,6 @@ private:
     };
 
     const ArealGeometry & geometry;
-    CancellationBudget * const cancellation;
     Known known_points[61];
     /// Zero if there is no index.
     size_t slab_count = 0;
@@ -1003,10 +991,7 @@ private:
             {
                 const auto [first, last] = slabs_of_segment(points[i - 1], points[i]);
                 for (size_t slab = first; slab <= last; ++slab)
-                {
-                    segments[slab_position[slab]] = SegmentInSlab{static_cast<UInt32>(ring), static_cast<UInt32>(i - 1)};
-                    ++slab_position[slab];
-                }
+                    segments[slab_position[slab]++] = SegmentInSlab{static_cast<UInt32>(ring), static_cast<UInt32>(i - 1)};
             }
         }
     }
@@ -1043,10 +1028,9 @@ void cleanupClusters(Turns & turns, TurnClusters & clusters)
 
 /// Marks the turns that the traversal must not use.
 template <typename CS>
-void discardTurns(OverlayType type, const Sources & sources, Turns & turns, TurnClusters & clusters, const RingOperation * operations,
-    CancellationBudget * cancellation)
+void discardTurns(OverlayType type, const Sources & sources, Turns & turns, TurnClusters & clusters, const RingOperation * operations)
 {
-    discardDuplicateTurns(sources, turns, operations, cancellation);
+    discardDuplicateTurns(sources, turns, operations);
 
     const TurnOperationType target_operation = type == OverlayType::Union ? TurnOperationType::Union : TurnOperationType::Intersection;
     const TurnOperationType opposite_operation = type == OverlayType::Union ? TurnOperationType::Intersection : TurnOperationType::Union;
@@ -1073,8 +1057,7 @@ void discardTurns(OverlayType type, const Sources & sources, Turns & turns, Turn
     if (self_turn_count[0] + self_turn_count[1] > 0)
     {
         /// The turns of a geometry with itself are looked up in the other geometry.
-        PointLocator<CS> locators[2] = {
-            {*sources.geometries[0], self_turn_count[1], cancellation}, {*sources.geometries[1], self_turn_count[0], cancellation}};
+        PointLocator<CS> locators[2] = {{*sources.geometries[0], self_turn_count[1]}, {*sources.geometries[1], self_turn_count[0]}};
 
         if (type == OverlayType::Union)
         {
@@ -1244,7 +1227,7 @@ struct LessOnSegment
 
 /// The operations of one ring in the order along the ring: gives every operation the next one.
 /// Operations of discarded turns are in the list, but nothing travels to them and they travel nowhere.
-void assignTravelTargetsOnRing(const RingOperation * operations, size_t size, Turns & turns, CancellationBudget * cancellation)
+void assignTravelTargetsOnRing(const RingOperation * operations, size_t size, Turns & turns)
 {
     auto following = [size](size_t position) { return position + 1 == size ? 0 : position + 1; };
 
@@ -1258,15 +1241,12 @@ void assignTravelTargetsOnRing(const RingOperation * operations, size_t size, Tu
         TurnOperation & op = turn.operations[indexed.operationIndex()];
 
         size_t skipped_count = 0;
-        size_t step_count = 0;
         auto advance = [&](size_t position)
         {
             size_t result = following(position);
-            ++step_count;
             while (operations[result].discarded())
             {
                 result = following(result);
-                ++step_count;
                 if (!turns[operations[result].turnIndex()].is_traversable)
                     ++skipped_count;
             }
@@ -1285,7 +1265,6 @@ void assignTravelTargetsOnRing(const RingOperation * operations, size_t size, Tu
                 next_index = advance(next_index);
             }
         }
-        charge(cancellation, step_count);
 
         /// The next turn cannot be reached. The turn itself is not discarded: its other operation can be of use.
         if (skipped_count > 0)
@@ -1335,11 +1314,7 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
         for (size_t & value : positions)
             position += std::exchange(value, position);
         for (size_t i = 0; i < size; ++i)
-        {
-            size_t & to_position = positions[(from[i].segment_key >> shift) & 0xFF];
-            to[to_position] = from[i];
-            ++to_position;
-        }
+            to[positions[(from[i].segment_key >> shift) & 0xFF]++] = from[i];
         std::swap(from, to);
     }
     if (from != operations)
@@ -1372,7 +1347,7 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
 /// positions has a tolerance. Then the result of Boost.Geometry is whatever `std::sort` makes of the operations of
 /// the ring, and the same is done here (see `SortLikeStd.h`).
 template <typename CS>
-void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation * operations, CancellationBudget * cancellation)
+void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation * operations)
 {
     const size_t size = turns.size() * 2;
     bool all_positions_are_regular = true;
@@ -1481,7 +1456,7 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
                 std::copy(buffer.data(), buffer.data() + ring_size, ring);
         }
 
-        assignTravelTargetsOnRing(ring, ring_size, turns, cancellation);
+        assignTravelTargetsOnRing(ring, ring_size, turns);
         ring_begin = ring_end;
     }
 }
@@ -1649,7 +1624,7 @@ struct ClusterScratch
 /// of the segments that leave the cluster, the ranks of these segments around the cluster,
 /// and the number of open zones of the cluster: the sectors between the segments that are in no polygon.
 template <typename CS>
-void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & cluster, ClusterScratch & scratch, CancellationBudget * cancellation)
+void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & cluster, ClusterScratch & scratch)
 {
     const Point point_turn = turns[cluster.turn_indices.front()].point;
 
@@ -1715,18 +1690,11 @@ void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & c
         const Connection & previous = connections[i];
         Connection & item = connections[i + 1];
         if (item.position_code != previous.position_code)
-        {
-            ++rank;
-            item.rank = rank;
-        }
+            item.rank = ++rank;
         else if (item.position_code == 1 || item.position_code == 3)
             item.rank = rank;
         else
-        {
-            if (Side<CS>::apply(point_turn, previous.point, item.point) != 0)
-                ++rank;
-            item.rank = rank;
-        }
+            item.rank = Side<CS>::apply(point_turn, previous.point, item.point) == 0 ? rank : ++rank;
     }
     const size_t rank_size = rank + 1;
 
@@ -1757,8 +1725,6 @@ void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & c
                     break;
             }
 
-            const size_t covered_zones = end_rank >= item.rank ? end_rank - item.rank : end_rank + rank_size - item.rank;
-            charge(cancellation, iteration + covered_zones);
             for (size_t r = item.rank; r != end_rank; r = r + 1 == rank_size ? 0 : r + 1)
                 ++zone_counts[r];
         }
@@ -1914,14 +1880,14 @@ void assignCounts(Turn & turn)
 }
 
 template <typename CS>
-void assignSideCounts(const Sources & sources, Turns & turns, TurnClusters & clusters, CancellationBudget * cancellation)
+void assignSideCounts(const Sources & sources, Turns & turns, TurnClusters & clusters)
 {
     if (!clusters.empty())
     {
         ClusterScratch scratch;
         for (TurnCluster & cluster : clusters)
             if (!cluster.turn_indices.empty())
-                assignClusterCounts<CS>(sources, turns, cluster, scratch, cancellation);
+                assignClusterCounts<CS>(sources, turns, cluster, scratch);
 
         /// A cluster of turns of one geometry with itself that has remained is within the other geometry
         /// (or it would have been discarded): one more polygon on the right.
@@ -1949,7 +1915,7 @@ void assignSideCounts(const Sources & sources, Turns & turns, TurnClusters & clu
 /// of the turn, and reports how far that is and to which side the ring turns then (0: it does not, up to the next turn).
 /// It tells apart operations that leave a turn along the same line.
 template <typename CS>
-void assignPropertiesAhead(const Sources & sources, const Turns & turns, const Turn & turn, TurnOperation & op, CancellationBudget * cancellation)
+void assignPropertiesAhead(const Sources & sources, const Turns & turns, const Turn & turn, TurnOperation & op)
 {
     const Turn & next_turn = turns[op.enriched.travels_to_ip_index];
     const TurnOperation & next_op = next_turn.operations[next_turn.operations[0].seg_id.ringId() == op.seg_id.ringId() ? 0 : 1];
@@ -1966,8 +1932,7 @@ void assignPropertiesAhead(const Sources & sources, const Turns & turns, const T
     Point point_of_segment1;
     Point side_changing_point_ahead = turn.point;
     int final_side = 0;
-    Int64 i = 0;
-    for (; i <= point_count_to_next_turn; ++i)
+    for (Int64 i = 0; i <= point_count_to_next_turn; ++i)
     {
         position = position + 1 == segment_count ? 0 : position + 1;
         const Point current_point = i == point_count_to_next_turn ? next_turn.point : point_at(position);
@@ -1982,14 +1947,13 @@ void assignPropertiesAhead(const Sources & sources, const Turns & turns, const T
         }
         side_changing_point_ahead = current_point;
     }
-    charge(cancellation, static_cast<size_t>(i));
 
     op.enriched.ahead_distance_of_side_change = ComparableDistance<CS>::apply(point_of_segment0, side_changing_point_ahead);
     op.enriched.ahead_side = final_side;
 }
 
 template <typename CS>
-void assignPropertiesAhead(const Sources & sources, Turns & turns, const TurnClusters & clusters, CancellationBudget * cancellation)
+void assignPropertiesAhead(const Sources & sources, Turns & turns, const TurnClusters & clusters)
 {
     auto has_target = [&](const TurnOperation & op)
     {
@@ -2003,7 +1967,7 @@ void assignPropertiesAhead(const Sources & sources, Turns & turns, const TurnClu
             Turn & turn = turns[index];
             for (TurnOperation & op : turn.operations)
                 if (has_target(op))
-                    assignPropertiesAhead<CS>(sources, turns, turn, op, cancellation);
+                    assignPropertiesAhead<CS>(sources, turns, turn, op);
         }
     }
 
@@ -2014,8 +1978,8 @@ void assignPropertiesAhead(const Sources & sources, Turns & turns, const TurnClu
         if (!has_target(turn.operations[0]) || !has_target(turn.operations[1]))
             continue;
 
-        assignPropertiesAhead<CS>(sources, turns, turn, turn.operations[0], cancellation);
-        assignPropertiesAhead<CS>(sources, turns, turn, turn.operations[1], cancellation);
+        assignPropertiesAhead<CS>(sources, turns, turn, turn.operations[0]);
+        assignPropertiesAhead<CS>(sources, turns, turn, turn.operations[1]);
     }
 }
 
@@ -2024,7 +1988,7 @@ void assignPropertiesAhead(const Sources & sources, Turns & turns, const TurnClu
 
 template <typename CS>
 void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
-    bool reverse1, bool reverse2, Turns & turns, TurnClusters & clusters, CancellationBudget * cancellation)
+    bool reverse1, bool reverse2, Turns & turns, TurnClusters & clusters)
 {
     clusters.clear();
     if (turns.empty())
@@ -2035,10 +1999,10 @@ void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealG
     operations.resize(turns.size() * 2);
     checkTurns(sources, turns, operations.begin());
 
-    getClusters(turns, clusters, cancellation);
-    discardTurns<CS>(type, sources, turns, clusters, operations.begin(), cancellation);
+    getClusters(turns, clusters);
+    discardTurns<CS>(type, sources, turns, clusters, operations.begin());
 
-    assignTravelTargets<CS>(sources, turns, operations.begin(), cancellation);
+    assignTravelTargets<CS>(sources, turns, operations.begin());
     blockUnionAfterBlocked(turns);
 
     /// After the turns are discarded (the clusters are final), and before the counts, which are found
@@ -2047,12 +2011,12 @@ void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealG
         if (cluster.turn_indices.size() >= 2)
             ClusterColocation<CS>::apply(cluster.turn_indices, turns);
 
-    assignSideCounts<CS>(sources, turns, clusters, cancellation);
-    assignPropertiesAhead<CS>(sources, turns, clusters, cancellation);
+    assignSideCounts<CS>(sources, turns, clusters);
+    assignPropertiesAhead<CS>(sources, turns, clusters);
 }
 
-template void enrichTurns<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &, CancellationBudget *);
-template void enrichTurns<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &, CancellationBudget *);
+template void enrichTurns<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &);
+template void enrichTurns<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, TurnClusters &);
 
 }
 

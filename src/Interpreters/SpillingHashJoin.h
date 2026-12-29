@@ -8,7 +8,7 @@
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
 #include <Common/SharedMutex.h>
@@ -31,10 +31,10 @@ class MergeJoin;
 /// right side and streams every left block through exactly once, in order.
 ///
 /// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
-/// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addChunk takes a shared lock, while
+/// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
 /// switchToExternalJoin takes an exclusive lock.
 /// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted via
-/// addChunk calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
+/// addBlockToJoin calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
 /// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
 /// If all blocks fit in memory, the HashJoin is promoted to chosen_join with zero rework.
 ///
@@ -49,7 +49,7 @@ class SpillingHashJoin final : public IJoin
 {
 public:
     SpillingHashJoin(
-        JoinParametersPtr parameters_,
+        std::shared_ptr<TableJoin> table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
@@ -63,8 +63,7 @@ public:
 
     std::string getName() const override;
     std::string getAlgorithm() const override;
-    const JoinParameters & getParameters() const override { return *parameters; }
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
+    const TableJoin & getTableJoin() const override { return *table_join; }
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
     /// A join executed by shards spills by shards: each shard has its own join, which collects the right
@@ -79,17 +78,19 @@ public:
     /// not made for a join which can change its algorithm (see `JoinStep::clone`).
     bool isCloneForShardSupported() const override;
     std::shared_ptr<IJoin> cloneForShard(
-        JoinParametersPtr parameters_,
+        const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
         size_t num_streams,
         size_t total_streams) const override;
 
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
-    JoinResultPtr joinChunk(Chunk chunk) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
+    void checkTypesOfKeys(const Block & block) const override;
+    void initialize(const Block & sample_block) override;
+    JoinResultPtr joinBlock(Block block) override;
 
-    void setTotals(Chunk chunk) override;
-    const std::optional<Chunk> & getTotals() const override;
+    void setTotals(const Block & block) override;
+    const Block & getTotals() const override;
 
     size_t getTotalRowCount() const override;
     size_t getTotalByteCount() const override;
@@ -110,10 +111,17 @@ public:
     bool supportParallelNonJoinedBlocksProcessing() const override;
     bool isParallelNonJoinedProcessingEnabled() const override;
 
-    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
-    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size, size_t stream_idx, size_t num_streams) const override;
+    IBlocksStreamPtr
+    getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
 
-    ChunksStreamPtr getDelayedChunks() override;
+    IBlocksStreamPtr getNonJoinedBlocks(
+        const Block & left_sample_block,
+        const Block & result_sample_block,
+        UInt64 max_block_size,
+        size_t stream_idx,
+        size_t num_streams) const override;
+
+    IBlocksStreamPtr getDelayedBlocks() override;
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
     /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
@@ -123,7 +131,6 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
-    void allowLeftRowsReordering() override;
 
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
@@ -138,9 +145,6 @@ public:
     /// produce a runtime filter valid for the whole right table.
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
-
-    /// An order-preserving join can spill to `MergeJoin`, so the build streams keep their filters.
-    void takeOverJoinBloomFilters() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
 
@@ -174,12 +178,12 @@ private:
     /// Every insert into the external join funnels through here: MergeJoin inserts are
     /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts
     /// stay concurrent.
-    bool addChunkToExternalJoin(Chunk chunk, JoinBuildContext context);
+    bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
     void throwIfSwitchFailed() const;
 
     LoggerPtr log;
-    JoinParametersPtr parameters;
+    std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
     Block right_sample_block;
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -201,7 +205,7 @@ private:
     std::atomic<size_t> halving_next_bucket{0};
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see
-    /// `addChunkToExternalJoin`).
+    /// `addBlockToExternalJoin`).
     std::mutex merge_join_insert_mutex;
     mutable std::mutex totals_mutex;
     bool supports_parallel_non_joined_blocks_processing{false};

@@ -36,11 +36,6 @@
 #include <IO/S3/Client.h>
 #endif
 
-#if USE_GPU
-#include <Core/ServerSettings.h>
-#include <GPU/GPUDevice.h>
-#endif
-
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageMergeTree.h>
@@ -83,13 +78,6 @@ namespace ErrorCodes
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
 }
-
-#if USE_GPU
-namespace ServerSetting
-{
-    extern const ServerSettingsBool enable_gpu;
-}
-#endif
 
 namespace
 {
@@ -321,36 +309,6 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
 
 #if ENABLE_DISTRIBUTED_CACHE
     DistributedCache::updateDistributedCacheMetrics(new_values);
-#endif
-
-#if USE_GPU
-    /// The server takes the GPU at its start when `enable_gpu` is set, before the metrics start, and lets it go after they stop.
-    if (getContext()->getServerSettings()[ServerSetting::enable_gpu])
-    {
-        try
-        {
-            const GPU::GPUMemoryUsage usage = getContext()->getGPU().memoryUsage();
-            new_values["GPUMemoryPoolUsedBytes"] = { usage.pool_used,
-                "Device memory that the queries on the GPU hold, in bytes, of the device's memory pool, which all of their"
-                " device memory is from." };
-            new_values["GPUMemoryPoolReservedBytes"] = { usage.pool_reserved,
-                "Device memory that the device's memory pool took from the driver, in bytes: what the queries hold, and the"
-                " freed memory that the pool keeps for reuse, up to `gpu_memory_pool_release_threshold`." };
-            new_values["GPUMemoryFreeBytes"] = { usage.device_free,
-                "Free memory of the GPU, in bytes, as the driver tells it, after the memory of every process on the device." };
-            new_values["GPUMemoryTotalBytes"] = { usage.device_total,
-                "Total memory of the GPU, in bytes." };
-            new_values["GPUPinnedMemoryUsedBytes"] = { usage.pinned_used,
-                "Pinned host memory that the queries on the GPU hold, in bytes, which the device copies to and from." };
-            new_values["GPUPinnedMemoryReservedBytes"] = { usage.pinned_reserved,
-                "Pinned host memory that the pool of it took from the system, in bytes: what the queries hold, and the freed"
-                " memory that the pool keeps for reuse, up to `gpu_pinned_memory_pool_release_threshold`." };
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-    }
 #endif
 
     new_values["Uptime"] = { getContext()->getUptimeSeconds(),
@@ -798,9 +756,13 @@ void ServerAsynchronousMetrics::updateMutationAndDetachedPartsStats()
             {
                 for (const auto & detached_part: table_merge_tree->getDetachedParts())
                 {
-                    ++current_values.count;
-                    if (detached_part.valid_name && detached_part.prefix.empty())
+                    if (!detached_part.valid_name)
+                        continue;
+
+                    if (detached_part.prefix.empty())
                         ++current_values.detached_by_user;
+
+                    ++current_values.count;
                 }
 
                 // mutation status
@@ -959,8 +921,7 @@ void ServerAsynchronousMetrics::updateThreadStackStats()
             }
             else if (line_len < line_buf_size)
             {
-                line_buf[line_len] = c;
-                ++line_len;
+                line_buf[line_len++] = c;
             }
             /// Lines longer than line_buf_size get truncated. We only need
             /// the first few bytes for either the header start address or
@@ -1176,7 +1137,7 @@ void ServerAsynchronousMetrics::updateHeavyMetricsIfNeeded(TimePoint current_tim
 
     new_values["AsynchronousHeavyMetricsUpdateInterval"] = { heavy_update_interval, "Heavy (tables related) metrics update interval" };
 
-    new_values["NumberOfDetachedParts"] = { detached_parts_stats.count, "The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. Every entry in the `detached` directories is counted, including entries whose names cannot be parsed as part names (for example, parts detached by a newer server version after a downgrade). The server does not care about detached parts and they can be removed." };
+    new_values["NumberOfDetachedParts"] = { detached_parts_stats.count, "The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. The server does not care about detached parts and they can be removed." };
     new_values["NumberOfDetachedByUserParts"] = { detached_parts_stats.detached_by_user, "The total number of parts detached from MergeTree tables by users with the `ALTER TABLE DETACH` query (as opposed to unexpected, broken or ignored parts). The server does not care about detached parts and they can be removed." };
     new_values["NumberOfPendingMutations"] = { mutation_stats.pending_mutations, "The total number of mutations that are in left to be mutated." };
     new_values["NumberOfPendingMutationsOverExecutionTime"] = { mutation_stats.pending_mutations_over_execution_time, "The total number of mutations which have data part left to be mutated over the specified max_pending_mutations_execution_time_to_warn setting." };

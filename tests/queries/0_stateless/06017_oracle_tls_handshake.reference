@@ -1,5 +1,6 @@
 The certificate is verified with the given authority:
-ORA-12514
+did not complete the login in 1 seconds
+tcps
 The certificate is issued by another authority:
 certificate verify failed
 The certificate is not trusted by the system authorities:
@@ -7,6 +8,5 @@ certificate verify failed
 The certificate is issued for another host name:
 Unacceptable certificate from localhost
 The certificate is not verified:
-ORA-12514
-The server does not complete its answer:
 did not complete the login in 1 seconds
+tcps

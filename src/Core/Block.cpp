@@ -43,9 +43,9 @@ namespace ErrorCodes
 }
 
 template <typename ReturnType, typename... FmtArgs>
-static ReturnType onError(int code,
-                          FormatStringHelper<FmtArgs...> fmt_string,
-                          FmtArgs && ...fmt_args)
+static ReturnType onError(int code [[maybe_unused]],
+                          FormatStringHelper<FmtArgs...> fmt_string [[maybe_unused]],
+                          FmtArgs && ...fmt_args [[maybe_unused]])
 {
     if constexpr (std::is_same_v<ReturnType, void>)
         throw Exception(code, std::move(fmt_string), std::forward<FmtArgs>(fmt_args)...);
@@ -297,8 +297,7 @@ static ReturnType checkColumnStructure(const ColumnWithTypeAndName & actual, con
 
 
 template <typename ReturnType>
-static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize,
-    int code = ErrorCodes::LOGICAL_ERROR)
+static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize)
 {
     /// It's common to have common SharedHeaders in the pipeline
     if (&lhs == &rhs)
@@ -306,7 +305,7 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
     size_t columns = rhs.columns();
     if (lhs.columns() != columns)
-        return onError<ReturnType>(code, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
+        return onError<ReturnType>(ErrorCodes::LOGICAL_ERROR, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
                                    context_description, lhs.dumpStructure(), rhs.dumpStructure());
 
     for (size_t i = 0; i < columns; ++i)
@@ -316,11 +315,11 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
         if constexpr (std::is_same_v<ReturnType, bool>)
         {
-            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code))
+            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR))
                 return false;
         }
         else
-            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code);
+            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR);
     }
 
     return ReturnType(true);
@@ -898,10 +897,7 @@ Block Block::sortColumns() const
     {
         size_t i = 0;
         for (auto it = index_by_name.begin(); it != index_by_name.end(); ++it)
-        {
-            sorted_index_by_name[i] = it;
-            ++i;
-        }
+            sorted_index_by_name[i++] = it;
     }
     ::sort(sorted_index_by_name.begin(), sorted_index_by_name.end(), [](const auto & lhs, const auto & rhs)
     {
@@ -1052,11 +1048,6 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
     checkBlockStructure<void>(lhs, rhs, context_description, false);
 }
 
-void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code)
-{
-    checkBlockStructure<void>(lhs, rhs, context_description, false, error_code);
-}
-
 namespace
 {
 
@@ -1090,11 +1081,6 @@ bool isCompatibleHeader(const Block & actual, const Block & desired)
 void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description)
 {
     checkBlockStructure<void>(actual, desired, context_description, true);
-}
-
-void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description, int error_code)
-{
-    checkBlockStructure<void>(actual, desired, context_description, true, error_code);
 }
 
 
@@ -1137,28 +1123,16 @@ void getBlocksDifference(const Block & lhs, const Block & rhs, std::string & out
             /// Therefore, the preference will be given to the field, which is in the left block (expected_block), therefore
             /// in `diff` the column from `actual_block` will get.
             if (lcs[l][r - 1] >= lcs[l - 1][r])
-            {
-                --r;
-                right_columns.push_back(rhs.safeGetByPosition(r));
-            }
+                right_columns.push_back(rhs.safeGetByPosition(--r));
             else
-            {
-                --l;
-                left_columns.push_back(lhs.safeGetByPosition(l));
-            }
+                left_columns.push_back(lhs.safeGetByPosition(--l));
         }
     }
 
     while (l > 0)
-    {
-        --l;
-        left_columns.push_back(lhs.safeGetByPosition(l));
-    }
+        left_columns.push_back(lhs.safeGetByPosition(--l));
     while (r > 0)
-    {
-        --r;
-        right_columns.push_back(rhs.safeGetByPosition(r));
-    }
+        right_columns.push_back(rhs.safeGetByPosition(--r));
 
     {
         WriteBufferFromString lhs_diff_writer(out_lhs_diff);

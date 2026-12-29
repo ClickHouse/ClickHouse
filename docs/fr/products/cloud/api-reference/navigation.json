@@ -35,12 +35,7 @@
           "GET /v1/organizations/{organizationId}/notifications",
           "GET /v1/organizations/{organizationId}/notificationTypes",
           "GET /v1/organizations/{organizationId}/members/{userId}/notificationSettings",
-          "PATCH /v1/organizations/{organizationId}/members/{userId}/notificationSettings",
-          "products/cloud/api-reference/notifications/notification-destination-get-list",
-          "products/cloud/api-reference/notifications/notification-destination-create",
-          "products/cloud/api-reference/notifications/notification-destination-delete",
-          "products/cloud/api-reference/notifications/notification-routing-get-list",
-          "products/cloud/api-reference/notifications/notification-routing-update"
+          "PATCH /v1/organizations/{organizationId}/members/{userId}/notificationSettings"
         ]
       },
       {
@@ -118,8 +113,6 @@
           "PATCH /v1/organizations/{organizationId}/services/{serviceId}/replicaScaling",
           "PATCH /v1/organizations/{organizationId}/services/{serviceId}/password",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/privateEndpoint",
-          "products/cloud/api-reference/service/instance-cross-region-get",
-          "products/cloud/api-reference/service/instance-cross-region-update",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/scalingSchedule",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/scalingSchedule",
           "DELETE /v1/organizations/{organizationId}/services/{serviceId}/scalingSchedule",
@@ -144,8 +137,7 @@
         "group": "Warehouse",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
-          "products/cloud/api-reference/warehouse/warehouse-get",
-          "products/cloud/api-reference/warehouse/warehouse-update"
+          "products/cloud/api-reference/warehouse/warehouse-get"
         ]
       },
       {
@@ -334,11 +326,6 @@
       "products/cloud/api-reference/postgres/postgres-data-api-post",
       "products/cloud/api-reference/postgres/postgres-data-api-patch",
       "products/cloud/api-reference/postgres/postgres-data-api-delete",
-      "products/cloud/api-reference/postgres/postgres-jwt-provider-get-list",
-      "products/cloud/api-reference/postgres/postgres-jwt-provider-post",
-      "products/cloud/api-reference/postgres/postgres-jwt-provider-get",
-      "products/cloud/api-reference/postgres/postgres-jwt-provider-patch",
-      "products/cloud/api-reference/postgres/postgres-jwt-provider-delete",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/backups",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns/{queryId}",

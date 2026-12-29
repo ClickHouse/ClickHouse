@@ -1,13 +1,12 @@
 #include <Common/SipHash.h>
 #include <Common/SipHashStrings.h>
 #include <Common/SipHashStringsImpl.h>
-#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <cstring>
 
-#if CH_SIMD_ARM || defined(__AVX2__)
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
 
 namespace
 {

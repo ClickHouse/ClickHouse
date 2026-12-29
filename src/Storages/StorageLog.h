@@ -67,7 +67,6 @@ public:
         size_t num_streams) override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert) override;
-    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -98,7 +97,7 @@ private:
 
     /// The order of adding files should not change: it corresponds to the order of the columns in the marks file.
     /// Should be called from the constructor only.
-    void addDataFiles(const NameAndTypePair & column, LoadingStrictnessLevel mode);
+    void addDataFiles(const NameAndTypePair & column);
 
     /// Reads the marks file if it hasn't read yet.
     /// It is done lazily, so that with a large number of tables, the server starts quickly.

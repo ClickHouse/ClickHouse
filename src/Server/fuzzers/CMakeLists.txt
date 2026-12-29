@@ -6,6 +6,3 @@ target_link_libraries (mysql_handshake_fuzzer PRIVATE dbms)
 
 clickhouse_add_executable (postgresql_startup_fuzzer postgresql_startup_fuzzer.cpp)
 target_link_libraries (postgresql_startup_fuzzer PRIVATE dbms)
-
-clickhouse_add_executable (tcp_query_packet_fuzzer tcp_query_packet_fuzzer.cpp)
-target_link_libraries (tcp_query_packet_fuzzer PRIVATE clickhouse_aggregate_functions clickhouse_functions dbms)

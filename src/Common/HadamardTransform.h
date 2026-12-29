@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/clickhouseGetEnv.h>
-#include <base/simd.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 #include <Common/PODArray.h>
@@ -14,7 +13,7 @@
 #include <numbers>
 #include <string_view>
 #include <type_traits>
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 
@@ -307,7 +306,7 @@ void kroneckerHartleyScalar(Compute * a, size_t blocks, size_t m, const HartleyM
     fwhtBlocksScalar<Compute>(a, blocks, m);
 }
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
 
 /// 4-point Walsh-Hadamard transform (stages h = 1 then h = 2) within one float32x4 lane group.
 /// The add/sub operands and their order match fwhtScalar exactly, so the result is bit-identical.
@@ -442,7 +441,7 @@ inline FwhtKernel selectKernel()
         {
             if (std::string_view(env) == "scalar")
                 return FwhtKernel::Scalar;
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
             if (std::string_view(env) == "neon")
                 return FwhtKernel::Neon;
 #endif
@@ -451,7 +450,7 @@ inline FwhtKernel selectKernel()
                 return FwhtKernel::Avx2;
 #endif
         }
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
         return FwhtKernel::Neon;
 #elif defined(__AVX2__)
         return FwhtKernel::Avx2;

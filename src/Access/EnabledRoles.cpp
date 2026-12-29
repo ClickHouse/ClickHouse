@@ -1,7 +1,7 @@
 #include <Access/EnabledRoles.h>
 #include <Access/Role.h>
 #include <Access/EnabledRolesInfo.h>
-#include <algorithm>
+#include <boost/range/algorithm/copy.hpp>
 
 
 namespace DB
@@ -47,7 +47,7 @@ void EnabledRoles::setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & 
     std::vector<OnChangeHandler> handlers_to_notify;
     {
         std::lock_guard lock{handlers->mutex};
-        std::ranges::copy(handlers->list, std::back_inserter(handlers_to_notify));
+        boost::range::copy(handlers->list, std::back_inserter(handlers_to_notify));
     }
 
     if (handlers_to_notify.empty())

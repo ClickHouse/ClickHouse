@@ -241,6 +241,20 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
     /// The JOIN runtime filters were attached to the read before this optimization, see `collectAppliedJoinRuntimeFilters`.
     non_final_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
 
+    /// `optimizeReadInOrder` runs before this optimization and may have already opted the original
+    /// read out of `PrefetchingConcatProcessor` (aggregation-, distinct- or `LIMIT BY`-in-order, or a
+    /// residual filter above the read). The flag is a property of the plan around the read, not of
+    /// `SelectQueryInfo`, so a freshly constructed step starts with it unset — carry it over,
+    /// otherwise the replacement read would collapse the parallel streams the optimizer asked for.
+    if (reading_step->getPreferMultipleStreams())
+        non_final_reading->setPreferMultipleStreams();
+
+    /// Likewise, `read_in_order_requested_by_plan_optimizer` is set by `requestReadingInOrder` on the
+    /// original step, and the freshly constructed replacement starts with it unset. Carry it over so
+    /// that a read the plan optimizer put in order stays eligible for `PrefetchingConcatProcessor`.
+    if (reading_step->isReadInOrderRequestedByPlanOptimizer())
+        non_final_reading->setReadInOrderRequestedByPlanOptimizer();
+
     non_final_reading->setQueryTaskSizeLimit(reading_step->getQueryTaskSizeLimit());
 
     /// The virtual-row conversion is another property installed by `optimizeReadInOrder` on the
@@ -390,7 +404,7 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
-void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Match ReadFromMergeTree at the bottom of the stack.
     /// This runs after optimizePrimaryKeyConditionAndLimit, so the WHERE filter
@@ -505,23 +519,19 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
-    /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
-    const auto & columns = metadata_snapshot->getColumns();
-    const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
-
     /// Split parts into non-intersecting (unique key ranges, no FINAL needed) and
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
     /// aggregation-based FINAL on parts that have no duplicates.
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
     /// and fully_replaced is set — in that case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early && can_read_rows_again);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
 
     if (split_result.fully_replaced)
         return;
 
     /// `trySplitNonIntersectingParts` can return before running these checks, e.g. for a `Nullable` key.
-    if (stops_reading_early || !can_read_rows_again || !reading_step->getIndexReadTasks().empty())
+    if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
         return;
 
     const auto & context = reading_step->getContext();
@@ -696,7 +706,14 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
         /// A granule that a JOIN runtime filter skips holds no row the join needs, so the set loses no key of such a row.
         set_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
 
+        /// Same as for `non_final_reading` above: preserve the `PrefetchingConcatProcessor` opt-out
+        /// that `optimizeReadInOrder` has possibly already applied to the original read, and the
+        /// fact that reading in order was requested by the plan optimizer.
+        if (reading_step->getPreferMultipleStreams())
+            set_reading->setPreferMultipleStreams();
         set_reading->setQueryTaskSizeLimit(reading_step->getQueryTaskSizeLimit());
+        if (reading_step->isReadInOrderRequestedByPlanOptimizer())
+            set_reading->setReadInOrderRequestedByPlanOptimizer();
 
         set_plan.addStep(std::move(set_reading));
     }

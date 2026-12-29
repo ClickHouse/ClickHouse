@@ -117,7 +117,7 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
     /// exchange) serves every destination and the copies share its packets.
     pipeline->addSimpleTransform([&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id, /*advisory=*/ true);
+        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id);
     });
 
     if (destination_streams.size() > 1)
@@ -128,9 +128,7 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
         [&](const SharedHeader & header, Pipe::StreamType stream_type) -> ProcessorPtr
         {
             chassert(stream_type == Pipe::StreamType::Main);
-            const auto & destination_stream = destination_streams[next_sink];
-            ++next_sink;
-            return settings.exchange_lookup->createSink(header, destination_stream, /*advisory*/ true);
+            return settings.exchange_lookup->createSink(header, destination_streams[next_sink++], /*advisory*/ true);
         });
     if (next_sink != destination_streams.size())
         throw Exception(
@@ -178,11 +176,10 @@ QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
     readVarUInt(fan_in, ctx.in);
     size_t num_outputs = 0;
     readVarUInt(num_outputs, ctx.in);
-    VectorWithMemoryTracking<Output> outputs;
+    VectorWithMemoryTracking<Output> outputs(num_outputs);
     size_t parent_outputs = 0;
-    for (size_t output_num = 0; output_num < num_outputs; ++output_num)
+    for (auto & output : outputs)
     {
-        auto & output = outputs.emplace_back();
         readStringBinary(output.exchange_id, ctx.in);
         readVectorBinary(output.destination_buckets, ctx.in);
         if (output.exchange_id.empty())

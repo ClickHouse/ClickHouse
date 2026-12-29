@@ -16,7 +16,7 @@
 using namespace DB;
 using namespace DB::WebAssembly;
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);

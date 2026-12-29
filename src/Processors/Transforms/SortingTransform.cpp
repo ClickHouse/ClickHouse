@@ -2,7 +2,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -11,9 +10,7 @@
 #include <Columns/ColumnReplicated.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
-#include <Common/FailPoint.h>
 #include <Common/memcpySmall.h>
 
 
@@ -24,11 +21,6 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
-}
-
-namespace FailPoints
-{
-    extern const char merge_sorter_cancel_pause[];
 }
 
 namespace
@@ -46,7 +38,7 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
 }
 
 MergeSorter::MergeSorter(
-    SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
+    SharedHeader header, Chunks chunks_, const SortDescription & description,
     size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
     : chunks(std::move(chunks_))
     , max_merged_block_size(max_merged_block_size_)
@@ -61,11 +53,6 @@ MergeSorter::MergeSorter(
 
     for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
     {
-        /// Materializing the sparse, constant and replicated keys below is O(rows) per chunk,
-        /// and the constructor is called on the whole accumulated heap of a re-merge, so poll
-        /// once per chunk.
-        CurrentThread::checkIfNotCancelled();
-
         auto & chunk = chunks[chunk_index];
         if (chunk.getNumRows() == 0)
             continue;
@@ -82,26 +69,30 @@ MergeSorter::MergeSorter(
         /// Sort cursors compare materialized keys; replicated payloads retain their representation.
         for (const auto & column_desc : description)
         {
-            size_t column_number = column_desc.column_number;
+            size_t column_number = header->getPositionByName(column_desc.column_name);
             columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
         }
         chunk.setColumns(std::move(columns), num_rows);
 
-        cursors.emplace_back(chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
+        cursors.emplace_back(*header, chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
 
         nonempty_chunks.emplace_back(std::move(chunk));
     }
 
     chunks.swap(nonempty_chunks);
 
-    for (const auto & chunk : chunks)
+    if (preferred_block_bytes && !chunks.empty())
     {
-        input_rows += chunk.getNumRows();
-        input_bytes += chunk.allocatedBytes();
-    }
+        size_t total_rows = 0;
+        size_t total_bytes = 0;
+        for (const auto & chunk : chunks)
+        {
+            total_rows += chunk.getNumRows();
+            total_bytes += chunk.allocatedBytes();
+        }
 
-    if (preferred_block_bytes && input_rows)
-        max_merged_block_size = calculateMaxMergedBlockSize(max_merged_block_size, preferred_block_bytes, input_rows, input_bytes);
+        max_merged_block_size = calculateMaxMergedBlockSize(max_merged_block_size, preferred_block_bytes, total_rows, total_bytes);
+    }
 
     queue_variants.callOnBatchVariant([&](auto & queue)
     {
@@ -167,15 +158,6 @@ size_t MergeSorter::calculateMaxMergedBlockSize(
 
 Chunk MergeSorter::read()
 {
-    /// One `read` merges a whole output block, which can take tens of milliseconds, and a
-    /// re-merge calls it in a loop over the whole accumulated heap; poll before the work, so a
-    /// cancelled query does not start another block. `CurrentThread::checkIfNotCancelled` and
-    /// not `IProcessor::isCancelled`: the executor also sets the processor flag for
-    /// `CancelReason::CancelledByTimeout` (`timeout_overflow_mode = 'break'`) and for
-    /// `PartialResult`, where the query must still return the rows it has.
-    FailPointInjection::pauseFailPoint(FailPoints::merge_sorter_cancel_pause);
-    CurrentThread::checkIfNotCancelled();
-
     if (chunks.empty())
         return Chunk();
 
@@ -192,8 +174,6 @@ Chunk MergeSorter::read()
         /// No group can hold more rows than the whole input.
         if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
             return mergeBatchImpl<Mode::LimitGroupRows>(queue);
-        if (mode == Mode::WithTies && limit)
-            return mergeBatchImpl<Mode::WithTies>(queue);
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });
 
@@ -288,33 +268,6 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     if (!fixed_size_columns.empty() && !insert_within_group_limit)
         expose_fixed_size_capacity();
 
-    /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
-    struct OtherColumnsRun
-    {
-        const ColumnRawPtrs * columns = nullptr;
-        size_t start = 0;
-        size_t length = 0;
-    };
-    static constexpr size_t max_other_columns_runs = 256;
-    std::array<OtherColumnsRun, max_other_columns_runs> other_columns_runs;
-    std::array<IColumn::SourceRange, max_other_columns_runs> other_column_ranges;
-    size_t num_other_columns_runs = 0;
-    auto insert_other_columns_runs = [&]
-    {
-        if (num_other_columns_runs == 0)
-            return;
-        for (size_t position : other_columns)
-        {
-            for (size_t i = 0; i < num_other_columns_runs; ++i)
-            {
-                const auto & run = other_columns_runs[i];
-                other_column_ranges[i] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
-            }
-            merged_columns[position]->insertRangesFrom({other_column_ranges.data(), num_other_columns_runs});
-        }
-        num_other_columns_runs = 0;
-    };
-
     size_t consumed_rows = 0;
     size_t merged_rows = 0;
     bool limit_reached = false;
@@ -353,35 +306,11 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             }
 
             rows_to_insert = batch_size - skipped_rows;
-            if constexpr (merge_mode == Mode::WithTies)
+            if (limit && rows_to_insert >= limit - total_merged_rows)
             {
-                size_t rows = 0;
-                if (!last_key_cursor && rows_to_insert >= limit - total_merged_rows)
-                {
-                    rows = limit - total_merged_rows;
-                    last_key_cursor = current.impl;
-                    last_key_row = first_row + rows - 1;
-                }
-
-                /// past the limit, only the rows with the key of the last row within it are taken
-                if (last_key_cursor)
-                {
-                    using Cursor = std::decay_t<decltype(current)>;
-                    const Cursor last_key(last_key_cursor);
-                    while (rows < batch_size && !current.template greaterAt<false>(last_key, first_row + rows, last_key_row))
-                        ++rows;
-                    limit_reached = rows < batch_size;
-                    rows_to_insert = batch_size = rows;
-                }
-            }
-            else
-            {
-                if (limit && rows_to_insert >= limit - total_merged_rows)
-                {
-                    rows_to_insert = limit - total_merged_rows;
-                    batch_size = rows_to_insert + skipped_rows;
-                    limit_reached = true;
-                }
+                rows_to_insert = limit - total_merged_rows;
+                batch_size = rows_to_insert + skipped_rows;
+                limit_reached = true;
             }
 
             if (rows_to_insert)
@@ -424,13 +353,8 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                     }
                 }
 
-                if (!other_columns.empty())
-                {
-                    other_columns_runs[num_other_columns_runs] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
-                    ++num_other_columns_runs;
-                    if (num_other_columns_runs == max_other_columns_runs)
-                        insert_other_columns_runs();
-                }
+                for (size_t position : other_columns)
+                    insert_rows(position);
 
                 if constexpr (merge_mode == Mode::LimitGroupRows)
                 {
@@ -454,7 +378,6 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             break;
     }
 
-    insert_other_columns_runs();
     drop_unwritten_rows(merged_rows);
 
     if (limit_reached || !queue.isValid())
@@ -503,7 +426,7 @@ void MergeSorterSource::cancel(CancelReason reason) noexcept
 
 SortingTransform::SortingTransform(
     SharedHeader header,
-    const PositionalSortDescription & description_,
+    const SortDescription & description_,
     size_t max_merged_block_size_,
     UInt64 limit_,
     bool increase_sort_description_compile_attempts)
@@ -516,39 +439,44 @@ SortingTransform::SortingTransform(
 
     /// Remove constants from header and map old indexes to new.
     size_t num_columns = sample.columns();
-    positions_without_constants.assign(num_columns, num_columns);
+    ColumnNumbers map(num_columns, num_columns);
     const_columns_to_remove.assign(num_columns, true);
     for (size_t pos = 0; pos < num_columns; ++pos)
     {
         const auto & column = sample.getByPosition(pos);
         if (!(column.column && isColumnConst(*column.column)))
         {
-            positions_without_constants[pos] = header_without_constants.columns();
+            map[pos] = header_without_constants.columns();
             header_without_constants.insert(column);
             const_columns_to_remove[pos] = false;
         }
     }
 
-    description = removeConstantsFromDescription(description);
-
     DataTypes sort_description_types;
     sort_description_types.reserve(description.size());
-    for (const auto & column : description)
-        sort_description_types.emplace_back(header_without_constants.getByPosition(column.column_number).type);
+
+    /// Remove constants from column_description and remap positions.
+    SortDescription description_without_constants;
+    description_without_constants.reserve(description.size());
+    for (const auto & column_description : description)
+    {
+        auto old_pos = header->getPositionByName(column_description.column_name);
+        auto new_pos = map[old_pos];
+
+        if (new_pos < num_columns)
+        {
+            sort_description_types.emplace_back(sample.safeGetByPosition(old_pos).type);
+            description_without_constants.push_back(column_description);
+        }
+    }
+
+    description.swap(description_without_constants);
 
     if (SortQueueVariants(sort_description_types, description).variantSupportJITCompilation())
         compileSortDescriptionIfNeeded(description, sort_description_types, increase_sort_description_compile_attempts /*increase_compile_attempts*/);
 }
 
 SortingTransform::~SortingTransform() = default;
-
-PositionalSortDescription SortingTransform::removeConstantsFromDescription(PositionalSortDescription sort_description) const
-{
-    std::erase_if(sort_description, [&](const auto & column) { return const_columns_to_remove.at(column.column_number); });
-    for (auto & column : sort_description)
-        column.column_number = positions_without_constants[column.column_number];
-    return sort_description;
-}
 
 IProcessor::Status SortingTransform::prepare()
 {

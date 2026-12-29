@@ -22,8 +22,8 @@ namespace ErrorCodes
 {
     extern const int SIZES_OF_COLUMNS_IN_TUPLE_DOESNT_MATCH;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
-    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
 }
 
@@ -866,8 +866,6 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
-        /// The stream of an empty tuple is enumerated by `ISerialization::enumerateStreams`, so its path ends with `Regular`.
-        settings.path.push_back(Substream::Regular);
         if (WriteBuffer * stream = settings.getter(settings.path))
         {
             size_t size = column.size();
@@ -878,7 +876,6 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
             for (size_t i = 0; i < limit; ++i)
                 stream->write('0');
         }
-        settings.path.pop_back();
 
         return;
     }
@@ -901,8 +898,6 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
-        /// As in `serializeBinaryBulkWithMultipleStreams`.
-        settings.path.push_back(Substream::Regular);
         if (insertDataFromSubstreamsCacheIfAny(cache, settings, column))
         {
             /// Data was inserted from substreams cache.
@@ -914,7 +909,6 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
             typeid_cast<ColumnTuple &>(column).addSize(ignored_size);
             addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), column.size() - prev_size);
         }
-        settings.path.pop_back();
 
         return;
     }
@@ -938,7 +932,7 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
     for (size_t i = 1; i < elems.size(); ++i)
     {
         if (const_column_tuple.getColumn(i).size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
     }
 
     column_tuple.addSize(expected_size);

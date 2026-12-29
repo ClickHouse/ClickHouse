@@ -20,7 +20,7 @@ namespace
 /// `ColumnConst::compareColumn` ignores `row_indexes`, which breaks the multi-column comparison, and `ColumnConst::compareAt`
 /// expects the other column to be `ColumnConst` as well, which a threshold saved from a full column is not.
 /// `holder` keeps the materialized columns alive while the raw pointers are used.
-ColumnRawPtrs extractRawColumns(const Block & block, const PositionalSortDescription & description, Columns & holder)
+ColumnRawPtrs extractRawColumns(const Block & block, const SortDescriptionWithPositions & description, Columns & holder)
 {
     size_t size = description.size();
     ColumnRawPtrs result(size);
@@ -36,8 +36,8 @@ ColumnRawPtrs extractRawColumns(const Block & block, const PositionalSortDescrip
 }
 
 size_t getFilterMask(const ColumnRawPtrs & raw_block_columns, const Columns & threshold_columns,
-                     const PositionalSortDescription & description, size_t num_rows, IColumn::Filter & filter,
-                     PaddedPODArray<UInt64> & rows_to_compare, PaddedPODArray<Int8> & compare_results, bool keep_equal)
+                     const SortDescription & description, size_t num_rows, IColumn::Filter & filter,
+                     PaddedPODArray<UInt64> & rows_to_compare, PaddedPODArray<Int8> & compare_results)
 {
     filter.resize(num_rows);
     compare_results.resize(num_rows);
@@ -69,39 +69,36 @@ size_t getFilterMask(const ColumnRawPtrs & raw_block_columns, const Columns & th
     for (size_t i = 0; i < num_rows; ++i)
     {
         /// Leave only rows that are less then row from rhs.
-        filter[i] = compare_results[i] < (keep_equal ? 1 : 0);
+        filter[i] = compare_results[i] < 0;
         result_size_hint += filter[i];
     }
 
     return result_size_hint;
 }
 
-int compareWithThreshold(
-    const ColumnRawPtrs & raw_block_columns,
-    size_t row,
-    const Columns & threshold_columns,
-    const PositionalSortDescription & sort_description,
-    size_t num_columns)
+bool compareWithThreshold(const ColumnRawPtrs & raw_block_columns, size_t min_block_index, const Columns & threshold_columns, const SortDescription & sort_description)
 {
     chassert(raw_block_columns.size() == threshold_columns.size());
     chassert(raw_block_columns.size() == sort_description.size());
-    chassert(num_columns <= raw_block_columns.size());
 
-    for (size_t i = 0; i < num_columns; ++i)
+    size_t raw_block_columns_size = raw_block_columns.size();
+    for (size_t i = 0; i < raw_block_columns_size; ++i)
     {
-        int res = sort_description[i].direction * raw_block_columns[i]->compareAt(row, 0, *threshold_columns[i], sort_description[i].nulls_direction);
+        int res = sort_description[i].direction * raw_block_columns[i]->compareAt(min_block_index, 0, *threshold_columns[i], sort_description[i].nulls_direction);
 
-        if (res != 0)
-            return res;
+        if (res < 0)
+            return true;
+        if (res > 0)
+            return false;
     }
 
-    return 0;
+    return false;
 }
 
 }
 
 TopKThresholdCollector::TopKThresholdCollector(
-    TopKThresholdTrackerPtr tracker_, const SortColumnOrder & description_, size_t limit_)
+    TopKThresholdTrackerPtr tracker_, const SortColumnDescription & description_, size_t limit_)
     : tracker(std::move(tracker_))
     , description(description_)
     , limit(limit_)
@@ -208,20 +205,19 @@ void TopKThresholdCollector::add(const IColumn & sorted, size_t rows)
 }
 
 PartialSortingTransform::PartialSortingTransform(
-    SharedHeader header_, const PositionalSortDescription & description_, UInt64 limit_,
-    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_, bool with_ties_, size_t sorted_prefix_size_)
+    SharedHeader header_, const SortDescription & description_, UInt64 limit_,
+    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_)
     : ISimpleTransform(header_, header_, false)
     , description(description_)
     , limit(limit_)
-    , with_ties(with_ties_)
-    , has_collation(std::ranges::any_of(description_, [](const auto & column) { return column.collator != nullptr; }))
-    , sorted_prefix_size(sorted_prefix_size_)
     , threshold_tracker(threshold_tracker_)
     , threshold_collector(threshold_collector_)
 {
     // Sorting by no columns doesn't make sense.
     chassert(!description_.empty());
-    chassert(sorted_prefix_size <= description.size());
+
+    for (const auto & column_sort_desc : description)
+        description_with_positions.emplace_back(column_sort_desc, header_->getPositionByName(column_sort_desc.column_name));
 }
 
 void PartialSortingTransform::transform(Chunk & chunk)
@@ -245,7 +241,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
     /// Materialize sort key columns that are ColumnReplicated to avoid index indirection during comparison and sorting.
     for (const auto & col_desc : description)
     {
-        auto & column_entry = block.getByPosition(col_desc.column_number);
+        auto & column_entry = block.getByName(col_desc.column_name);
         column_entry.column = convertToFullColumnIfReplicationNotUseful(column_entry.column);
     }
 
@@ -256,20 +252,11 @@ void PartialSortingTransform::transform(Chunk & chunk)
     {
         UInt64 rows_num = block.rows();
         Columns block_columns_holder;
-        auto block_columns = extractRawColumns(block, description, block_columns_holder);
+        auto block_columns = extractRawColumns(block, description_with_positions, block_columns_holder);
 
         size_t result_size_hint = getFilterMask(
                 block_columns, sort_description_threshold_columns,
-                description, rows_num, filter, rows_to_compare, compare_results, with_ties);
-
-        /// FinishSortingTransform outputs a group of rows with an equal sorted prefix only when it receives a row of
-        /// the next group. Keep such a row (the last one, the input is sorted by the prefix) although it is not needed.
-        if (sorted_prefix_size && rows_num
-            && compareWithThreshold(block_columns, rows_num - 1, sort_description_threshold_columns, description, sorted_prefix_size) > 0)
-        {
-            filter[rows_num - 1] = 1;
-            ++result_size_hint;
-        }
+                description, rows_num, filter, rows_to_compare, compare_results);
 
         /// Everything was filtered. Skip whole chunk.
         if (result_size_hint == 0)
@@ -282,18 +269,16 @@ void PartialSortingTransform::transform(Chunk & chunk)
         }
     }
 
-    /// a partial sort of most of a block is slower than a full one, the merge cuts it
-    const bool sort_fully = with_ties && limit > block.rows() / 3;
-    sortBlock(block, description, sort_fully ? 0 : limit, IColumn::PermutationSortStability::Unstable, with_ties);
+    sortBlock(block, description, limit);
 
     if (threshold_collector && block.rows())
         threshold_collector->add(
             *removeSpecialRepresentations(
-                block.safeGetByPosition(description[0].column_number).column->convertToFullColumnIfConst()),
+                block.safeGetByPosition(description_with_positions[0].column_number).column->convertToFullColumnIfConst()),
             block.rows());
 
     /// Check if we can use this block for optimization.
-    if (!has_collation && (min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
+    if ((min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
     {
         /** If we filtered more than limit rows from block take block last row.
           * Otherwise take last limit row.
@@ -303,10 +288,10 @@ void PartialSortingTransform::transform(Chunk & chunk)
           */
         size_t min_row_to_compare = limit - 1;
         Columns raw_block_columns_holder;
-        auto raw_block_columns = extractRawColumns(block, description, raw_block_columns_holder);
+        auto raw_block_columns = extractRawColumns(block, description_with_positions, raw_block_columns_holder);
 
         if (sort_description_threshold_columns.empty() ||
-            compareWithThreshold(raw_block_columns, min_row_to_compare, sort_description_threshold_columns, description, description.size()) < 0)
+            compareWithThreshold(raw_block_columns, min_row_to_compare, sort_description_threshold_columns, description))
         {
             size_t raw_block_columns_size = raw_block_columns.size();
             Columns sort_description_threshold_columns_updated(raw_block_columns_size);

@@ -49,7 +49,7 @@ NameToNameMap getSchemeMapper()
     if (!context)
         return mapper;
 
-    const auto & config = context->getConfigRefSlow();
+    const auto & config = context->getConfigRef();
     if (config.has("url_scheme_mappers"))
     {
         Strings config_keys;
@@ -284,13 +284,7 @@ bool URI::checkRemoteHostFilter(const RemoteHostFilter & filter, bool throw_on_e
 void URI::addRegionToURI(std::string_view region)
 {
     if (auto pos = endpoint.find(".amazonaws.com"); pos != std::string::npos)
-    {
-        endpoint.insert(pos, fmt::format(".{}", region));
-
-        auto authority = uri.getAuthority();
-        authority.insert(authority.find(".amazonaws.com"), fmt::format(".{}", region));
-        uri.setAuthority(authority);
-    }
+        endpoint = fmt::format("{}.{}{}", std::string_view(endpoint).substr(0, pos), region, std::string_view(endpoint).substr(pos));
 }
 
 void URI::validateBucket(const String & bucket, const Poco::URI & uri)

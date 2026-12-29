@@ -148,17 +148,14 @@ void applySettingsQuirks(Settings & settings, LoggerPtr log)
     }
 }
 
-void adjustSettingsForMakeDistributedPlan(Settings & settings)
-{
-    if (settings[Setting::make_distributed_plan])
-        adjustSettingsForDistributedPlanTask(settings);
-}
-
 /// TODO: This is a temporary workaround (issues #109476, #109329). Remove each override once
 /// distributed plans support the corresponding feature - e.g. for the text index direct read,
 /// let the worker re-run the rewrite over its pinned part list instead of disabling it.
-void adjustSettingsForDistributedPlanTask(Settings & settings)
+void adjustSettingsForMakeDistributedPlan(Settings & settings)
 {
+    if (!settings[Setting::make_distributed_plan])
+        return;
+
     Strings adjusted;
 
     if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0)
@@ -198,7 +195,7 @@ void adjustSettingsForDistributedPlanTask(Settings & settings)
     if (!adjusted.empty())
         LOG_DEBUG(
             getLogger("adjustSettingsForMakeDistributedPlan"),
-            "Adjusted settings not supported by distributed query plans: {}",
+            "Adjusted settings not supported by distributed query plans (make_distributed_plan is enabled): {}",
             fmt::join(adjusted, ", "));
 }
 

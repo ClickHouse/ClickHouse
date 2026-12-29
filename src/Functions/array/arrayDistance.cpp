@@ -8,7 +8,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/checkLpNormPArgument.h>
-#include <base/simd.h>
 
 #include <cmath>
 
@@ -137,12 +136,13 @@ struct L2Distance
             state.sum = _mm512_reduce_add_pd(sums);
     }
 
-    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static State<Float32> accumulateCombineBF16(
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static void accumulateCombineBF16(
         const BFloat16 * __restrict data_x,
         const BFloat16 * __restrict data_y,
         size_t i_max,
         size_t & i_x,
-        size_t & i_y)
+        size_t & i_y,
+        State<Float32> & state)
     {
         __m512 sums = _mm512_setzero_ps();
 
@@ -154,9 +154,7 @@ struct L2Distance
             sums = _mm512_fmadd_ps(differences, differences, sums);
         }
 
-        State<Float32> state;
         state.sum = _mm512_reduce_add_ps(sums);
-        return state;
     }
 #endif
 
@@ -339,12 +337,13 @@ struct CosineDistance
         }
     }
 
-    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static State<Float32> accumulateCombineBF16(
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static void accumulateCombineBF16(
         const BFloat16 * __restrict data_x,
         const BFloat16 * __restrict data_y,
         size_t i_max,
         size_t & i_x,
-        size_t & i_y)
+        size_t & i_y,
+        State<Float32> & state)
     {
         __m512 dot_products = _mm512_setzero_ps();
         __m512 x_squareds = _mm512_setzero_ps();
@@ -361,11 +360,9 @@ struct CosineDistance
             y_squareds = _mm512_fmadd_ps(y, y, y_squareds);
         }
 
-        State<Float32> state;
         state.dot_prod = _mm512_reduce_add_ps(dot_products);
         state.x_squared = _mm512_reduce_add_ps(x_squareds);
         state.y_squared = _mm512_reduce_add_ps(y_squareds);
-        return state;
     }
 #endif
 
@@ -723,7 +720,7 @@ void executeDistanceConstMixed(
 
 /// `distance_unroll_count` lanes, one per partial sum of the loops above.
 template <typename T>
-using DistanceLanes = VectorType<T, distance_unroll_count>;
+using DistanceLanes = T __attribute__((ext_vector_type(distance_unroll_count)));
 
 /// An output parameter: returning a vector wider than 128 bits to the `_x86_64_v*` bodies fails with `-Wpsabi`.
 template <typename ResultType, typename T>
@@ -1215,8 +1212,8 @@ private:
                         const auto off = offsets_y[row];
                         size_t i = 0;
                         size_t j = prev;
-                        /// By value: per-field stores of the cosine state would not forward to the wider two-field load that follows.
-                        auto state = Kernel::accumulateCombineBF16(data_x, data_y, i + array_size, i, j);
+                        typename Kernel::template State<Float32> state;
+                        Kernel::accumulateCombineBF16(data_x, data_y, i + array_size, i, j, state);
                         for (; j < off; ++i, ++j)
                             Kernel::template accumulate<Float32>(
                                 state, static_cast<Float32>(data_x[i]), static_cast<Float32>(data_y[j]), kernel_params);

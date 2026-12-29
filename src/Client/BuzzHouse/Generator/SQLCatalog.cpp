@@ -352,12 +352,6 @@ bool SQLBase::isNotTruncableEngine() const
         || isGenerateRandomEngine() || isMaterializedPostgreSQLEngine() || isFileLogEngine();
 }
 
-bool SQLBase::isNotWritableEngine() const
-{
-    return isFileLogEngine() || isMergeEngine() || isDictionaryEngine() || isGenerateRandomEngine() || isHudiEngine()
-        || isMaterializedPostgreSQLEngine();
-}
-
 bool SQLBase::isEngineReplaceable() const
 {
     return isMySQLEngine() || isPostgreSQLEngine() || isSQLiteEngine() || isAnyLakeEngine() || isAnyS3Engine() || isAnyAzureEngine()
@@ -403,8 +397,7 @@ bool SQLBase::isAttached() const
 
 bool SQLBase::isDettached() const
 {
-    /// Only the object itself: it can't be attached while its database is detached
-    return (!db || db->isAttached()) && attached != DetachStatus::ATTACHED;
+    return (db && db->attached != DetachStatus::ATTACHED) || attached != DetachStatus::ATTACHED;
 }
 
 bool SQLBase::isKnownToDolorByCurrentName() const
@@ -702,10 +695,7 @@ void SQLBase::setTablePath(RandomGenerator & rg, const FuzzConfig & fc, const bo
     {
         file_format = fc.pickFormat(rg, fc.in_out_formats);
     }
-    /// Spark writes the data files of a lake table created on it without a whole-file compression
-    if (((isAnyLakeEngine() && integration != IntegrationCall::Dolor) || isAnyS3Engine() || isAnyAzureEngine() || isFileEngine()
-         || isURLEngine())
-        && rg.nextMediumNumber() < 41)
+    if ((isAnyLakeEngine() || isAnyS3Engine() || isAnyAzureEngine() || isFileEngine() || isURLEngine()) && rg.nextMediumNumber() < 41)
     {
         if (dolor_file)
         {

@@ -40,8 +40,7 @@ struct ReaderOptions
     UInt64 range_size_limit = 32 * 1024 * 1024;
 };
 
-/// The bool is false if TIMESTAMP statistics are not the UTC instants that are read (shifted time zones, a writer before ORC-135).
-using RowGroupFilter = std::function<bool(const std::function<const Proto::ColumnStatistics *(UInt64)> &, bool)>;
+using RowGroupFilter = std::function<bool(const std::function<const Proto::ColumnStatistics *(UInt64)> &)>;
 
 struct RowReaderOptions
 {

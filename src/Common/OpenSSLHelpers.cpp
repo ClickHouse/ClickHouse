@@ -14,7 +14,6 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
-#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <base/scope_guard.h>
@@ -117,25 +116,26 @@ void encodeSHA1(const void * text, size_t size, unsigned char * out)
 
 std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
 {
-    auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
 
     if (!ctx)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr, pkey) != 1)
+    if (EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, pkey) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestSignUpdate(ctx.get(), data.data(), data.size()) != 1)
+    if (EVP_DigestSignUpdate(ctx, data.data(), data.size()) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     size_t signature_length = 0;
-    if (EVP_DigestSignFinal(ctx.get(), nullptr, &signature_length) != 1)
+    if (EVP_DigestSignFinal(ctx, nullptr, &signature_length) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     std::string signature(signature_length, 0);
-    if (EVP_DigestSignFinal(ctx.get(), reinterpret_cast<unsigned char *>(signature.data()), &signature_length) != 1)
+    if (EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char *>(signature.data()), &signature_length) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
+    EVP_MD_CTX_free(ctx);
     signature.resize(signature_length);
 
     return signature;
@@ -143,22 +143,24 @@ std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
 
 static bool genericSHA256Verify(EVP_PKEY * pkey, const std::string & data, const std::string & signature)
 {
-    auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
 
     if (!ctx)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestVerifyInit(ctx.get(), nullptr, EVP_sha256(), nullptr, pkey) != 1)
+    if (EVP_DigestVerifyInit(ctx, nullptr, EVP_sha256(), nullptr, pkey) != 1)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestVerifyUpdate(ctx.get(), data.data(), data.size()) != 1)
+    if (EVP_DigestVerifyUpdate(ctx, data.data(), data.size()) != 1)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     int result = EVP_DigestVerifyFinal(
-        ctx.get(),
+        ctx,
         reinterpret_cast<const unsigned char*>(signature.data()),
         static_cast<int>(signature.size())
     );
+
+    EVP_MD_CTX_free(ctx);
 
     return result == 1;
 }
@@ -231,7 +233,7 @@ std::vector<uint8_t, NoDumpAllocator<uint8_t>> pbkdf2SHA256(std::string_view pas
     return derived_key;
 }
 
-std::string generateCSR(const std::vector<std::string> & domain_names, EVP_PKEY * key)
+std::string generateCSR(const std::vector<std::string> domain_names, EVP_PKEY * key)
 {
     if (domain_names.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No domain names provided");
@@ -336,20 +338,6 @@ String getOpenSSLErrors()
             res += data;
         }
     }
-    return res;
-}
-
-TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
-{
-    if (!ssl || !SSL_is_init_finished(ssl))
-        return {};
-
-    TLSConnectionParameters res;
-    res.version = SSL_get_version(ssl);
-    if (const SSL_CIPHER * cipher = SSL_get_current_cipher(ssl))
-        res.cipher = SSL_CIPHER_get_name(cipher);
-    if (const char * group = SSL_get0_group_name(ssl))
-        res.group = group;
     return res;
 }
 

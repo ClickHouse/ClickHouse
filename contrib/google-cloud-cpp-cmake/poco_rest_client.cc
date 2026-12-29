@@ -26,16 +26,17 @@
 #include "poco_rest_options.h"
 
 #include <Poco/Net/Context.h>
-#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/Net/SSLException.h>
 #include <Poco/RegularExpression.h>
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
 
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <sys/stat.h>
 
@@ -46,6 +47,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <istream>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -287,6 +289,13 @@ Poco::Net::Context::Ptr SslContextFor(
       /*certificateFile=*/"", ca_location,
       Poco::Net::Context::VERIFY_STRICT, /*verificationDepth=*/9,
       /*loadDefaultCAs=*/ca_location.empty()));
+  // `TLSV1_2_CLIENT_USE` only selects `TLS_client_method`, which accepts any
+  // protocol version the OpenSSL build allows; set the TLS 1.2 floor explicitly.
+  if (SSL_CTX_set_min_proto_version(context->sslContext(), TLS1_2_VERSION) !=
+      1) {
+    throw Poco::Net::SSLContextException(
+        "Cannot set the minimum TLS protocol version to TLS 1.2");
+  }
   (*contexts)[ca_location] = CachedContext{trust_store_fingerprint, context};
   return context;
 }
@@ -781,17 +790,16 @@ AccountedSession MakeSession(
   return accounted;
 }
 
-// Streams the response body. Owns the session to keep the connection, which the
-// reader of the body reads from, alive until the payload is consumed.
+// Streams the response body. Owns the session to keep the connection (and the
+// std::istream obtained from it) alive until the payload is consumed.
 class PocoHttpPayload : public HttpPayload {
  public:
   PocoHttpPayload(AccountedSession session,
                   std::unique_ptr<Poco::Net::HTTPResponse> response,
-                  Poco::Net::HTTPClientSession::BodyInfo const& body,
-                  SessionPoolTicket ticket)
+                  std::istream* body, SessionPoolTicket ticket)
       : session_(std::move(session)),
         response_(std::move(response)),
-        body_(*session_.session, body),
+        body_(body),
         ticket_(std::move(ticket)) {}
 
   // The session goes back to the pool only when this response was read to the
@@ -825,26 +833,17 @@ class PocoHttpPayload : public HttpPayload {
 
   StatusOr<std::size_t> Read(absl::Span<char> buffer) override {
     if (finished_ || buffer.empty()) return std::size_t{0};
-    // The body is at an unknown position after an error.
-    if (failed_) {
-      return Status(StatusCode::kUnavailable, "error reading response body");
-    }
     try {
-      // The buffer is filled, unless the body ends first: only a short read tells
-      // the caller that the body has ended.
-      std::size_t count = 0;
-      while (count < buffer.size()) {
-        auto const n = body_.read(buffer.data() + count, buffer.size() - count);
-        if (n == 0) {
-          finished_ = true;
-          break;
-        }
-        count += n;
-      }
+      body_->read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      auto count = static_cast<std::size_t>(body_->gcount());
       bytes_read_ += count;
+      if (body_->eof() || count == 0) finished_ = true;
+      if (body_->bad()) {
+        failed_ = true;
+        return Status(StatusCode::kUnavailable, "error reading response body");
+      }
       return count;
     } catch (Poco::Exception const& e) {
-      // What this call has read before the error is dropped.
       failed_ = true;
       return Status(StatusCode::kUnavailable,
                     "error reading response body: " + e.displayText());
@@ -858,8 +857,8 @@ class PocoHttpPayload : public HttpPayload {
   // alone, and knowing the length up front means the cost below is known rather than discovered by
   // blocking on the network.
   //
-  // The first case is a body consumed exactly to its end. `Read` only sets `finished_` once a
-  // read comes short, which takes one read past the last byte, and a bounded reader never
+  // The first case is a body consumed exactly to its end. `Read` only sets `finished_` once the
+  // stream reports `eof`, which takes one read past the last byte, and a bounded reader never
   // issues it: `ReadBufferFromGCS::nextImpl` returns as soon as it holds the bytes up to
   // `read_until_position`. Nothing is left unread on the socket, so the session is reusable as is.
   // This is the ordinary shape of a `MergeTree` read, and it is what decides whether connections
@@ -883,7 +882,7 @@ class PocoHttpPayload : public HttpPayload {
     if (!response_) return;
     // A response that has no body by definition (`1xx`, `204 No Content`, `304 Not Modified`) need
     // not carry a `Content-Length` (RFC 9110, section 8.6), and Poco reads it as a zero-length body
-    // (`HTTPClientSession::onResponseHeadersReceived`), so nothing of it is left on the socket. The SDK drops
+    // (`HTTPClientSession::receiveResponse`), so nothing of it is left on the socket. The SDK drops
     // such payloads unread, e.g. `RestStub::DeleteObject` through `ReturnEmptyResponse`, so without
     // this every object deletion would close its connection.
     auto const status = response_->getStatus();
@@ -908,10 +907,11 @@ class PocoHttpPayload : public HttpPayload {
 
     char scratch[16 * 1024];
     while (remaining > 0) {
-      auto const want = static_cast<std::size_t>(
+      auto const want = static_cast<std::streamsize>(
           std::min<std::uint64_t>(remaining, sizeof(scratch)));
-      auto const count = static_cast<std::uint64_t>(body_.read(scratch, want));
-      if (count == 0) return;
+      body_->read(scratch, want);
+      auto const count = static_cast<std::uint64_t>(body_->gcount());
+      if (count == 0 || body_->bad()) return;
       remaining -= count;
     }
     finished_ = true;
@@ -934,7 +934,7 @@ class PocoHttpPayload : public HttpPayload {
 
   AccountedSession session_;
   std::unique_ptr<Poco::Net::HTTPResponse> response_;
-  Poco::Net::HTTPResponseBodyReader body_;
+  std::istream* body_;
   SessionPoolTicket ticket_;
   std::uint64_t bytes_read_ = 0;
   bool finished_ = false;
@@ -945,8 +945,7 @@ class PocoRestResponse : public RestResponse {
  public:
   PocoRestResponse(AccountedSession session,
                    std::unique_ptr<Poco::Net::HTTPResponse> response,
-                   Poco::Net::HTTPClientSession::BodyInfo const& body,
-                   SessionPoolTicket ticket) {
+                   std::istream* body, SessionPoolTicket ticket) {
     status_code_ = static_cast<HttpStatusCode>(response->getStatus());
     for (auto const& header : *response) {
       auto name = header.first;
@@ -1343,23 +1342,23 @@ class PocoRestClient : public RestClient {
       if (hooks) hooks(*session, http_request);
     }
 
-    Poco::Net::HTTPRequestBodyWriter request_body(
-        *session, session->sendRequestHeaders(http_request));
-    // `sendRequestHeaders` has (re)connected the session if it had to, so the
-    // socket options of its connection group can be applied to the socket now,
-    // before the response is received.
+    auto& body_stream = session->sendRequest(http_request);
+    // `sendRequest` has (re)connected the session if it had to, so the socket
+    // options of its connection group can be applied to the socket now, before
+    // the response is received.
     if (accounted.registration) accounted.registration->onConnected(*session);
     if (encode_form) {
-      request_body.write(encoded_body.data(), encoded_body.size());
+      body_stream.write(encoded_body.data(),
+                        static_cast<std::streamsize>(encoded_body.size()));
     } else {
       for (auto const& span : payload) {
-        request_body.write(span.data(), span.size());
+        body_stream.write(span.data(),
+                          static_cast<std::streamsize>(span.size()));
       }
     }
-    request_body.finish();
 
     auto http_response = std::make_unique<Poco::Net::HTTPResponse>();
-    auto const response_body = session->receiveResponseHeaders(*http_response);
+    auto& response_stream = session->receiveResponse(*http_response);
 
     try {
       auto const& socket = session->socket();
@@ -1372,7 +1371,7 @@ class PocoRestClient : public RestClient {
     }
 
     return std::make_unique<PocoRestResponse>(
-        std::move(accounted), std::move(http_response), response_body,
+        std::move(accounted), std::move(http_response), &response_stream,
         std::move(ticket));
   }
 

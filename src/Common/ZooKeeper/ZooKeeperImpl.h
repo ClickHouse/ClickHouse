@@ -132,7 +132,7 @@ public:
     ~ZooKeeper() override;
 
     /// If expired, you can only destroy the object. All other methods will throw exception.
-    bool isExpired() const override { return finalization_started.test() || requests_queue.isFinished(); }
+    bool isExpired() const override { return requests_queue.isFinished(); }
     silk::FiberEvent & getExpiredEvent() override;
 
     std::optional<int8_t> getConnectedNodeIdx() const override;

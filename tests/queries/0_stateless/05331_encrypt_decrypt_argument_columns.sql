@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: Depends on OpenSSL
+
 -- FixedString, constant and non-constant arguments of encrypt/decrypt must give the same result
 -- as String arguments with the same bytes (every count below equals the row count).
 

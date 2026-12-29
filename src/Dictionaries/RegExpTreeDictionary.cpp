@@ -46,8 +46,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool dictionary_use_async_executor;
-    extern const SettingsUInt64 max_hyperscan_regexp_length;
-    extern const SettingsUInt64 max_hyperscan_regexp_total_length;
     extern const SettingsBool regexp_dict_allow_hyperscan;
     extern const SettingsBool regexp_dict_flag_case_insensitive;
     extern const SettingsBool regexp_dict_flag_dotall;
@@ -82,7 +80,7 @@ namespace
         explicit StringPiece(int ref_) : ref_num(ref_) {}
     };
 
-    Field parseStringToField(const String & raw, const DataTypePtr & data_type)
+    Field parseStringToField(const String & raw, const DataTypePtr data_type)
     try
     {
         ReadBufferFromString buffer(raw);
@@ -321,9 +319,7 @@ void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTrack
             throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "The regexp tree is cyclical. Please check your config.");
         else
             initTopologyOrder(child_idx, visited, topology_id);
-    const UInt64 current_id = topology_id;
-    ++topology_id;
-    topology_order[node_idx] = current_id;
+    topology_order[node_idx] = topology_id++;
 }
 
 void RegExpTreeDictionary::loadData()
@@ -367,12 +363,6 @@ void RegExpTreeDictionary::loadData()
         unsigned int flag_bits = HS_FLAG_SINGLEMATCH;
         if (flag_case_insensitive)
             flag_bits |= HS_FLAG_CASELESS;
-
-        {
-            /// The patterns come from the dictionary source, so they are bounded by the same limits as the patterns of `multiMatchAny`.
-            VectorWithMemoryTracking<std::string_view> regexps(simple_regexps.begin(), simple_regexps.end());
-            checkHyperscanRegexp(regexps, configuration.max_hyperscan_regexp_length, configuration.max_hyperscan_regexp_total_length);
-        }
 
         for (const std::string & simple_regexp : simple_regexps)
         {
@@ -707,10 +697,10 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
     ColumnString::CharsView keys_data,
     ColumnString::OffsetsView keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
-    DefaultMapOrFilterMap default_or_filter,
+    DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
 {
-    bool is_short_circuit = std::holds_alternative<RefFilterMap>(default_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaultMap>(default_or_filter));
 
 #if USE_VECTORSCAN
@@ -741,10 +731,11 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
     }
 
     std::optional<RefDefaultMap> default_map;
-    std::optional<RefFilterMap> default_masks;
+    std::optional<RefFilter> default_mask;
     if (is_short_circuit)
     {
-        default_masks = std::get<RefFilterMap>(default_or_filter).get();
+        default_mask = std::get<RefFilter>(default_or_filter).get();
+        default_mask.value().get().resize(keys_offsets.size());
     }
     else
     {
@@ -826,12 +817,15 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
                     continue;
 
                 columns[name_]->insertDefault();
-                default_masks.value().get().at(name_)[key_idx] = 1;
+                default_mask.value().get()[key_idx] = 1;
             }
 
             /// insert to columns
             for (const auto & [name_, value] : attributes_to_set)
+            {
                 columns[name_]->insert(value);
+                default_mask.value().get()[key_idx] = 0;
+            }
         }
         else
         {
@@ -941,7 +935,7 @@ Columns RegExpTreeDictionary::getColumnsImpl(
     DefaultsOrFilter defaults_or_filter,
     std::optional<size_t> collect_values_limit) const
 {
-    bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     /// valid check
@@ -953,7 +947,6 @@ Columns RegExpTreeDictionary::getColumnsImpl(
 
     UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> attributes;
     UnorderedMapWithMemoryTracking<String, ColumnPtr> defaults;
-    UnorderedMapWithMemoryTracking<String, IColumn::Filter> default_masks;
 
     for (size_t i = 0; i < attribute_names.size(); i++)
     {
@@ -969,11 +962,7 @@ Columns RegExpTreeDictionary::getColumnsImpl(
         }
         const auto & attribute = structure.getAttribute(attribute_names[i], attribute_type);
         attributes.emplace(attribute.name, attribute);
-        if (is_short_circuit)
-        {
-            default_masks[attribute.name].resize_fill(key_columns[0]->size());
-        }
-        else
+        if (!is_short_circuit)
         {
             const Columns & default_values_columns = std::get<RefDefaults>(defaults_or_filter).get();
             defaults[attribute.name] = default_values_columns[i];
@@ -989,19 +978,12 @@ Columns RegExpTreeDictionary::getColumnsImpl(
         key_column->getChars(),
         key_column->getOffsets(),
         attributes,
-        is_short_circuit ? DefaultMapOrFilterMap{default_masks} : DefaultMapOrFilterMap{defaults},
+        is_short_circuit ? std::get<RefFilter>(defaults_or_filter).get()/*default_mask*/ : DefaultMapOrFilter{defaults},
         collect_values_limit);
 
     Columns result;
     for (const String & name_ : attribute_names)
         result.push_back(columns_map.at(name_));
-
-    if (is_short_circuit)
-    {
-        Filters & filters = std::get<RefFilters>(defaults_or_filter).get();
-        for (const String & name_ : attribute_names)
-            filters.push_back(std::move(default_masks.at(name_)));
-    }
 
     return result;
 }
@@ -1038,8 +1020,6 @@ void registerDictionaryRegExpTree(DictionaryFactory & factory)
             .require_nonempty = config.getBool(config_prefix + ".require_nonempty", false),
             .lifetime = dict_lifetime,
             .use_async_executor = use_async_executor,
-            .max_hyperscan_regexp_length = context->getSettingsRef()[Setting::max_hyperscan_regexp_length],
-            .max_hyperscan_regexp_total_length = context->getSettingsRef()[Setting::max_hyperscan_regexp_total_length],
         };
 
         return std::make_unique<RegExpTreeDictionary>(

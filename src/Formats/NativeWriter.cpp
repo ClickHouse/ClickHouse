@@ -13,11 +13,8 @@
 #include <Formats/FormatSettings.h>
 
 #include <Common/typeid_cast.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnReplicated.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -34,74 +31,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-
-namespace
-{
-
-/// Recursively strips `ColumnSparse` from any `Nullable` column (top-level or nested inside
-/// `Tuple`, `Replicated`, `Const`, or another `Nullable`), while preserving sparse encoding
-/// for non-Nullable sibling columns so peers below `DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION`
-/// still receive dense `Nullable` streams and non-Nullable sparse streams remain compact.
-ColumnPtr recursiveRemoveNullableSparse(const ColumnPtr & column)
-{
-    if (!column)
-        return column;
-
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-    {
-        auto nested = recursiveRemoveNullableSparse(column_const->getDataColumnPtr());
-        if (nested.get() == column_const->getDataColumnPtr().get())
-            return column;
-        return ColumnConst::create(std::move(nested), column_const->size());
-    }
-
-    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
-    {
-        auto nested = recursiveRemoveNullableSparse(column_replicated->getNestedColumn());
-        if (nested.get() == column_replicated->getNestedColumn().get())
-            return column;
-        return ColumnReplicated::create(nested, column_replicated->getIndexesColumn());
-    }
-
-    if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get()))
-    {
-        /// `getColumns` returns `WrappedPtr`s whose non-const `get` asserts unique ownership (`assumeMutableRef`),
-        /// so iterate over a copy of immutable `ColumnPtr`s instead.
-        Columns columns = column_tuple->getColumnsCopy();
-        bool changed = false;
-        for (auto & element : columns)
-        {
-            auto updated = recursiveRemoveNullableSparse(element);
-            if (updated.get() != element.get())
-            {
-                element = std::move(updated);
-                changed = true;
-            }
-        }
-        if (changed)
-            return ColumnTuple::create(columns);
-        return column;
-    }
-
-    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-    {
-        auto nested = recursiveRemoveNullableSparse(column_nullable->getNestedColumnPtr());
-        if (nested.get() == column_nullable->getNestedColumnPtr().get())
-            return column;
-        return ColumnNullable::create(nested, column_nullable->tryGetNullMapColumnPtr());
-    }
-
-    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
-    {
-        if (isColumnNullable(column_sparse->getValuesColumn()))
-            return recursiveRemoveNullableSparse(column_sparse->convertToFullColumnIfSparse());
-        return column;
-    }
-
-    return column;
-}
-
-}
 
 /// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
 /// `DateTime` time zone. A new check there goes into this list.
@@ -128,7 +57,7 @@ NativeWriter::NativeWriter(
     NativeWriterTypeCache * type_cache_)
     : ostr(ostr_)
     , client_revision(client_revision_)
-    , header(std::move(header_))
+    , header(header_)
     , index(index_)
     , initial_size_of_file(initial_size_of_file_)
     , remove_low_cardinality(remove_low_cardinality_)
@@ -178,7 +107,7 @@ void NativeWriter::flush()
     ColumnPtr full_column = column->convertToFullColumnIfConst()->decompress();
 
     ISerialization::SerializeBinaryBulkSettings settings;
-    settings.getter = [&ostr](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &ostr; };
+    settings.getter = [&ostr](ISerialization::SubstreamPath) -> WriteBuffer * { return &ostr; };
     settings.position_independent_encoding = false;
     settings.low_cardinality_max_dictionary_size = 0;
     settings.native_format = true;
@@ -210,7 +139,10 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
         if (client_revision < DBMS_MIN_REVISION_WITH_SPARSE_SERIALIZATION)
             result_column = recursiveRemoveSparse(result_column);
         if (client_revision < DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION)
-            result_column = recursiveRemoveNullableSparse(result_column);
+        {
+            if (column.type->isNullable())
+                result_column = recursiveRemoveSparse(result_column);
+        }
 
         auto info = column.type->getSerializationInfo(*result_column, getSerializationInfoSettings(client_revision));
         return {column.type->getSerialization(*info), info, result_column};
@@ -222,11 +154,8 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
 SerializationInfoSettings NativeWriter::getSerializationInfoSettings(UInt64 client_revision)
 {
     /// The size-stream String layout follows the peer revision and needs no per-column wire marker.
-    auto settings = SerializationInfoSettings::enableAllSupportedSerializations(
+    return SerializationInfoSettings::enableAllSupportedSerializations(
         client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION);
-    if (client_revision < DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION)
-        settings.nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
-    return settings;
 }
 
 NativeWriterTypeCache::Entry & NativeWriter::getCachedType(const DataTypePtr & type)

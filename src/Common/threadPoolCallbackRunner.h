@@ -9,7 +9,6 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <exception>
 #include <future>
-#include <type_traits>
 
 namespace DB
 {
@@ -167,10 +166,8 @@ ThreadPoolCallbackRunnerUnsafe<Result, Callback> threadPoolCallbackRunnerUnsafe(
 template <typename Result, typename T>
 std::future<Result> scheduleFromThreadPoolUnsafe(T && task, ThreadPool & pool, ThreadName thread_name, Priority priority = {})
 {
-    /// The runner owns its callback, so it takes the decayed type: an lvalue task is copied, an rvalue task is moved.
-    using Callback = std::decay_t<T>;
-    auto schedule = threadPoolCallbackRunnerUnsafe<Result, Callback>(pool, thread_name);
-    return schedule(Callback(std::forward<T>(task)), priority);
+    auto schedule = threadPoolCallbackRunnerUnsafe<Result, T>(pool, thread_name);
+    return schedule(std::move(task), priority); /// NOLINT
 }
 
 /// ============================================================================
@@ -505,10 +502,6 @@ public:
     void shutdown();
 
     void operator()(std::function<void()> f);
-
-    /// Like `operator()`, but a full pool is not an error.
-    /// Returns false, and does not keep `f`, if no thread can run it.
-    bool trySchedule(std::function<void()> f);
 
     void bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs);
 

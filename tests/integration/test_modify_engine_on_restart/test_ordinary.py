@@ -22,8 +22,6 @@ ch1 = cluster.add_instance(
         "multi_read",
         "list_with_stat_and_data",
         "check_stat",
-        "create_if_not_exists",
-        "try_remove",
     ],
 )
 

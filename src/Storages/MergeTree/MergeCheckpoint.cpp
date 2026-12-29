@@ -144,10 +144,7 @@ void MergeCheckpointState::write(WriteBuffer & out) const
     {
         size_t i = 0;
         for (const auto & column : identity.minmax_columns)
-        {
-            MergeTreePartMinMaxIndex::writeRange(minmax_index->at(i), *column.type, out);
-            ++i;
-        }
+            MergeTreePartMinMaxIndex::writeRange(minmax_index->at(i++), *column.type, out);
     }
 }
 

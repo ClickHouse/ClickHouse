@@ -171,7 +171,7 @@ struct AvgFraction
 
     /// Allow division by zero as sometimes we need to return NaN.
     /// Invoked only is either Numerator or Denominator are Decimal.
-    [[nodiscard]] Float64 NO_SANITIZE_UNDEFINED divideIfAnyDecimal(UInt32 num_scale, UInt32 denom_scale) const
+    [[nodiscard]] Float64 NO_SANITIZE_UNDEFINED divideIfAnyDecimal(UInt32 num_scale, UInt32 denom_scale [[maybe_unused]]) const
     {
         Float64 numerator_float = 0;
         if constexpr (is_decimal<Numerator>)
@@ -243,7 +243,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             writeVarUInt(this->data(place).denominator, buf);
         else /// Floating point denominator type can be used
-            writeBinaryLittleEndian(this->data(place).denominator, buf);
+            writeBinary(this->data(place).denominator, buf);
     }
 
     /// final: AggregateFunctionAvg is not final (AggregateFunctionSumCount derives from it), so the
@@ -260,7 +260,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             dst = writeVarUInt(this->data(place).denominator, dst);
         else
-            writeBinaryLittleEndian(this->data(place).denominator, dst);
+            writeBinary(this->data(place).denominator, dst);
 
         return dst;
     }
@@ -272,7 +272,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             readVarUInt(this->data(place).denominator, buf);
         else /// Floating point denominator type can be used
-            readBinaryLittleEndian(this->data(place).denominator, buf);
+            readBinary(this->data(place).denominator, buf);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -611,9 +611,9 @@ public:
 #endif
 
 private:
-    static void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc)
+    void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc) const
     {
-        AggregateFunctionAvg::data(place).numerator += inc;
+        this->data(place).numerator += inc;
     }
 };
 }

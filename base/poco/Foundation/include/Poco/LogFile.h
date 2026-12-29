@@ -61,9 +61,6 @@ public:
     const std::string & path() const;
     /// Returns the path given in the constructor.
 
-    bool isRegular() const;
-    /// Returns false if the log file is a pipe, a terminal or a device: it is never rotated.
-
 protected:
     virtual void writeMessage(const std::string & text, bool flush);
 
@@ -96,12 +93,6 @@ inline UInt64 LogFile::size() const
 inline Timestamp LogFile::creationDate() const
 {
     return creationDateImpl();
-}
-
-
-inline bool LogFile::isRegular() const
-{
-    return isRegularImpl();
 }
 
 

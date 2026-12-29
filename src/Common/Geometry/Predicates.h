@@ -102,81 +102,46 @@ inline int fastExpansionSum(const Float64 * e, int m, const Float64 * f, int n, 
 
     /// The components of both expansions are merged in the order of increasing magnitude.
     if (std::abs(f[0]) > std::abs(e[0]))
-    {
-        q = e[i_e];
-        ++i_e;
-    }
+        q = e[i_e++];
     else
-    {
-        q = f[i_f];
-        ++i_f;
-    }
+        q = f[i_f++];
 
     if (i_e < m && i_f < n)
     {
         if (std::abs(f[i_f]) > std::abs(e[i_e]))
-        {
-            fastTwoSum(e[i_e], q, q, r);
-            ++i_e;
-        }
+            fastTwoSum(e[i_e++], q, q, r);
         else
-        {
-            fastTwoSum(f[i_f], q, q, r);
-            ++i_f;
-        }
+            fastTwoSum(f[i_f++], q, q, r);
         if (r != 0.0)
-        {
-            h[i_h] = r;
-            ++i_h;
-        }
+            h[i_h++] = r;
 
         while (i_e < m && i_f < n)
         {
             if (std::abs(f[i_f]) > std::abs(e[i_e]))
-            {
-                twoSum(q, e[i_e], q, r);
-                ++i_e;
-            }
+                twoSum(q, e[i_e++], q, r);
             else
-            {
-                twoSum(q, f[i_f], q, r);
-                ++i_f;
-            }
+                twoSum(q, f[i_f++], q, r);
             if (r != 0.0)
-            {
-                h[i_h] = r;
-                ++i_h;
-            }
+                h[i_h++] = r;
         }
     }
 
     while (i_e < m)
     {
-        twoSum(q, e[i_e], q, r);
-        ++i_e;
+        twoSum(q, e[i_e++], q, r);
         if (r != 0.0)
-        {
-            h[i_h] = r;
-            ++i_h;
-        }
+            h[i_h++] = r;
     }
 
     while (i_f < n)
     {
-        twoSum(q, f[i_f], q, r);
-        ++i_f;
+        twoSum(q, f[i_f++], q, r);
         if (r != 0.0)
-        {
-            h[i_h] = r;
-            ++i_h;
-        }
+            h[i_h++] = r;
     }
 
     if (q != 0.0 || i_h == 0)
-    {
-        h[i_h] = q;
-        ++i_h;
-    }
+        h[i_h++] = q;
     return i_h;
 }
 

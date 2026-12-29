@@ -34,10 +34,10 @@ SharedHeader makeHeader()
     return std::make_shared<const Block>(std::move(header));
 }
 
-PositionalSortDescription makeSortDescription()
+SortDescription makeSortDescription()
 {
-    PositionalSortDescription description;
-    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
+    SortDescription description;
+    description.push_back(SortColumnDescription("k"));
     return description;
 }
 

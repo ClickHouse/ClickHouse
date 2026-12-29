@@ -79,12 +79,10 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/FunctionFactory.h>
 
 #include <Columns/IColumn.h>
 
@@ -765,14 +763,14 @@ void addInToJoinStepsIfPossible(
         }
 
         /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
-        auto split = actions.split(
+        auto [in_actions, rest_actions, split_nodes_mapping] = actions.split(
             {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
-        in_subquery->in_node = split.split_nodes_mapping.at(in_subquery->in_node);
-        in_subquery->actions = std::move(split.first);
+        in_subquery->in_node = split_nodes_mapping.at(in_subquery->in_node);
+        in_subquery->actions = std::move(in_actions);
 
         buildQueryPlanForUncorrelatedInSubquery(planner_context, query_plan, std::move(*in_subquery), std::move(subquery_plan), useful_sets);
 
-        actions = std::move(split.second);
+        actions = std::move(rest_actions);
     }
 
     /// Drop the extra columns the joins output, such as the key of the `IN`.
@@ -1088,13 +1086,16 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         settings[Setting::enable_packed_string_keys_in_aggregation],
         settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
-    bool produces_mergeable_state = false;
+    bool is_remote_storage = false;
+    bool parallel_replicas_from_merge_tree = false;
 
-    /// Walk every entry rather than gating on size() == 1: ARRAY JOIN / JOIN / subqueries
-    /// each add an entry, but only TableNode/TableFunctionNode entries set producesMergeableState.
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
-    for (const auto & [_, table_expression_data] : table_expression_node_to_data)
-        produces_mergeable_state |= table_expression_data.producesMergeableState();
+    if (table_expression_node_to_data.size() == 1)
+    {
+        auto it = table_expression_node_to_data.begin();
+        is_remote_storage = it->second.isRemote();
+        parallel_replicas_from_merge_tree = it->second.isMergeTree() && query_context->canUseParallelReplicasOnInitiator();
+    }
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
         query_plan.getCurrentHeader(),
@@ -1102,7 +1103,7 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         aggregation_analysis_result.grouping_sets_parameters_list,
         query_analysis_result.aggregate_final,
         /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
-        settings[Setting::distributed_aggregation_memory_efficient] && produces_mergeable_state
+        settings[Setting::distributed_aggregation_memory_efficient] && (is_remote_storage || parallel_replicas_from_merge_tree)
             && !query_analysis_result.aggregation_with_rollup_or_cube_or_grouping_sets,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
@@ -1165,40 +1166,6 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         reconstruct_step->setStepDescription("Reconstruct collapsed duplicate-ALIAS GROUP BY keys");
         query_plan.addStep(std::move(reconstruct_step));
     }
-}
-
-/// With group_by_use_nulls and WITH TOTALS, GROUP BY keys are analyzed as Nullable (see
-/// PlannerExpressionAnalysis), but the aggregation step emits them non-nullable. Convert here, before
-/// TotalsHaving, so the data matches the analyzed type and the TOTALS row (filled from default values)
-/// reports the keys as NULL. Runs for CUBE/ROLLUP WITH TOTALS too: their own nullable conversion happens
-/// after TotalsHaving and would otherwise leave the TOTALS row non-NULL. Already-nullable keys are skipped.
-void addConvertGroupByKeysToNullableStep(QueryPlan & query_plan,
-    const AggregationAnalysisResult & aggregation_analysis_result)
-{
-    const auto & keys = aggregation_analysis_result.aggregation_keys;
-    if (keys.empty())
-        return;
-
-    ActionsDAG dag(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
-    auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
-
-    bool any_converted = false;
-    for (const auto & key : keys)
-    {
-        const auto * node = dag.tryFindInOutputs(key);
-        if (node && removeLowCardinality(node->result_type)->canBeInsideNullable())
-        {
-            dag.addOrReplaceInOutputs(dag.addFunction(to_nullable, {node}, key));
-            any_converted = true;
-        }
-    }
-
-    if (!any_converted)
-        return;
-
-    auto expression_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
-    expression_step->setStepDescription("Convert GROUP BY keys to Nullable for WITH TOTALS");
-    query_plan.addStep(std::move(expression_step));
 }
 
 void addTotalsHavingStep(QueryPlan & query_plan,
@@ -1892,25 +1859,6 @@ void addWindowSteps(QueryPlan & query_plan,
 
     size_t window_descriptions_size = window_descriptions.size();
 
-    const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
-
-    /// With several threads the streams are partitioned for window `i - 1`, so another partitioning needs a new sort.
-    auto reuses_previous_sorting = [&](size_t i)
-    {
-        const auto & current = window_descriptions[i];
-        const auto & previous = window_descriptions[i - 1];
-        return sortDescriptionIsPrefix(current.full_sort_description, previous.full_sort_description)
-            && (effective_max_threads == 1 || current.partition_by.size() == previous.partition_by.size());
-    };
-
-    /// Reusing a sorting with another partitioning needs one stream, but the pipeline can get more
-    /// threads than planned here, so then the window sortings merge their streams instead of scattering.
-    bool merge_window_streams = false;
-    for (size_t i = 1; i < window_descriptions_size; ++i)
-        if (!window_descriptions[i].full_sort_description.empty() && reuses_previous_sorting(i)
-            && window_descriptions[i].partition_by.size() != window_descriptions[i - 1].partition_by.size())
-            merge_window_streams = true;
-
     for (size_t i = 0; i < window_descriptions_size; ++i)
     {
         const auto & window_description = window_descriptions[i];
@@ -1925,7 +1873,11 @@ void addWindowSteps(QueryPlan & query_plan,
 
         bool need_sort = !window_description.full_sort_description.empty();
         if (need_sort && i != 0)
-            need_sort = !reuses_previous_sorting(i);
+        {
+            const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
+            need_sort = !sortDescriptionIsPrefix(window_description.full_sort_description, window_descriptions[i - 1].full_sort_description)
+                || (effective_max_threads != 1 && window_description.partition_by.size() != window_descriptions[i - 1].partition_by.size());
+        }
         SortingStep::Settings sort_settings(query_context->getSettingsRef());
 
         /// Window functions require fully sorted input. Applying sort_overflow_mode = 'break'
@@ -1938,7 +1890,7 @@ void addWindowSteps(QueryPlan & query_plan,
             /// but `WindowTransform` finds partition boundaries with `compareAt`. For key types where
             /// the two disagree the scatter would split one logical partition across threads, so such
             /// windows sort in a single merged stream instead.
-            SortDescription scatter_partition_by = merge_window_streams ? SortDescription{} : window_description.partition_by;
+            SortDescription scatter_partition_by = window_description.partition_by;
             const auto & sort_input_header = query_plan.getCurrentHeader();
             for (const auto & partition_column : window_description.partition_by)
             {

@@ -1,5 +1,4 @@
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -30,9 +29,7 @@ namespace ErrorCodes
 DataTypeNullable::DataTypeNullable(const DataTypePtr & nested_data_type_)
     : nested_data_type{nested_data_type_}
 {
-    /// Merges apply a `SimpleAggregateFunction` only to a column whose outermost type it is.
-    if (!nested_data_type->canBeInsideNullable()
-        || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested_data_type->getCustomName()))
+    if (!nested_data_type->canBeInsideNullable())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Nested type {} cannot be inside Nullable type", nested_data_type->getName());
 }
 
@@ -51,9 +48,6 @@ MutableColumnPtr DataTypeNullable::createColumn() const
 
 MutableColumnPtr DataTypeNullable::createUninitializedColumnWithSize(size_t size) const
 {
-    /// The constructor reads the null map of `Nullable(Nothing)`, so it must not get an uninitialized one.
-    if (onlyNull())
-        return ColumnNullable::create(nested_data_type->createUninitializedColumnWithSize(size));
     return ColumnNullable::create(nested_data_type->createUninitializedColumnWithSize(size), ColumnUInt8::create(size));
 }
 

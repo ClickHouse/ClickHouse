@@ -50,7 +50,7 @@ NegativeLimitStep::NegativeLimitStep(
 void NegativeLimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     auto transform = std::make_shared<NegativeLimitTransform>(
-        pipeline.getSharedHeader(), limit, offset, pipeline.getNumStreams(), with_ties, bindSortDescription(description, pipeline.getHeader()));
+        pipeline.getSharedHeader(), limit, offset, pipeline.getNumStreams(), with_ties, description);
     if (is_shard_limit)
         transform->markAsShardLimit();
 

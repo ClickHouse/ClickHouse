@@ -92,7 +92,7 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns, const NameSet & previous_step_columns) const;
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
 
     void applyPatches(
         const Block & result_header,
@@ -129,8 +129,6 @@ private:
     /// at their own turn).
     /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
     NameSet columns_consumed_by_chain_actions;
-
-    NameSet columns_computed_by_mutation_steps;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user

@@ -308,12 +308,14 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
         state.table_state = std::move(table_state);
     }
 
+    auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
     auto metadata_object = deepCopy(getMetadataJSONObject(
         state.table_state.metadata_file_path,
         object_storage,
         components.metadata_cache,
         context,
         log,
+        compression_method,
         components.table_uuid));
 
     const auto format_version = metadata_object->getValue<Int32>(f_format_version);
@@ -435,8 +437,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
-            state.snapshot->partition_specs);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version);
 
         collect(handle.getFilesWithoutDeleted(FileContentType::DATA));
         collect(handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE));
@@ -535,8 +536,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
-            state.snapshot->partition_specs);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version);
 
         size_t entries_to_keep = 0;
         size_t entries_to_remove = 0;

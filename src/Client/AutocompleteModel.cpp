@@ -96,7 +96,7 @@ AutocompleteModel::predictNextWords(DB::Lexer & lexer, std::string_view required
             after_space = spaced != spaced_after_punctuation.end() && spaced->second;
         }
         predictions.push_back(Prediction{
-            .word = std::move(prediction.word), .probability = prediction.score, .after_space = after_space});
+            .word = std::move(prediction.word), .probability = static_cast<double>(prediction.score), .after_space = after_space});
     }
     return predictions;
 }

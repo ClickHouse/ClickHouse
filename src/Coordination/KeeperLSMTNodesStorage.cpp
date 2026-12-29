@@ -184,8 +184,6 @@ void KeeperLSMTNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader
 {
     std::unique_lock lock(*storage_mutex);
 
-    state.reserveNodeCache(reader.node_count);
-
     /// TODO: Autodetect long sorted runs, turn them directly into SortedRun-s.
     auto streams = reader.createStreams(1);
     chassert(streams.size() == 1);
@@ -221,8 +219,6 @@ void KeeperLSMTNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader
         if (out_digest)
             addToDigest(*out_digest, node.getOrCalculateDigest());
 
-        if (state.getCommittedNode(node.getPathWithHash()))
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} is in the snapshot more than once", node.path.str());
         state.appendCommittedNode(node);
     }
 

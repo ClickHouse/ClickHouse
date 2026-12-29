@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/Impl/Puffin/PuffinBlobBuilder.h>
-#include <Processors/Formats/Impl/Puffin/PuffinColumnSketch.h>
+#include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <DataTypes/IDataType.h>
 
 #include <memory>
@@ -11,9 +11,17 @@
 namespace DB
 {
 
+class IColumn;
+
 class PuffinColumnThetaSketch
 {
 public:
+    struct Serialized
+    {
+        String bytes;
+        UInt64 ndv = 0;
+    };
+
     static bool isSupportedType(const DataTypePtr & type);
 
     explicit PuffinColumnThetaSketch(const DataTypePtr & type);
@@ -22,7 +30,7 @@ public:
     ~PuffinColumnThetaSketch();
 
     void update(const IColumn & column);
-    [[nodiscard]] PuffinSerializedSketch serialize() const;
+    [[nodiscard]] Serialized serialize() const;
     void reset();
 
 private:
@@ -31,7 +39,7 @@ private:
 };
 
 /// Unions serialized Theta sketches, e.g. a snapshot's with its parent's. Throws `INCORRECT_DATA` on a malformed one.
-PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
+PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches);
 
 PuffinBlob makeThetaSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv);
 

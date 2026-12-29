@@ -62,7 +62,7 @@ public:
     {
         if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is in Beta. "
+                            "Natural language processing function '{}' is experimental. "
                             "Set `allow_experimental_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionLemmatize>(context->getLemmatizers());
@@ -119,13 +119,13 @@ public:
 REGISTER_FUNCTION(Lemmatize)
 {
     FunctionDocumentation::Description description = R"(
-<BetaBadge/>
+<ExperimentalBadge/>
 <CloudNotSupportedBadge/>
 
-<Note>
-This function is in Beta.
+<Warning>
+This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
 Set `allow_experimental_nlp_functions = 1` to enable it.
-</Note>
+</Warning>
 
 Performs lemmatization on a given word.
 The English model (`en`) is built in. It is the English LemmaGen model of [lemmagen3](https://github.com/vpodpecan/lemmagen3) by Vid Podpečan,

@@ -107,8 +107,6 @@ struct MergeTreeReadTaskColumns
     NamesAndTypesLists pre_columns;
     /// Column names to read from patch parts.
     NamesAndTypesLists patch_columns;
-    /// Per patch part: subcolumns it does not store, computed from their columns read from it.
-    NamesAndTypesLists patch_subcolumns_to_extract;
 
     [[nodiscard]] String dump() const;
     [[nodiscard]] Names getAllColumnNames() const;
@@ -229,15 +227,14 @@ public:
         MergeTreeBlockSizePredictorPtr size_predictor_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_);
 
-    /// Evaluates the skip indexes and passes the granules of text indexes to their readers. Called before `initializeReadersChain`.
-    MergeTreeIndexReadResultPtr readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context);
-
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
-        MergeTreeIndexReadResultPtr index_read_result,
+        MergeTreeIndexBuildContextPtr index_build_context,
         LazyMaterializingRowsPtr lazy_materializing_rows,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
         bool collect_predicate_statistics);
+
+    void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
     [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }

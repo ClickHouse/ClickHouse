@@ -14,7 +14,7 @@ class IMergingAlgorithmWithSharedChunks : public IMergingAlgorithm
 {
 public:
     IMergingAlgorithmWithSharedChunks(
-        SharedHeader header_, size_t num_inputs, PositionalSortDescription description_, WriteBuffer * out_row_sources_buf_, size_t max_row_refs, std::unique_ptr<MergedData> merged_data_);
+        SharedHeader header_, size_t num_inputs, SortDescription description_, WriteBuffer * out_row_sources_buf_, size_t max_row_refs, std::unique_ptr<MergedData> merged_data_);
 
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
@@ -25,7 +25,7 @@ public:
 
 private:
     SharedHeader header;
-    PositionalSortDescription description;
+    SortDescription description;
 
     /// Allocator must be destroyed after source_chunks.
     detail::SharedChunkAllocator chunk_allocator;
@@ -84,21 +84,17 @@ protected:
     using RowRef = detail::RowRefWithOwnedChunk;
     void setRowRef(RowRef & row, SortCursor & cursor) { row.set(cursor, sources[cursor.impl->order].chunk); }
     [[nodiscard]] bool skipLastRowFor(size_t input_number) const { return sources[input_number].skip_last_row; }
-    bool rowsHaveDifferentSortColumns(const RowRef & lhs, const SortCursor & rhs)
+    bool rowsHaveDifferentSortColumns(const RowRef & lhs, const RowRef & rhs)
     {
         /// By the time this method is called, `sources_origin_merge_tree_part_level[lhs.source_stream_index]` must have been
         /// initialized in either `initialize` or `consume`
-        SortCursorImpl & impl = *rhs.impl;
-        if (nonzero_level_parts_have_unique_keys && lhs.source_stream_index == impl.order
-            && sources_origin_merge_tree_part_level[impl.order] > 0)
+        if (nonzero_level_parts_have_unique_keys && lhs.source_stream_index == rhs.source_stream_index
+            && sources_origin_merge_tree_part_level[lhs.source_stream_index] > 0)
             return true;
 
-        const auto & lhs_values = lhs.owned_chunk->sort_value_columns;
-        const size_t num_columns = lhs_values.size();
-        const size_t first_non_equal = detail::RowRef::checkEqualsFirstNonEqual(
-            num_columns, prev_unequal_column, lhs_values.data(), lhs.row_num, impl.sort_value_columns.data(), impl.getRow());
+        auto first_non_equal = lhs.firstNonEqualSortColumnsWith(prev_unequal_column, rhs);
 
-        if (first_non_equal < num_columns)
+        if (first_non_equal < lhs.sort_columns->size())
         {
             prev_unequal_column = first_non_equal;
             return true;

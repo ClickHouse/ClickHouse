@@ -91,13 +91,7 @@ void moveToNotNullPositions(char * data, size_t num_values, size_t num_present, 
     for (size_t i = num_values; i > 0;)
     {
         --i;
-        if (not_null[i])
-        {
-            --num_present;
-            data[i] = data[num_present];
-        }
-        else
-            data[i] = 0;
+        data[i] = not_null[i] ? data[--num_present] : 0;
     }
 }
 
@@ -417,13 +411,8 @@ public:
             if (not_null)
             {
                 for (size_t i = position; i < position + count; ++i)
-                {
                     if (not_null[i])
-                    {
-                        data[i] = static_cast<T>(literals[run_read]);
-                        ++run_read;
-                    }
-                }
+                        data[i] = static_cast<T>(literals[run_read++]);
             }
             else if constexpr (sizeof(T) == sizeof(Int64))
             {
@@ -551,12 +540,7 @@ private:
         if (static_cast<size_t>(stream->end - stream->pos) >= total_bytes)
         {
             const UInt8 * in = reinterpret_cast<const UInt8 *>(stream->pos);
-            decodeBitPacked(out, count, bit_width, [&]
-            {
-                const UInt8 byte = *in;
-                ++in;
-                return byte;
-            });
+            decodeBitPacked(out, count, bit_width, [&] { return *in++; });
             stream->pos += total_bytes;
         }
         else
@@ -752,8 +736,7 @@ void ByteRleEncoder::write(char value)
 {
     if (num_literals == 0)
     {
-        literals[num_literals] = value;
-        ++num_literals;
+        literals[num_literals++] = value;
         tail_run_length = 1;
     }
     else if (repeat)
@@ -767,8 +750,7 @@ void ByteRleEncoder::write(char value)
         else
         {
             writeValues();
-            literals[num_literals] = value;
-            ++num_literals;
+            literals[num_literals++] = value;
             tail_run_length = 1;
         }
     }
@@ -797,8 +779,7 @@ void ByteRleEncoder::write(char value)
         }
         else
         {
-            literals[num_literals] = value;
-            ++num_literals;
+            literals[num_literals++] = value;
             if (num_literals == MAX_LITERAL_SIZE)
                 writeValues();
         }
@@ -1124,12 +1105,10 @@ void IntRleEncoderV2::encodeLiterals(const Int64 * values, size_t count)
         size_t gap = gaps[p];
         while (gap > 255)
         {
-            patch_list[patch_list_length] = static_cast<Int64>(255ULL << patch_width);
-            ++patch_list_length;
+            patch_list[patch_list_length++] = static_cast<Int64>(255ULL << patch_width);
             gap -= 255;
         }
-        patch_list[patch_list_length] = static_cast<Int64>((static_cast<UInt64>(gap) << patch_width) | static_cast<UInt64>(patches[p]));
-        ++patch_list_length;
+        patch_list[patch_list_length++] = static_cast<Int64>((static_cast<UInt64>(gap) << patch_width) | static_cast<UInt64>(patches[p]));
     }
 
     /// The length of the patch list is stored in 5 bits.

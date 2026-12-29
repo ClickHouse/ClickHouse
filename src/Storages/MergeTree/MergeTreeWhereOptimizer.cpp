@@ -1,7 +1,4 @@
 #include <algorithm>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnFunction.h>
-#include <Columns/ColumnSet.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -20,7 +17,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/PreparedSets.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
@@ -101,18 +97,23 @@ Int64 findMinPosition(const NameSet & condition_table_columns, const NameToIndex
     return min_position;
 }
 
-/// A condition reads only the columns the step returns, so only the queried columns are resolved.
 NameSet getTableColumns(const StorageSnapshotPtr & storage_snapshot, const Names & queried_columns)
 {
     GetColumnsOptions options(GetColumnsOptions::All);
     options.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
     options.withSubcolumns();
 
+    auto columns_list = storage_snapshot->getColumns(options);
     NameSet table_columns;
-    table_columns.reserve(queried_columns.size());
+
+    for (const auto & column : columns_list)
+        table_columns.insert(column.name);
+
+    const auto & storage_columns = storage_snapshot->metadata->getColumns();
+    /// Add also requested subcolumns to known table columns.
     for (const auto & column : queried_columns)
     {
-        if (storage_snapshot->tryGetColumn(options, column))
+        if (storage_columns.hasSubcolumn(options.kind, column))
             table_columns.insert(column);
     }
 
@@ -148,23 +149,6 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
         if (!typeContainsFloat(sorting_key.data_types[i]))
             names.insert(sorting_key.column_names[i]);
     return names;
-}
-
-bool isSetMutableDuringQuery(const IColumn & column)
-{
-    const IColumn * data = &column;
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
-        data = &column_const->getDataColumn();
-
-    if (const auto * column_set = typeid_cast<const ColumnSet *>(data))
-        return !column_set->getData() || column_set->getData()->isMutableDuringQuery();
-
-    if (const auto * column_function = typeid_cast<const ColumnFunction *>(data))
-        for (const auto & captured : column_function->getCapturedColumns())
-            if (captured.column && isSetMutableDuringQuery(*captured.column))
-                return true;
-
-    return false;
 }
 
 namespace
@@ -1005,10 +989,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
     std::unordered_map<const Condition *, size_t> condition_positions;
     size_t position= 0;
     for (const auto & condition : where_conditions)
-    {
-        condition_positions[&condition] = position;
-        ++position;
-    }
+        condition_positions[&condition] = position++;
 
     size_t moved_conditions_count = 0;
     auto move_to_prewhere_conditions = [&](Conditions::iterator cond_it)
@@ -1315,9 +1296,6 @@ static bool isConstantDeterministicInScopeOfQuery(const RPNBuilderTreeNode & nod
 
     if (!dag_node->column)
         return true;
-
-    if (isSetMutableDuringQuery(*dag_node->column))
-        return false;
 
     return allColumnFunctions(*dag_node->column, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 }

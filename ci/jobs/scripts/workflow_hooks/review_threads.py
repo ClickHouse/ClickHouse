@@ -71,9 +71,7 @@ def review_state_marker(diff_hash, verdict):
 # that the AI review puts on its findings (see `.claude/skills/review/SKILL.md`:
 # only blockers must be fixed before merge). Every other AI generated thread blocks.
 # Also hard-coded in .github/workflows/rerun_on_review_threads.yml - keep them in sync.
-NON_BLOCKING_THREAD_PATTERN = re.compile(
-    r"^\s*(<!--\s*\[(P2|P3|Major|Minor|Nit)\]\s*-->|\[(P2|P3|Major|Minor|Nit)\]|Nit:)", re.IGNORECASE
-)
+NON_BLOCKING_THREAD_PATTERN = re.compile(r"^\s*(\[(P2|P3|Major|Minor|Nit)\]|Nit:)", re.IGNORECASE)
 
 
 def is_blocking_review_thread(thread, bot_login) -> bool:

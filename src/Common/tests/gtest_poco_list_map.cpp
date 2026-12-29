@@ -77,10 +77,8 @@ TEST(PocoListMap, ManyValuesForOneKey)
     ASSERT_EQ(params.size(), n + 3);
 
     auto it = params.begin();
-    ASSERT_EQ(it->first, "user");
-    ++it;
-    ASSERT_EQ(it->first, "password");
-    ++it;
+    ASSERT_EQ((it++)->first, "user");
+    ASSERT_EQ((it++)->first, "password");
     ASSERT_EQ(it, params.find("role"));
     for (size_t i = 0; i < n; ++i, ++it)
     {
@@ -90,6 +88,5 @@ TEST(PocoListMap, ManyValuesForOneKey)
     }
     ASSERT_NE(it, params.end());
     EXPECT_EQ(it->first, "query_id");
-    ++it;
-    EXPECT_EQ(it, params.end());
+    EXPECT_EQ(++it, params.end());
 }

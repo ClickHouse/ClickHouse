@@ -23,7 +23,7 @@ struct IPartitionStrategy
         std::string column_name;
     };
 
-    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    IPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_);
 
     virtual ~IPartitionStrategy() = default;
 
@@ -86,9 +86,7 @@ struct PartitionStrategyFactory
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
         /// Only used by the `hive` strategy, to make the read glob match compressed files as well.
-        const std::string & compression_method = "auto",
-        /// Whether the `hive` strategy accepts the format `auto`: only for a stored definition.
-        bool format_may_be_unresolved = false);
+        const std::string & compression_method = "auto");
 };
 
 /*
@@ -98,7 +96,7 @@ struct PartitionStrategyFactory
  */
 struct WildcardPartitionStrategy : IPartitionStrategy
 {
-    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    WildcardPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_);
 
     [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
     std::string getPathForRead(const std::string & prefix) override;
@@ -113,7 +111,7 @@ struct WildcardPartitionStrategy : IPartitionStrategy
 struct HiveStylePartitionStrategy : IPartitionStrategy
 {
     HiveStylePartitionStrategy(
-        const KeyDescription & partition_key_description_,
+        KeyDescription partition_key_description_,
         const Block & sample_block_,
         ContextPtr context_,
         const std::string & file_format_,

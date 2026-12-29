@@ -5,7 +5,6 @@
 #include <Common/RadixSort.h>
 #include <Common/PODArray.h>
 #include <Core/AccurateComparison.h>
-#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
@@ -102,9 +101,7 @@ class QuantileTDigest
     size_t unmerged = 0;
 
     /// Linear interpolation at the point x on the line (x1, y1)..(x2, y2)
-    /// `X` is `Float64` for ranks, which `Float32` cannot tell apart past 2^24.
-    template <typename X>
-    static Value interpolate(X x, X x1, Value y1, X x2, Value y2)
+    static Value interpolate(Value x, Value x1, Value y1, Value x2, Value y2)
     {
         /// Symmetric interpolation for better results with infinities.
         double k = static_cast<double>(x - x1) / static_cast<double>(x2 - x1);
@@ -301,24 +298,6 @@ public:
             addCentroid(c);
     }
 
-    /// The numbers are little-endian in the state.
-    template <typename Centroids>
-    static void writeCentroids(const Centroids & centroids_to_write, WriteBuffer & buf)
-    {
-        if constexpr (std::endian::native == std::endian::little)
-        {
-            buf.write(reinterpret_cast<const char *>(centroids_to_write.data()), centroids_to_write.size() * sizeof(centroids_to_write[0]));
-        }
-        else
-        {
-            for (const auto & c : centroids_to_write)
-            {
-                writeBinaryLittleEndian(c.mean, buf);
-                writeBinaryLittleEndian(c.count, buf);
-            }
-        }
-    }
-
     void serialize(WriteBuffer & buf) const
     {
         /// serialize() must not mutate the state: IAggregateFunction::serialize takes a
@@ -330,7 +309,7 @@ public:
         if (unmerged == 0 && centroids.size() <= params.max_centroids)
         {
             writeVarUInt(centroids.size(), buf);
-            writeCentroids(centroids, buf);
+            buf.write(reinterpret_cast<const char *>(centroids.data()), centroids.size() * sizeof(centroids[0]));
             return;
         }
 
@@ -340,7 +319,7 @@ public:
         tmp.unmerged = unmerged;
         tmp.compress();
         writeVarUInt(tmp.centroids.size(), buf);
-        writeCentroids(tmp.centroids, buf);
+        buf.write(reinterpret_cast<const char *>(tmp.centroids.data()), tmp.centroids.size() * sizeof(tmp.centroids[0]));
     }
 
     void deserialize(ReadBuffer & buf)
@@ -357,16 +336,6 @@ public:
         centroids.resize(size);
         // From now, TDigest will be in invalid state if exception is thrown.
         buf.readStrict(reinterpret_cast<char *>(centroids.data()), size * sizeof(centroids[0]));
-
-        /// The numbers are little-endian in the state.
-        if constexpr (std::endian::native != std::endian::little)
-        {
-            for (auto & c : centroids)
-            {
-                transformEndianness<std::endian::native, std::endian::little>(c.mean);
-                transformEndianness<std::endian::native, std::endian::little>(c.count);
-            }
-        }
 
         for (const auto & c : centroids)
         {
@@ -450,20 +419,16 @@ public:
 
         Float64 x = level * count;
         Float64 prev_x = 0;
-        BetterFloat sum = 0;
+        Count sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
-                /// Level 1 is the last centroid: past 2^53 the rank of an earlier one can round up to `count`.
-                if (x >= count)
-                    return checkOverflow<ResultType>(centroids.back().mean);
-
                 /// Special handling of singletons.
                 Float64 left = prev_x + 0.5 * (prev_count == 1);
                 Float64 right = current_x - 0.5 * (c.count == 1);
@@ -472,10 +437,11 @@ public:
                     return checkOverflow<ResultType>(prev_mean);
                 if (x >= right)
                     return checkOverflow<ResultType>(c.mean);
-                return checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
+                return checkOverflow<ResultType>(
+                    interpolate(static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
             }
 
-            sum += static_cast<BetterFloat>(c.count);
+            sum += c.count;
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -515,14 +481,14 @@ public:
 
         Float64 x = levels[levels_permutation[0]] * count;
         Float64 prev_x = 0;
-        BetterFloat sum = 0;
+        Count sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         size_t result_num = 0;
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
@@ -532,14 +498,13 @@ public:
 
                 while (current_x >= x)
                 {
-                    if (x >= count)
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(centroids.back().mean);
-                    else if (x <= left)
+                    if (x <= left)
                         result[levels_permutation[result_num]] = checkOverflow<ResultType>(prev_mean);
                     else if (x >= right)
                         result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
                     else
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(
+                            static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
 
                     ++result_num;
                     if (result_num >= size)
@@ -549,7 +514,7 @@ public:
                 }
             }
 
-            sum += static_cast<BetterFloat>(c.count);
+            sum += c.count;
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -584,12 +549,6 @@ private:
     template <typename ResultType>
     static ResultType checkOverflow(Value val)
     {
-        if constexpr (!is_floating_point<ResultType>)
-        {
-            /// `Float32` rounds the maximum of `DateTime` (4294967295) up to 2^32, which is out of range.
-            if (val == static_cast<Value>(std::numeric_limits<ResultType>::max()))
-                return std::numeric_limits<ResultType>::max();
-        }
         ResultType result;
         /// strict=false: range check only. A fractional quantile is truncated to an
         /// integer ResultType, not rejected for being non-integer.

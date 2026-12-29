@@ -19,8 +19,6 @@ using HivePartitioningKeysAndValues = MapWithMemoryTracking<std::string_view, st
 
 HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const std::string & path);
 
-HivePartitioningKeysAndValues parseHivePartitioningForQueue(const std::string & path);
-
 /// Returns the value of `column_name` in `keys_and_values` (parsed from `path`), throws `INCORRECT_DATA` if the path does not have it.
 std::string_view getPartitionValueFromPath(
     const HivePartitioningKeysAndValues & keys_and_values, const std::string & column_name, const std::string & path);

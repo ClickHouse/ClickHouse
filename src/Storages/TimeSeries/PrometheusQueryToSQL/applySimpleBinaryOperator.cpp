@@ -169,12 +169,20 @@ namespace
     }
 
     /// Tags copied from the side "one" to the result group by `group_left(tags)` or `group_right(tags)`.
-    std::vector<std::string_view> getTagsToCopy(const PrometheusQueryTree::BinaryOperator * operator_node)
+    std::vector<std::string_view> getTagsToCopy(
+        const PrometheusQueryTree::BinaryOperator * operator_node,
+        bool allow_grouping_modifier_copy_metric_name)
     {
         const auto & extra_labels = operator_node->extra_labels;
         std::vector<std::string_view> tags_to_copy = {extra_labels.begin(), extra_labels.end()};
         std::sort(tags_to_copy.begin(), tags_to_copy.end());
         tags_to_copy.erase(std::unique(tags_to_copy.begin(), tags_to_copy.end()), tags_to_copy.end());
+        if (!allow_grouping_modifier_copy_metric_name)
+        {
+            auto it = std::lower_bound(tags_to_copy.begin(), tags_to_copy.end(), kMetricName);
+            if (it != tags_to_copy.end() && *it == kMetricName)
+                tags_to_copy.erase(it);
+        }
         return tags_to_copy;
     }
 
@@ -282,7 +290,7 @@ namespace
         /// Add extra labels from the side "one".
         if (!operator_node->extra_labels.empty())
         {
-            /// `tags_to_copy` has `__name__` only if it is listed in `group_left` or `group_right`.
+            /// `tags_to_copy` has `__name__` only if copying the metric name is allowed.
             if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName))
                 metric_name_count_in_result = metric_name_count_in_side_one;
 
@@ -429,7 +437,8 @@ namespace
         SQLQueryPiece && right_argument,
         ConverterContext & context,
         std::function<ASTPtr(ASTPtr, ASTPtr)> apply_function_to_ast,
-        bool drop_metric_name)
+        bool drop_metric_name,
+        bool allow_grouping_modifier_copy_metric_name)
     {
         /// If one of the arguments is empty then the result is also empty.
         if ((left_argument.store_method == StoreMethod::EMPTY) || (right_argument.store_method == StoreMethod::EMPTY))
@@ -449,7 +458,7 @@ namespace
 
         bool one_to_one = !operator_node->group_left && !operator_node->group_right;
 
-        std::vector<std::string_view> tags_to_copy = getTagsToCopy(operator_node);
+        std::vector<std::string_view> tags_to_copy = getTagsToCopy(operator_node, allow_grouping_modifier_copy_metric_name);
 
         /// Steps 1-2:
         /// new_left / new_right:
@@ -644,7 +653,8 @@ SQLQueryPiece applySimpleBinaryOperator(
     SQLQueryPiece && right_argument,
     ConverterContext & context,
     std::function<ASTPtr(ASTPtr, ASTPtr)> apply_function_to_ast,
-    bool drop_metric_name)
+    bool drop_metric_name,
+    bool allow_grouping_modifier_copy_metric_name)
 {
     checkVectorMatching(operator_node, left_argument, right_argument);
 
@@ -664,7 +674,8 @@ SQLQueryPiece applySimpleBinaryOperator(
         std::move(right_argument),
         context,
         apply_function_to_ast,
-        drop_metric_name);
+        drop_metric_name,
+        allow_grouping_modifier_copy_metric_name);
 }
 
 }

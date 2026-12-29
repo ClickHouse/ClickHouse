@@ -99,8 +99,7 @@ static size_t writeVarUInt(uint64_t v, uint8_t * buf, size_t cap)
         v >>= 7;
         if (v != 0)
             byte |= 0x80;
-        buf[n] = byte;
-        ++n;
+        buf[n++] = byte;
     } while (v != 0);
     return n;
 }

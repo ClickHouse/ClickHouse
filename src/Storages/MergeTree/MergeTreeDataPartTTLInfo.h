@@ -28,9 +28,6 @@ struct MergeTreeDataPartTTLInfo
     /// to select such parts for TTL again. But make sense to recalculate TTL
     /// again for merge with multiple parts.
     std::optional<bool> ttl_finished;
-
-    /// A zero TTL never expires. Once one is seen, `max` stays zero so the part is not treated as fully expired.
-    bool has_zero_ttl = false;
     [[nodiscard]] bool finished() const { return ttl_finished.value_or(false); }
     [[nodiscard]] bool initialized() const { return min != 0 || max != 0; }
 
@@ -104,9 +101,6 @@ struct MergeTreeDataPartTTLInfos
     /// The earliest time at which all the rows of the part have expired for some unfinished `GROUP BY` TTL:
     /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.
     [[nodiscard]] time_t getMinimalNonFinishedGroupByMaxTTL() const;
-
-    /// The time when the whole part can be dropped, zero if never: only the DELETE TTL empties it, other TTLs write rows back.
-    [[nodiscard]] time_t getDropTTL(bool table_has_rows_ttl) const;
 
     void updatePartMinMaxTTL(const MergeTreeDataPartTTLInfo & ttl_info)
     {

@@ -88,15 +88,11 @@ Max allowed partitions count per one insert operation for Iceberg table engine.
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "The data files are limited by their size (`iceberg_insert_max_bytes_in_data_file`), not by the number of rows: with 1 million rows, a compressed data file of a wide table was ~37 MiB, and an insert of a few million rows wrote several small files."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "New setting."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "New setting."}]}]}/>
 
 Max rows of iceberg parquet data file on insert operation.
-
-The size of a data file is limited by `iceberg_insert_max_bytes_in_data_file`, so the default doesn't limit the number of rows.
-A lower value splits the data of an insert into more files, and a table into more files to open, to list in its manifests,
-and to merge by the compaction.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

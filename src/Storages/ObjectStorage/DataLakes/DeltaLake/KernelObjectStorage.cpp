@@ -198,25 +198,8 @@ int64_t toMilliseconds(const DB::ObjectMetadata & metadata)
     return metadata.last_modified.epochMicroseconds() / 1000;
 }
 
-template <typename Result>
-struct ResultTags;
-
-template <>
-struct ResultTags<::ExternalReadResult>
-{
-    static constexpr auto success = ::ExternalReadResult::Tag::ExternalReadResultSuccess;
-    static constexpr auto failure = ::ExternalReadResult::Tag::ExternalReadResultFailure;
-};
-
-template <>
-struct ResultTags<::ExternalListResult>
-{
-    static constexpr auto success = ::ExternalListResult::Tag::ExternalListResultSuccess;
-    static constexpr auto failure = ::ExternalListResult::Tag::ExternalListResultFailure;
-};
-
-template <typename Result>
-void setFailure(Result * out, ::FFIKernelError etype, const std::string & message)
+template <typename T>
+void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::string & message)
 {
     std::string_view valid_message = message;
     if (!DB::UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(message.data()), message.size()))
@@ -224,12 +207,12 @@ void setFailure(Result * out, ::FFIKernelError etype, const std::string & messag
     auto string = ::allocate_kernel_string(KernelUtils::toDeltaString(valid_message), &KernelUtils::allocateError);
     if (string.tag != ::ExternResult<::ExclusiveRustString *>::Tag::Ok)
         return;
-    out->tag = ResultTags<Result>::failure;
+    out->tag = ::EngineExecResult<T>::Tag::Failure;
     out->failure._0 = ::EngineExecError{.etype = etype, .message = string.ok._0};
 }
 
-template <typename Result>
-void setCurrentExceptionAsFailure(const void * context, Result * out) noexcept
+template <typename T>
+void setCurrentExceptionAsFailure(const void * context, ::EngineExecResult<T> * out) noexcept
 {
     try
     {
@@ -262,8 +245,8 @@ private:
     Push push;
 };
 
-template <typename Result, typename F>
-void runCallback(void * context, Result * out, F && f)
+template <typename T, typename F>
+void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
 {
     try
     {
@@ -272,8 +255,8 @@ void runCallback(void * context, Result * out, F && f)
         if (!DB::hasThreadStatus())
             thread_status.emplace();
         DB::ThreadGroupSwitcher switcher(storage.thread_group.lock(), DB::ThreadName::UNKNOWN, /* allow_existing_group */ true);
-        auto result = f(storage);
-        out->tag = ResultTags<Result>::success;
+        T result = f(storage);
+        out->tag = ::EngineExecResult<T>::Tag::Success;
         out->success._0 = result;
     }
     catch (...) // Ok: the exception is returned to the kernel
@@ -323,7 +306,7 @@ bool listObjectsImpl(
     const ObjectStorageContext & storage,
     std::string_view prefix,
     std::string_view start_after,
-    const Sink<::ExternalPushObjectsFn, ::ExternalObjects> & emit)
+    const Sink<::ExternalPushObjectsFn, ::FfiSlice<::ExternalObject>> & emit)
 {
     const auto prefix_key = withTrailingSlash(storage.toKey(prefix));
     std::optional<std::string> start_after_key;
@@ -349,7 +332,7 @@ bool listObjectsImpl(
                 .path = KernelUtils::toDeltaString(paths.back()),
                 .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
         }
-        if (!emit(::ExternalObjects{.ptr = objects.data(), .len = objects.size()}))
+        if (!emit(::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()}))
             break;
     }
     return true;
@@ -363,7 +346,7 @@ void readObject(
     bool from_end,
     void * sink,
     ::ExternalPushBytesFn push,
-    ::ExternalReadResult * out)
+    ::EngineExecResult<::ExternalObjectMeta> * out)
 {
     runCallback(context, out, [&](const ObjectStorageContext & storage)
     {
@@ -377,7 +360,7 @@ void listObjects(
     ::KernelStringSlice start_after,
     void * sink,
     ::ExternalPushObjectsFn push,
-    ::ExternalListResult * out)
+    ::EngineExecResult<bool> * out)
 {
     runCallback(context, out, [&](const ObjectStorageContext & storage)
     {

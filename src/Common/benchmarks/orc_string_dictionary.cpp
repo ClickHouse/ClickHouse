@@ -89,10 +89,7 @@ void OldSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
     std::vector<size_t> mapping(dict.size());
     size_t dictIdx = 0;
     for (const auto & item : dict)
-    {
-        mapping[item.second] = dictIdx;
-        ++dictIdx;
-    }
+        mapping[item.second] = dictIdx++;
 
     // do the transformation
     for (auto & index : idxBuffer)
@@ -219,10 +216,7 @@ void NewSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
     std::vector<size_t> mapping(flatDict_.size());
     size_t dictIdx = 0;
     for (const auto & item : flatDict_)
-    {
-        mapping[item.index] = dictIdx;
-        ++dictIdx;
-    }
+        mapping[item.index] = dictIdx++;
 
     // do the transformation
     for (auto & index : idxBuffer)

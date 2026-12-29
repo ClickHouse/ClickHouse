@@ -7,12 +7,10 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
-#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
 #include <Common/typeid_cast.h>
@@ -393,25 +391,6 @@ namespace JSONUtils
         return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
     }
 
-    static bool tryInsertText(IColumn & column, const DataTypePtr & type, const String & text)
-    {
-        auto nested_type = removeNullable(type);
-
-        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(nested_type.get()))
-        {
-            Int8 value = 0;
-            return enum8->tryGetValue(value, text) && column.tryInsert(value);
-        }
-
-        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(nested_type.get()))
-        {
-            Int16 value = 0;
-            return enum16->tryGetValue(value, text) && column.tryInsert(value);
-        }
-
-        return column.tryInsert(text);
-    }
-
     bool readField(
         ReadBuffer & in,
         IColumn & column,
@@ -438,10 +417,6 @@ namespace JSONUtils
                         type->insertDefaultInto(column);
                     return false;
                 }
-
-                /// The output formats write NULL as 'ᴺᵁᴸᴸ', so 'null' is a value in a column that can hold this text.
-                if (equalsCaseInsensitive(str, "null") && tryInsertText(column, type, str))
-                    return true;
 
                 ReadBufferFromString buf(str);
 
@@ -579,12 +554,6 @@ namespace JSONUtils
 
         if (yield_strings)
         {
-            if (column.isNullAt(row_num))
-            {
-                writeJSONString("ᴺᵁᴸᴸ", out, settings);
-                return;
-            }
-
             WriteBufferFromOwnString buf;
 
             serialization.serializeText(column, row_num, buf, settings);
@@ -974,9 +943,9 @@ namespace JSONUtils
 
         NameAndTypePair name_and_type;
         if (first_field_name == "name" && second_field_name == "type")
-            name_and_type = {first_field_value, getStoredDataType(second_field_value)};
+            name_and_type = {first_field_value, DataTypeFactory::instance().get(second_field_value)};
         else if (second_field_name == "name" && first_field_name == "type")
-            name_and_type = {second_field_value, getStoredDataType(first_field_value)};
+            name_and_type = {second_field_value, DataTypeFactory::instance().get(first_field_value)};
         else
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -1005,14 +974,14 @@ namespace JSONUtils
 
         if (first_field_and_value.first == "name" && second_field_and_value.first == "type")
         {
-            auto type = tryGetStoredDataType(second_field_and_value.second);
+            auto type = DataTypeFactory::instance().tryGet(second_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {first_field_and_value.second, type};
         }
         else if (second_field_and_value.first == "name" && first_field_and_value.first == "type")
         {
-            auto type = tryGetStoredDataType(first_field_and_value.second);
+            auto type = DataTypeFactory::instance().tryGet(first_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {second_field_and_value.second, type};

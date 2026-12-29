@@ -12,7 +12,7 @@ namespace DB
 class DistributedExecutionFormatsVersion
 {
 public:
-    /// Version 1 is release 26.11, which sends no version. Version 2 is releases 26.12 and 27.1.
+    /// Version 1 is release 26.11, which sends no version. Version 2 is release 26.12.
     static constexpr UInt64 min = 1;
     static constexpr UInt64 max = 2;
 

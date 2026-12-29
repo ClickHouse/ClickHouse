@@ -145,6 +145,34 @@ bool FileStreamBuf::close()
 }
 
 
+void FileStreamBuf::discardBuffer()
+{
+	resetBuffers();
+}
+
+
+void FileStreamBuf::truncate(std::streamoff size)
+{
+	resetBuffers();
+	LARGE_INTEGER li;
+	li.QuadPart = size;
+	if (SetFilePointerEx(_handle, li, &li, FILE_BEGIN) == 0 || SetEndOfFile(_handle) == 0)
+		File::handleLastError(_path);
+	_pos = li.QuadPart;
+}
+
+
+std::streamoff FileStreamBuf::writePosition() const
+{
+	/// From the handle, not `_pos`: the file may have been truncated by someone else.
+	LARGE_INTEGER li;
+	li.QuadPart = 0;
+	if (SetFilePointerEx(_handle, li, &li, FILE_CURRENT) == 0)
+		return -1;
+	return static_cast<std::streamoff>(li.QuadPart) + (pptr() - pbase());
+}
+
+
 std::streampos FileStreamBuf::seekoff(std::streamoff off, std::ios::seekdir dir, std::ios::openmode mode)
 {
 	if (INVALID_HANDLE_VALUE == _handle || !(getMode() & mode))

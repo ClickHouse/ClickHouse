@@ -7,7 +7,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Poco/Logger.h>
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Storages/IStorage.h>
 
 
@@ -52,8 +52,7 @@ public:
     {
         if (auto id = data.graph.getComponentId(ast))
         {
-            ++data.current_id;
-            const String name = COMPONENT_PART + std::to_string(*id) + "_" + std::to_string(data.current_id);
+            const String name = COMPONENT_PART + std::to_string(*id) + "_" + std::to_string(++data.current_id);
             data.old_name[name] = ast->getAliasOrColumnName();
             data.component[name] = *id;
             data.components.insert(*id);

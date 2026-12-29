@@ -6,30 +6,27 @@ namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-TimeSettingsPtr TimeSettings::clone() const
+WatermarkSettingsPtr WatermarkSettings::clone() const
 {
-    auto result = std::make_shared<TimeSettings>(*this);
-    if (result->watermark_expression)
-        result->watermark_expression = result->watermark_expression->clone();
+    auto result = std::make_shared<WatermarkSettings>(*this);
+    if (result->expression)
+        result->expression = result->expression->clone();
 
     return result;
 }
 
-bool TimeSettings::operator==(const TimeSettings & rhs) const
+bool WatermarkSettings::operator==(const WatermarkSettings & rhs) const
 {
-    if (proctime != rhs.proctime)
-        return false;
-
-    if (event_time_column != rhs.event_time_column)
+    if (time_attribute_column != rhs.time_attribute_column)
         return false;
 
     if (idle_timeout != rhs.idle_timeout)
         return false;
 
-    if ((watermark_expression == nullptr) != (rhs.watermark_expression == nullptr))
+    if ((expression == nullptr) != (rhs.expression == nullptr))
         return false;
 
-    return !watermark_expression || watermark_expression->getTreeHash(/*ignore_aliases=*/false) == rhs.watermark_expression->getTreeHash(/*ignore_aliases=*/false);
+    return !expression || expression->getTreeHash(/*ignore_aliases=*/false) == rhs.expression->getTreeHash(/*ignore_aliases=*/false);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -51,8 +48,8 @@ StreamSettingsPtr StreamSettings::clone() const
     if (result->cursor)
         result->cursor = result->cursor->clone();
 
-    if (result->time)
-        result->time = result->time->clone();
+    if (result->watermark)
+        result->watermark = result->watermark->clone();
 
     if (result->window)
         result->window = result->window->clone();
@@ -68,9 +65,6 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
     if (unordered != rhs.unordered)
         return false;
 
-    if (tail != rhs.tail)
-        return false;
-
     /// Compare cursors
     {
         if ((cursor == nullptr) != (rhs.cursor == nullptr))
@@ -81,13 +75,13 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
                 return false;
     }
 
-    /// Compare time settings
+    /// Compare watermarks
     {
-        if ((time == nullptr) != (rhs.time == nullptr))
+        if ((watermark == nullptr) != (rhs.watermark == nullptr))
             return false;
 
-        if (time)
-            if (*time != *rhs.time)
+        if (watermark)
+            if (*watermark != *rhs.watermark)
                 return false;
     }
 
@@ -102,17 +96,6 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
     }
 
     return true;
-}
-
-///////////////////////////////////////////////////////////////////////////////////
-bool isEventTimeStream(const StreamSettings & stream_settings)
-{
-    return stream_settings.time && !stream_settings.time->proctime;
-}
-
-bool isProcessingTimeStream(const StreamSettings & stream_settings)
-{
-    return stream_settings.time && stream_settings.time->proctime;
 }
 
 }

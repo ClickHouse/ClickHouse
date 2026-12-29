@@ -24,7 +24,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -44,6 +43,7 @@
 #include <Storages/StorageSharedSetJoin.h>
 #endif
 
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -54,7 +54,9 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <Functions/UserDefined/getOrdinaryFunction.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Interpreters/ActionsVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -99,7 +101,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
-    extern const int UNKNOWN_FUNCTION;
+    extern const int FUNCTION_CANNOT_HAVE_PARAMETERS;
     extern const int SYNTAX_ERROR;
 }
 
@@ -293,14 +295,11 @@ size_t getInKeyColumnCount(const DataTypePtr & type, const ASTPtr & ast)
     return 1;
 }
 
-ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size, const DataTypes & key_types)
+ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size)
 {
     ASTPtr result;
     for (size_t i = 0; i != tuple_size; ++i)
     {
-        if (!key_types.empty() && inKeyKeepsNullAsValue(key_types[i]))
-            continue;
-
         auto element_is_not_null = makeASTFunction(
             "not",
             makeASTFunction(
@@ -326,20 +325,16 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     bool include_right_operand_tuple_value,
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
-    const DataTypes & cast_elements_to)
+    const DataTypePtr & cast_elements_to)
 {
     if (right_operand_is_array)
         return right_operand->clone();
 
-    /// `cast_elements_to` is empty or has a target type for each element, in order.
-    size_t element_index = 0;
     auto make_element = [&](ASTPtr element) -> ASTPtr
     {
-        if (cast_elements_to.empty())
-            return element;
-        auto cast_type_name = cast_elements_to.at(element_index)->getName();
-        ++element_index;
-        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(std::move(cast_type_name)));
+        if (cast_elements_to)
+            return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(cast_elements_to->getName()));
+        return element;
     };
 
     if (const auto * function = right_operand->as<ASTFunction>())
@@ -416,9 +411,8 @@ ASTPtr makeNonConstantInReplacement(
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
     size_t left_operand_key_column_count,
-    const DataTypes & left_operand_key_types,
     bool left_operand_is_always_null,
-    const DataTypes & cast_elements_to)
+    const DataTypePtr & cast_elements_to)
 {
     const auto & arguments = node.arguments->children;
     const auto & left_operand = arguments.at(0);
@@ -498,16 +492,15 @@ ASTPtr makeNonConstantInReplacement(
         left_operand->clone());
 
     ASTPtr result = has_function;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
-    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
-    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
+    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
+    /// values.
     if (!inFunctionComparesNulls(node.name) && left_operand_key_column_count > 1)
-    {
-        if (auto elements_are_not_null
-            = makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count, left_operand_key_types))
-            result = makeASTFunction("and", std::move(elements_are_not_null), std::move(result));
-    }
+        result = makeASTFunction(
+            "and",
+            makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count),
+            std::move(result));
 
     if (!inFunctionComparesNulls(node.name))
     {
@@ -919,8 +912,7 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
         if (tid != 0)
             tuple_ast = tuple_ast->clone();
 
-        ++tid;
-        auto literal = make_intrusive<ASTLiteral>(UInt64{tid});
+        auto literal = make_intrusive<ASTLiteral>(UInt64{++tid});
         visit(*literal, literal, data);
 
         auto func = makeASTOperator("tupleElement", tuple_ast, literal);
@@ -1219,7 +1211,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     /// to the left-hand side type (a failed `CAST` to a `Nullable` target produces
                     /// `NULL`, mirroring how the constant `Set` path skips unrepresentable elements).
                     /// Mirror that fallback here to keep both analyzers in agreement.
-                    DataTypes cast_elements_to;
+                    DataTypePtr cast_elements_to;
                     if (!right_argument_is_array && left_argument_type && !left_argument_type->onlyNull())
                     {
                         DataTypes element_types;
@@ -1280,18 +1272,15 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             supertype_candidates.insert(supertype_candidates.end(), element_types.begin(), element_types.end());
                             if (!tryGetLeastSupertype(supertype_candidates))
                             {
+                                cast_elements_to = left_argument_type;
                                 /// The `Nullable` target is used when the right-hand side can contain `NULL`
                                 /// values or when `NULL` values must not match - a property of the resolved
                                 /// function (`nullIn` compares `NULL`s, `in` does not), not of the
                                 /// `transform_null_in` setting, which only renames `in` to `nullIn` before
-                                /// this rewrite. A `SimpleAggregateFunction` is replaced with its storage type
-                                /// for the element it converts, which has the same column.
-                                const bool make_nullable = (rhs_has_null_element || !inFunctionComparesNulls(node.name))
-                                    && !isTupleType(left_argument_type) && !isNullableOrLowCardinalityNullable(left_argument_type);
-                                for (const auto & element_type : element_types)
-                                    cast_elements_to.push_back(make_nullable
-                                        ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(left_argument_type, element_type))
-                                        : left_argument_type);
+                                /// this rewrite.
+                                if ((rhs_has_null_element || !inFunctionComparesNulls(node.name))
+                                    && !isTupleType(cast_elements_to))
+                                    cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
                             }
                         }
                     }
@@ -1304,7 +1293,6 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         right_argument_type,
                         left_argument_is_tuple,
                         getInKeyColumnCount(left_argument_type, node.arguments->children.at(0)),
-                        left_argument_type ? getInKeyColumnTypes(left_argument_type) : DataTypes{},
                         left_argument_type && left_argument_type->onlyNull(),
                         cast_elements_to);
                 }
@@ -1421,34 +1409,57 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     auto current_context = data.getContext();
 
-    Array parameters;
-    if (node.parameters)
+    if (UserDefinedExecutableFunctionFactory::instance().has(node.name, current_context)) /// NOLINT(readability-static-accessed-through-instance)
     {
-        auto & node_parameters = node.parameters->children;
-        size_t parameters_size = node_parameters.size();
-        parameters.resize(parameters_size);
-
-        for (size_t i = 0; i < parameters_size; ++i)
+        Array parameters;
+        if (node.parameters)
         {
-            ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
-            parameters[i] = literal->as<ASTLiteral>()->value;
+            auto & node_parameters = node.parameters->children;
+            size_t parameters_size = node_parameters.size();
+            parameters.resize(parameters_size);
+
+            for (size_t i = 0; i < parameters_size; ++i)
+            {
+                ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
+                parameters[i] = literal->as<ASTLiteral>()->value;
+            }
+        }
+
+        function_builder = UserDefinedExecutableFunctionFactory::instance().tryGet(node.name, current_context, parameters); /// NOLINT(readability-static-accessed-through-instance)
+    }
+
+    bool is_user_defined_wasm_function = false;
+    if (!function_builder)
+    {
+        auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(node.name);
+        if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
+        {
+            UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(current_context);
+            function_builder = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(node.name, current_context);
+            is_user_defined_wasm_function = function_builder != nullptr;
         }
     }
 
-    try
+    if (!function_builder)
     {
-        function_builder = getOrdinaryFunction(node.name, current_context, parameters);
-    }
-    catch (Exception & e)
-    {
-        if (e.code() == ErrorCodes::UNKNOWN_FUNCTION)
+        try
+        {
+            function_builder = FunctionFactory::instance().get(node.name, current_context);
+        }
+        catch (Exception & e)
         {
             auto hints = AggregateFunctionFactory::instance().getHints(node.name);
             if (!hints.empty())
                 e.addMessage("Or unknown aggregate function " + node.name + ". Maybe you meant: " + toString(hints));
+            throw;
         }
-        throw;
+
+        /// Normal functions are not parametric for now.
+        if (node.parameters)
+            throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
     }
+    else if (is_user_defined_wasm_function && node.parameters)
+        throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
 
     checkFunctionHasEmptyNullsAction(node);
 
@@ -1789,12 +1800,12 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
                 if (auto set = data.prepared_sets->findStorage(set_key))
                     return set;
 
-                if (std::shared_ptr<StorageSet> storage_set = getSetStorageFromTable(table, data.getContext()))
+                if (auto * storage_set = castStorage<StorageSet>(table, DeferredTable::Load).get())
                 {
                     storage_set->checkNoRowPolicy(data.getContext());
 #if CLICKHOUSE_CLOUD
                     /// NOLINT(storage-cast): `storage_set` is resolved above.
-                    if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set.get()))
+                    if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set))
                         return data.prepared_sets->addFromStorage(
                             set_key, right_in_operand, storage_shared_set->getSet(data.getContext()), table_id);
 #endif

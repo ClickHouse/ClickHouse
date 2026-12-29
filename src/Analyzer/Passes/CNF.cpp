@@ -305,11 +305,6 @@ std::optional<CNFAtomicFormula> tryInvertFunction(
 
     return std::nullopt;
 }
-
-CNF::OrGroup alwaysFalseGroup()
-{
-    return {CNFAtomicFormula{false, QueryTreeNodePtrWithHash{std::make_shared<ConstantNode>(static_cast<UInt8>(0))}}};
-}
 }
 
 std::string CNF::dump() const
@@ -463,7 +458,9 @@ CNF & CNF::filterAlwaysFalseAtoms(std::function<bool(const CNFAtomicFormula &)> 
             filtered.insert(std::move(filtered_group));
         else
         {
-            filtered = {alwaysFalseGroup()};
+            filtered.clear();
+            filtered_group.insert(CNFAtomicFormula{false, QueryTreeNodePtrWithHash{std::make_shared<ConstantNode>(static_cast<UInt8>(0))}});
+            filtered.insert(std::move(filtered_group));
             break;
         }
     }
@@ -480,9 +477,6 @@ CNF & CNF::reduce()
         if (statements == new_statements)
         {
             statements = filterCNFSubsets(statements);
-            /// Resolving `a` against `NOT a` leaves the empty group, which is FALSE.
-            if (statements.contains(OrGroup{}))
-                statements = {alwaysFalseGroup()};
             return *this;
         }
         statements = new_statements;

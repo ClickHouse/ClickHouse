@@ -82,16 +82,6 @@ void SerializationWrapper::serializeBinary(const IColumn & column, size_t row_nu
     nested_serialization->serializeBinary(column, row_num, ostr, settings);
 }
 
-void SerializationWrapper::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    nested_serialization->serializeBinaryRange(column, begin, end, ostr, settings);
-}
-
-bool SerializationWrapper::hasFastSerializeBinaryRange() const
-{
-    return nested_serialization->hasFastSerializeBinaryRange();
-}
-
 void SerializationWrapper::deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     nested_serialization->deserializeBinary(column, istr, settings);

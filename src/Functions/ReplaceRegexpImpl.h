@@ -109,7 +109,6 @@ struct ReplaceRegexpImpl
                     if (substitution_num >= num_captures)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Substitution '\\{}' in replacement argument is invalid, regexp has only {} capturing groups", substitution_num, num_captures - 1);
                 }
-                ++i; /// The escaped character, as in `createInstructions`.
             }
         }
     }
@@ -154,16 +153,13 @@ struct ReplaceRegexpImpl
 
     /// `budget` is mandatory: this helper scans the whole replacement, and `analyze` the whole needle.
     static bool canFallbackToStringReplacement(
-        const String & needle, const String & replacement, const re2::RE2 & searcher, CancellationBudget & budget)
+        const String & needle, const String & replacement, const re2::RE2 & searcher, int num_captures,
+        CancellationBudget & budget)
     {
         if (searcher.NumberOfCapturingGroups())
             return false;
 
-        /// String replacement pastes `replacement` verbatim, so it cannot apply `\0` or `\` escapes.
-        budget.charge(replacement.size());
-        if (replacement.contains('\\'))
-            return false;
-
+        checkSubstitutions(replacement, num_captures, budget);
         /// The needle's length is independent of the replacement charged above.
         budget.charge(needle.size());
         RegexpAnalysisResult result = OptimizedRegularExpression::analyze(needle);
@@ -371,60 +367,6 @@ struct ReplaceRegexpImpl
         }
     }
 
-    /// A row's result is never longer than the row: the group lies within the match.
-    static void vectorFirstSingleGroupJIT(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::Chars & res_data,
-        ColumnString::Offsets & res_offsets,
-        size_t input_rows_count,
-        RegexpJITSearcher & jit_searcher,
-        int group,
-        const uint8_t ** capture_starts,
-        const uint8_t ** capture_ends,
-        CancellationBudget & budget)
-    {
-        res_data.resize(haystack_data.size());
-        UInt8 * const res_begin = res_data.data();
-        UInt8 * out = res_begin;
-        const auto * const haystack_begin = reinterpret_cast<const uint8_t *>(haystack_data.data());
-
-        size_t prev_offset = 0;
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            const uint8_t * row_begin = haystack_begin + prev_offset;
-            const uint8_t * row_end = haystack_begin + haystack_offsets[i];
-            prev_offset = haystack_offsets[i];
-
-            if (jit_searcher.search(row_begin, row_end, row_begin, capture_starts, capture_ends))
-            {
-                memcpySmallAllowReadWriteOverflow15(out, row_begin, capture_starts[0] - row_begin);
-                out += capture_starts[0] - row_begin;
-
-                /// A group that did not participate in the match is substituted by an empty string.
-                if (capture_starts[group] != nullptr && capture_ends[group] != nullptr)
-                {
-                    chassert(capture_starts[0] <= capture_starts[group] && capture_ends[group] <= capture_ends[0]);
-                    memcpySmallAllowReadWriteOverflow15(out, capture_starts[group], capture_ends[group] - capture_starts[group]);
-                    out += capture_ends[group] - capture_starts[group];
-                }
-
-                memcpySmallAllowReadWriteOverflow15(out, capture_ends[0], row_end - capture_ends[0]);
-                out += row_end - capture_ends[0];
-            }
-            else
-            {
-                memcpySmallAllowReadWriteOverflow15(out, row_begin, row_end - row_begin);
-                out += row_end - row_begin;
-            }
-
-            res_offsets[i] = out - res_begin;
-            budget.charge(row_end - row_begin);
-        }
-
-        res_data.resize(out - res_begin);
-    }
-
     static void vectorConstantConstant(
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
@@ -460,7 +402,7 @@ struct ReplaceRegexpImpl
 
         /// Try to use non-regexp string replacement. This shortcut is implemented only for const-needles + const-replacement as
         /// pattern analysis incurs some cost too.
-        if (canFallbackToStringReplacement(needle, replacement, searcher, budget))
+        if (canFallbackToStringReplacement(needle, replacement, searcher, num_captures, budget))
         {
             auto convert_trait = [](ReplaceRegexpTraits first_or_all)
             {
@@ -490,17 +432,6 @@ struct ReplaceRegexpImpl
             const size_t n = std::max<size_t>(matcher.num_captures, num_captures);
             capture_starts.resize(n);
             capture_ends.resize(n);
-        }
-
-        if constexpr (replace == ReplaceRegexpTraits::First)
-        {
-            if (matcher && instructions.size() == 1 && instructions[0].substitution_num >= 0)
-            {
-                vectorFirstSingleGroupJIT(
-                    haystack_data, haystack_offsets, res_data, res_offsets, input_rows_count, jit_searcher,
-                    instructions[0].substitution_num, capture_starts.data(), capture_ends.data(), budget);
-                return;
-            }
         }
 
         for (size_t i = 0; i < input_rows_count; ++i)

@@ -94,7 +94,7 @@ struct ExtractParamImpl
         std::string needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<ResultType> & res,
-        ColumnUInt8 * res_null,
+        [[maybe_unused]] ColumnUInt8 * res_null,
         size_t /*input_rows_count*/)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -126,7 +126,7 @@ struct ExtractParamImpl
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (static_cast<size_t>(begin + haystack_offsets[i] - pos) >= needle.size())
+            if (pos + needle.size() <= begin + haystack_offsets[i])
                 res[i] = ParamExtractor::extract(pos + needle.size(), begin + haystack_offsets[i]);
             else
                 res[i] = 0;
@@ -204,7 +204,7 @@ struct ExtractParamToStringImpl
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (static_cast<size_t>(begin + haystack_offsets[i] - pos) >= needle.size())
+            if (pos + needle.size() <= begin + haystack_offsets[i])
                 ParamExtractor::extract(pos + needle.size(), begin + haystack_offsets[i], res_data, scratch);
 
             pos = begin + haystack_offsets[i];

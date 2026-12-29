@@ -598,8 +598,7 @@ public:
     }
 
     [[nodiscard]] String dump() const;
-    /// With `plain_string_fallback`, a string without a dump prefix is returned as is, but a malformed dump still throws.
-    static Field restoreFromDump(std::string_view dump_, bool plain_string_fallback = false);
+    static Field restoreFromDump(std::string_view dump_);
 
     /// If this Field is a NumberLiteral, resolve it to a concrete numeric type
     /// (Float64 for decimal-looking strings, UInt128/Int128/etc for big integers).
@@ -675,16 +674,15 @@ private:
     template <typename T>
     void assignConcrete(T && x)
     {
-        using UnqualifiedType = std::decay_t<T>;
-        chassert(which == TypeToEnum<UnqualifiedType>::value);
-        using StorageType = NearestFieldType<UnqualifiedType>;
-        if constexpr (is_stored_out_of_line<StorageType>)
+        using JustT = std::decay_t<T>;
+        chassert(which == TypeToEnum<JustT>::value);
+        if constexpr (is_stored_out_of_line<JustT>)
         {
-            **reinterpret_cast<StorageType **>(&storage) = std::forward<T>(x);
+            **reinterpret_cast<JustT **>(&storage) = std::forward<T>(x);
         }
         else
         {
-            StorageType * MAY_ALIAS ptr = reinterpret_cast<StorageType *>(&storage);
+            JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
             *ptr = std::forward<T>(x);
         }
     }

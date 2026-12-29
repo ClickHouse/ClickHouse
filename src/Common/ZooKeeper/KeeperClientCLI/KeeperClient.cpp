@@ -1,6 +1,5 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <IO/Operators.h>
 #include <Parsers/parseQuery.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
@@ -85,7 +84,7 @@ void KeeperClientBase::askConfirmation(const String & prompt, std::function<void
         return;
     }
 
-    cout << prompt << " Continue?\n" << flush;
+    cout << prompt << " Continue?\n";
     waiting_confirmation = true;
     confirmation_callback = callback;
 }
@@ -152,7 +151,7 @@ void KeeperClientBase::processQueryText(const String & text)
 
             if (!res)
             {
-                cerr << message << "\n" << flush;
+                cerr << message << "\n";
                 return;
             }
 
@@ -164,11 +163,11 @@ void KeeperClientBase::processQueryText(const String & text)
     }
     catch (Coordination::Exception & err)
     {
-        cerr << err.message() << "\n" << flush;
+        cerr << err.message() << "\n";
     }
 }
 
-KeeperClientBase::KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_)
+KeeperClientBase::KeeperClientBase(std::ostream & cout_, std::ostream & cerr_)
     : cout(cout_), cerr(cerr_)
 {
     loadCommands({
@@ -178,7 +177,6 @@ KeeperClientBase::KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_)
         std::make_shared<SetCommand>(),
         std::make_shared<CreateCommand>(),
         std::make_shared<TouchCommand>(),
-        std::make_shared<IncrementCommand>(),
         std::make_shared<GetCommand>(),
         std::make_shared<ExistsCommand>(),
         std::make_shared<GetStatCommand>(),

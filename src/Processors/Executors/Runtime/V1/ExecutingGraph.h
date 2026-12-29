@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/CacheLine.h>
-#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -9,6 +8,7 @@
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
 #include <Interpreters/Context_fwd.h>
+#include <absl/container/inlined_vector.h>
 #include <Common/SharedMutex.h>
 #include <atomic>
 #include <list>
@@ -95,9 +95,6 @@ public:
         /// Stable, monotonically-assigned id. Never reused. Used only for diagnostics (logs, system.processors_profile_log).
         uint64_t processors_id = 0;
 
-        /// Node whose `updatePipeline` added this one.
-        Node * expanded_from = nullptr;
-
         [[nodiscard]] IProcessor * processor() const { return processor_ptr; }
 
         /// Direct edges are for output ports, back edges are for input ports.
@@ -110,7 +107,7 @@ public:
         std::mutex status_mutex;
         /// Non-null for an independently scheduled spill; normal `work` must not run for this task.
         ISpillable * spill_target = nullptr;
-        InlinedVectorWithMemoryTracking<ISpillable *, 2> registered_spillables;
+        absl::InlinedVector<ISpillable *, 2> registered_spillables;
 
         /// Last state for profiling.
         std::optional<IProcessor::Status> last_processor_status;
@@ -236,7 +233,7 @@ private:
         Nodes & nodes;
         /// Node lifetimes are protected by `nodes_mutex`; membership changes also take this mutex.
         std::mutex spillables_mutex;
-        UnorderedMapWithMemoryTracking<ISpillable *, InlinedVectorWithMemoryTracking<Node *, 2>> spillable_owners;
+        UnorderedMapWithMemoryTracking<ISpillable *, absl::InlinedVector<Node *, 2>> spillable_owners;
         MemoryReservation * memory_reservation = nullptr;
     };
 

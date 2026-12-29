@@ -20,8 +20,7 @@ DistinctLimitsCheckingTransform::DistinctLimitsCheckingTransform(
     auto output = outputs.begin();
     for (auto & input : inputs)
     {
-        auto & pair = port_pairs.emplace_back(input, *output);
-        ++output;
+        auto & pair = port_pairs.emplace_back(input, *output++);
         port_to_pair.emplace(&pair.input, &pair);
         port_to_pair.emplace(&pair.output, &pair);
     }

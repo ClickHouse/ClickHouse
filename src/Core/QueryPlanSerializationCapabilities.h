@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 #include <Core/SerializationVersions.h>
 #include <base/types.h>
 

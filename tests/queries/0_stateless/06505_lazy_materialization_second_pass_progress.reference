@@ -1,5 +1,0 @@
-lazy = 0: 10000 of 10000 rows, 120000 bytes
-lazy = 1: 10000 of 10000 rows, 160400 bytes
-FINAL, max_threads = 1: 3648 of 3648 rows
-FINAL, max_threads = 4: 3648 of 3648 rows
-projection: 4768 of 4768 rows

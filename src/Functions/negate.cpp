@@ -41,12 +41,6 @@ struct NegateImpl
 struct NameNegate { static constexpr auto name = "negate"; };
 using FunctionNegate = FunctionUnaryArithmetic<NegateImpl, NameNegate, true>;
 
-template <>
-bool FunctionNegate::isInvolution(const ColumnsWithTypeAndName & sample_columns) const
-{
-    return isNumber(removeLowCardinalityAndNullable(sample_columns[0].type));
-}
-
 template <> struct FunctionUnaryArithmeticMonotonicity<NameNegate>
 {
     static bool has() { return true; }

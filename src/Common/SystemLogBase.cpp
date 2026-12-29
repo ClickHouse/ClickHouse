@@ -38,13 +38,14 @@
 
 #include <Common/DimensionalMetrics.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ProfileEventsNonZeroCounters.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SelfContained.h>
 #include <Common/SystemLogBase.h>
 #include <Common/ThreadPool.h>
+#include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <Interpreters/ClientInfo.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Poco/Net/SocketAddress.h>
 
 #include <Common/logger_useful.h>
@@ -74,7 +75,7 @@ template <> struct SelfContainedLeaf<Field> : std::true_type {};
 template <> struct SelfContainedLeaf<Array> : std::true_type {};
 template <> struct SelfContainedLeaf<Map> : std::true_type {};
 template <> struct SelfContainedLeaf<Tuple> : std::true_type {};
-template <> struct SelfContainedLeaf<ProfileEvents::NonZeroCounters> : std::true_type {};
+template <> struct SelfContainedLeaf<ProfileEvents::Counters::Snapshot> : std::true_type {};
 template <> struct SelfContainedLeaf<StorageID> : std::true_type {};
 template <> struct SelfContainedLeaf<Poco::Net::SocketAddress> : std::true_type {};
 template <> struct SelfContainedLeaf<OpenTelemetry::SpanAttribute> : std::true_type {};
@@ -148,6 +149,7 @@ template <typename LogElement>
 SystemLogQueue<LogElement>::SystemLogQueue(const SystemLogQueueSettings & settings_)
     : SystemLogQueueBase(settings_)
 {
+    queue.reserve(settings.reserved_size_rows);
 }
 
 static thread_local bool recursive_push_call = false;
@@ -310,6 +312,21 @@ SystemLogQueueBase::PopResult SystemLogQueueBase::pop()
         if (is_shutdown)
             return PopResult{.is_shutdown = true};
 
+        /// Allocate the next batch's buffer outside the lock so a large reallocation
+        /// does not block producers, then hand it over with a cheap swap below.
+        if (sizeUnlocked() != 0)
+        {
+            const auto next_capacity = std::max(settings.reserved_size_rows, sizeUnlocked());
+            lock.unlock();
+            result.logs = createBatch(next_capacity);
+            lock.lock();
+
+            if (is_shutdown)
+                return PopResult{.is_shutdown = true};
+        }
+
+        /// Only this thread takes elements out of the queue, so a queue that was not empty before
+        /// the allocation of the batch is not empty now, and the batch is there for it.
         queue_size = sizeUnlocked();
         queue_front_index += queue_size;
         prev_ignored_logs = ignored_logs;
@@ -317,7 +334,7 @@ SystemLogQueueBase::PopResult SystemLogQueueBase::pop()
 
         result.last_log_index = queue_front_index;
         if (queue_size != 0)
-            result.logs = takeUnlocked();
+            moveToBatchUnlocked(*result.logs);
         result.create_table_force = requested_prepare_tables > prepared_tables;
     }
 
@@ -378,23 +395,14 @@ template <typename LogElement>
 class SystemLogBatch final : public SystemLogQueueBase::Batch
 {
 public:
-    SystemLogElements<LogElement> logs;
+    std::vector<LogElement> logs;
 
     [[nodiscard]] size_t size() const override { return logs.size(); }
 
-    void moveToBlock(MutableColumns & columns) override
+    void appendToBlock(MutableColumns & columns) const override
     {
-        for (auto & elem : logs)
-        {
+        for (const auto & elem : logs)
             elem.appendToBlock(columns);
-
-            /// Freed under the same scope as it was allocated in `SystemLogQueue::add`.
-            ServerOwnedMemoryScope scope;
-            [[maybe_unused]] LogElement consumed = std::move(elem);
-        }
-
-        ServerOwnedMemoryScope scope;
-        SystemLogElements<LogElement>().swap(logs);
     }
 };
 
@@ -413,11 +421,17 @@ void SystemLogQueue<LogElement>::clearUnlocked()
 }
 
 template <typename LogElement>
-std::unique_ptr<SystemLogQueueBase::Batch> SystemLogQueue<LogElement>::takeUnlocked()
+std::unique_ptr<SystemLogQueueBase::Batch> SystemLogQueue<LogElement>::createBatch(size_t capacity) const
 {
     auto batch = std::make_unique<SystemLogBatch<LogElement>>();
-    batch->logs.swap(queue);
+    batch->logs.reserve(capacity);
     return batch;
+}
+
+template <typename LogElement>
+void SystemLogQueue<LogElement>::moveToBatchUnlocked(Batch & batch)
+{
+    assert_cast<SystemLogBatch<LogElement> &>(batch).logs.swap(queue);
 }
 
 SystemLogBase::SystemLogBase(std::shared_ptr<SystemLogQueueBase> queue_)

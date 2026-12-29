@@ -52,8 +52,7 @@ FractionalLimitStep::FractionalLimitStep(
 void FractionalLimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     auto transform = std::make_shared<FractionalLimitTransform>(
-        pipeline.getSharedHeader(), limit_fraction, offset_fraction, offset, pipeline.getNumStreams(), with_ties,
-        bindSortDescription(description, pipeline.getHeader()));
+        pipeline.getSharedHeader(), limit_fraction, offset_fraction, offset, pipeline.getNumStreams(), with_ties, description);
 
     pipeline.addTransform(std::move(transform));
 

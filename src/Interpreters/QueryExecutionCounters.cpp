@@ -2,7 +2,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 #include <Common/CurrentThread.h>
 
 #include <fmt/format.h>
@@ -60,8 +60,7 @@ QueryExecutionCounters::RepeatedPipelineBuildScope::~RepeatedPipelineBuildScope(
 
 String QueryExecutionCounters::makeScopeForPipelineBuiltLater(std::string_view kind)
 {
-    const size_t ordinal = pipelines_named_by_current_build;
-    ++pipelines_named_by_current_build;
+    const size_t ordinal = pipelines_named_by_current_build++;
 
     /// Inside a scope the name is qualified by it, so that a `loop` of one materialized view is not the
     /// `loop` of another one that happens to sit in the same position of its own pipeline.
@@ -78,8 +77,8 @@ void QueryExecutionCounters::addExecutedJoin(const IJoin & join)
 
 void QueryExecutionCounters::addExecutedJoin(const IJoin & join, std::string_view algorithm)
 {
-    const auto & parameters = join.getParameters();
-    addExecutedJoin(parameters.spec->kind, parameters.spec->strictness, algorithm);
+    const auto & table_join = join.getTableJoin();
+    addExecutedJoin(table_join.kind(), table_join.strictness(), algorithm);
 }
 
 void QueryExecutionCounters::addExecutedJoin(JoinKind kind, JoinStrictness strictness, std::string_view algorithm)
@@ -105,8 +104,7 @@ bool QueryExecutionCounters::isCountedByAnEarlierBuild()
     if (repeated_pipeline_build_scope.empty())
         return false;
 
-    const size_t ordinal = joins_registered_by_current_build;
-    ++joins_registered_by_current_build;
+    const size_t ordinal = joins_registered_by_current_build++;
     return !joins_of_repeated_builds.emplace(repeated_pipeline_build_scope, ordinal).second;
 }
 

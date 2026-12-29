@@ -304,10 +304,6 @@ void StorageMemoryProfiler::initializeContext()
     APPLY_FOR_STATIC_THREAD_POOLS(INITIALIZE_STATIC_THREAD_POOL)
 #undef INITIALIZE_STATIC_THREAD_POOL
 
-    /// `setQueueSize` reserves the job queue, which otherwise grows whenever a backlog is longer than any before.
-    auto & global_thread_pool = GlobalThreadPool::instance();
-    global_thread_pool.setQueueSize(global_thread_pool.getQueueSize());
-
     /// Set up path
     if (!data_path.empty())
     {
@@ -493,8 +489,7 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -f requires an argument\n");
                 return 1;
             }
-            ++i;
-            sql_files.push_back(args[i]);
+            sql_files.push_back(args[++i]);
         }
         else if (arg == "-o" || arg == "--output-dir")
         {
@@ -503,8 +498,7 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -o requires an argument\n");
                 return 1;
             }
-            ++i;
-            output_dir = args[i];
+            output_dir = args[++i];
         }
         else if (arg == "-p" || arg == "--path")
         {
@@ -513,8 +507,7 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -p requires an argument\n");
                 return 1;
             }
-            ++i;
-            data_path = args[i];
+            data_path = args[++i];
         }
         else if (arg == "--prefix")
         {
@@ -523,8 +516,7 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: --prefix requires an argument\n");
                 return 1;
             }
-            ++i;
-            profile_prefix = args[i];
+            profile_prefix = args[++i];
         }
         else if (arg == "--no-system-tables")
         {

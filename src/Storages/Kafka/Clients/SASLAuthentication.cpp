@@ -648,7 +648,7 @@ std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[
 void checkSASLMechanismSupported(const SASLConfig & config)
 {
     std::visit(
-        [](const auto & mechanism_config)
+        []([[maybe_unused]] const auto & mechanism_config)
         {
             using T = std::decay_t<decltype(mechanism_config)>;
             if constexpr (std::is_same_v<T, SASLSCRAMConfig>)

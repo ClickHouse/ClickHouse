@@ -19,9 +19,6 @@ public:
     bool clusters = false;
     bool cluster = false;
     bool dictionaries = false;
-    /// `SHOW [MATERIALIZED] VIEWS`: `materialized` lists only the materialized views.
-    bool views = false;
-    bool materialized = false;
     bool m_settings = false;
     bool merges = false;
     bool changed = false;

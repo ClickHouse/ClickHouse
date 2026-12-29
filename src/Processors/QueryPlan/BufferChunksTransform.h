@@ -16,6 +16,8 @@
 
 namespace DB
 {
+class Block;
+
 /// Shared by the `BufferChunksTransform`s in front of one read-in-order merge of a sort with a limit.
 /// Inputs of such a merge usually do not overlap: when the first row of one input sorts before the first row of
 /// another, all its rows sort before all rows of the other.
@@ -27,7 +29,7 @@ public:
 
     /// `merge_has_limit_` is false when the sort is finished after the merge.
     ReadInOrderReadAheadTracker(
-        size_t num_inputs, const PositionalSortDescription & description_, size_t limit_, bool merge_has_limit_);
+        size_t num_inputs, const Block & header, const SortDescription & description_, size_t limit_, bool merge_has_limit_);
 
     /// The limit of the sort.
     size_t getLimit() const { return limit; }
@@ -66,7 +68,7 @@ private:
     Columns cutRow(const Chunk & chunk, size_t row) const;
     int compareRows(const Columns & lhs, const Columns & rhs) const;
 
-    const PositionalSortDescription description;
+    const SortDescription description;
     const size_t limit;
     const bool merge_has_limit;
     VectorWithMemoryTracking<size_t> sort_column_positions;
@@ -110,8 +112,6 @@ private:
     size_t num_buffered_rows = 0;
     size_t num_buffered_bytes = 0;
     size_t num_processed_rows = 0;
-    /// Virtual rows in `chunks` not yet pushed to the output; while there is one, the input is kept not needed.
-    size_t num_buffered_virtual_rows = 0;
 
     /// After a virtual row was delivered downstream, the merge may defer this source
     /// (leave the port NotNeeded) until the merge reaches the key from the virtual row.

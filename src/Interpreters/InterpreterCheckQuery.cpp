@@ -182,7 +182,7 @@ class TableCheckSource final : public ISource
 public:
     TableCheckSource(Strings databases_, ContextPtr context_, LoggerPtr log_)
         : ISource(std::make_shared<const Block>(getSingleValueBlock(0)))
-        , databases(std::move(databases_))
+        , databases(databases_)
         , context(context_)
         , log(log_)
     {

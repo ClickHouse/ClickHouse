@@ -2,7 +2,6 @@
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserRolesOrUsersSet.h>
-#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
@@ -11,6 +10,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
+#include <Access/IAccessStorage.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
@@ -18,12 +18,6 @@
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int SYNTAX_ERROR;
-}
-
 namespace
 {
     bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, String & new_name)
@@ -56,7 +50,7 @@ namespace
         });
     }
 
-    bool parseWhereCondition(IParserBase::Pos & pos, Expected & expected, bool attach_mode, ASTPtr & condition)
+    bool parseWhereCondition(IParserBase::Pos & pos, Expected & expected, ASTPtr & condition)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -66,11 +60,6 @@ namespace
             ParserExpression parser;
             if (!parser.parse(pos, condition, expected))
                 return false;
-
-            /// Only a top-level alias is a problem: a nested one stays inside its parentheses when formatted.
-            /// A stored policy (`ATTACH`) is not checked, so that it loads as it is.
-            if (!attach_mode && condition->hasAlias())
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in masking policy WHERE conditions.");
 
             return true;
         });
@@ -190,7 +179,7 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!update_assignments && parseUpdateAssignments(pos, expected, update_assignments))
             continue;
 
-        if (!where_condition && parseWhereCondition(pos, expected, attach_mode, where_condition))
+        if (!where_condition && parseWhereCondition(pos, expected, where_condition))
             continue;
 
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))

@@ -73,7 +73,10 @@ using ComparatorWrapper = Comparator;
 
 #endif
 
-#include <base/floyd_rivest_select.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wold-style-cast"
+#pragma clang diagnostic ignored "-Wimplicit-int-float-conversion"
+#include <miniselect/floyd_rivest_select.h>
 
 template <typename RandomIt, typename Compare>
 void nth_element(RandomIt first, RandomIt nth, RandomIt last, Compare compare)
@@ -265,17 +268,9 @@ NO_INLINE bool sortNearlySorted(T * first, T * last, ErasedLess<T> less)
     while (rest_of_dropped != 0)
     {
         if (rest_of_kept != 0 && less(buffer[rest_of_dropped - 1], first[rest_of_kept - 1]))
-        {
-            --to;
-            --rest_of_kept;
-            first[to] = first[rest_of_kept];
-        }
+            first[--to] = first[--rest_of_kept];
         else
-        {
-            --to;
-            --rest_of_dropped;
-            first[to] = buffer[rest_of_dropped];
-        }
+            first[--to] = buffer[--rest_of_dropped];
     }
 
     return true;
@@ -402,17 +397,9 @@ size_t mergeRuns(T * left, size_t left_size, T * right, size_t right_size, size_
     while (rest_of_result != 0 && from_left != left_end && from_right != right_end)
     {
         if (less(*from_right, *from_left))
-        {
-            *to = *from_right;
-            ++to;
-            ++from_right;
-        }
+            *to++ = *from_right++;
         else
-        {
-            *to = *from_left;
-            ++to;
-            ++from_left;
-        }
+            *to++ = *from_left++;
         --rest_of_result;
     }
 
@@ -567,8 +554,8 @@ ALWAYS_INLINE bool sortIfFewRuns(RandomIt first, RandomIt middle, RandomIt last,
 /** Moves the `middle - first` least elements to the front, in sorted order.
   *
   * The elements are selected by the Floyd-Rivest algorithm and then sorted by `::sort`, as any other range.
-  * `floyd_rivest_partial_sort` of the `miniselect` library does the same selection and ends with `std::sort`, so with it
-  * every comparator that sorts both a whole range and a part of one had the code of two sorting algorithms.
+  * `miniselect::floyd_rivest_partial_sort` does the same selection and ends with `std::sort`, so with it every
+  * comparator that sorts both a whole range and a part of one had the code of two sorting algorithms.
   *
   * A range that is sorted or nearly sorted, in the requested order or in the opposite one, is common
   * (`ORDER BY ... LIMIT` over data that is stored in the order of the key or close to it), and `std::sort` is
@@ -620,6 +607,8 @@ void partial_sort(RandomIt first, RandomIt middle, RandomIt last)
 
     ::partial_sort(first, middle, last, comparator());
 }
+
+#pragma clang diagnostic pop
 
 /// Below this measured threshold zeroing and scanning the 256 counters loses to the comparison sorts.
 inline constexpr size_t counting_sort_min_size = 64;

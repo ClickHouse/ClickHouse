@@ -356,10 +356,7 @@ static std::vector<bool> quotedPositions(const LineEditor::Text & text)
         {
             quoted[i] = true;
             if (c == '\\' && i + 1 < length)
-            {
-                ++i;
-                quoted[i] = true;
-            }
+                quoted[++i] = true;
             else if (c == quote)
                 quote = 0;
         }
@@ -388,8 +385,7 @@ static std::vector<bool> quotedPositions(const LineEditor::Text & text)
                 else if (text[i] == '*' && text[i + 1] == '/')
                 {
                     ++i;
-                    --nesting_level;
-                    if (nesting_level == 0)
+                    if (--nesting_level == 0)
                         break;
                 }
             }
@@ -1326,8 +1322,8 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         }
 
         /* Go through `historyNavigate`, so the recalled line does not pop hints. In insert mode
-         * the recalled line stays editable with the cursor where the move has put it; in normal mode
-         * the cursor is normalized to be on a character. */
+         * the recalled line stays editable with the cursor at its end; in normal mode the cursor
+         * is normalized to the last character. */
         auto history_navigate = [this, i](LineEditor::Action action, UInt32 code)
         {
             resetVim();

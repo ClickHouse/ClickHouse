@@ -41,7 +41,6 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getNested()->supportedPrewhereColumnsIncludeSubcolumns(); }
     bool supportsReplication() const override { return getNested()->supportsReplication(); }
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
-    bool locksTableUntilSinkFinishes() const override { return getNested()->locksTableUntilSinkFinishes(); }
     bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
     bool supportsDeduplication() const override { return getNested()->supportsDeduplication(); }
     bool noPushingToViewsOnInserts() const override { return getNested()->noPushingToViewsOnInserts(); }
@@ -75,7 +74,6 @@ public:
     {
         getNested()->checkMutationIsPossible(commands, settings);
     }
-    StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const override { return getNested(); }
 
     ColumnSizeByName getColumnSizes() const override { return getNested()->getColumnSizes(); }
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override { return getNested()->getColumnSizes(columns, calculate_subcolumn_sizes); }
@@ -221,8 +219,8 @@ public:
         return getNested()->checkDataNext(check_task_list);
     }
 
-    void checkTableCanBeDropped(ContextPtr query_context) const override { getNested()->checkTableCanBeDropped(query_context); }
-    void checkTableSizeBelowDropLimit(ContextPtr query_context) const override { getNested()->checkTableSizeBelowDropLimit(query_context); }
+    void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override { getNested()->checkTableCanBeDropped(query_context); }
+    void checkTableSizeBelowDropLimit([[ maybe_unused ]] ContextPtr query_context) const override { getNested()->checkTableSizeBelowDropLimit(query_context); }
 
     bool storesDataOnDisk() const override { return getNested()->storesDataOnDisk(); }
     bool hasUnreplicatedTableDataOnDisk() const override { return getNested()->hasUnreplicatedTableDataOnDisk(); }

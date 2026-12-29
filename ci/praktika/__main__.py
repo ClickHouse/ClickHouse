@@ -161,20 +161,11 @@ def create_parser():
     )
 
     _infra_parser = subparsers.add_parser(
-        "infrastructure",
-        aliases=["infra"],
-        help="Manage CI infrastructure components",
+        "infrastructure", help="Manage CI infrastructure components"
     )
     _infra_parser.add_argument(
         "--deploy",
         help="Deploy cloud infrastructure or upload HTML report",
-        action="store_true",
-        default=False,
-    )
-    _infra_parser.add_argument(
-        "--plan",
-        help="Read-only: show which components changed vs the last-deployed "
-        "manifest (create/update/delete) without deploying anything",
         action="store_true",
         default=False,
     )
@@ -201,8 +192,7 @@ def create_parser():
         help=(
             "Process only specified components (e.g. html ImageBuilder AMI VPC LaunchTemplate AutoScalingGroup Lambda DedicatedHost EC2Instance). "
             "With --deploy: deploys only these components or uploads html report. "
-            "With --destroy-runtime/--destroy-all: deletes only the selected component types. "
-            "With --restart-instances: refreshes only the selected ASGs (e.g. DockerProxy)."
+            "With --destroy-runtime/--destroy-all: deletes only the selected component types."
         ),
         nargs="+",
         type=str,
@@ -210,13 +200,7 @@ def create_parser():
     )
     _infra_parser.add_argument(
         "--restart-instances",
-        help="Trigger an instance refresh on ASGs, replacing their EC2 instances with the current launch template version. Refreshes all ASGs by default; scope with --only (e.g. --only DockerProxy) to roll a single pool without disturbing the others",
-        action="store_true",
-        default=False,
-    )
-    _infra_parser.add_argument(
-        "--verify",
-        help="Health-check deployed infrastructure without changing it (e.g. confirm the GitHub token minter Lambda mints a token). Use --only to select checks",
+        help="Trigger an instance refresh on all ASGs, replacing all EC2 instances with the current launch template version",
         action="store_true",
         default=False,
     )
@@ -277,7 +261,7 @@ def create_parser():
             "Override a Settings value for this run (repeatable). KEY is the "
             "Settings attribute name as in the config, e.g. --settings "
             "AWS_REGION=eu-north-1. Workflow-level AI configuration lives on "
-            "Workflow.Config.ai_assist rather than Settings."
+            "Workflow.Config.ai_orchestrator rather than Settings."
         ),
     )
 
@@ -287,12 +271,6 @@ def create_parser():
     job_parser.add_argument("task_file", help="Path to task JSON file")
     job_parser.add_argument("--ci", action="store_true", default=False,
         help="CI mode: authenticate to GitHub and post check run updates")
-    job_parser.add_argument(
-        "--timestamp",
-        action="store_true",
-        default=False,
-        help="Prefix each job.log line with a [YYYY-MM-DD HH:MM:SS] timestamp",
-    )
 
     subparsers.add_parser(
         "yaml",
@@ -326,19 +304,6 @@ def create_parser():
         ),
     )
     review_parser.add_argument(
-        "--timeout",
-        dest="timeout",
-        type=int,
-        default=0,
-        help=(
-            "Per-request read timeout in seconds for the model API call "
-            "(providers that support it, e.g. bedrock-openai). A reasoning model "
-            "at high effort on a large PR can spend minutes on a single turn, so "
-            "the provider default (60s) is too short and the call times out. "
-            "0 uses the provider default"
-        ),
-    )
-    review_parser.add_argument(
         "--prompt",
         default="",
         help="Path to a repo-local Markdown file with project-specific review guidance",
@@ -357,53 +322,6 @@ def create_parser():
         default=False,
         help="Fail the job without running the review when the PR is a draft",
     )
-    review_parser.add_argument(
-        "--prompt-from-base",
-        dest="prompt_from_base",
-        action="store_true",
-        default=False,
-        help=(
-            "Read --prompt from the PR's base branch via the GitHub API instead "
-            "of the PR-head checkout, so a PR can't weaken the guidance of its "
-            "own review by editing the prompt file. Default off."
-        ),
-    )
-    review_parser.add_argument(
-        "--fail-on",
-        dest="fail_on",
-        choices=["nits", "P3", "P2", "P1", "blocking"],
-        default="",
-        help=(
-            "Fail the job when the review verdict is at least this severe "
-            "(nits ⊑ P3 ⊑ P2 ⊑ P1 ⊑ blocking), so the orchestrator AI (if "
-            "enabled) picks the findings up and tries to address them. Default "
-            "off (verdict stays advisory)."
-        ),
-    )
-    review_parser.add_argument(
-        "--request-changes-on",
-        dest="request_changes_on",
-        choices=["nits", "P3", "P2", "P1", "blocking"],
-        default="",
-        help=(
-            "Submit a GitHub REQUEST_CHANGES review when the verdict is at least "
-            "this severe (nits ⊑ P3 ⊑ P2 ⊑ P1 ⊑ blocking), holding the merge "
-            "under branch protection until a later clean run approves and "
-            "dismisses it. Default off (the job never requests changes)."
-        ),
-    )
-    review_parser.add_argument(
-        "--approve-up-to",
-        dest="approve_up_to",
-        choices=["no_issues", "nits", "P3", "P2", "P1"],
-        default="",
-        help=(
-            "Submit a GitHub APPROVE review when the verdict is no more severe "
-            "than this ceiling (e.g. `nits` approves no_issues/nits but not P3) "
-            "and the investigation budget was not exhausted. Default off (the "
-            "job never approves)."
-        ),
-    )
     return parser
 
 
@@ -421,7 +339,7 @@ def main(argv=None):
         from .ai_review import main as review_main
 
         review_main(args)
-    elif args.command in ("infrastructure", "infra"):
+    elif args.command == "infrastructure":
         from .interactive import UserPrompt
 
         project = getattr(args, "project", None) or None
@@ -430,31 +348,19 @@ def main(argv=None):
         try:
             if (
                 not args.deploy
-                and not args.plan
                 and not args.destroy_runtime
                 and not args.destroy_all
                 and not args.restart_instances
-                and not args.verify
             ):
                 Utils.raise_with_error(
-                    "infrastructure command requires --deploy, --plan, --destroy-runtime, --destroy-all, --restart-instances, or --verify"
+                    "infrastructure command requires --deploy, --destroy-runtime, --destroy-all, or --restart-instances"
                 )
             if args.destroy_runtime and args.destroy_all:
                 Utils.raise_with_error(
                     "Use either --destroy-runtime or --destroy-all, not both"
                 )
-            if args.plan and (
-                args.destroy_runtime
-                or args.destroy_all
-                or args.restart_instances
-                or args.verify
-            ):
-                Utils.raise_with_error(
-                    "--plan is read-only and cannot be combined with "
-                    "--destroy-runtime, --destroy-all, --restart-instances, or --verify"
-                )
 
-            if args.deploy or args.plan:
+            if args.deploy:
                 from .mangle import _get_infra_config
 
                 infra_config = _get_infra_config(project)
@@ -463,7 +369,6 @@ def main(argv=None):
                     all=args.all,
                     only=args.only,
                     is_test=args.test,
-                    plan_only=args.plan,
                 )
 
             if args.destroy_runtime:
@@ -488,14 +393,7 @@ def main(argv=None):
             if args.restart_instances:
                 from .mangle import _get_infra_config
 
-                _get_infra_config(project).restart_instances(only=args.only)
-
-            if args.verify:
-                from .mangle import _get_infra_config
-
-                ok = _get_infra_config(project).verify(only=args.only)
-                if not ok:
-                    sys.exit(1)
+                _get_infra_config(project).restart_instances()
         finally:
             UserPrompt.AUTO_CONFIRM = previous_auto_confirm
     elif args.command == "orchestrate":
@@ -507,7 +405,7 @@ def main(argv=None):
             from .orchestrator.job_runner import run_job
             with open(args.task_file) as f:
                 task = _json.load(f)
-            sys.exit(run_job(task, local=not args.ci, timestamp=args.timestamp))
+            sys.exit(run_job(task, local=not args.ci))
         else:
             args._command_parser.print_help()
             sys.exit(1)

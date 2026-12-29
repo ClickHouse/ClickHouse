@@ -1,6 +1,5 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Functions/geometryFormatting.h>
 #include <Columns/ColumnString.h>
@@ -14,7 +13,7 @@ namespace DB
 namespace
 {
 
-class FunctionWKT final : public FunctionGeometryDomainChecked
+class FunctionWKT final : public IFunction
 {
 public:
     static inline const char * name = "wkt";
@@ -41,17 +40,6 @@ public:
         return "(Any) -> String";
     }
 
-    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
-    using FunctionGeometryDomainChecked::getReturnTypeImpl;
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
-        if (!isGeometryCollection(arguments[0]))
-            checkGeometryArgumentIsGeometry(arguments[0]);
-        return make_intrusive<DataTypeString>();
-    }
-
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return make_intrusive<DataTypeString>();
@@ -66,26 +54,14 @@ public:
         auto & offsets = res_column->getOffsets();
         offsets.resize(input_rows_count);
 
-        WriteBufferFromVector<ColumnString::Chars> out(chars);
-        if (isGeometryCollection(arguments[0].type))
-        {
-            ColumnGeometryCollections collections(*arguments[0].column);
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                writeWKT(out, collections, i);
-                offsets[i] = out.count();
-            }
-        }
-        else
-        {
-            const GeometryKind kind = getGeometryKind(arguments[0].type);
-            ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
+        const GeometryKind kind = getGeometryKind(arguments[0].type);
+        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
 
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                writeWKT(out, geometries.get(i), kind);
-                offsets[i] = out.count();
-            }
+        WriteBufferFromVector<ColumnString::Chars> out(chars);
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            writeWKT(out, geometries.get(i), kind);
+            offsets[i] = out.count();
         }
         out.finalize();
 
@@ -107,13 +83,10 @@ Converts a ClickHouse geometry object to its [Well-Known Text (WKT)](https://en.
     )";
     FunctionDocumentation::Syntax syntax = "wkt(geometry)";
     FunctionDocumentation::Arguments arguments = {
-        {"geometry", "Geometry object (Point, MultiPoint, Ring, LineString, MultiLineString, Polygon, MultiPolygon, GeometryCollection).", {"Point", "MultiPoint", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"}}
+        {"geometry", "Geometry object (Point, MultiPoint, Ring, LineString, MultiLineString, Polygon, MultiPolygon).", {"Point", "MultiPoint", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the WKT string representation of the geometry.", {"String"}};
-    FunctionDocumentation::Examples examples = {
-        {"Basic point", "SELECT wkt((0.0, 1.0))", "POINT(0 1)"},
-        {"Geometry collection", "SELECT wkt(readWKT('GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))'))", "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))"},
-        {"Empty geometry collection", "SELECT wkt(readWKT('GEOMETRYCOLLECTION EMPTY'))", "GEOMETRYCOLLECTION EMPTY"}};
+    FunctionDocumentation::Examples examples = {{"Basic point", "SELECT wkt((0.0, 1.0))", "POINT(0 1)"}};
     FunctionDocumentation::IntroducedIn introduced_in = {21, 4};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Geo;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};

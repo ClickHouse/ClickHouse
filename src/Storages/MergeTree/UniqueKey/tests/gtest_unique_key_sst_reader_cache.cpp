@@ -265,7 +265,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, WeightExcludesWhatStorageReadsKeep)
 }
 
 /// Each probe of a shared reader reads through a buffer of its own, so concurrent probes need no
-/// synchronization and must still return every row.
+/// synchronization and must still return every row; the reader also stays usable for verification.
 TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
 {
     constexpr size_t NUM_KEYS = 64;
@@ -299,6 +299,8 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
     for (auto & thread : threads)
         thread.join();
     EXPECT_EQ(failures.load(), 0);
+
+    EXPECT_TRUE(reader->verifyChecksum().ok());
 }
 
 /// Opening a reader opens one buffer, and so do a probe and a read after it, of a cached reader or a private one; both

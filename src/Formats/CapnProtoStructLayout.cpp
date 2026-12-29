@@ -102,8 +102,7 @@ UInt32 StructLayout::Top::addData(UInt32 lg_size)
     if (auto hole = holes.tryAllocate(lg_size))
         return *hole;
 
-    UInt32 offset = data_word_count << (6 - lg_size);
-    ++data_word_count;
+    UInt32 offset = data_word_count++ << (6 - lg_size);
     holes.addHolesAtEnd(lg_size, offset + 1);
     return offset;
 }
@@ -142,8 +141,7 @@ UInt32 StructLayout::Union::addNewPointerLocation()
 
 void StructLayout::Union::newGroupAddingFirstMember()
 {
-    ++group_count;
-    if (group_count == 2)
+    if (++group_count == 2)
         addDiscriminant();
 }
 
@@ -325,11 +323,7 @@ UInt32 StructLayout::Group::addPointer()
     addMember();
 
     if (parent_pointer_location_usage < parent.pointer_locations.size())
-    {
-        const UInt32 res = parent.pointer_locations[parent_pointer_location_usage];
-        ++parent_pointer_location_usage;
-        return res;
-    }
+        return parent.pointer_locations[parent_pointer_location_usage++];
 
     ++parent_pointer_location_usage;
     return parent.addNewPointerLocation();

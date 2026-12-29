@@ -24,7 +24,7 @@ public:
     GraphiteRollupSortedAlgorithm(
         SharedHeader header,
         size_t num_inputs,
-        PositionalSortDescription description_,
+        SortDescription description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         std::optional<size_t> max_dynamic_subcolumns_,

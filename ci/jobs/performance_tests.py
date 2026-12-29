@@ -236,8 +236,6 @@ FALLBACK_SHARED_MIN_FRACTION = 0.8
 FALLBACK_SHARED_DAYS = 7
 # A PR fails when a query of a test it adds or changes has at least this many runs on the
 # tested server and corr(run number, time) and time(last run) / time(first run) above these.
-# If the PR changes only files under tests/ and the reference is a build made like its own, the reference server's
-# runs must also have one of the two above these.
 RUN_TREND_MIN_RUNS = 5
 RUN_TREND_MIN_CORR = 0.8
 RUN_TREND_MIN_GROWTH = 1.2
@@ -267,9 +265,6 @@ CONFIRM_END_RESERVE_SEC = 600
 # The tests and the log export of a `master_head` run that is not nightly end this long before `job_end`,
 # so that the report fits into the job timeout.
 TESTS_END_RESERVE_SEC = 600
-# The dashboard confirmation's reruns end this long before its timeout: compare.sh then stops a cut rerun
-# (`timeout -k 10`) and the servers and computes the statistics of the placements it measured.
-DASHBOARD_CONFIRM_END_RESERVE_SEC = 30
 # Longest pause between the attempts of an upload in `DASHBOARD_INPUT_TABLES` that CIDB failed.
 CIDB_UPLOAD_RETRY_INTERVAL_SEC = 60
 # Pause between the log export flushes of a nightly run.
@@ -2177,7 +2172,7 @@ class PerfDashboardUnavailable(PerfDashboardError):
 
 
 # Measured backend-outage signatures in the dashboard's application errors.
-DASHBOARD_OUTAGE_SIGNATURES = ("connect: connection refused", "context canceled", "Unknown table expression identifier", ": EOF")
+DASHBOARD_OUTAGE_SIGNATURES = ("connect: connection refused", "context canceled", "Unknown table expression identifier")
 
 
 def dashboard_did_not_answer(status, body):
@@ -2642,7 +2637,7 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
     if not selected:
         return rows
     timeout = 1500 if end is None else min(1500, end - time.monotonic())
-    if timeout <= DASHBOARD_CONFIRM_END_RESERVE_SEC:
+    if timeout <= 0:
         for row in selected.values():
             row["confirmation"] = "Not rerun: no time left before the job timeout; remains blocking"
         return rows
@@ -2666,8 +2661,6 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
         stage="confirm_dashboard",
         PR_TO_TEST=str(pr_number),
         CHPC_CONFIRM_QUERIES=str(query_file),
-        # compare.sh counts `CHPC_CONFIRM_DEADLINE_SEC` from its own start, like `SECONDS`.
-        CHPC_CONFIRM_DEADLINE_SEC=str(int(timeout - DASHBOARD_CONFIRM_END_RESERVE_SEC)),
     )
     # The reruns also make the runs for the code placement check (`scripts/perf/code_placement.py`).
     # Not when many queries are flagged: that is a change of the code, and the runs take time.
@@ -2788,19 +2781,6 @@ def _parse_query_run(fields):
     return (int(fields[1]), int(fields[3]), int(run.group(1)), float(fields[4])) if run else None
 
 
-def _reference_rises(reference):
-    """Whether `(run, time)` pairs of the reference server have corr(run, time) or time(last run) / time(first run)
-    above the run-trend bounds. True without enough runs to judge (the reference server did not run the query)."""
-    if len(reference) < RUN_TREND_MIN_RUNS:
-        return True
-    runs, times = zip(*sorted(reference))
-    if len(set(runs)) == 1 or len(set(times)) == 1:
-        return False
-    return statistics.correlation(runs, times) > RUN_TREND_MIN_CORR or (
-        times[0] > 0 and times[-1] / times[0] > RUN_TREND_MIN_GROWTH
-    )
-
-
 def read_query_runs(query_runs_path, test_names):
     """The runs of the queries of `test_names` in compare.sh's `test, query_index, query_id, version, time` rows, as
     {(test, query_index): ([(run, time)] of the reference server, [(run, time)] of the tested one)}.
@@ -2820,31 +2800,14 @@ def read_query_runs(query_runs_path, test_names):
     return series
 
 
-def read_read_only_queries(read_only_path, test_names):
-    """The `(test, query_index)` pairs of `test_names` that perf.py marks read-only (`test, query_index` rows of
-    `read_only_path`); empty if the file does not exist. Raises on a row of `test_names` that does not parse.
-    """
-    read_only = set()
-    if os.path.exists(read_only_path):
-        with open(read_only_path, encoding="utf-8", newline="") as f:
-            for fields in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
-                if not fields or fields[0] not in test_names:
-                    continue
-                if len(fields) != 2 or not _TSV_UINT_RE.fullmatch(fields[1]):
-                    raise ValueError(f"unexpected row in [{read_only_path}]: {fields!r}")
-                read_only.add((fields[0], int(fields[1])))
-    return read_only
-
-
-def find_run_trends(series, read_only):
+def find_run_trends(series):
     """The queries of `series` (see `read_query_runs`) that get slower run over run on the tested server.
 
-    Queries of `read_only` (see `read_read_only_queries`) are skipped: their runs cannot change what the next run
-    reads. Returns a dict per flagged query in (test, query_index) order.
+    Returns a dict per flagged query in (test, query_index) order.
     """
     trends = []
     for (test, query_index), (reference, tested) in sorted(series.items()):
-        if (test, query_index) in read_only or len(tested) < RUN_TREND_MIN_RUNS:
+        if len(tested) < RUN_TREND_MIN_RUNS:
             continue
         runs, times = zip(*sorted(tested))
         if times[0] <= 0 or len(set(times)) == 1 or len(set(runs)) == 1:
@@ -2860,7 +2823,6 @@ def find_run_trends(series, read_only):
                     "growth": growth,
                     "tested": times,
                     "reference": [t for _, t in sorted(reference)],
-                    "reference_rises": _reference_rises(reference),
                 }
             )
     return trends
@@ -2937,13 +2899,9 @@ def changed_tests_gate(info, test_files, workdir, same_build):
         trends, unstable = [], []
         if names:
             query_runs = read_query_runs(f"{workdir}/analyze/query-runs.tsv", names)
-            read_only = read_read_only_queries(f"{workdir}/analyze/read-only-queries.tsv", names)
-            trends = find_run_trends(query_runs, read_only)
+            trends = find_run_trends(query_runs)
             # A PR that changes only tests, compared with a build made like its own, runs the same code on both servers.
             tests_only = same_build and all(f.removeprefix("./").startswith("tests/") for f in changed_files)
-            # Then a rise on the tested server alone is its own drift.
-            if tests_only:
-                trends = [t for t in trends if t["reference_rises"]]
             unstable = find_unstable_queries(
                 workdir, query_runs, names, tests_only, {(t["test"], t["query_index"]) for t in trends}
             )
@@ -3409,20 +3367,6 @@ def rebuild_table(port, source, destination):
         Shell.check(f'{client} --query "DROP TABLE {source} SYNC"', strict=True, verbose=True)
 
 
-def rewrite_table(port, table):
-    # Same purpose as rebuild_table, in one pass over the data. Only for a table attached as a single part
-    # with stored counts of default values: REWRITE PARTS chooses the serialization of each column from
-    # these counts, and keeps the number of parts, the part type and the mark format.
-    client = _perf_client(port)
-    if Shell.get_output(f'{client} --query "EXISTS TABLE {table}"').strip() != "1":
-        raise RuntimeError(f"rewrite_table: {table} is not attached")
-    # See rebuild_table for both settings.
-    Shell.check(f'{client} --query "ALTER TABLE {table} MODIFY SETTING use_const_adaptive_granularity = 1, old_parts_lifetime = 0"', strict=True, verbose=True)
-    Shell.check(f'{client} --query "ALTER TABLE {table} REWRITE PARTS SETTINGS mutations_sync = 1"', strict=True, verbose=True)
-    remove_outdated_parts(client, table)
-    Shell.check(f'{client} --query "ALTER TABLE {table} RESET SETTING use_const_adaptive_granularity, old_parts_lifetime"', strict=True, verbose=True)
-
-
 def rebuild_database(port, database):
     # Rebuild every table of the database in place. Each table ends as one part.
     client = _perf_client(port)
@@ -3528,8 +3472,9 @@ def attach_datasets(port, server_db):
 
 
 def populate_data(port):
-    # Rebuild the datasets on one server, sequentially: the inserts share the
-    # per-user memory limit (~28GiB).
+    # Rebuild the datasets on one server, sequentially. The three hits inserts
+    # share the per-user memory limit (~28GiB) and hits_100m_single alone uses
+    # ~21GiB, so running them in parallel is killed by the OvercommitTracker.
     # A dedicated marker table is created only after all tables are
     # rebuilt: it is the "done" signal for the re-entrant restart() skip. Table
     # existence cannot serve as the marker, because the in-place *_single tables
@@ -3541,9 +3486,8 @@ def populate_data(port):
     Shell.check(f'{client} --query "CREATE DATABASE IF NOT EXISTS test"', strict=True, verbose=True)
     # The hits, tpch and tpcds datasets are rebuilt.
     # The values dataset keeps its tarball parts.
-    rewrite_table(port, "default.hits_10m_single")
-    rewrite_table(port, "default.hits_100m_single")
-    # The parts of hits_v1 have no stored counts of default values.
+    rebuild_table(port, "default.hits_10m_single", "default.hits_10m_single")
+    rebuild_table(port, "default.hits_100m_single", "default.hits_100m_single")
     rebuild_table(port, "datasets.hits_v1", "test.hits")
     rebuild_database(port, "tpch10")
     rebuild_database(port, "tpcds")
@@ -3671,7 +3615,6 @@ def main():
     # A pull request runs every query of the tests it adds or changes.
     all_query_tests = set(test_discovery.changed_tests(info.get_changed_files() or [], "./tests/performance/")) if info.pr_number > 0 else set()
     selection_result = None
-    do_not_cache = False
 
     # Selected up front (after the release_base vintage checkout above): Configure needs the list for the S3 decision.
     test_files = test_discovery.list_test_files("./tests/performance/")
@@ -3723,19 +3666,21 @@ def main():
         reason = full_suite_reason(info, test_options[0])
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
-            test_files = test_files[batch_num::total_batches]
         else:
             # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
             # where the privileged CIDB connection is reachable; read its result
             # here instead of resolving the secret in the container.
             try:
-                placement, selection_diagnostics = load_perf_prehook_selection()
-                test_files = placement[batch_num]
+                test_files, selection_diagnostics = load_perf_prehook_selection()
                 all_query_tests = set(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
-                skipped = Result.create_from(status=Result.Status.SKIPPED, info=message)
+                skipped = Result(
+                    name="Performance test selection",
+                    status=Result.Status.SKIPPED,
+                    info=message,
+                )
                 skipped.set_comment("Test selection unavailable, rerun to test")
                 skipped.complete_job(do_not_cache=True)
                 return
@@ -3746,15 +3691,15 @@ def main():
                 selection_path.write_text(
                     json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
-                Result.create_from(
+                Result(
+                    name="Performance test selection",
                     status=Result.Status.ERROR,
                     info=f"{error}\n{traceback.format_exc()}",
                     files=[str(selection_path)],
                 ).complete_job()
                 return
             selection = {"mode": "selected", **selection_diagnostics}
-            # The selected tests and their shard placement come from CIDB, which the job digest does not cover.
-            do_not_cache = True
+        test_files = test_files[batch_num::total_batches]
         selection.update(
             shard=batch_num + 1,
             shards=total_batches,
@@ -3771,7 +3716,7 @@ def main():
         )
         if not test_files:
             selection_result.info = "No selected tests assigned to this shard"
-            Result.create_from(results=[selection_result]).complete_job(do_not_cache=do_not_cache)
+            selection_result.complete_job()
             return
     else:
         test_files = test_files[batch_num::total_batches]
@@ -3879,9 +3824,6 @@ def main():
             # irrelevant to query performance.
             f"sed -i '/<log_readahead_commit_window_bytes>/d' {perf_right_config}/config.d/keeper_port.xml",
             f"sed -i '/<changelog_prefill_next_file>/d' {perf_right_config}/config.d/keeper_port.xml",
-            # The same for a feature flag of Keeper that the reference binary does not know:
-            # it refuses to start with `Invalid feature flag defined in config for Keeper`.
-            f"sed -i '/<increment>/d' {perf_right_config}/config.d/keeper_port.xml",
             f"chmod +x {ch_path}/clickhouse",
             # The reference build (left) is downloaded as a bare `clickhouse`
             # binary, but the patched build (right) was only symlinked under its
@@ -4078,7 +4020,7 @@ def main():
             f"cp -rv {perf_right_config} {perf_left}/",
             # Make copies of the original db for both servers. Use hardlinks instead
             # of copying to save space. The datasets are attached as-is; each
-            # server rewrites or re-inserts them on startup (see
+            # server re-inserts them into its final tables on startup (see
             # populate_data), so the parts are written by that server's own
             # binary and settings instead of the frozen tarball format.
             f"rm -rf {perf_left}/db {perf_right}/db",
@@ -4596,7 +4538,7 @@ def main():
             link=dashboard_link,
             hint="Combined performance dashboard for this run (all shards, amd + arm)",
         )
-    result.complete_job(do_not_cache=do_not_cache)
+    result.complete_job()
 
 
 if __name__ == "__main__":

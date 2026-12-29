@@ -59,17 +59,11 @@ run no_cache_1 --query "SELECT * FROM ${TABLE}_no_cache ORDER BY id"
 run no_cache_2 --query "SELECT * FROM ${TABLE}_no_cache ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-# The first read of a new metadata.json registers its schemas. A query of another test can resolve this table
-# across databases (e.g. merge(REGEXP(...))) and read the file first, so cached_1 and evolved are checked only
-# when they read it from storage.
 echo "-- profile events"
 ${CLICKHOUSE_CLIENT} --query "
-    WITH
-        ProfileEvents['IcebergMetadataJSONSchemaRegistrations'] > 0 AS registered,
-        ProfileEvents['IcebergMetadataJSONReads'] > 0 AS read_from_storage
     SELECT
         substring(log_comment, length('${TABLE}_') + 1) AS name,
-        if(name IN ('cached_1', 'evolved'), registered OR NOT read_from_storage, registered)
+        ProfileEvents['IcebergMetadataJSONSchemaRegistrations'] > 0 AS registered
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '${TABLE}_')
     ORDER BY event_time_microseconds

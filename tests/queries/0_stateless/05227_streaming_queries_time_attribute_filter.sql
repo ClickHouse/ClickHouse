@@ -9,7 +9,7 @@ CREATE TABLE t_streaming_time_attribute (ts DateTime64(3), x UInt64) ENGINE = Me
 INSERT INTO t_streaming_time_attribute VALUES ('2020-01-01 00:00:10.000', 1), ('2020-01-01 00:00:20.000', 2), ('2020-01-01 00:00:30.000', 3);
 
 -- The time attribute can be filtered in WHERE.
-SELECT x, timeAttribute() FROM t_streaming_time_attribute STREAM WATERMARK FOR ts AS ts WHERE timeAttribute() > '2020-01-01 00:00:15.000' LIMIT 2;
+SELECT x, timeAttribute() FROM t_streaming_time_attribute STREAM BOUNDED WATERMARK FOR ts AS ts WHERE timeAttribute() > '2020-01-01 00:00:15.000';
 
 -- The time attribute has the value of the WATERMARK FOR column.
-SELECT x FROM t_streaming_time_attribute STREAM WATERMARK FOR ts AS ts WHERE timeAttribute() = ts LIMIT 3;
+SELECT count() FROM t_streaming_time_attribute STREAM BOUNDED WATERMARK FOR ts AS ts WHERE timeAttribute() = ts;

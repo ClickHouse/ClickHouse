@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
+#include <sstream>
 
 
 namespace DB
@@ -101,14 +102,13 @@ UInt64 parseNumber(std::string_view token, std::string_view what)
 /// buffered messages, so a long one, e.g. of a header-only message from a hostile server, is cut.
 constexpr size_t MAX_STATUS_DESCRIPTION_SIZE = 256;
 
-/// `NATS/1.0 408 Request Timeout` is the first line of the headers of a status message. The server forwards the headers
-/// of a published message as they are, so headers in another format are not an error: such a message has no status.
+/// `NATS/1.0 408 Request Timeout` is the first line of the headers of a status message.
 void parseStatus(std::string_view headers, Message & message)
 {
     const auto end_of_line = headers.find("\r\n");
     std::string_view line = headers.substr(0, end_of_line);
     if (!line.starts_with("NATS/1.0"))
-        return;
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid headers of a NATS message");
     line.remove_prefix(8);
     auto tokens = splitTokens(line);
     if (tokens.empty())
@@ -566,7 +566,9 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("pass", String(std::string_view(authentication.password)));
     }
 
-    writeLine("CONNECT " + connect.stringify());
+    std::ostringstream connect_json; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    connect.stringify(connect_json);
+    writeLine("CONNECT " + connect_json.str());
     writeLine("PING");
     flushOutput();
 
@@ -724,10 +726,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
+        /// Would block. TLS may need to read before it can write (renegotiation).
         int mode = Poco::Net::Socket::SELECT_WRITE;
 #if USE_SSL
-        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
 #endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
@@ -1038,8 +1040,7 @@ UInt64 Connection::subscribe(const String & subject, const String & queue_group)
     checkToken(queue_group, "queue group", /* allow_empty */ true);
     return guarded([&]
     {
-        const UInt64 sid = next_sid;
-        ++next_sid;
+        const UInt64 sid = next_sid++;
         if (queue_group.empty())
             writeLine(fmt::format("SUB {} {}", subject, sid));
         else
@@ -1084,8 +1085,7 @@ void Connection::flush()
         writeLine("PING");
         flushOutput();
         /// The server answers every `PING` in order, so this one is answered by the `PONG` with this number.
-        ++pings_sent;
-        const UInt64 expected_pongs = pings_sent;
+        const UInt64 expected_pongs = ++pings_sent;
         last_ping = Clock::now();
 
         const auto deadline = Clock::now() + std::chrono::microseconds(settings.request_timeout.totalMicroseconds());
@@ -1157,9 +1157,7 @@ String Connection::newInbox()
 {
     /// Not under `<inbox_prefix>.r.*`, the subscription for the replies of `request`: a message that matched both would be
     /// delivered twice.
-    const UInt64 inbox_id = next_inbox;
-    ++next_inbox;
-    return fmt::format("{}.i.{}", inbox_prefix, inbox_id);
+    return fmt::format("{}.i.{}", inbox_prefix, next_inbox++);
 }
 
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
@@ -1180,9 +1178,7 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         }
     }
 
-    const UInt64 inbox_id = next_inbox;
-    ++next_inbox;
-    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, inbox_id);
+    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, next_inbox++);
     publish(subject, reply_subject, data);
     awaited_reply = reply_subject;
     SCOPE_EXIT({

@@ -217,19 +217,21 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.clear();
-    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
+    aggregates.resize(num_aggregates);
+    for (auto & aggregate : aggregates)
     {
-        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
+        aggregate.argument_names.resize(num_args);
 
         DataTypes argument_types;
-        for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
+        argument_types.reserve(num_args);
+
+        for (auto & arg_name : aggregate.argument_names)
         {
-            readStringBinary(aggregate.argument_names.emplace_back(), in);
+            readStringBinary(arg_name, in);
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
         }
 
@@ -238,8 +240,9 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        for (size_t param_num = 0; param_num < num_params; ++param_num)
-            aggregate.parameters.push_back(readFieldBinary(in));
+        aggregate.parameters.resize(num_params);
+        for (auto & param : aggregate.parameters)
+            param = readFieldBinary(in);
 
         auto action = NullsAction::EMPTY; /// As I understand, it should be resolved to function name.
         AggregateFunctionProperties properties;
@@ -277,10 +280,9 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.clear();
-    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
+    aggregates.resize(num_aggregates);
+    for (auto & aggregate : aggregates)
     {
-        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         String function_name;
@@ -289,13 +291,15 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
         DataTypes argument_types;
+        argument_types.reserve(num_args);
         for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        for (size_t param_num = 0; param_num < num_params; ++param_num)
-            aggregate.parameters.push_back(readFieldBinary(in));
+        aggregate.parameters.resize(num_params);
+        for (auto & param : aggregate.parameters)
+            param = readFieldBinary(in);
 
         /// `argument_names` stays empty, mirroring the writer's state (see the header comment).
         AggregateFunctionProperties properties;

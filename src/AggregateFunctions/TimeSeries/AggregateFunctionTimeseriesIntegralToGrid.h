@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
-#include <span>
 #include <utility>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
@@ -26,10 +25,6 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
-
     using ResultType = Float64;
 
     static constexpr std::string_view name = "timeSeriesIntegralToGrid";
@@ -50,14 +45,11 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
     /// The struct holds a part of the window: its area under each strategy, its first and last sample, and its
     /// number of samples. All three areas are kept, because several grid points read one summary and can ask for
     /// different strategies; calculating only the ones in use was measured and saves a few percent of the time.
-    /// The sums are compensated, so the result barely depends on how the sliding sum groups the buckets
+    /// The sums are compensated, so the result barely depends on how the two-stacks queue groups the buckets
     /// (see `merge` for the limits).
     /// No `unmerge`: a floating-point subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct Summary
     {
-        /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
-        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 1;
-
         /// One point of the series.
         struct Sample
         {
@@ -111,7 +103,7 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// Adds a part of the window that is next to this one in time, on either side. The interval between the
         /// two parts is counted here, so it is in the window exactly while both of its samples are.
         ///
-        /// Known limits, both because the sliding sum adds the summaries in groups and not one by one:
+        /// Known limits, both because the two-stacks queue adds the summaries in groups and not in the order of time:
         /// - when several values that are far larger than the rest cancel out, the same window can give two results
         ///   on two grids, and neither has to be the one of Prometheus;
         /// - with values near the largest floating-point number a group can overflow, so the result can be infinite
@@ -203,19 +195,19 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// Converts a difference of two sample timestamps to seconds.
         const Int64 column_ticks_per_second;
 
-        explicit Aggregator(Int64 column_ticks_per_second_)
-            : column_ticks_per_second(column_ticks_per_second_)
+        Aggregator(size_t stack_size, Int64 column_ticks_per_second_)
+            : sliding_sum(stack_size)
+            , column_ticks_per_second(column_ticks_per_second_)
         {
         }
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary bucket_summary{column_ticks_per_second};
 
-            bucket.forEachChunk([&bucket_summary](std::span<const Sample> samples)
+            samples.forEachSample([&](TimestampType timestamp, ValueType value)
             {
-                for (const auto & [timestamp, value] : samples)
-                    bucket_summary.addSample({timestamp, static_cast<Float64>(value)});
+                bucket_summary.addSample({timestamp, static_cast<Float64>(value)});
             });
 
             if (bucket_summary.sample_count == 0)
@@ -262,7 +254,16 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 1;
+
+    /// When the window is kept in a two-stacks queue instead of being added up again at every grid point.
+    /// The queue starts to win at 6 buckets per window on average, and from 16 buckets per window it is twice
+    /// as fast, so it is then used whatever the average is. Measured with the benchmark in
+    /// `src/AggregateFunctions/examples/timeseries_to_grid_two_stack_vs_recompute.cpp`.
+    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 6;
+    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 16;
 };
 
 
@@ -291,9 +292,9 @@ public:
     /// The names used in the error messages for the strategy.
     static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName strategy_name{Traits::name, "strategy"};
 
-    Aggregator createAggregator() const
+    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
     {
-        return Aggregator{Base::column_ticks_per_second};
+        return Aggregator{stack_size_for_two_stacks, Base::column_ticks_per_second};
     }
 
     void addExtraArguments(

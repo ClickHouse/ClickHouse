@@ -47,8 +47,7 @@ struct PartProperties
         const bool has_any_non_finished_group_by_ttls;
         const bool has_any_non_finished_column_ttls;
 
-        /// When the whole part can be dropped, zero if never.
-        const time_t drop_ttl;
+        const time_t part_max_ttl;
         /// The earliest time at which a row expires for an unfinished TTL deleting rows.
         const time_t row_delete_min_ttl;
         /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL.

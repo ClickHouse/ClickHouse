@@ -13,7 +13,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
@@ -387,8 +386,7 @@ ExpiredFiles collectExpiredFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version,
-    const Poco::JSON::Array::Ptr & table_partition_specs)
+    Int32 table_format_version)
 {
     const auto & path_resolver = persistent_table_components.path_resolver;
 
@@ -422,7 +420,6 @@ ExpiredFiles collectExpiredFiles(
     ExpiredFiles result;
     for (const auto & manifest_list_path : expired_manifest_list_paths)
     {
-        throwIfQueryCancelled(context, "expire_snapshots");
         String list_object;
         ManifestFileCacheKeys manifest_keys;
         try
@@ -434,14 +431,12 @@ ExpiredFiles collectExpiredFiles(
         }
         catch (...)
         {
-            throwIfQueryCancelled(context, "expire_snapshots");
             LOG_WARNING(log, "Failed to read manifest list {}, skipping", manifest_list_path);
             continue;
         }
 
         for (const auto & manifest_entry : manifest_keys)
         {
-            throwIfQueryCancelled(context, "expire_snapshots");
             String manifest_object;
             try
             {
@@ -451,7 +446,7 @@ ExpiredFiles collectExpiredFiles(
 
                 auto entries_handle = getManifestFileEntriesHandle(
                     object_storage, persistent_table_components, context, log,
-                    manifest_entry, current_schema_id, table_format_version, table_partition_specs);
+                    manifest_entry, current_schema_id, table_format_version);
 
                 for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 {
@@ -474,7 +469,6 @@ ExpiredFiles collectExpiredFiles(
             }
             catch (...)
             {
-                throwIfQueryCancelled(context, "expire_snapshots");
                 LOG_WARNING(log, "Failed to read manifest file {}, skipping", manifest_entry.manifest_file_path);
                 continue;
             }
@@ -683,31 +677,24 @@ ExpireSnapshotsResult deleteExpiredFiles(
     const ExpiredFiles & files,
     const Iceberg::IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
-    const ContextPtr & context,
-    LoggerPtr log,
-    size_t & deleted_files)
+    LoggerPtr log)
 {
     ExpireSnapshotsResult result;
     for (const auto & [path, category] : files)
     {
-        throwIfQueryCancelled(context, "expire_snapshots");
         try
         {
             object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(path)));
-            ++deleted_files;
             LOG_DEBUG(log, "Deleted expired file {}", path);
         }
         catch (...)
         {
-            /// The request also fails when the query is stopped.
-            throwIfQueryCancelled(context, "expire_snapshots");
             ++result.failed_deletions_count;
             LOG_WARNING(log, "Failed to delete file {}: {}", path, getCurrentExceptionMessage(false));
             continue;
         }
         countFile(result, category);
     }
-    throwIfQueryCancelled(context, "expire_snapshots");
     return result;
 }
 
@@ -737,9 +724,8 @@ ExpireSnapshotsResult expireSnapshots(
     const bool catalog_commits_metadata = catalog && catalog->isTransactional();
 
     int max_retries = MAX_TRANSACTION_RETRIES;
-    for (--max_retries; max_retries > 0; --max_retries)
+    while (--max_retries > 0)
     {
-        throwIfQueryCancelled(context, "expire_snapshots");
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
             /* use_uuid_in_metadata */ catalog != nullptr,
@@ -767,13 +753,14 @@ ExpireSnapshotsResult expireSnapshots(
             persistent_table_components.metadata_cache,
             context,
             log,
+            compression_method,
             persistent_table_components.table_uuid));
 
         if (metadata->getValue<Int32>(f_format_version) < 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "expire_snapshots is supported only for the second version of iceberg format");
         persistent_table_components.schema_processor->registerMetadata(metadata);
 
-        if (!metadata->has(Iceberg::f_current_snapshot_id) || metadata->isNull(Iceberg::f_current_snapshot_id))
+        if (!metadata->has(Iceberg::f_current_snapshot_id))
         {
             LOG_INFO(log, "No snapshots to expire (table has no current snapshot)");
             return {.dry_run = options.dry_run};
@@ -818,17 +805,15 @@ ExpireSnapshotsResult expireSnapshots(
         /// The files of the expired snapshots that none of `retained_snapshots` and `retained_statistics_paths` references.
         auto collect_expired_files = [&](const Poco::JSON::Array::Ptr & retained_snapshots,
                                          const std::vector<Iceberg::IcebergPathFromMetadata> & retained_statistics_paths,
-                                         Int32 table_format_version,
-                                         const Poco::JSON::Array::Ptr & table_partition_specs)
+                                         Int32 table_format_version)
         {
             auto retained = collectSnapshotReferencedFiles(
-                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version,
-                table_partition_specs, "expire_snapshots");
+                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version);
             /// A Puffin file can hold both deletion vectors and statistics.
             retained.data_file_paths.insert(retained_statistics_paths.begin(), retained_statistics_paths.end());
             return collectExpiredFiles(
                 partition.expired_manifest_list_paths, expired_statistics_paths, retained, object_storage, persistent_table_components,
-                context, log, current_schema_id, table_format_version, table_partition_specs);
+                context, log, current_schema_id, table_format_version);
         };
 
         /// Collected before the commit, so that a failure to read the retained snapshots fails the whole request.
@@ -838,8 +823,7 @@ ExpireSnapshotsResult expireSnapshots(
             expired_files = collect_expired_files(
                 partition.retained_snapshots,
                 collectStatisticsPaths(metadata, partition.expired_snapshot_ids, /*expired=*/ false),
-                metadata->getValue<Int32>(Iceberg::f_format_version),
-                Iceberg::tryGetPartitionSpecs(metadata));
+                metadata->getValue<Int32>(Iceberg::f_format_version));
 
         if (options.dry_run)
         {
@@ -850,13 +834,10 @@ ExpireSnapshotsResult expireSnapshots(
             return result;
         }
 
-        throwIfQueryCancelled(context, "expire_snapshots");
-
-        Poco::JSON::Object::Ptr committed_metadata;
         if (catalog_commits_metadata)
         {
             const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-            committed_metadata = catalog->removeSnapshots(
+            auto committed_metadata = catalog->removeSnapshots(
                 namespace_name,
                 parsed_table_name,
                 metadata,
@@ -868,6 +849,14 @@ ExpireSnapshotsResult expireSnapshots(
                 continue;
             }
             persistent_table_components.schema_processor->registerMetadata(committed_metadata);
+            /// The snapshots the committed metadata retains, not `partition.retained_snapshots`: the catalog may have
+            /// committed snapshots without a reference since `metadata` was read, e.g. staged ones, which can
+            /// reference the files of the expired snapshots.
+            expired_files = collect_expired_files(
+                committed_metadata->has(Iceberg::f_snapshots) ? committed_metadata->getArray(Iceberg::f_snapshots)
+                                                              : Poco::JSON::Array::Ptr(new Poco::JSON::Array),
+                collectStatisticsPaths(committed_metadata, {}, /*expired=*/ false),
+                committed_metadata->getValue<Int32>(Iceberg::f_format_version));
         }
         else
         {
@@ -910,33 +899,8 @@ ExpireSnapshotsResult expireSnapshots(
         }
         persistent_table_components.invalidateMetadataCache();
 
-        size_t deleted_files = 0;
-        ExpireSnapshotsResult result;
-        try
-        {
-            /// The snapshots the committed metadata retains, not `partition.retained_snapshots`: the catalog may have
-            /// committed snapshots without a reference since `metadata` was read, e.g. staged ones, which can
-            /// reference the files of the expired snapshots.
-            if (committed_metadata)
-                expired_files = collect_expired_files(
-                    committed_metadata->has(Iceberg::f_snapshots) ? committed_metadata->getArray(Iceberg::f_snapshots)
-                                                                  : Poco::JSON::Array::Ptr(new Poco::JSON::Array),
-                    collectStatisticsPaths(committed_metadata, {}, /*expired=*/ false),
-                    committed_metadata->getValue<Int32>(Iceberg::f_format_version),
-                    Iceberg::tryGetPartitionSpecs(committed_metadata));
-
-            LOG_INFO(log, "Deleting {} expired files for {} expired snapshots", expired_files.size(), partition.expired_snapshot_ids.size());
-            result = deleteExpiredFiles(
-                expired_files, persistent_table_components.path_resolver, object_storage, context, log, deleted_files);
-        }
-        catch (Exception & e)
-        {
-            e.addMessage(
-                "expire_snapshots stopped after committing the removal of {} snapshots and deleting {} of their files; "
-                "the files it did not delete are no longer referenced, and remove_orphan_files can delete them",
-                partition.expired_snapshot_ids.size(), deleted_files);
-            throw;
-        }
+        LOG_INFO(log, "Deleting {} expired files for {} expired snapshots", expired_files.size(), partition.expired_snapshot_ids.size());
+        auto result = deleteExpiredFiles(expired_files, persistent_table_components.path_resolver, object_storage, log);
         LOG_INFO(log, "Expired {} snapshots, deleted {} of {} files ({} failed)", partition.expired_snapshot_ids.size(),
             expired_files.size() - result.failed_deletions_count, expired_files.size(), result.failed_deletions_count);
 

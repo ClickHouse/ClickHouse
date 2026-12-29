@@ -216,7 +216,6 @@ Chunk KafkaSource::generateImpl()
             }
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
-            consumer->addNumMessagesSkipped(executor.getLastNumSkippedRowsWithErrors());
         }
 
         if (new_rows || is_dead_letter)
@@ -381,9 +380,8 @@ Chunk KafkaSource::generateImpl()
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
 
-    /// A physical column overrides the virtual column with the same name, as in the header of the read.
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
-        result_block.insertUnique(column);
+        result_block.insert(column);
 
     auto converting_dag = ActionsDAG::makeConvertingActions(
         result_block.cloneEmpty().getColumnsWithTypeAndName(),

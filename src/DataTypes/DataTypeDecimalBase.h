@@ -45,13 +45,12 @@ inline UInt32 leastDecimalPrecisionFor(TypeIndex int_type)
 }
 
 /// Base class for decimals, like Decimal(P, S), where P is precision, S is scale.
-/// The precision determines the underlying type:
-/// Int32    1..9
-/// Int64   10..18
-/// Int128  19..38
-/// Int256  39..76
-/// Int512  77..153
-/// The type name doesn't contain the underlying type, so a precision outside the range of the underlying type is not allowed.
+/// Maximum precisions for underlying types are:
+/// Int32    9
+/// Int64   18
+/// Int128  38
+/// Int256  76
+/// Int512  153
 /// Operation between two decimals leads to Decimal(P, S), where
 ///     P is one of (9, 18, 38, 76, 153); equals to the maximum precision for the biggest underlying type of operands.
 ///     S is maximum scale of operands. The allowed valuas are [0, precision]
@@ -67,17 +66,14 @@ public:
 
     static constexpr size_t maxPrecision();
 
-    /// The smallest precision that needs this underlying type.
-    static constexpr size_t minPrecision();
-
     DataTypeDecimalBase(UInt32 precision_, UInt32 scale_)
     :   precision(precision_),
         scale(scale_)
     {
-        if (unlikely(precision < minPrecision() || precision > maxPrecision()))
+        if (unlikely(precision < 1 || precision > maxPrecision()))
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                            "Precision {} is out of bounds (precision range: [{}, {}])",
-                            std::to_string(precision), minPrecision(), maxPrecision());
+                            "Precision {} is out of bounds (precision range: [1, {}])",
+                            std::to_string(precision), maxPrecision());
         if (unlikely(scale > maxPrecision()))
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
                             std::to_string(scale), maxPrecision());
@@ -174,15 +170,6 @@ template <> constexpr size_t DataTypeDecimalBase<Time64>::maxPrecision() { retur
 template <> constexpr size_t DataTypeDecimalBase<Decimal128>::maxPrecision() { return 38; };
 template <> constexpr size_t DataTypeDecimalBase<Decimal256>::maxPrecision() { return 76; };
 template <> constexpr size_t DataTypeDecimalBase<Decimal512>::maxPrecision() { return 153; };
-
-template <> constexpr size_t DataTypeDecimalBase<Decimal32>::minPrecision() { return 1; };
-template <> constexpr size_t DataTypeDecimalBase<Decimal64>::minPrecision() { return 10; };
-template <> constexpr size_t DataTypeDecimalBase<Decimal128>::minPrecision() { return 19; };
-template <> constexpr size_t DataTypeDecimalBase<Decimal256>::minPrecision() { return 39; };
-template <> constexpr size_t DataTypeDecimalBase<Decimal512>::minPrecision() { return 77; };
-/// `DateTime64` and `Time64` have no narrower underlying type.
-template <> constexpr size_t DataTypeDecimalBase<DateTime64>::minPrecision() { return 1; };
-template <> constexpr size_t DataTypeDecimalBase<Time64>::minPrecision() { return 1; };
 
 extern template class DataTypeDecimalBase<Decimal32>;
 extern template class DataTypeDecimalBase<Decimal64>;

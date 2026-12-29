@@ -79,7 +79,7 @@ Aggregator::Params makeParams(const Names & keys, const AggregateDescriptions & 
         /*adaptive_aggregator_freeze_threshold_=*/0,
         /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
         /*adaptive_aggregator_disable_thaw_=*/false,
-        /*adaptive_aggregator_combine_rows_=*/false,
+        /*adaptive_aggregator_combine_arg_min_max_=*/false,
         /*use_aggregation_memory_tracker_=*/true);
 }
 
@@ -126,7 +126,7 @@ struct Scenario
         for (const auto & block : blocks)
         {
             const size_t rows = block.front()->size();
-            aggregator.executeOnBlock(block, 0, rows, variants, key_columns, aggregate_columns, no_more_keys, /*adaptive=*/nullptr);
+            aggregator.executeOnBlock(block, 0, rows, *variants, key_columns, aggregate_columns, no_more_keys, /*adaptive=*/nullptr);
         }
         return variants;
     }

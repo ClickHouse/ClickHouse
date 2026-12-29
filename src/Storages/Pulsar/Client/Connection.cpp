@@ -137,8 +137,7 @@ void Connection::startNextAddress()
 
         if (address_index < addresses.size())
         {
-            const auto & address = addresses[address_index];
-            ++address_index;
+            const auto & address = addresses[address_index++];
             try
             {
                 if (client.service.tls)
@@ -191,8 +190,7 @@ void Connection::startNextAddress()
         if (host_index >= broker_address.hosts.size())
             throw Exception(ErrorCodes::CANNOT_CONNECT_PULSAR, "Cannot connect to the Pulsar broker {}: {}", broker_address.toString(), last_error);
 
-        const auto & [name, port] = broker_address.hosts[host_index];
-        ++host_index;
+        const auto & [name, port] = broker_address.hosts[host_index++];
         if (client.configuration.connection_validator)
             client.configuration.connection_validator(name, port);
         host = stripBrackets(name);
@@ -663,9 +661,7 @@ Session::RequestPtr Session::partitionedMetadata(const String & topic)
 
 UInt64 Session::nextRequestId()
 {
-    const UInt64 res = next_request_id;
-    ++next_request_id;
-    return res;
+    return next_request_id++;
 }
 
 bool Session::wasIssued(UInt64 request_id) const
@@ -789,8 +785,7 @@ void Session::completeLookup(const RequestPtr & request_ptr, const PulsarProto::
         return;
     }
 
-    ++request.redirects;
-    if (request.redirects > MAX_LOOKUP_REDIRECTS)
+    if (++request.redirects > MAX_LOOKUP_REDIRECTS)
         throwUnexpected("too many lookup redirects");
     request.target = std::move(broker);
     request.authoritative = response.authoritative();

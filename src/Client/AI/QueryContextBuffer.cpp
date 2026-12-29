@@ -216,8 +216,7 @@ void QueryContextBuffer::startQuery(const String & query, bool from_ai)
         open->finished = true;
 
     Entry entry;
-    entry.seqno = next_seqno;
-    ++next_seqno;
+    entry.seqno = next_seqno++;
     entry.query = truncateForContext(query, max_query_bytes);
     entry.from_ai = from_ai;
     entries.push_back(std::move(entry));

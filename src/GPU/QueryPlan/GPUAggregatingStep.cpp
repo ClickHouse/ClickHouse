@@ -178,9 +178,7 @@ protected:
             return {};
 
         Chunk chunk(Columns{}, 1);
-        const size_t part = next_part;
-        ++next_part;
-        chunk.getChunkInfos().add(std::make_shared<GPUPartInfo>(data, part));
+        chunk.getChunkInfos().add(std::make_shared<GPUPartInfo>(data, next_part++));
         return chunk;
     }
 
@@ -425,19 +423,12 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
 
     pipeline.resize(num_streams);
     size_t index = 0;
-    pipeline.addSimpleTransform([&](const SharedHeader &)
-    {
-        auto transform = std::make_shared<GPUAggregatingTransform>(layout, data, index);
-        ++index;
-        return transform;
-    });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUAggregatingTransform>(layout, data, index++); });
     pipeline.resize(num_part_streams);
     size_t part_index = 0;
     pipeline.addSimpleTransform([&](const SharedHeader &)
     {
-        auto transform = std::make_shared<GPUFinalizingPartTransform>(layout, result_over_no_rows, part_index);
-        ++part_index;
-        return transform;
+        return std::make_shared<GPUFinalizingPartTransform>(layout, result_over_no_rows, part_index++);
     });
 }
 

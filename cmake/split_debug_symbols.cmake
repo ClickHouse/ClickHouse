@@ -85,12 +85,11 @@ macro(clickhouse_split_debug_symbols)
        COMMAND chmod 0644 "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
    )
    if (ADD_COMPACT_SYMBOLS_SECTION AND ADD_GNU_DEBUGDATA_SECTION)
-       # `compact-symbols`, the debug file and the MiniDebugInfo read only the linked binary: write the three at once.
-       # GNU `objcopy` applies only the last of `--strip-debug` and `--only-keep-debug`, so the MiniDebugInfo takes two passes.
+       # `compact-symbols` reads only the linked binary: write the debug file and the MiniDebugInfo in the background while it runs.
        set(DEBUG_FILE_COMMANDS
            # No `;` in the script: CMake would split the argument there.
-           # Every background job is always joined, and the script fails if any job failed.
-           COMMAND sh -c [[( ( "$0" --strip-debug "$2" "$4" && "$0" --only-keep-debug "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && s=0 || s=$? && wait $! && exit $s ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
+           # The background job is always joined, and the script fails if either side failed.
+           COMMAND sh -c [[( "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && "$0" --strip-debug "$3" "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
                "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
                "${MINI_DEBUGINFO_PATH}" "${XZ_PATH}" "${COMPACT_SYMBOLS_TOOL}" "${COMPACT_SYMBOLS_BLOB}"
        )

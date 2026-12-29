@@ -10,7 +10,6 @@
 #include <thrift/protocol/TProtocolException.h>
 #include <thrift/transport/TBufferTransports.h>
 
-#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -152,8 +151,7 @@ public:
         while (true)
         {
             need(pos, 1);
-            const uint8_t header = *pos;
-            ++pos;
+            const uint8_t header = *pos++;
             const uint8_t type = header & 0x0f;
             if (type == STOP)
                 return pos;
@@ -233,9 +231,7 @@ private:
         for (size_t i = 0; i < 10; ++i)
         {
             need(pos, 1);
-            const uint8_t byte = *pos;
-            ++pos;
-            if (!(byte & 0x80))
+            if (!(*pos++ & 0x80))
                 return pos;
         }
         throwInvalidData("Variable-length int over 10 bytes.");
@@ -248,8 +244,7 @@ private:
         for (size_t i = 0; i < 10; ++i)
         {
             need(pos, 1);
-            const uint8_t byte = *pos;
-            ++pos;
+            const uint8_t byte = *pos++;
             value |= static_cast<uint64_t>(byte & 0x7f) << (7 * i);
             if (!(byte & 0x80))
             {
@@ -334,8 +329,7 @@ private:
             case SET:
             {
                 need(pos, 1);
-                const uint8_t header = *pos;
-                ++pos;
+                const uint8_t header = *pos++;
                 int32_t count = (header >> 4) & 0x0f;
                 if (count == 15)
                     pos = readSize(pos, count);
@@ -352,8 +346,7 @@ private:
                 if (count == 0)
                     return pos;
                 need(pos, 1);
-                const uint8_t types = *pos;
-                ++pos;
+                const uint8_t types = *pos++;
                 const uint8_t key_type = types >> 4;
                 const uint8_t value_type = types & 0x0f;
                 checkType(key_type);
@@ -592,16 +585,6 @@ KeptOffsetIndexes::ColumnIndexPtr KeptOffsetIndexes::getColumnIndex(size_t row_g
     return it == column_indexes.end() ? nullptr : it->second;
 }
 
-/// Like `map.reserve(map.size() + added)`, but at least doubles the map when it grows: `reserve` rehashes all of it.
-/// The count is odd: libc++ keeps a power of two and takes the low bits of the identity hash, the column of the key.
-template <typename Map>
-static void reserveForMerge(Map & map, size_t added)
-{
-    const size_t size = map.size() + added;
-    if (static_cast<float>(size) > static_cast<float>(map.bucket_count()) * map.max_load_factor())
-        map.reserve(std::max(size, 2 * map.size()) | 1);
-}
-
 bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
 {
     ServerOwnedMemoryScope not_charged_to_query_or_user;
@@ -627,8 +610,8 @@ bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
     if (added_offset_indexes.empty() && added_column_indexes.empty())
         return false;
     /// `reserve` first, so that `merge` does not allocate.
-    reserveForMerge(offset_indexes, added_offset_indexes.size());
-    reserveForMerge(column_indexes, added_column_indexes.size());
+    offset_indexes.reserve(offset_indexes.size() + added_offset_indexes.size());
+    column_indexes.reserve(column_indexes.size() + added_column_indexes.size());
     offset_indexes.merge(added_offset_indexes);
     column_indexes.merge(added_column_indexes);
     offset_index_bytes += added_offset_index_bytes;

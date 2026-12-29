@@ -226,6 +226,16 @@ namespace
 }
 
 
+void HTTPRequest::write(std::ostream& ostr) const
+{
+	checkNoLineBreaks(*this);
+
+	ostr << _method << " " << _uri << " " << getVersion() << "\r\n";
+	HTTPMessage::write(ostr);
+	ostr << "\r\n";
+}
+
+
 void HTTPRequest::write(std::string& out) const
 {
 	checkNoLineBreaks(*this);
@@ -238,6 +248,39 @@ void HTTPRequest::write(std::string& out) const
 	out.append("\r\n", 2);
 	HTTPMessage::write(out);
 	out.append("\r\n", 2);
+}
+
+
+void HTTPRequest::read(std::istream& istr)
+{
+	static const int eof = std::char_traits<char>::eof();
+
+	std::string method;
+	std::string uri;
+	std::string version;
+	method.reserve(16);
+	uri.reserve(64);
+	version.reserve(16);
+	int ch = istr.get();
+	if (istr.bad()) throw NetException("Error reading HTTP request header");
+	if (ch == eof) throw NoMessageException();
+	while (Poco::Ascii::isSpace(ch)) ch = istr.get();
+	if (ch == eof) throw MessageException("No HTTP request header");
+	while (!Poco::Ascii::isSpace(ch) && ch != eof && method.length() < MAX_METHOD_LENGTH) { method += (char) ch; ch = istr.get(); }
+	if (!Poco::Ascii::isSpace(ch)) throw MessageException("HTTP request method invalid or too long");
+	while (Poco::Ascii::isSpace(ch)) ch = istr.get();
+	while (!Poco::Ascii::isSpace(ch) && ch != eof && uri.length() < MAX_URI_LENGTH) { uri += (char) ch; ch = istr.get(); }
+	if (!Poco::Ascii::isSpace(ch)) throw MessageException("HTTP request URI invalid or too long");
+	while (Poco::Ascii::isSpace(ch)) ch = istr.get();
+	while (!Poco::Ascii::isSpace(ch) && ch != eof && version.length() < MAX_VERSION_LENGTH) { version += (char) ch; ch = istr.get(); }
+	if (!Poco::Ascii::isSpace(ch)) throw MessageException("Invalid HTTP version string");
+	while (ch != '\n' && ch != eof) { ch = istr.get(); }
+	HTTPMessage::read(istr);
+	ch = istr.get();
+	while (ch != '\n' && ch != eof) { ch = istr.get(); }
+	setMethod(method);
+	setURI(uri);
+	setVersion(version);
 }
 
 

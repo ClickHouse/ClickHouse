@@ -13,8 +13,7 @@ EventId EventQueue::postpone(TimePoint until, Task && task)
     std::unique_lock lock{mutex};
     if (postponed.empty() || until < postponed.front().key)
         pending.notify_one();
-    ++last_event_id;
-    auto event_id = last_event_id;
+    auto event_id = ++last_event_id;
     postponed.emplace_back(until, event_id, std::move(task));
     std::push_heap(postponed.begin(), postponed.end());
     return event_id;
@@ -42,8 +41,7 @@ void EventQueue::enqueue(Task && task)
 {
     std::unique_lock lock{mutex};
     bool was_empty = events.empty() && activations.empty();
-    ++last_event_id;
-    auto event_id = last_event_id;
+    auto event_id = ++last_event_id;
     events.emplace_back(event_id, std::move(task));
     if (was_empty)
         pending.notify_one();
@@ -55,8 +53,7 @@ void EventQueue::enqueueActivation(ISchedulerNode & node)
     if (node.activation_event_id)
         return; // already scheduled
     bool was_empty = events.empty() && activations.empty();
-    ++last_event_id;
-    node.activation_event_id = last_event_id;
+    node.activation_event_id = ++last_event_id;
     activations.push_back(node);
     if (was_empty)
         pending.notify_one();

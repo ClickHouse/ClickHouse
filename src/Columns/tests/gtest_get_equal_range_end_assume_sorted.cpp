@@ -27,8 +27,6 @@
 
 #include <gtest/gtest.h>
 
-#include "config.h"
-
 using namespace DB;
 
 namespace
@@ -658,7 +656,6 @@ TEST(SortedEqualRuns, ColumnConstDefaultPath)
     }
 }
 
-#if USE_ICU
 TEST(SortedEqualRuns, MultiColumnHelperIgnoresCollation)
 {
     auto col = ColumnString::create();
@@ -677,7 +674,6 @@ TEST(SortedEqualRuns, MultiColumnHelperIgnoresCollation)
 
     EXPECT_EQ(getEqualRangeEndAssumeSorted(cols, descr, 0, col->size()), 1u);
 }
-#endif
 
 TEST(SortedEqualRuns, ColumnNullableNonCanonicalNullMap)
 {

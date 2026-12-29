@@ -407,16 +407,13 @@ public:
     {
     }
 
-    /// Only a seek to the current position, which `ConcatReadBufferFromFile` does before it reads a buffer.
-    off_t seek(off_t off, int whence) override
+    off_t seek(off_t /* off */, int /* whence */) override
     {
-        if (whence == SEEK_SET && off == getPosition())
-            return off;
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Seek is not supported when reading from archive");
     }
     bool checkIfActuallySeekable() override { return false; }
 
-    off_t getPosition() override { return static_cast<off_t>(count()); }
+    off_t getPosition() override { throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "getPosition not supported when reading from archive"); }
     String getFileName() const override { return handle.getFileName(); }
 
     std::optional<size_t> tryGetFileSize() override { return handle.getFileInfo().uncompressed_size; }
@@ -438,6 +435,8 @@ private:
         if (!bytes_read)
             return false;
 
+        total_bytes_read += bytes;
+
         setWorkingBufferFromInternal();
         working_buffer.resize(bytes_read);
         return true;
@@ -445,6 +444,7 @@ private:
 
     Handle handle;
     const String path_to_archive;
+    size_t total_bytes_read = 0;
 };
 
 LibArchiveReader::LibArchiveReader(std::string archive_name_, bool lock_on_reading_, std::string path_to_archive_)

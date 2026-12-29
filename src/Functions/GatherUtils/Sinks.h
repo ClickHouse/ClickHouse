@@ -80,7 +80,7 @@ struct StringSink
     size_t row_num = 0;
     ColumnString::Offset current_offset = 0;
 
-    ALWAYS_INLINE StringSink(ColumnString & col, size_t column_size)
+    StringSink(ColumnString & col, size_t column_size)
             : elements(col.getChars()), offsets(col.getOffsets())
     {
         offsets.resize_exact(column_size);

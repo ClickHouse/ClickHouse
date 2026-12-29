@@ -149,10 +149,11 @@ bool optimizeVectorSearchWithQuantizedCodes(
         read_node = read_node->children.front();
     }
 
-    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, do not engage
-    /// the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
-    /// A parallel-replicas read is rewritten too: each replica shortlists below its own LIMIT before the initiator merges.
+    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, or it is a
+    /// distributed read, do not engage the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
     if (read_step->getVectorSearchParameters().has_value())
+        return false;
+    if (read_step->isParallelReadingFromReplicas())
         return false;
 
     /// The two-stage rewrite (shortlist over quantized codes + exact rescore) is an approximate search, so it is opt-in:
@@ -184,7 +185,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
         return false;
     const String & sort_column = sort_description.front().column_name;
 
-    const ActionsDAG & expression = expression_step->getExpression();
+    ActionsDAG & expression = expression_step->getExpression();
     /// A row-changing action (e.g. arrayJoin) in this expression expands rows before the sort/limit. Splicing the inner
     /// shortlist limit below it would cut rows before the expansion and change the result cardinality, so bail out.
     if (expression.hasArrayJoin())
@@ -284,10 +285,6 @@ bool optimizeVectorSearchWithQuantizedCodes(
     for (const auto & col : expression_node->children.front()->step->getOutputHeader()->getColumnsWithTypeAndName())
         if (col.name.starts_with("__quantize_"))
             return false;
-    /// Lazy materialization moves columns of the read to a lazy read that adds them back above the LIMIT.
-    for (const auto & name : read_step->getColumnsReadLazily())
-        if (name.starts_with("__quantize_"))
-            return false;
 
     const String codes_column = search_column + "." + SerializationQuantizedVector::subcolumn_name;
     const String & method = params->method;
@@ -351,17 +348,6 @@ bool optimizeVectorSearchWithQuantizedCodes(
         k_prime = std::min(k_prime, max_limit_for_lazy_materialization);
     k_prime = std::max(k_prime, n);
 
-    /// The rewrite adds columns to the read step and to each step of the chain. These steps keep the order of the
-    /// columns of one name, so the names connect each expression to its new input. So the names must connect them now.
-    const auto reads_by_names = [](const QueryPlan::Node * node)
-    {
-        if (const auto * chain_expression = typeid_cast<const ExpressionStep *>(node->step.get()))
-            return chain_expression->readsByNames();
-        return typeid_cast<const FilterStep &>(*node->step).readsByNames();
-    };
-    if (!expression_step->readsByNames() || !std::ranges::all_of(chain_nodes, reads_by_names))
-        return false;
-
     /// All checks passed - rewrite the plan.
 
     /// 1. Pull the codes subcolumn (and, for the trained `product` method, the per-part codebook subcolumn) into the read
@@ -377,31 +363,24 @@ bool optimizeVectorSearchWithQuantizedCodes(
     SharedHeader child_output = read_step->getOutputHeader();
     for (auto * chain_node : chain_nodes | std::views::reverse)
     {
-        auto * chain_expression = typeid_cast<ExpressionStep *>(chain_node->step.get());
-        auto * chain_filter = typeid_cast<FilterStep *>(chain_node->step.get());
+        ActionsDAG * chain_dag = nullptr;
+        if (auto * chain_expression = typeid_cast<ExpressionStep *>(chain_node->step.get()))
+            chain_dag = &chain_expression->getExpression();
+        else if (auto * chain_filter = typeid_cast<FilterStep *>(chain_node->step.get()))
+            chain_dag = &chain_filter->getExpression();
 
-        if (chain_expression || chain_filter)
+        if (chain_dag)
         {
-            /// Nothing declines between the take and the replacement.
-            auto chain_dag = chain_expression ? chain_expression->takeExpression().dag : chain_filter->takeExpression().dag;
             for (const auto & extra_column : extra_columns)
             {
-                if (chain_dag.tryFindInOutputs(extra_column))
+                if (chain_dag->tryFindInOutputs(extra_column))
                     continue;
                 const auto & extra_type = child_output->getByName(extra_column).type;
-                const auto & extra_input = chain_dag.addInput(extra_column, extra_type);
-                chain_dag.getOutputs().push_back(&extra_input);
+                const auto & extra_input = chain_dag->addInput(extra_column, extra_type);
+                chain_dag->getOutputs().push_back(&extra_input);
             }
-
-            auto chain_actions = BoundActions::bindByNames(std::move(chain_dag), *child_output);
-            if (chain_expression)
-                chain_expression->replaceExpression(child_output, std::move(chain_actions));
-            else
-                /// The new outputs are after the filter column.
-                chain_filter->replaceExpression(child_output, std::move(chain_actions), chain_filter->getFilterOutput());
         }
-        else
-            chain_node->step->updateInputHeader(child_output);
+        chain_node->step->updateInputHeader(child_output);
         child_output = chain_node->step->getOutputHeader();
     }
 
@@ -489,25 +468,23 @@ bool optimizeVectorSearchWithQuantizedCodes(
     {
         /// Replace the distance node in place: all its consumers get the approximate distance, and the header is unchanged.
         const auto & approx_header = inner_expression_node.step->getOutputHeader();
-        /// Nothing declines between the take and the replacement. The nodes keep their addresses.
-        ActionsDAG rescore_expression = expression_step->takeExpression().dag;
-        const ActionsDAG::Node * converted = &rescore_expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
+        const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
         if (is_l2)
         {
             /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
             auto float32_type = make_intrusive<DataTypeFloat32>();
-            const auto & zero_node = rescore_expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
-            converted = &rescore_expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
-            converted = &rescore_expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
+            const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
+            converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
         }
         if (!converted->result_type->equals(*sort_column_node->result_type))
-            converted = &rescore_expression.addCast(*converted, sort_column_node->result_type, {}, context);
+            converted = &expression.addCast(*converted, sort_column_node->result_type, {}, context);
         const_cast<ActionsDAG::Node &>(*sort_column_node) = ActionsDAG::createAlias(*converted, sort_column_node->result_name);
 
         /// Keep the inputs, so that an unused one is not passed through.
-        rescore_expression.removeUnusedActions(/*allow_remove_inputs=*/false);
+        expression.removeUnusedActions(/*allow_remove_inputs=*/false);
         expression_node->children = {&inner_expression_node};
-        expression_step->replaceExpression(approx_header, BoundActions::bindByNames(std::move(rescore_expression), *approx_header));
+        expression_node->step->updateInputHeader(approx_header);
         if (settings.remove_unused_columns)
             removeUnusedColumns(*expression_node, RemoveUnusedColumnsMode::Local);
         return true;
@@ -554,9 +531,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// vector column on the inner LimitStep (descending through the chain's Expression/Filter steps), so `vec` is
     /// read only for the k' shortlisted rows.
     expression_node->children = {&discard_approx_node};
-    const auto & rescore_input_header = discard_approx_node.step->getOutputHeader();
-    expression_step->replaceExpression(
-        rescore_input_header, BoundActions::bindByNames(expression_step->takeExpression().dag, *rescore_input_header));
+    expression_node->step->updateInputHeader(discard_approx_node.step->getOutputHeader());
 
     return true;
 }

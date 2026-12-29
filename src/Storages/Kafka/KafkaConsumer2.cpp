@@ -474,7 +474,6 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
                 return offsets_snapshot;
             }),
         .num_messages_read = num_messages_read.load(),
-        .num_messages_skipped = num_messages_skipped.load(),
         .exceptions_buffer = std::invoke(
             [&]()
             {

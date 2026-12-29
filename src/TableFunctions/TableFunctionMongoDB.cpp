@@ -137,13 +137,7 @@ void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPt
     size_t next_positional = 0;
     auto take_positional = [&]() -> ASTPtr
     {
-        if (next_positional < positional_optionals.size())
-        {
-            ASTPtr res = positional_optionals[next_positional];
-            ++next_positional;
-            return res;
-        }
-        return nullptr;
+        return next_positional < positional_optionals.size() ? positional_optionals[next_positional++] : nullptr;
     };
     if (is_uri_form)
     {

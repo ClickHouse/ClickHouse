@@ -10,13 +10,18 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Server/tests/TestHTTPServer.h>
 
+#include <Poco/Net/HTTPRequestHandler.h>
+#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Poco/Net/HTTPServerParams.h>
+#include <Poco/Net/HTTPServerRequest.h>
+#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 
 #include <atomic>
 #include <chrono>
 #include <ios>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -26,19 +31,19 @@ using namespace DB;
 namespace
 {
 
-class TokenRequestHandler : public DB::HTTPRequestHandler
+class TokenRequestHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
     TokenRequestHandler(const String & body_, std::atomic<size_t> & requests_) : body(body_), requests(requests_) { }
 
-    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
     {
-        request.getStream()->ignoreAll();
+        request.stream().ignore(std::numeric_limits<std::streamsize>::max());
         ++requests;
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentType("application/json");
         response.setContentLength(body.size());
-        sendResponse(response, body);
+        response.send() << body;
     }
 
 private:
@@ -46,14 +51,14 @@ private:
     std::atomic<size_t> & requests;
 };
 
-class TokenRequestHandlerFactory : public DB::HTTPRequestHandlerFactory
+class TokenRequestHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
 {
 public:
     TokenRequestHandlerFactory(const String & body_, std::atomic<size_t> & requests_) : body(body_), requests(requests_) { }
 
-    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
     {
-        return std::make_unique<TokenRequestHandler>(body, requests);
+        return new TokenRequestHandler(body, requests);
     }
 
 private:
@@ -71,7 +76,7 @@ public:
         , server_params(new Poco::Net::HTTPServerParams)
     {
         server_params->setKeepAlive(false);
-        auto factory = std::make_shared<TokenRequestHandlerFactory>(body, request_count);
+        Poco::Net::HTTPRequestHandlerFactory::Ptr factory(new TokenRequestHandlerFactory(body, request_count));
         server = std::make_unique<TestHTTPServer>(factory, server_socket, server_params);
         server->start();
     }

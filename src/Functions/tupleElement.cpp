@@ -1,7 +1,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/getVariantGlobalDiscriminator.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -9,7 +8,6 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnArray.h>
@@ -18,7 +16,6 @@
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
-#include <Columns/ColumnVariant.h>
 #include <Common/assert_cast.h>
 
 #include <memory>
@@ -38,8 +35,7 @@ namespace
 
 /** Extract element of tuple by constant index or name. The operation is essentially free.
   * Also the function looks through Arrays: you can get Array of tuple elements from Array of Tuples.
-  * The logic of qbitElement and named Variant subcolumns is integrated into this function because AST makes
-  * dot syntax (vec.i or variant.Type) a tupleElement call.
+  * The logic of qbitElement is integrated into this function because AST makes any dot syntax (vec.i) a tupleElement(vec, i) call.
   */
 class FunctionTupleElement final : public IFunction
 {
@@ -73,7 +69,7 @@ public:
     /// purely descriptive; it is only rendered, never applied.
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(Tuple | Nullable(Tuple) | Variant | Array | QBit | JSON | Nullable(JSON), const index_or_name, [Any default]) -> Any";
+        return "(Tuple | Nullable(Tuple) | Array | QBit | JSON | Nullable(JSON), const index_or_name, [Any default]) -> Any";
     }
 
     /// The declarative signature above is documentation-only: the exact result type is not
@@ -149,16 +145,6 @@ public:
 
             return arguments[2].type;
         }
-        else if (const DataTypeVariant * variant = checkAndGetDataType<DataTypeVariant>(input_type))
-        {
-            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *variant, number_of_arguments);
-            if (!discriminator)
-                return arguments[2].type;
-
-            return wrapInArrays(
-                makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant->getVariant(*discriminator)),
-                count_arrays);
-        }
         else if (const DataTypeObject * object = checkAndGetDataType<DataTypeObject>(input_type))
         {
             if (number_of_arguments != 2)
@@ -184,7 +170,7 @@ public:
 
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "First argument for function {} must be Tuple, Nullable(Tuple), Variant, QBit, JSON, Nullable(JSON) or array of these. Actual {}",
+            "First argument for function {} must be Tuple, Nullable(Tuple), QBit, JSON, Nullable(JSON) or array of these. Actual {}",
             getName(),
             arguments[0].type->getName());
     }
@@ -260,16 +246,6 @@ public:
 
             res = assert_cast<const ColumnTuple &>(input_col_as_qbit.getTupleColumn()).getColumnPtr(index.value());
         }
-        else if (const DataTypeVariant * input_type_as_variant = checkAndGetDataType<DataTypeVariant>(input_type))
-        {
-            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *input_type_as_variant, arguments.size());
-            if (!discriminator)
-                return arguments[2].column;
-
-            res = input_type_as_variant->getSubcolumn(
-                input_type_as_variant->getVariant(*discriminator)->getName(),
-                assert_cast<const ColumnVariant &>(*input_col).getPtr());
-        }
         else if (const DataTypeObject * input_type_as_object = checkAndGetDataType<DataTypeObject>(input_type))
         {
             const auto * subcolumn_name_col = checkAndGetColumnConst<ColumnString>(arguments[1].column.get());
@@ -291,7 +267,7 @@ public:
         {
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "First argument for function {} must be Tuple, Nullable(Tuple), Variant, QBit, JSON, Nullable(JSON) or array of these. Actual {}",
+                "First argument for function {} must be Tuple, Nullable(Tuple), QBit, JSON, Nullable(JSON) or array of these. Actual {}",
                 getName(),
                 input_arg.type->getName());
         }
@@ -444,21 +420,21 @@ private:
 REGISTER_FUNCTION(TupleElement)
 {
     FunctionDocumentation::Description description = R"(
-Extracts an element from a tuple by index or name, or a named alternative from a Variant.
+Extracts an element from a tuple by index or name.
 
-For tuple and QBit access by index, a 1-based numeric index is expected.
-For access by name, use a constant string (a named tuple field or a Variant alternative type such as 'String').
-Negative tuple indexes count from the end. For example, `tuple.-1` is the last element in the tuple.
+For access by index, an 1-based numeric index is expected.
+For access by name, the element name can be provided as a string (works only for named tuples).
+
+Negative indexes are supported. In this case, the corresponding element is selected, numbered from the end. For example, `tuple.-1` is the last element in the tuple.
 
 An optional third argument specifies a default value which is returned instead of throwing an exception when the accessed element does not exist.
-The index or name must be constant; the input and default value can be expressions.
+All arguments must be constants.
 
-This function implements the operators `x.index` and `x.name`. Tuple extraction normally reuses the underlying column;
-Variant alternative extraction may materialize null or default values.
+This function has zero runtime cost and implements the operators `x.index` and `x.name`.
 )";
-    FunctionDocumentation::Syntax syntax = "tupleElement(tuple_or_variant, index|name[, default_value])";
+    FunctionDocumentation::Syntax syntax = "tupleElement(tuple, index|name[, default_value])";
     FunctionDocumentation::Arguments arguments = {
-        {"tuple_or_variant", "A tuple, Variant, or array of tuples or Variants.", {"Tuple(T)", "Variant(T1, T2)", "Array(Tuple(T))", "Array(Variant(T1, T2))"}},
+        {"tuple", "A tuple or array of tuples.", {"Tuple(T)", "Array(Tuple(T))"}},
         {"index", "Column index, starting from 1.", {"const UInt8/16/32/64"}},
         {"name", "Name of the element.", {"const String"}},
         {"default_value", "Default value returned when index is out of bounds or element doesn't exist.", {"Any"}}
@@ -483,11 +459,6 @@ INSERT INTO example VALUES (('Alice', 30));
 SELECT tupleElement(values, 'name') FROM example;
          )",
          "Alice"
-    },
-    {
-        "Variant alternative",
-        "SELECT tupleElement(CAST(toUInt64(42), 'Variant(String, UInt64)'), 'UInt64')",
-        "42"
     },
     {
         "With default value",

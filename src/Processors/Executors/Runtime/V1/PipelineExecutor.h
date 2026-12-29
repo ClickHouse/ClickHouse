@@ -47,7 +47,6 @@ public:
     void setReadProgressCallback(ReadProgressCallbackPtr callback) override;
     void setStepProfiler(StepProfilerPtr step_profiler_) override;
     void setExceptionCallback(std::function<void()> callback) override;
-    ISlotLease * getCPULease() const override;
 
 private:
     /// Outlives graph registrations, including when construction fails.

@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 
-#include <Common/PODArray.h>
+#include <Columns/ColumnsCommon.h>
+#include <Common/StringUtils.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -30,14 +31,18 @@ namespace ErrorCodes
 
 namespace
 {
+    constexpr std::string_view FILE_PREFIX = "delete_bitmap_";
+    /// Longer than FILE_PREFIX and sharing it, so every name check must try this one first.
+    constexpr std::string_view STAGED_FILE_PREFIX = "delete_bitmap_for_";
+    /// Separates the csn from the target in the carried form.
+    constexpr std::string_view CARRIED_INFIX = "_for_";
+    constexpr std::string_view FILE_SUFFIX = ".rbm";
+
     /// Keeps `memoryUsage()` non-zero for an empty bitmap so cache weighting works.
     constexpr size_t EMPTY_BITMAP_OVERHEAD = 64;
 
     /// Reject implausibly large declared payloads before allocating.
     constexpr UInt32 MAX_SERIALIZED_BODY_SIZE = 256U * 1024U * 1024U;
-
-    /// Rows per roaring container: the low 16 bits of a row. CRoaring keeps this internal.
-    constexpr UInt64 CONTAINER_ROWS = 1 << 16;
 
     /// CRC over (magic, version, body_size, body); the trailing crc itself is not covered.
     UInt32 computeCRC32(const char * header, size_t header_size, const char * body, size_t body_size)
@@ -63,6 +68,44 @@ namespace
         std::memcpy(&value, src, sizeof(UInt32));
         transformEndianness<std::endian::native, std::endian::little>(value);
         return value;
+    }
+
+    /// The slice between `prefix` and the `.rbm` suffix, or an empty view if `file_name` does
+    /// not have that shape.
+    std::string_view extractSlice(std::string_view file_name, std::string_view prefix)
+    {
+        if (file_name.size() <= prefix.size() + FILE_SUFFIX.size())
+            return {};
+        if (!file_name.starts_with(prefix))
+            return {};
+        if (!file_name.ends_with(FILE_SUFFIX))
+            return {};
+        return file_name.substr(prefix.size(), file_name.size() - prefix.size() - FILE_SUFFIX.size());
+    }
+
+    bool isCanonicalDecimal(std::string_view digits)
+    {
+        /// `tryParse<UInt64>` accepts a leading `+` and ignores leading zeros, so a noncanonical
+        /// name would resolve to the same number as the canonical one and confuse the reader.
+        return !digits.empty() && std::ranges::all_of(digits, isNumericASCII);
+    }
+
+    /// The `{csn}` and `{target}` slices of a carried name, or two empty views if `file_name` is
+    /// not one. Splits on the FIRST `_for_`, because a partition id may itself contain one and the
+    /// csn may not -- `isCanonicalDecimal` is what rules the leading slice in or out.
+    std::pair<std::string_view, std::string_view> splitCarried(std::string_view file_name)
+    {
+        const auto slice = extractSlice(file_name, FILE_PREFIX);
+        const auto infix = slice.find(CARRIED_INFIX);
+        if (infix == std::string_view::npos)
+            return {};
+
+        const auto csn_part = slice.substr(0, infix);
+        const auto target = slice.substr(infix + CARRIED_INFIX.size());
+        if (!isCanonicalDecimal(csn_part) || target.empty())
+            return {};
+
+        return {csn_part, target};
     }
 
     /// Public `DeleteBitmap` methods dispatch into the right overload below via
@@ -108,6 +151,35 @@ namespace
             ++cleared;
         }
         return cleared;
+    }
+
+    void containsBulkRangeAny(const roaring::Roaring & r, UInt64 begin, size_t n, uint8_t * out_keep)
+    {
+        if (r.isEmpty())
+        {
+            std::memset(out_keep, 1, n);
+            return;
+        }
+        constexpr UInt64 max_row = std::numeric_limits<UInt32>::max();
+        roaring::BulkContext ctx;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const UInt64 v = begin + i;
+            if (v > max_row)
+                out_keep[i] = 1;
+            else
+                out_keep[i] = r.containsBulk(ctx, static_cast<UInt32>(v)) ? 0 : 1;
+        }
+    }
+    void containsBulkRangeAny(const roaring::Roaring64Map & r, UInt64 begin, size_t n, uint8_t * out_keep)
+    {
+        if (r.isEmpty())
+        {
+            std::memset(out_keep, 1, n);
+            return;
+        }
+        for (size_t i = 0; i < n; ++i)
+            out_keep[i] = r.contains(begin + i) ? 0 : 1;
     }
 
     void addAny(roaring::Roaring & r, UInt64 row)
@@ -176,8 +248,9 @@ namespace
         const UInt64 hi_inclusive = std::min(end - 1, max_row);
         if (hi_inclusive < begin)
             return 0;
-        return static_cast<size_t>(roaring::api::roaring_bitmap_range_cardinality_closed(
-            &r.roaring, static_cast<uint32_t>(begin), static_cast<uint32_t>(hi_inclusive)));
+        const uint64_t upper = r.rank(static_cast<uint32_t>(hi_inclusive));
+        const uint64_t lower = (begin == 0) ? 0 : r.rank(static_cast<uint32_t>(begin - 1));
+        return static_cast<size_t>(upper - lower);
     }
     size_t rangeCardinalityAny(const roaring::Roaring64Map & r, UInt64 begin, UInt64 end)
     {
@@ -253,6 +326,15 @@ size_t DeleteBitmap::clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const
     return std::visit([&](const auto & p) { return clearInFilterAny(*p, begin, n, filter); }, bitmap);
 }
 
+size_t DeleteBitmap::buildKeepFilterRange(UInt64 begin, size_t n, UInt8 * out_keep) const
+{
+    if (n == 0)
+        return 0;
+    auto * keep = reinterpret_cast<uint8_t *>(out_keep);
+    std::visit([&](const auto & p) { containsBulkRangeAny(*p, begin, n, keep); }, bitmap);
+    return countBytesInFilter(out_keep, 0, n);
+}
+
 void DeleteBitmap::add(UInt64 row)
 {
     /// Upgrade before dispatch so the visit can pick the right overload.
@@ -319,6 +401,7 @@ bool DeleteBitmap::empty() const
 
 size_t DeleteBitmap::rangeCardinality(UInt64 begin, UInt64 end) const
 {
+    /// |bitmap ∩ [begin, end)| = rank(end-1) - rank(begin-1).
     if (end <= begin || empty())
         return 0;
     return std::visit([&](const auto & p) { return rangeCardinalityAny(*p, begin, end); }, bitmap);
@@ -333,12 +416,6 @@ std::vector<UInt64> DeleteBitmap::toVector() const
     out.resize(card);
     std::visit([&](const auto & p) { toVectorAny(*p, out); }, bitmap);
     return out;
-}
-
-void DeleteBitmap::forEach(const std::function<void(UInt64)> & visit) const
-{
-    /// Not the C-callback `Roaring::iterate`: `visit` may throw, and an exception must not unwind through CRoaring's C frames.
-    std::visit([&](const auto & p) { for (const auto row : *p) visit(row); }, bitmap);
 }
 
 IColumn::Permutation DeleteBitmap::toPermutation() const
@@ -474,36 +551,13 @@ std::unique_ptr<DeleteBitmap> DeleteBitmap::deserialize(ReadBuffer & in)
     return result;
 }
 
-DeleteBitmapPrefixCounts::DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count)
-    : bitmap(bitmap_)
-{
-    if (bitmap.empty())
-        return;
-    before_container.reserve(rows_count / CONTAINER_ROWS + 1);
-    UInt64 count = 0;
-    for (UInt64 container_start = 0; container_start < rows_count; container_start += CONTAINER_ROWS)
-    {
-        before_container.push_back(count);
-        count += bitmap.rangeCardinality(container_start, container_start + CONTAINER_ROWS);
-    }
-}
-
-UInt64 DeleteBitmapPrefixCounts::countBefore(UInt64 row) const
-{
-    if (before_container.empty())
-        return 0;
-    const UInt64 container = row / CONTAINER_ROWS;
-    chassert(container < before_container.size(), fmt::format("row {} is past the bitmap's {} container(s)", row, before_container.size()));
-    return before_container[container] + bitmap.rangeCardinality(container * CONTAINER_ROWS, row);
-}
-
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
 {
     DeleteBitmapInspection result;
 
     char header[DeleteBitmap::HEADER_SIZE];
     if (in.read(header, DeleteBitmap::HEADER_SIZE) != DeleteBitmap::HEADER_SIZE)
-        return result; /// header_read stays false — too short to be a serialized bitmap at all
+        return result; /// header_read stays false — too short to be a .rbm at all
 
     result.header_read = true;
     const UInt32 magic = unpackUInt32LE(header + 0);
@@ -580,6 +634,49 @@ DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
     }
 
     return result;
+}
+
+std::string DeleteBitmap::fileNameForStagedTarget(std::string_view target_part_name)
+{
+    return fmt::format("{}{}{}", STAGED_FILE_PREFIX, target_part_name, FILE_SUFFIX);
+}
+
+bool DeleteBitmap::isStagedBitmapFile(std::string_view file_name)
+{
+    /// The target slice is a part name, not a number, so there is nothing to canonicalise --
+    /// the round-trip through the builder is the whole check.
+    auto target = extractSlice(file_name, STAGED_FILE_PREFIX);
+    return !target.empty() && fileNameForStagedTarget(target) == file_name;
+}
+
+std::string DeleteBitmap::parseStagedTargetFromFileName(std::string_view file_name)
+{
+    return std::string(extractSlice(file_name, STAGED_FILE_PREFIX));
+}
+
+std::string DeleteBitmap::fileNameForCarriedTarget(BitmapVersion csn, std::string_view target_part_name)
+{
+    return fmt::format("{}{}{}{}{}", FILE_PREFIX, csn, CARRIED_INFIX, target_part_name, FILE_SUFFIX);
+}
+
+bool DeleteBitmap::isCarriedBitmapFile(std::string_view file_name)
+{
+    const auto [csn_part, target] = splitCarried(file_name);
+    if (csn_part.empty())
+        return false;
+
+    BitmapVersion parsed = 0;
+    if (!tryParse<BitmapVersion>(parsed, csn_part))
+        return false;
+    return fileNameForCarriedTarget(parsed, target) == file_name;
+}
+
+DeleteBitmap::CarriedName DeleteBitmap::parseCarriedFromFileName(std::string_view file_name)
+{
+    /// Caller is expected to have screened the name via `isCarriedBitmapFile`; `parse` throws on a
+    /// malformed slice rather than silently returning csn 0, which would read as "no version".
+    const auto [csn_part, target] = splitCarried(file_name);
+    return {parse<BitmapVersion>(csn_part), std::string(target)};
 }
 
 }

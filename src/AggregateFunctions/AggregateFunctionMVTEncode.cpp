@@ -667,8 +667,7 @@ public:
         {
             if (pos >= end)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated feature");
-            const UInt8 geometry_type = static_cast<UInt8>(*pos);
-            ++pos;
+            const UInt8 geometry_type = static_cast<UInt8>(*pos++);
 
             UInt64 geometry_length = 0;
             pos = readVarUInt(geometry_length, pos, end - pos);
@@ -683,8 +682,7 @@ public:
             {
                 if (pos >= end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated feature id");
-                const bool present = *pos != 0;
-                ++pos;
+                const bool present = *pos++ != 0;
                 if (present)
                 {
                     pos = readVarUInt(feature_id, pos, end - pos);
@@ -697,8 +695,7 @@ public:
             {
                 if (pos >= end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated property");
-                const bool present = *pos != 0;
-                ++pos;
+                const bool present = *pos++ != 0;
                 if (!present)
                     continue;
 
@@ -897,7 +894,7 @@ SETTINGS allow_suspicious_types_in_group_by = 1;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
     factory.registerFunction("MVTEncode", {createAggregateFunctionMVTEncode, documentation, properties});
-    factory.registerAlias("ST_AsMVT", "MVTEncode", AggregateFunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_AsMVT", "MVTEncode");
 }
 
 }

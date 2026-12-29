@@ -98,7 +98,7 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
         auto merge = std::make_shared<MergingSortedTransform>(
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
-            bindSortDescription(description, pipeline.getHeader()),
+            description,
             DEFAULT_BLOCK_SIZE,
             /*max_block_size_bytes=*/ 0,
             /*max_dynamic_subcolumns=*/ std::nullopt,
@@ -113,7 +113,7 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
         pipeline.getNumStreams(),
         always_read_till_end,
         with_ties,
-        bindSortDescription(description, pipeline.getHeader()),
+        description,
         dataflow_cache_updater);
     if (is_shard_limit)
         transform->markAsShardLimit();
