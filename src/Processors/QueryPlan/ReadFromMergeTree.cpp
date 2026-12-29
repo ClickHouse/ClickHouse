@@ -63,6 +63,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -304,25 +305,6 @@ std::optional<ActionsDAG> buildGraphiteFinalIndexFilter(const ActionsDAG & filte
             atoms.push_back(atom);
     }
     return ActionsDAG::buildFilterActionsDAG(atoms);
-}
-
-/// Whether the column is the set of a `Set` table, which a concurrent `INSERT` changes while the query runs,
-/// or a folded lambda that captures one
-bool isSetMutableDuringQuery(const IColumn & column)
-{
-    const IColumn * data = &column;
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
-        data = &column_const->getDataColumn();
-
-    if (const auto * column_set = typeid_cast<const ColumnSet *>(data))
-        return !column_set->getData() || column_set->getData()->isMutableDuringQuery();
-
-    if (const auto * column_function = typeid_cast<const ColumnFunction *>(data))
-        for (const auto & captured : column_function->getCapturedColumns())
-            if (captured.column && isSetMutableDuringQuery(*captured.column))
-                return true;
-
-    return false;
 }
 
 bool isNodeDeterministic(const ActionsDAG::Node * node)
@@ -1287,7 +1269,7 @@ Pipe ReadFromMergeTree::readFromPool(
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
-        if (i == 0)
+        if (i == 0 && !lazy_materializing_rows)
             source->addTotalRowsApprox(total_rows);
 
         pipes.emplace_back(std::move(source));
@@ -1546,7 +1528,8 @@ Pipe ReadFromMergeTree::readInOrder(
     /// If parallel replicas enabled, set total rows in progress here only on initiator with local plan
     /// Otherwise rows will counted multiple times
     const UInt64 in_order_limit = query_info.input_order_info ? query_info.input_order_info->limit : 0;
-    const bool set_total_rows_approx = !is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator();
+    const bool set_total_rows_approx
+        = !lazy_materializing_rows && (!is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator());
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
@@ -4090,9 +4073,9 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     ReadFromMergeTree::Indexes & indexes,
     const IndexAnalysisFilter & filter,
     const StorageMetadataPtr & metadata_snapshot,
-    const MergeTreeSettingsPtr & data_settings,
+    const MergeTreeSettings & data_settings,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+    const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     bool is_final)
 {
@@ -4157,11 +4140,15 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (ignored_index_names.contains(index.name))
             continue;
 
-        auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, *data_settings);
+        auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, data_settings);
 
         /// Inert indices (a removed index type kept only for attach compatibility) hold no data and
         /// cannot answer queries. Skip them so a filtered query does not throw building the condition.
         if (index_helper->isInert())
+            continue;
+
+        /// The conditions of the index types other than `minmax`, which has a `KeyCondition`, find the index expression by name.
+        if (index.type != "minmax" && usesOtherImplicitTimeZone(index.expression->getActionsDAG()))
             continue;
 
         ConditionTemplate<MergeTreeIndexConditionPtr>::Factory factory;
@@ -4248,8 +4235,8 @@ void ReadFromMergeTree::buildIndexes(
     const ActionsDAG * filter_actions_dag_,
     const MergeTreeData & data,
     const RangesInDataParts & parts,
-    [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+    const std::optional<VectorSearchParameters> & vector_search_parameters,
+    const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     const SelectQueryInfo & query_info_,
     const StorageMetadataPtr & metadata_snapshot,
@@ -4269,7 +4256,7 @@ void ReadFromMergeTree::buildIndexes(
             metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
-        *indexes, filter, metadata_snapshot, data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
+        *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
         query_info_.isFinal());
 }
 
@@ -6547,6 +6534,16 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
         distributed_read_task_buckets.push_back(std::move(bucket));
     }
 
+    /// The bucket of a read without FINAL names each part once, because its parts are matched to the local parts by name.
+    if (!isQueryWithFinal())
+    {
+        NameSet bucket_parts;
+        for (const auto & part_desc : distributed_read_task_buckets.front().marks)
+            if (!bucket_parts.insert(part_desc.info.getPartNameV1()).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Distributed read: part {} is named more than once in the bucket", part_desc.info.getPartNameV1());
+    }
+
     /// Every range is installed as it is, so it must lie within its part. A part this replica does not have
     /// is reported where the marks are matched to the local parts.
     UnorderedMapWithMemoryTracking<String, size_t> marks_count_by_part;
@@ -6709,7 +6706,7 @@ bool ReadFromMergeTree::canRecordInQueryConditionCache(const RangesInDataParts &
     return true;
 }
 
-void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
+void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
     /// needs a FINAL merge, and (for a merge layer) the borders + index. It is read before the index
@@ -8182,7 +8179,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
 
     auto get_estimator = [&](const RangesInDataParts & parts_to_estimate)
     {
-        auto estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
+        ConditionSelectivityEstimatorPtr estimator;
+        /// An empty list would load the statistics of every column.
+        if (!allow_without_column_statistics || !required_columns.empty())
+            estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
         if (!estimator && allow_without_column_statistics)
             estimator = data.getConditionSelectivityEstimatorWithoutColumnStatistics(parts_to_estimate, getContext());
         return estimator;
@@ -8386,7 +8386,7 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
 }
 
 IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/)
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/, const SharedHeaders & /*new_input_headers*/)
 {
     if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
         return {};
