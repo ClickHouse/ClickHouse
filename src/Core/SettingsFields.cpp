@@ -67,7 +67,15 @@ namespace
             return stringToMap(str);
         }
 
-        return f.safeGet<Map>();
+        const auto & map = f.safeGet<Map>();
+        for (const auto & element : map)
+        {
+            if (element.getType() != Field::Types::Tuple || element.safeGet<Tuple>().size() != 2
+                || element.safeGet<Tuple>()[0].getType() != Field::Types::String
+                || element.safeGet<Tuple>()[1].getType() != Field::Types::String)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Each element of a map setting must be a pair of strings, a key and a value");
+        }
+        return map;
     }
 
 }
