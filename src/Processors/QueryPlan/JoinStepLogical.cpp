@@ -4277,6 +4277,11 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join.
+    const bool has_condition = !isCrossOrComma(join_operator.kind) && !isPaste(join_operator.kind);
+    if (join_operator.strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
+        || (isFull(join_operator.kind) && join_operator.strictness == JoinStrictness::Anti))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(join_operator.kind), toString(join_operator.strictness));
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
 
     /// The constructor checks the same, but with `LOGICAL_ERROR`.
