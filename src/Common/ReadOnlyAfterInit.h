@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
+#include <vector>
 
 #include <Common/ReadOnlyAfterInitMode.h>
 #include <base/types.h>
@@ -34,13 +36,25 @@ public:
     /// Does nothing in the `Off` mode and in a binary that is linked without the list of variables.
     explicit ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode);
 
+    /// For tests: the same for the given memory instead of the variables. These are at most two ranges
+    /// of whole pages, which stay mapped until the process exits.
+    ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode, const std::vector<std::span<char>> & ranges_for_test);
+
     /// Stops the thread and makes the variables writable again: the shutdown is allowed to write to them.
     ~ReadOnlyAfterInitMonitor();
 
     /// The size of the pages that were made read-only, zero if there are none.
     [[nodiscard]] size_t getSealedBytes() const { return sealed_bytes; }
 
+    /// Whether this binary can make memory read-only this way.
+    [[nodiscard]] static bool isSupported();
+
+    /// The number of writes that were allowed in the `Report` mode since the process started.
+    [[nodiscard]] static size_t getNumAllowedWrites();
+
 private:
+    void start(ReadOnlyAfterInitMode mode);
+
     struct Impl;
     std::unique_ptr<Impl> impl;
     size_t sealed_bytes = 0;

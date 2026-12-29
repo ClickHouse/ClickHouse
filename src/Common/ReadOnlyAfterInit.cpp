@@ -51,6 +51,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_MPROTECT;
+    extern const int LOGICAL_ERROR;
 }
 
 #if defined(CLICKHOUSE_READ_ONLY_AFTER_INIT)
@@ -329,12 +330,37 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode)
     if (mode == ReadOnlyAfterInitMode::Off)
         return;
 
-    page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
-
-    /// The handler has to know the ranges before the first fault is possible.
     sealed_bytes = findRanges();
+    start(mode);
+}
+
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode, const std::vector<std::span<char>> & ranges_for_test)
+{
+    if (mode == ReadOnlyAfterInitMode::Off)
+        return;
+
+    if (ranges_for_test.size() > std::size(ranges))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many ranges for `ReadOnlyAfterInitMonitor`");
+
+    for (size_t i = 0; i < ranges_for_test.size(); ++i)
+    {
+        Range & range = ranges[i];
+        range.begin_marker_name = "the test range";
+        range.begin_marker = ranges_for_test[i].data();
+        range.begin.store(reinterpret_cast<uintptr_t>(ranges_for_test[i].data()));
+        range.end.store(reinterpret_cast<uintptr_t>(ranges_for_test[i].data()) + ranges_for_test[i].size());
+        sealed_bytes += ranges_for_test[i].size();
+    }
+    start(mode);
+}
+
+/// The handler knows the ranges at this point, which is before the first fault is possible.
+void ReadOnlyAfterInitMonitor::start(ReadOnlyAfterInitMode mode)
+{
     if (!sealed_bytes)
         return;
+
+    page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
 
     try
     {
@@ -357,6 +383,16 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode)
         }
         throw;
     }
+}
+
+bool ReadOnlyAfterInitMonitor::isSupported()
+{
+    return true;
+}
+
+size_t ReadOnlyAfterInitMonitor::getNumAllowedWrites()
+{
+    return num_writes.load(std::memory_order_relaxed);
 }
 
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
@@ -389,7 +425,25 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode)
 {
 }
 
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode, const std::vector<std::span<char>> &)
+{
+}
+
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor() = default;
+
+void ReadOnlyAfterInitMonitor::start(ReadOnlyAfterInitMode)
+{
+}
+
+bool ReadOnlyAfterInitMonitor::isSupported()
+{
+    return false;
+}
+
+size_t ReadOnlyAfterInitMonitor::getNumAllowedWrites()
+{
+    return 0;
+}
 
 #if defined(OS_LINUX)
 bool handleWriteToReadOnlyAfterInit(int, const siginfo_t &, const ucontext_t &)

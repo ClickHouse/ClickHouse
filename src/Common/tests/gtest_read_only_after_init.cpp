@@ -1,0 +1,202 @@
+#include <Common/Exception.h>
+#include <Common/ReadOnlyAfterInit.h>
+#include <Common/SignalHandlers.h>
+
+#include <base/defines.h>
+#include <base/sleep.h>
+
+#include <gtest/gtest.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+#include <sys/mman.h>
+#include <unistd.h>
+
+/// The tests make pages of their own read-only, not the global variables, and run in child processes:
+/// `ReadOnlyAfterInitMonitor` keeps its state for the lifetime of the process, and one of the tests ends
+/// with a segmentation fault. The handler of the signals is the one of the server.
+
+#if defined(OS_LINUX)
+
+namespace
+{
+
+using DB::ReadOnlyAfterInitMode;
+using DB::ReadOnlyAfterInitMonitor;
+
+/// A failed gtest assertion in the child would not reach the parent, which sees only the exit code.
+void require(bool condition, const std::string & what)
+{
+    if (!condition)
+    {
+        std::cerr << "failed: " << what << '\n';
+        std::_Exit(1);
+    }
+}
+
+size_t pageSize()
+{
+    return static_cast<size_t>(sysconf(_SC_PAGESIZE));
+}
+
+char * mapPage()
+{
+    void * page = mmap(nullptr, pageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(page != MAP_FAILED, "mapping a page");
+    return static_cast<char *>(page);
+}
+
+[[gnu::noinline]] void write(char * address, char value)
+{
+    *static_cast<volatile char *>(address) = value;
+}
+
+/// While the write is handled, the caller's saved frame pointer points at `unmapped`, so the handler's
+/// walk faults when it unwinds the caller.
+[[gnu::noinline]] void writeWithCorruptFrameChain(char * address, char value, void * unmapped)
+{
+    auto * frame = static_cast<void * volatile *>(__builtin_frame_address(0));
+    void * saved = frame[0];
+    frame[0] = unmapped;
+    *static_cast<volatile char *>(address) = value;
+    frame[0] = saved;
+}
+
+/// Taking the frame address makes the CFA of this frame frame-pointer based in every build mode.
+[[gnu::noinline, clang::disable_tail_calls]] void writeThroughFramePointerFrame(char * address, char value, void * unmapped)
+{
+    void * volatile frame = __builtin_frame_address(0);
+    writeWithCorruptFrameChain(address, value, unmapped);
+    (void)frame;
+}
+
+[[noreturn]] void checkReportMode()
+{
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+    char * page = mapPage();
+
+    {
+        ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Report, {{page, pageSize()}});
+        require(monitor.getSealedBytes() == pageSize(), "the page is taken");
+
+        write(page, 1);
+        require(page[0] == 1, "the write is done");
+        require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1, "the write was a fault that the handler allowed");
+
+        /// The write left the page writable. The monitor makes it read-only again, and then a write is a fault again.
+        for (size_t i = 0; i < 600 && ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1; ++i)
+        {
+            sleepForMilliseconds(100);
+            write(page + 1, 2);
+        }
+        require(page[1] == 2, "the second write is done");
+        require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 2, "the page became read-only again");
+    }
+
+    write(page + 2, 3);
+    require(page[2] == 3, "the write after the monitor is destroyed is done");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 2, "the destroyed monitor left the page writable");
+
+    std::_Exit(0);
+}
+
+[[noreturn]] void checkUnwindFaultInReportMode()
+{
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+    char * page = mapPage();
+
+    constexpr size_t region_size = 1 << 20;
+    void * region = mmap(nullptr, region_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(region != MAP_FAILED, "mapping the inaccessible region");
+
+    ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Report, {{page, pageSize()}});
+
+    writeThroughFramePointerFrame(page, 1, static_cast<char *>(region) + region_size / 2);
+    require(page[0] == 1, "the write is done");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1, "the write was a fault that the handler allowed");
+
+    std::_Exit(0);
+}
+
+[[noreturn]] void checkFailedStart()
+{
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+    char * page = mapPage();
+
+    /// The second range is never mapped in a process, so it cannot be made read-only, after the first one was.
+    char * never_mapped = reinterpret_cast<char *>(~uintptr_t{0} - 2 * pageSize() + 1);
+
+    bool failed = false;
+    try
+    {
+        ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Report, {{page, pageSize()}, {never_mapped, pageSize()}});
+    }
+    catch (const DB::Exception &)
+    {
+        failed = true;
+    }
+    require(failed, "the monitor does not start");
+
+    write(page, 1);
+    require(page[0] == 1, "the write is done");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 0, "the failed start left the page writable");
+
+    std::_Exit(0);
+}
+
+[[noreturn]] void checkEnforceMode()
+{
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+    /// The handler of a fatal signal waits for the thread that logs the fault, and there is no such thread here.
+    HandledSignals::instance().fatal_error_printed.test_and_set();
+    char * page = mapPage();
+
+    ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Enforce, {{page, pageSize()}});
+    write(page, 1);
+
+    std::_Exit(0);
+}
+
+}
+
+/// A write is allowed and counted, the page becomes read-only again, and the destroyed monitor leaves it writable.
+TEST(ReadOnlyAfterInitDeathTest, ReportMode)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkReportMode(), ::testing::ExitedWithCode(0), ".*");
+}
+
+/// The handler of the write blocks the fault signals. A fault in the walk of the stack of the writer
+/// must be recovered and the write resumed, instead of killing the process.
+TEST(ReadOnlyAfterInitDeathTest, UnwindFaultInReportMode)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkUnwindFaultInReportMode(), ::testing::ExitedWithCode(0), ".*");
+}
+
+/// A monitor that failed to start leaves nothing read-only.
+TEST(ReadOnlyAfterInitDeathTest, FailedStart)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkFailedStart(), ::testing::ExitedWithCode(0), ".*");
+}
+
+/// A write terminates the process.
+TEST(ReadOnlyAfterInitDeathTest, EnforceMode)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkEnforceMode(), ::testing::KilledBySignal(SIGSEGV), ".*");
+}
+
+#endif
