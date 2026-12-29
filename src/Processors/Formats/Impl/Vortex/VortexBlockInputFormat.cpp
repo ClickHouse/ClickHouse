@@ -145,6 +145,13 @@ extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * spli
     return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, row_begin, row_end);
 }
 
+extern "C" void vortexFFIEmptySplitCallback(void * context, uint64_t pruned_splits);
+extern "C" void vortexFFIEmptySplitCallback(void *, uint64_t pruned_splits)
+{
+    ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits);
+    ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, pruned_splits);
+}
+
 extern "C" void vortexFFIFinishCallback(void * context, const char * error);
 extern "C" void vortexFFIFinishCallback(void * context, const char * error)
 {
@@ -588,10 +595,6 @@ void VortexBlockInputFormat::closeReader()
         std::lock_guard lock(scan_mutex);
         if (scan)
         {
-            const FFI_VortexScanUsage usage = vortex_ffi_scan_usage(scan);
-            ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits, usage.empty_splits);
-            ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, usage.pruned_splits);
-            ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, usage.file_pruned);
             vortex_ffi_scan_free(scan);
             scan = nullptr;
         }
@@ -835,6 +838,7 @@ void VortexBlockInputFormat::prepareReader()
     FFI_VortexScanCallbacks callbacks{};
     callbacks.context = this;
     callbacks.on_chunk = vortexFFIChunkCallback;
+    callbacks.on_empty_split = vortexFFIEmptySplitCallback;
     callbacks.on_finish = vortexFFIFinishCallback;
 
     /// A split can reach `onChunk` before `vortex_ffi_scan_create` has returned, so the schema it
@@ -896,6 +900,7 @@ void VortexBlockInputFormat::prepareReader()
         std::lock_guard scan_lock(scan_mutex);
         scan = new_scan;
     }
+    ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, vortex_ffi_scan_file_pruned(new_scan));
 
     /// Cross-check that the library projects the schema the same way (the comparison itself is
     /// done in debug and sanitizer builds only).

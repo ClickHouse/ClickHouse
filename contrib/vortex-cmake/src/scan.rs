@@ -104,8 +104,7 @@ pub struct FFI_VortexScan {
     driver: Mutex<Option<Task<()>>>,
     /// The reader's scan slot, given back when this scan is freed.
     scan_slot: Arc<AtomicBool>,
-    usage: Arc<ScanUsage>,
-    empty_splits: Arc<AtomicU64>,
+    /// See `vortex_ffi_scan_file_pruned`.
     file_pruned: bool,
 }
 
@@ -523,8 +522,8 @@ pub struct FFI_VortexScanOptions {
     pub num_buckets: u64,
 }
 
-/// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// The callbacks a scan reports to. They run on the caller's own threads, possibly several at a
+/// time. The chunk callback can read its column exporters. No callback may call scan or
 /// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
 /// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
@@ -546,6 +545,9 @@ pub struct FFI_VortexScanCallbacks {
         row_begin: u64,
         row_end: u64,
     ) -> i32,
+    /// Reports each split without rows when its task ends, also without `report_empty_splits`.
+    /// `pruned_splits` is the number of splits that the zone statistics ruled out since the last call.
+    pub on_empty_split: unsafe extern "C" fn(context: *mut c_void, pruned_splits: u64),
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -562,6 +564,7 @@ pub struct FFI_VortexScanCallbacks {
 struct ScanCallbacks {
     context: usize,
     on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64, u64, u64) -> i32,
+    on_empty_split: unsafe extern "C" fn(*mut c_void, u64),
     on_finish: unsafe extern "C" fn(*mut c_void, *const c_char),
     report_empty_splits: bool,
 }
@@ -597,6 +600,10 @@ impl ScanCallbacks {
             });
         }
         Ok(())
+    }
+
+    fn empty_split(&self, pruned_splits: u64) {
+        unsafe { (self.on_empty_split)(self.context as *mut c_void, pruned_splits) };
     }
 
     fn finish(&self, error: Option<String>) {
@@ -883,6 +890,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 ScanCallbacks {
                     context: callbacks.context as usize,
                     on_chunk: callbacks.on_chunk,
+                    on_empty_split: callbacks.on_empty_split,
                     on_finish: callbacks.on_finish,
                     report_empty_splits,
                 }
@@ -946,8 +954,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             let handle = reader.runtime.handle();
             let spawner = handle.clone();
             let permits_for_tasks = permits.clone();
-            let empty_splits = Arc::new(AtomicU64::new(0));
-            let empty_splits_for_tasks = empty_splits.clone();
+            let reported_pruned_splits = Arc::new(AtomicU64::new(0));
 
             let driver = handle.spawn(async move {
                 let mut spawned = futures::stream::FuturesUnordered::new();
@@ -985,12 +992,16 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
 
                     let split_index = split_index as u64;
                     let permits = permits_for_tasks.clone();
-                    let empty_splits = empty_splits_for_tasks.clone();
+                    let usage = usage.clone();
+                    let reported_pruned_splits = reported_pruned_splits.clone();
                     let task = spawner.spawn(async move {
                         match task.await {
                             Ok(Some(array)) => callbacks.deliver(Some(array), split_index, rows),
                             Ok(None) => {
-                                empty_splits.fetch_add(1, Ordering::Relaxed);
+                                let pruned_splits = usage.snapshot().splits_pruned;
+                                let reported = reported_pruned_splits
+                                    .fetch_max(pruned_splits, Ordering::Relaxed);
+                                callbacks.empty_split(pruned_splits.saturating_sub(reported));
                                 // Nothing was delivered, so the permit is returned here.
                                 let result = callbacks.deliver(None, split_index, rows);
                                 let _ = permits.try_recv();
@@ -1021,8 +1032,6 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 permits,
                 driver: Mutex::new(Some(driver)),
                 scan_slot: scan_slot.into_slot(),
-                usage,
-                empty_splits,
                 file_pruned,
             })))
         })
@@ -1048,26 +1057,10 @@ pub unsafe extern "C" fn vortex_ffi_scan_schema(
     }
 }
 
-/// The counters of a scan.
-#[repr(C)]
-pub struct FFI_VortexScanUsage {
-    /// The statistics of the file ruled out all its rows, so the scan had no splits.
-    pub file_pruned: bool,
-    /// The splits without rows.
-    pub empty_splits: u64,
-    /// The empty splits that the statistics of the zones ruled out.
-    pub pruned_splits: u64,
-}
-
-/// Returns the counters of the scan. They are final when the queues are no longer driven.
+/// Returns true if the file statistics ruled out all rows, so the scan has no splits.
 #[no_mangle]
-pub unsafe extern "C" fn vortex_ffi_scan_usage(scan: *const FFI_VortexScan) -> FFI_VortexScanUsage {
-    let scan = unsafe { &*scan };
-    FFI_VortexScanUsage {
-        file_pruned: scan.file_pruned,
-        empty_splits: scan.empty_splits.load(Ordering::Relaxed),
-        pruned_splits: scan.usage.snapshot().splits_pruned,
-    }
+pub unsafe extern "C" fn vortex_ffi_scan_file_pruned(scan: *const FFI_VortexScan) -> bool {
+    unsafe { (*scan).file_pruned }
 }
 
 /// Returns the capacity taken by `count` chunks the caller has finished with, letting the scan

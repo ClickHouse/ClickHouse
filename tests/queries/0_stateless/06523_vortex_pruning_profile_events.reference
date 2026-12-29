@@ -10,3 +10,6 @@ pruned_files=0	splits=0	has_empty_splits=1	all_empty_splits_are_pruned=0
 44999850000
 VortexDecodeMicroseconds
 VortexFooterReadMicroseconds
+A failed query
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+has_empty_splits=1	all_empty_splits_are_pruned=1
