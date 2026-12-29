@@ -199,7 +199,8 @@ TEST(ObjectStorageIteratorAsync, StopCheckStopsFollowingEmptyPages)
         ScriptedIteratorAsync it(std::move(pages));
         it.setStopCheck([&checks]
         {
-            if (++checks > 10)
+            ++checks;
+            if (checks > 10)
                 throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded");
         });
         try
