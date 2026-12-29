@@ -967,7 +967,8 @@ void TCPHandler::runImpl()
                             if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_QUERY_COORDINATION)
                                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Client does not support query coordination requests");
 
-                            request.request_id = next_query_coordination_request_id++;
+                            request.request_id = next_query_coordination_request_id;
+                            ++next_query_coordination_request_id;
                             const UInt64 request_id = request.request_id;
                             const size_t candidate_rows = request.mode == QueryCoordinationRequestMode::Candidates
                                 ? request.payload.rows()
