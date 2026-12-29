@@ -984,10 +984,6 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
             continue;
         }
 
-        {
-            std::lock_guard lock(hash_join_mutex);
-            min_bytes_for_share_split = 0;
-        }
         auto right_parts = current_bucket->startJoining();
         /// A build stream of the hash table for every stream that can have a part of its own, but no more than
         /// `max_threads` of them: that is how many an in-memory join made later for this bucket has.
@@ -1143,7 +1139,9 @@ size_t GraceHashJoin::shareForSplit()
         return 0;
 
     const size_t share = spill_budget->getShareWhenOverBudget();
-    if (!share || !canForceRepartition() || hash_join->getTotalByteCount() < min_bytes_for_share_split)
+    /// Only the bucket that the build fills. The rows that keep a loaded bucket above the share can be ones that
+    /// no split divides (NULL keys, a frequent key), and then every load would double the bucket count again.
+    if (!share || current_bucket->idx != 0 || !canForceRepartition() || hash_join->getTotalByteCount() < min_bytes_for_share_split)
         return 0;
     return share;
 }
@@ -1251,16 +1249,14 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     {
         std::shared_lock load_lock(load_mutex);
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
-            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold)
-            && !(spill_budget && spill_budget->getShareWhenOverBudget()))
+            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
         {
             /// Record the rows without a key that are added here as well: a later block that takes the path below
             /// must not mistake a bucket that holds such rows for a bucket of one key.
             if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
                 hash_join_has_rows_without_keys = true;
             hash_join->addSavedBlockToJoin(current_block, context.callerChecksLimits());
-            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount())
-                && !(spill_budget && spill_budget->getShareWhenOverBudget()))
+            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
                 return;
             block_added = true;
         }
@@ -1336,7 +1332,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
             const bool own_overflow = hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes);
-            const bool share_overflow = share && hash_join_total_keys >= 2 && hash_join_total_bytes * 2 >= share;
+            const bool share_overflow = share && hash_join_total_bytes * 2 >= share;
             if (!own_overflow && !share_overflow)
                 return;
             split_by_share_only = !own_overflow;
