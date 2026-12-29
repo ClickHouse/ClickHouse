@@ -163,7 +163,8 @@ TEST(ProcessList, InsertChecksMemoryLimitAfterRegistration)
 
     /// `ProcessList` never forgets a user, so every run of the test needs new user names.
     static size_t run = 0;
-    const std::string user_prefix = "process_list_memory_limit_" + std::to_string(++run) + "_";
+    ++run;
+    const std::string user_prefix = "process_list_memory_limit_" + std::to_string(run) + "_";
 
     context->getClientInfo().current_user = user_prefix + "peak";
     context->setCurrentQueryId("");
