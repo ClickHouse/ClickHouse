@@ -637,7 +637,7 @@ SerializationInfoByName getSerializationHintsForFileLikeStorage(const StorageMet
 bool ReadFromFormatInfo::formatReadsHivePartitionColumns() const
 {
     for (const auto & column : hive_partition_columns_to_read_from_file_path)
-        if (column.isSubcolumn() || format_header.has(column.name))
+        if (format_header.has(column.name))
             return true;
     return false;
 }
