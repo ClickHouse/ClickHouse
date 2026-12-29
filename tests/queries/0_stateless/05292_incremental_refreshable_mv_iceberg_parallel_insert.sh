@@ -57,7 +57,7 @@ ${CLICKHOUSE_CLIENT} --query "
         operation,
         summary['added-records'],
         summary['changed-partition-count'],
-        summary['clickhouse.refresh-cursor'] != ''
+        arrayExists(k -> startsWith(k, 'clickhouse.refresh-cursor'), mapKeys(summary))
     FROM system.iceberg_history
     WHERE database = currentDatabase() AND table = '${TGT}'
     ORDER BY made_current_at

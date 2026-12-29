@@ -39,8 +39,7 @@ String refreshCursorSummaryKey(const UUID & view_uuid)
 
 bool isRefreshCursorSummaryKey(const String & key)
 {
-    const std::string_view legacy_key = Iceberg::f_refresh_cursor;
-    return key.starts_with(legacy_key) && (key.size() == legacy_key.size() || key[legacy_key.size()] == '.');
+    return key.starts_with(Iceberg::f_refresh_cursor);
 }
 
 void carryForwardRefreshCursors(Poco::JSON::Object & summary, const Poco::JSON::Object & parent_summary)
@@ -53,15 +52,14 @@ void carryForwardRefreshCursors(Poco::JSON::Object & summary, const Poco::JSON::
 std::optional<String> selectRefreshCursor(const std::map<String, String> & cursors, const UUID & view_uuid)
 {
     if (view_uuid != UUIDHelpers::Nil)
-    {
         if (auto it = cursors.find(refreshCursorSummaryKey(view_uuid)); it != cursors.end())
             return it->second;
-        /// The legacy cursor belongs to another view once any view has its own cursor.
-        if (std::ranges::any_of(cursors, [](const auto & entry) { return entry.first != Iceberg::f_refresh_cursor; }))
-            return std::nullopt;
-    }
-    if (auto it = cursors.find(Iceberg::f_refresh_cursor); it != cursors.end())
-        return it->second;
+
+    /// The legacy cursor belongs to another view once any view has its own cursor.
+    if (view_uuid == UUIDHelpers::Nil || hasOnlyLegacyRefreshCursor(cursors))
+        if (auto it = cursors.find(Iceberg::f_refresh_cursor); it != cursors.end())
+            return it->second;
+
     return std::nullopt;
 }
 
@@ -83,10 +81,11 @@ void setRefreshCursors(
     if (!new_cursor.has_value())
         return;
 
+    /// A view without a UUID has no key of its own.
     if (new_cursor->view_uuid != UUIDHelpers::Nil)
         summary->set(refreshCursorSummaryKey(new_cursor->view_uuid), new_cursor->cursor);
-    /// Servers without per-view cursors read and carry forward only this key.
-    summary->set(Iceberg::f_refresh_cursor, new_cursor->cursor);
+    else
+        summary->set(Iceberg::f_refresh_cursor, new_cursor->cursor);
 }
 
 /// Read a numeric `total-*` field from the parent snapshot's summary, returning std::nullopt when absent or null.

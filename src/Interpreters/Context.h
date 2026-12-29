@@ -2409,8 +2409,6 @@ public:
     /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
-    /// The incremental refreshable materialized view (`APPEND INCREMENTAL`) whose refresh this query is.
-    /// A transactional target stores the refresh cursor under it. Nil for other queries.
     void setIncrementalRefreshView(UUID uuid);
     UUID getIncrementalRefreshView() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:

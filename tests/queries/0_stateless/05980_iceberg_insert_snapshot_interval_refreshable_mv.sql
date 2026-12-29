@@ -46,7 +46,7 @@ SYSTEM WAIT VIEW mv_incremental;
 INSERT INTO src SELECT number + 1000 FROM numbers(1000);
 SYSTEM REFRESH VIEW mv_incremental;
 SYSTEM WAIT VIEW mv_incremental;
-SELECT summary['added-records'], summary['total-records'], summary['clickhouse.refresh-cursor'] != ''
+SELECT summary['added-records'], summary['total-records'], arrayExists(k -> startsWith(k, 'clickhouse.refresh-cursor'), mapKeys(summary))
 FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_incremental'
 ORDER BY toUInt64(summary['total-records']);
 SELECT count(), sum(x) FROM dst_incremental;

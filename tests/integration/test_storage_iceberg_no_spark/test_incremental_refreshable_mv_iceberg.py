@@ -55,7 +55,7 @@ def test_incremental_refreshable_mv_iceberg_exactly_once(started_cluster_iceberg
 
     # The cursor must be committed inside the snapshot summary (not Keeper). Read it back from the table.
     cursor = instance.query(
-        f"SELECT summary['clickhouse.refresh-cursor'] FROM system.iceberg_history "
+        f"SELECT arrayStringConcat(mapValues(mapFilter((k, v) -> startsWith(k, 'clickhouse.refresh-cursor'), summary))) FROM system.iceberg_history "
         f"WHERE database = 'default' AND table = '{tgt}' ORDER BY made_current_at DESC LIMIT 1"
     ).strip()
     assert cursor != "", "refresh cursor was not embedded in the Iceberg snapshot summary"
@@ -64,7 +64,7 @@ def test_incremental_refreshable_mv_iceberg_exactly_once(started_cluster_iceberg
         instance.query(f"ALTER TABLE {tgt} DROP PARTITION 0 SETTINGS allow_insert_into_iceberg = 1")
         assert instance.query(f"SELECT count(), uniqExact(k) FROM {tgt}").strip() == "4\t4"
         assert instance.query(
-            f"SELECT summary['clickhouse.refresh-cursor'] FROM system.iceberg_history "
+            f"SELECT arrayStringConcat(mapValues(mapFilter((k, v) -> startsWith(k, 'clickhouse.refresh-cursor'), summary))) FROM system.iceberg_history "
             f"WHERE database = 'default' AND table = '{tgt}' ORDER BY made_current_at DESC LIMIT 1"
         ).strip() == cursor
 
