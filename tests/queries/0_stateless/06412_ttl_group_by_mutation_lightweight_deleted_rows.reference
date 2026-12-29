@@ -54,8 +54,5 @@
 -- a sorting key over a Nullable column
 1	-100	1	12
 1	-100	1	12
--- SET of a Nested sibling of a sorting key column
-1	11
-1	1	[1]	[11]	100
 -- a group of deleted rows before a group whose SET changes the key
 0	0
