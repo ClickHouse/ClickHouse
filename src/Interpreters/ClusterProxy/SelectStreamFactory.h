@@ -4,7 +4,7 @@
 #include <Client/ConnectionPool.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/Cluster.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <QueryPipeline/UnavailableShardTracker.h>
 #include <Storages/IStorage_fwd.h>

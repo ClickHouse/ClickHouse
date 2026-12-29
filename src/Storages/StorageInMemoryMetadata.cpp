@@ -592,8 +592,22 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
 
     for (const auto & projection : getProjections())
     {
-        if (has_dependency(projection.name, ColumnDependency::PROJECTION))
-            add_dependent_columns(projection.getRequiredColumns(), projections_columns, true);
+        if (!has_dependency(projection.name, ColumnDependency::PROJECTION))
+            continue;
+
+        /// A projection can require a subcolumn (`j.a`) of an updated column (`j`). Its new value is taken from
+        /// the updated column, so that column is the dependency; reading the subcolumn would give the old value.
+        Names required_columns;
+        for (const auto & column : projection.getRequiredColumns())
+        {
+            auto column_in_storage = getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            String name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column;
+            if (updated_columns.contains(name_in_storage))
+                required_columns.push_back(std::move(name_in_storage));
+            else
+                required_columns.push_back(column);
+        }
+        add_dependent_columns(required_columns, projections_columns, true);
     }
 
     auto add_for_rows_ttl = [&](const auto & expression, auto & to_set)
@@ -882,8 +896,8 @@ Field StorageInMemoryMetadata::getSettingChange(const String & setting_name) con
 
     const auto settings_changes_ast = getSettingsChanges();
     const auto & changes = settings_changes_ast->as<const ASTSetQuery &>().changes;
-    auto it = std::ranges::find_if(changes, [&setting_name](const SettingChange & change) { return change.name == setting_name; });
-    return it != changes.end() ? it->value : Field();
+    auto it = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == setting_name; });
+    return it != changes.rend() ? it->value : Field();
 }
 
 const SelectQueryDescription & StorageInMemoryMetadata::getSelectQuery() const
