@@ -233,9 +233,12 @@ mkdir tmp_stress_output
 # 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
 # Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
 # behind it would run only on the upgraded server, after their initiators are gone.
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
-    && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
-    || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
+run_capturing_output /tmp/stress_script.log \
+    stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200
+stress_script_exit_code=$?
+set -e
+append_script_result_row /test_output/test_results.tsv "$stress_script_exit_code" \
+    /tmp/stress_script.log
 
 # The full server stacktrace dumps must survive the removal of the phase
 # output folder below.
@@ -290,6 +293,14 @@ then
         -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) \
         -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
 fi
+
+# The previous release's copy of `05331_table_disk_single_writer` runs with the memory fault injection of the stress
+# worker, which can skip the `ATTACH` of `writer` or `detached` after their `DETACH` and the `DROP` of the table that took
+# their `table_disk` root meanwhile. The restart below would load both tables on one root and fail every query over the
+# tables of their database, so mark these two detached permanently. Removable once the previous release's copy of the
+# test pins `memory_tracker_fault_probability = 0`.
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \( -name writer.sql -o -name detached.sql \) \
+    -exec grep -qF "'05331_table_disk_single_writer_" {} \; -exec touch {}.detached \; ||:
 
 # The previous release's copy of `05564_custom_disk_source_grant` leaves `t_05564_n_src`, whose `storage_policy` names the
 # policy of a disk that another table of the test defines inline. A starting server resolves that name while it reads the
@@ -647,8 +658,10 @@ then
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
         # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
+        # A table created with `s3_allow_server_credentials_in_user_queries`, as under an old `compatibility`, refuses a
+        # session without it (497) before the filter is analyzed, so the checks enable it.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
-                WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
+                WITH format('SET s3_allow_server_credentials_in_user_queries = 1; USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
                     replaceAll(replaceAll(t.name, char(92), char(92, 92)), char(96), char(92, 96))) AS table_check
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')

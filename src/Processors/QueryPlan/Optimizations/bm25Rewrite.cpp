@@ -123,14 +123,25 @@ void replaceBM25Calls(ActionsDAG & dag, const ActionsDAG::Node & score, const St
 }
 
 /// Makes `dag`, which does not compute the score, take it as the input `score_column_name` in place of its
-/// `bm25()` calls. Returns false if there is no call: the column then passes through the step of the DAG as is.
-bool replaceBM25CallsWithInput(ActionsDAG & dag, const String & score_column_name, bool is_used_above)
+/// `bm25()` calls. Does nothing if there is no call: the column then passes through the step of the DAG as is.
+void replaceBM25CallsWithInput(ActionsDAG & dag, const String & score_column_name, bool is_used_above)
 {
     if (collectBM25Calls(dag).empty())
-        return false;
+        return;
 
     replaceBM25Calls(dag, dag.addInput(score_column_name, make_intrusive<DataTypeFloat32>()), score_column_name, is_used_above);
-    return true;
+}
+
+/// Gives `step` the new header of its child. A filter or an expression stores the positions of the columns that its
+/// inputs read, and the columns can have moved, so its inputs are bound to the new header by names again.
+void updateStepInputHeader(IQueryPlanStep & step, const SharedHeader & child_header, size_t child_idx)
+{
+    if (auto * filter_step = typeid_cast<FilterStep *>(&step))
+        filter_step->replaceExpression(child_header, BoundActions::bindByNames(filter_step->takeExpression().dag, *child_header), filter_step->getFilterOutput());
+    else if (auto * expression_step = typeid_cast<ExpressionStep *>(&step))
+        expression_step->replaceExpression(child_header, BoundActions::bindByNames(expression_step->takeExpression().dag, *child_header));
+    else
+        step.updateInputHeader(child_header, child_idx);
 }
 
 /// Assembles the `bm25()` score of a filter condition rewritten for the direct read, mirroring its boolean structure:
@@ -508,26 +519,26 @@ void BM25Rewrite::apply(
         IQueryPlanStep * step = node->step.get();
         auto child_header = child->step->getOutputHeader();
 
-        auto * filter_step = typeid_cast<FilterStep *>(step);
-        auto * expression_step = typeid_cast<ExpressionStep *>(step);
-
-        const bool is_used_above = isUsedAbove(position);
-
-        if (filter_step && replaceBM25CallsWithInput(filter_step->getExpression(), score_column_name, is_used_above))
+        const auto * step_dag = getStepDAG(step);
+        if (step_dag && dagCallsBM25(*step_dag))
         {
-            auto new_filter_step = std::make_unique<FilterStep>(child_header, filter_step->getExpression().clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
-            new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-            node->step = std::move(new_filter_step);
-        }
-        else if (expression_step && replaceBM25CallsWithInput(expression_step->getExpression(), score_column_name, is_used_above))
-        {
-            node->step = std::make_unique<ExpressionStep>(child_header, expression_step->getExpression().clone());
+            ActionsDAG dag = step_dag->clone();
+            replaceBM25CallsWithInput(dag, score_column_name, isUsedAbove(position));
+
+            if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
+            {
+                auto new_filter_step = std::make_unique<FilterStep>(child_header, std::move(dag), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+                new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+                node->step = std::move(new_filter_step);
+            }
+            else
+                node->step = std::make_unique<ExpressionStep>(child_header, std::move(dag));
         }
         else
         {
             size_t child_idx = std::ranges::find(node->children, child) - node->children.begin();
             if (!blocksHaveEqualStructure(*step->getInputHeaders().at(child_idx), *child_header))
-                step->updateInputHeader(child_header, child_idx);
+                updateStepInputHeader(*step, child_header, child_idx);
         }
 
         child = node;
@@ -544,7 +555,7 @@ void BM25Rewrite::apply(
             break;
 
         auto old_output_header = node->step->getOutputHeader();
-        node->step->updateInputHeader(child_header, child_idx);
+        updateStepInputHeader(*node->step, child_header, child_idx);
 
         if (blocksHaveEqualStructure(*old_output_header, *node->step->getOutputHeader()))
             break;
