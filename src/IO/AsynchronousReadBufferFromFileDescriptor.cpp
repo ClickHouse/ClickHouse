@@ -244,7 +244,7 @@ size_t AsynchronousReadBufferFromFileDescriptor::readBufferInto(char * to)
         IAsynchronousReader::Result result;
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousReadWaitMicroseconds);
-            result = asyncReadInto(to, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
+            result = syncReadInto(to, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY);
         }
         bytes_read = finishRead(result);
     }
