@@ -3,6 +3,7 @@
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
 #include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
+#include <Common/HashTable/BitmapSet.h>
 #include <Common/HashTable/PartitionedHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -40,6 +41,27 @@ struct BufferedFingerprintsWithStats
 /// The form of the keys that the streams buffered, as `planForm` chooses it.
 struct FormPlan
 {
+    /// Which structure holds the keys. `planForm` chooses it from the smallest and the largest fingerprint
+    /// and the estimate of the distinct ones.
+    enum class Kind
+    {
+        /// A partitioned hash table (`PartitionedHashSet`), which `narrow` and `layout` describe. It holds any
+        /// fingerprints, so it takes every key that the bitmap does not:
+        /// - fixed-size keys of more than 8 bytes, such as a `UUID` or a tuple of two `UInt64` (see
+        ///   `tracks_bounds`);
+        /// - sparse fixed-size keys of up to 8 bytes, with fewer than one key in 64 values of their range,
+        ///   such as random identifiers or hash values: 10,000 keys between 1 and 1,000,000.
+        Hash,
+
+        /// A bit for every value from the smallest fingerprint to the largest (`BitmapSet`). It takes dense
+        /// fixed-size keys of up to 8 bytes, with at least one key in 64 values of their range (see
+        /// `bitmapPaysFor`), such as identifiers that a sequence assigned: 20,000 keys between 1 and
+        /// 1,000,000. The bitmap then takes fewer bytes than the hash table, and a lookup tests one bit.
+        Bitmap,
+    };
+
+    Kind kind = Kind::Hash;
+
     /// Whether the hash table takes cells of 4 bytes, which hold the distance of a fingerprint to the
     /// smallest one plus one, because 0 is an empty cell. Fingerprints of 8 bytes take them when the largest
     /// minus the smallest is below 2^32 - 1, such as `UInt64` identifiers from 10^12 to 10^12 + 10^9.
@@ -67,6 +89,15 @@ void withCell(bool narrow, F && function)
     function.template operator()<Key>();
 }
 
+/// Whether a bitmap of the values from `min_key` to `max_key` pays for about `distinct_keys` keys: the span
+/// has at most 64 values for each key, so the bitmap takes at most 8 bytes per key, against at least 8 for
+/// the 4-byte cells of a hash table that is at most half full.
+template <typename Key>
+bool bitmapPaysFor(Key min_key, Key max_key, size_t distinct_keys)
+{
+    return distinct_keys > 0 && UInt64(max_key - min_key) / 64 < distinct_keys;
+}
+
 /// Chooses the form of the keys that the streams buffered, from their statistics `stats`. The caller
 /// guarantees that they buffer some.
 template <typename Key, typename Hashes>
@@ -75,6 +106,13 @@ FormPlan planForm(const FingerprintStats<Key> & stats)
     FormPlan plan;
     if constexpr (tracks_bounds<Key, Hashes>)
     {
+        /// Dense fingerprints take a bitmap, which wins over the hash table: a lookup tests one bit, and
+        /// probes in key order read the bitmap in order.
+        if (bitmapPaysFor(stats.min, stats.max, stats.estimated_distinct))
+        {
+            plan.kind = FormPlan::Kind::Bitmap;
+            return plan;
+        }
         plan.narrow = sizeof(Key) > sizeof(UInt32)
             && PartitionedHashSet<Key, UInt32, Hashes>::cellsHold(stats.min, stats.max);
     }

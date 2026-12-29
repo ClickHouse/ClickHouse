@@ -18,7 +18,7 @@
 namespace DB
 {
 
-/// Whether the streams track the smallest and the largest fingerprint. The bounds give the cells
+/// Whether the streams track the smallest and the largest fingerprint. The bounds give the bitmap, the cells
 /// of 4 bytes and the check of a probe against them. Only fingerprints of at most 8 bytes that are not hashes
 /// track them:
 /// - hashes span all the values;

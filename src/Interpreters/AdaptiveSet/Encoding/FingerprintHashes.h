@@ -16,8 +16,8 @@ namespace DB
 ///   recent keys of a stream (see `RecentKeysCache::laneOf`) and the home cell in a `PartitionedHashSet` (see
 ///   `PartitionedHashSet::homeOf`), so a route bucket owns one range of the cells. The filters in front of the
 ///   tables take all its bits.
-/// - `KeyHash`, the CRC that `hash` multiplies, for the local sets of the streams. A `HashSet` takes only
-///   the low bits of a hash, so it needs no multiplication.
+/// - `KeyHash`, the CRC that `hash` multiplies, for a `HashSet`: the local sets of the streams and the table of
+///   a small set. A `HashSet` takes only the low bits of a hash, so it needs no multiplication.
 template <typename Key>
 struct FixedSizeFingerprintHashes
 {

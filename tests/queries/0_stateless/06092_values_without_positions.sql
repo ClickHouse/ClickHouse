@@ -2,7 +2,7 @@
 -- subquery of an adaptive set, and the replicated column of an `ARRAY JOIN` under the radix partitioning of
 -- `uniqExact`, with and without rows of the nested column that no index references.
 
-SELECT 'constant key', count() FROM numbers(10) WHERE number IN (SELECT toUInt64(5) FROM numbers_mt(100000))
+SELECT 'constant key', count() FROM numbers(10) WHERE number IN (SELECT 5 FROM numbers_mt(100000))
 SETTINGS enable_adaptive_set = 1, max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 
 SELECT 'replicated', uniqExact(toString(number * 2)) FROM numbers_mt(100000) ARRAY JOIN range(10) AS a
