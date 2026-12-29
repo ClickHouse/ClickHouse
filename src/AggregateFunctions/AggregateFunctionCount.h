@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Columns/ColumnsCommon.h>
 #include <AggregateFunctions/AggregateFunctionCountData.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Common/assert_cast.h>

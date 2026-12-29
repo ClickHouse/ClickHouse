@@ -1160,6 +1160,16 @@ private:
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
+    /// Aggregates a batch by its `UInt8` keys. Returns false if the batch needs the general path.
+    [[nodiscard]] bool tryExecuteLookupTable8(
+        AggregatedDataWithUInt8Key & data,
+        const UInt8 * keys,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        AggregateFunctionInstruction * aggregate_instructions,
+        bool use_compiled_functions) const;
+
     /// The map methods' batch when the only aggregate is `count()`, kept in the hash table cell.
     template <bool prefetch, bool top_k, typename Method, typename State>
     void executeImplBatchSimpleCount(

@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/SingleValueData.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <IO/WriteHelpers.h>

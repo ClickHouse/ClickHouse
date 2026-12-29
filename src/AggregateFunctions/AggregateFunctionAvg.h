@@ -11,6 +11,7 @@
 #include <Functions/FunctionsRound.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/AggregateFunctionSum.h>
 
 #include "config.h"

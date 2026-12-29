@@ -15,6 +15,7 @@
 #include <base/getL2CacheSize.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionArray.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -2256,6 +2257,67 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
 }
 #endif
 
+bool Aggregator::tryExecuteLookupTable8(
+    AggregatedDataWithUInt8Key & data,
+    const UInt8 * keys,
+    Arena * aggregates_pool,
+    size_t row_begin,
+    size_t row_end,
+    AggregateFunctionInstruction * aggregate_instructions,
+    bool use_compiled_functions [[maybe_unused]]) const
+{
+    if (usesSimpleCount())
+    {
+        auto * cells = data.data();
+        for (size_t i = row_begin; i < row_end; ++i)
+            ++cells[keys[i]].getMapped().count();
+        return true;
+    }
+
+    for (const auto * inst = aggregate_instructions; inst->that; ++inst)
+        if (inst->offsets || inst->has_sparse_arguments)
+            return false;
+
+#if USE_EMBEDDED_COMPILER
+    /// The lookup tables use interpreted functions. The general path can run faster with compiled ones.
+    if (use_compiled_functions
+        && compiledFunctionsAreFasterThanLookupTables8(
+            compiled_aggregate_functions_holder->compiled_aggregate_functions.functions_count, keys, row_begin, row_end))
+        return false;
+#endif
+
+    const AggregateStateLookupTable8 table(data, [this, aggregates_pool] { return createAggregateStates(*aggregates_pool); });
+
+    /// Functions with small states such as `sum` and `count` can use temporary tables of states
+    /// (see `IAggregateFunctionDataHelperWithLookupTable8`). The others share one lookup per row.
+    PODArray<AggregateDataPtr> places;
+    for (auto * inst = aggregate_instructions; inst->that; ++inst)
+    {
+        if (inst->batch_that->hasAddBatchLookupTable8())
+        {
+            inst->batch_that->addBatchLookupTable8(
+                row_begin, row_end, table, inst->state_offset, keys, inst->batch_arguments, aggregates_pool);
+            continue;
+        }
+
+        if (places.empty())
+        {
+            places.resize(row_end);
+
+            /// Sorted input can give a whole block of one key. Comparing the keys to themselves
+            /// shifted by one row stops at the first difference.
+            const size_t num_rows = row_end - row_begin;
+            if (num_rows > 1 && 0 == memcmp(keys + row_begin, keys + row_begin + 1, num_rows - 1))
+                std::fill(places.begin() + row_begin, places.end(), table.getOrCreate(keys[row_begin]));
+            else
+                for (size_t i = row_begin; i < row_end; ++i)
+                    places[i] = table.getOrCreate(keys[i]);
+        }
+        addBatch(row_begin, row_end, inst, places.data(), aggregates_pool, /*all_places_are_non_null=*/true);
+    }
+    return true;
+}
+
 template <bool prefetch, bool top_k, typename Method, typename State>
 requires MapAggregationState<State>
 void NO_INLINE Aggregator::executeImplBatch(
@@ -2293,114 +2355,15 @@ void NO_INLINE Aggregator::executeImplBatch(
         }
     }
 
-    /// Optimization for special case when aggregating by 8bit key.
-    if constexpr (!top_k)
+    if constexpr (!top_k && std::is_same_v<Method, typename decltype(AggregatedDataVariants::key8)::element_type>)
     {
-        if (!no_more_keys)
-        {
-            if constexpr (std::is_same_v<Method, typename decltype(AggregatedDataVariants::key8)::element_type>)
-            {
-                if (!all_keys_are_const)
-                {
-                    if (is_simple_count)
-                    {
-                        const auto * key = state.getKeyData();
-                        UInt64 * map = reinterpret_cast<UInt64 *>(method.data.data());
-                        for (size_t i = row_begin; i < row_end; ++i)
-                            ++map[key[i]];
-                        return;
-                    }
-
-                    /// We use another method if there are aggregate functions with -Array combinator.
-                    bool has_arrays = false;
-                    for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
-                    {
-                        if (inst->offsets)
-                        {
-                            has_arrays = true;
-                            break;
-                        }
-                    }
-
-                    bool use_lookup_tables = !has_arrays && !hasSparseArguments(aggregate_instructions);
-
-#if USE_EMBEDDED_COMPILER
-                    /// The functions that add to the lookup tables are not compiled, so the code below never calls
-                    /// the compiled ones. The block goes the common way if they are faster.
-                    if (use_lookup_tables && use_compiled_functions
-                        && compiledFunctionsAreFasterThanLookupTables8(
-                            compiled_aggregate_functions_holder->compiled_aggregate_functions.functions_count,
-                            state.getKeyData(), row_begin, row_end))
-                        use_lookup_tables = false;
-#endif
-
-                    if (use_lookup_tables)
-                    {
-                        /// The hash table is a lookup table of the pointers to the states.
-                        AggregateDataPtr * map = reinterpret_cast<AggregateDataPtr *>(method.data.data());
-                        const UInt8 * key = state.getKeyData();
-
-                        auto create_states = [&](AggregateDataPtr & aggregate_data)
-                        {
-                            AggregateDataPtr place
-                                = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                            createAggregateStates(place);
-                            aggregate_data = place;
-                        };
-
-                        /// A few functions with small states (`sum`, `count`, ...) add the rows to temporary tables of states,
-                        /// see `IAggregateFunctionDataHelperWithLookupTable8`. The other functions get the states of the rows,
-                        /// as with the other types of keys. These states are found once for all such functions.
-                        PODArray<AggregateDataPtr> places;
-                        bool places_are_found = false;
-
-                        for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
-                        {
-                            if (inst->batch_that->hasAddBatchLookupTable8())
-                            {
-                                inst->batch_that->addBatchLookupTable8(
-                                    row_begin, row_end, map, inst->state_offset, create_states, key, inst->batch_arguments, aggregates_pool);
-                                continue;
-                            }
-
-                            if (!places_are_found)
-                            {
-                                places.resize(row_end);
-
-                                /// If all rows of the block have the same key (the data is sorted by the key),
-                                /// there is one state for all of them, and nothing to look up.
-                                /// The comparison of the keys with themselves, shifted by one row, stops at the first other key.
-                                const size_t num_rows = row_end - row_begin;
-                                if (num_rows > 1 && 0 == memcmp(key + row_begin, key + row_begin + 1, num_rows - 1))
-                                {
-                                    AggregateDataPtr & place = map[key[row_begin]];
-                                    if (!place)
-                                        create_states(place);
-                                    std::fill(places.begin() + row_begin, places.end(), place);
-                                }
-                                else
-                                {
-                                    for (size_t i = row_begin; i < row_end; ++i)
-                                    {
-                                        AggregateDataPtr & place = map[key[i]];
-                                        if (unlikely(!place))
-                                            create_states(place);
-                                        places[i] = place;
-                                    }
-                                }
-                                places_are_found = true;
-                            }
-
-                            addBatch(row_begin, row_end, inst, places.data(), aggregates_pool, /* all_places_are_non_null= */ true);
-                        }
-                        return;
-                    }
-                }
-            }
-        }
+        if (!no_more_keys && !all_keys_are_const
+            && tryExecuteLookupTable8(
+                method.data, state.getKeyData(), aggregates_pool, row_begin, row_end, aggregate_instructions, use_compiled_functions))
+            return;
     }
 
-    if (is_simple_count)
+    if (usesSimpleCount())
     {
         /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
         if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)

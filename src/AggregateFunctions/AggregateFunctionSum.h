@@ -13,6 +13,7 @@
 #include <Columns/ColumnVector.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 
 #include "config.h"
 #include <Common/TargetSpecific.h>

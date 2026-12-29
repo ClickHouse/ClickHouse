@@ -35,6 +35,7 @@ namespace DB
 {
 struct Settings;
 
+class AggregateStateLookupTable8;
 class Arena;
 class ReadBuffer;
 class WriteBuffer;
@@ -533,24 +534,18 @@ public:
         const UInt8 * null_map,
         Arena * arena) const = 0;
 
-    /** The case when the aggregation key is UInt8
-      * and pointers to aggregation states are stored in AggregateDataPtr[256] lookup table.
-      *
-      * Only a few functions have this method: the ones with small states that are cheap to update, such as `sum`,
-      * where it is a few times faster than `addBatch` (see `IAggregateFunctionDataHelperWithLookupTable8`).
-      * For any other function it would be one more copy of the loop over `add` for every type of the arguments,
-      * so the caller finds the states of the rows in the lookup table and calls `addBatchWithNonNullPlaces`,
-      * as with the other types of keys.
-      */
+    /// Some functions aggregate by a `UInt8` key directly in a lookup table. For small, cheap states
+    /// such as `sum`, this is a few times faster than `addBatch` (see
+    /// `IAggregateFunctionDataHelperWithLookupTable8`). For other functions, the caller looks up the
+    /// states once and calls `addBatchWithNonNullPlaces`, keeping one loop over `add` per argument type.
     [[nodiscard]] virtual bool hasAddBatchLookupTable8() const { return false; }
 
     /// Can be called only if `hasAddBatchLookupTable8` returns true.
     virtual void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,
-        AggregateDataPtr * places,
+        const AggregateStateLookupTable8 & table,
         size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
         const UInt8 * key,
         const IColumn ** columns,
         Arena * arena) const;
@@ -1173,141 +1168,6 @@ public:
     [[nodiscard]] size_t alignOfData() const override
     {
         return alignof(Data);
-    }
-};
-
-
-/** Adds `addBatchLookupTable8` to an aggregate function: the aggregation by an 8-bit key in temporary tables of states.
-  *
-  * The block is split into a few ranges of rows, and every range is added to its own temporary table of 256 states.
-  * The ranges are processed together, a row of every range in turn, so the updates of the state of one key
-  * do not have to wait for each other, and the state of a row is found without the indirection through the pointer to it.
-  * Then the tables are merged into the states of the keys, in the order of the ranges.
-  *
-  * For the functions like `sum`, `count` and `avg` it is 1.5 times faster than `addBatchWithNonNullPlaces`
-  * if the keys are random, and 3 times faster if the same key repeats in many consecutive rows.
-  * It gives nothing to the functions with large states, or with `add` that is not trivial.
-  * This method is generated for every instantiation of the function, so it is only for the functions where it matters:
-  * the other ones get the states of the rows from the caller, see `IAggregateFunction::hasAddBatchLookupTable8`.
-  *
-  * `Base` is the class to derive from: `IAggregateFunctionDataHelper<Data, Derived>` or its descendant.
-  */
-template <typename Data, typename Derived, typename Base = IAggregateFunctionDataHelper<Data, Derived>>
-class IAggregateFunctionDataHelperWithLookupTable8 : public Base
-{
-public:
-    using Base::Base;
-
-    /// There are a thousand temporary states, and they are created and merged without an arena,
-    /// so the states have to be small and to have the same size for all instances of the function.
-    [[nodiscard]] bool hasAddBatchLookupTable8() const final
-    {
-        const Derived & func = *static_cast<const Derived *>(this);
-        return sizeof(Data) <= max_size_of_state && !func.allocatesMemoryInArena() && func.sizeOfData() == sizeof(Data);
-    }
-
-    void addBatchLookupTable8(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const final
-    {
-        /// The size of the state is known at compile time, so the loops are not generated for large states.
-        if constexpr (sizeof(Data) <= max_size_of_state)
-        {
-            if (hasAddBatchLookupTable8())
-            {
-                addBatchLookupTable8Impl(row_begin, row_end, map, place_offset, init, key, columns);
-                return;
-            }
-        }
-
-        /// It throws an exception.
-        IAggregateFunction::addBatchLookupTable8(row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
-    }
-
-private:
-    static constexpr size_t max_size_of_state = 16;
-
-    /// A state like `SingleValueDataFixed` knows if a row was added to it, so it needs no separate flag.
-    static constexpr bool state_has_flag = requires(const Data & data) { data.has(); };
-
-    static bool hasRows(const Data & place, bool flag)
-    {
-        if constexpr (state_has_flag)
-            return place.has();
-        else
-            return flag;
-    }
-
-    void addBatchLookupTable8Impl(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        const std::function<void(AggregateDataPtr &)> & init,
-        const UInt8 * key,
-        const IColumn ** columns) const
-    {
-        const Derived & func = *static_cast<const Derived *>(this);
-
-        /// Will use UNROLL_COUNT number of lookup tables.
-
-        static constexpr size_t UNROLL_COUNT = 4;
-
-        std::unique_ptr<Data[]> places{new Data[256 * UNROLL_COUNT]};
-        bool has_data[256 * UNROLL_COUNT]{}; /// Separate flags array to avoid heavy initialization.
-
-        /// Table `j` gets the `j`-th of `UNROLL_COUNT` consecutive row ranges, so merging tables in order keeps row order.
-        size_t range_size = (row_end - row_begin) / UNROLL_COUNT;
-        for (size_t offset = 0; offset < range_size; ++offset)
-        {
-            for (size_t j = 0; j < UNROLL_COUNT; ++j)
-            {
-                size_t row = row_begin + j * range_size + offset;
-                size_t idx = j * 256 + key[row];
-                if constexpr (!state_has_flag)
-                {
-                    if (unlikely(!has_data[idx]))
-                        has_data[idx] = true;
-                }
-                func.add(reinterpret_cast<char *>(&places[idx]), columns, row, nullptr);
-            }
-        }
-
-        /// Merge data from every lookup table to the final destination.
-
-        for (size_t k = 0; k < 256; ++k)
-        {
-            for (size_t j = 0; j < UNROLL_COUNT; ++j)
-            {
-                size_t idx = j * 256 + k;
-                if (hasRows(places[idx], has_data[idx]))
-                {
-                    AggregateDataPtr & place = map[k];
-                    if (unlikely(!place))
-                        init(place);
-
-                    func.merge(place + place_offset, reinterpret_cast<const char *>(&places[idx]), nullptr);
-                }
-            }
-        }
-
-        /// Process tails and add directly to the final destination.
-
-        for (size_t i = row_begin + range_size * UNROLL_COUNT; i < row_end; ++i)
-        {
-            size_t k = key[i];
-            AggregateDataPtr & place = map[k];
-            if (unlikely(!place))
-                init(place);
-
-            func.add(place + place_offset, columns, i, nullptr);
-        }
     }
 };
 
