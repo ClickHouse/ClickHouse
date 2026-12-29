@@ -156,6 +156,10 @@ namespace Net
         void setPeerHostName(const std::string & hostName);
         /// Sets the peer's host name used for certificate validation.
 
+        void setServerNameIndication(const std::string & serverName);
+        /// Sends serverName as SNI instead of the peer's host name. A certificate is accepted if it names
+        /// serverName, or the peer's host name when serverName is a name under it.
+
         void bind(const SocketAddress& address, bool reuseAddress);
         /// Binds the socket to the given address
 
@@ -190,6 +194,10 @@ namespace Net
         /// Creates a SecureStreamSocket over an existing socket
         /// connection. The given StreamSocket must be connected.
         /// A SSL handshake will be performed.
+
+        static SecureStreamSocket
+        attach(const StreamSocket & streamSocket, const std::string & peerHostName, const std::string & serverNameIndication);
+        /// As above; a non-empty `serverNameIndication` is passed to `setServerNameIndication`.
 
         static SecureStreamSocket attach(const StreamSocket & streamSocket, const std::string & peerHostName, Context::Ptr pContext);
         /// Creates a SecureStreamSocket over an existing socket
