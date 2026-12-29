@@ -202,10 +202,8 @@ bool S3TablesCatalog::tryGetTableMetadata(
     if (need_credentials)
     {
         LOG_DEBUG(log, "S3 Tables: no vended credentials for {}.{}, injecting catalog IAM credentials", namespace_name, table_name);
-        auto aws_creds = credentials_provider->GetAWSCredentials();
         result.withStorageCredentials();
-        result.setStorageCredentials(std::make_shared<S3Credentials>(
-            aws_creds.GetAWSAccessKeyId(), aws_creds.GetAWSSecretKey(), aws_creds.GetSessionToken()));
+        result.setStorageCredentials(makeS3Credentials(credentials_provider->GetAWSCredentials()));
     }
 
     if (result.getEndpoint().empty())
@@ -232,6 +230,14 @@ bool S3TablesCatalog::tryGetTableMetadata(
     }
 
     return true;
+}
+
+std::shared_ptr<IStorageCredentials> S3TablesCatalog::fetchVendedCredentials(const DB::StorageID & storage_id) const
+{
+    auto vended = std::dynamic_pointer_cast<S3Credentials>(RestCatalog::fetchVendedCredentials(storage_id));
+    if (vended && !vended->isEmpty())
+        return vended;
+    return makeS3Credentials(credentials_provider->GetAWSCredentials());
 }
 
 void S3TablesCatalog::dropTable(const String & namespace_name, const String & table_name, bool delete_data) const

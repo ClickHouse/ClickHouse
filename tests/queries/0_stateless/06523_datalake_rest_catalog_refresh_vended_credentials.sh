@@ -3,7 +3,8 @@
 # Tag no-fasttest: the DataLakeCatalog database engine needs the USE_AVRO build option.
 
 # The storage rejects the credentials that an Iceberg REST catalog vended as expired in the middle of an INSERT: the S3 client gets
-# new ones from the catalog and uploads the file again. If the catalog has no new ones, the INSERT fails with the error of the storage.
+# new ones from the catalog and uploads the file again. If the catalog has no new ones, the INSERT fails.
+# If the catalog tells the expiration, the credentials are replaced ahead of it in a long INSERT, so the storage rejects nothing.
 # The credentials are S3 keys, or an OAuth token for GCS.
 # The mock is the catalog and the object storage. The upload of the first data file expires the credentials `old`.
 
@@ -16,7 +17,7 @@ rm -f "$FIFO"
 mkfifo "$FIFO"
 
 python3 - "$FIFO" <<'PYTHON' &
-import json, sys, threading
+import json, sys, threading, time
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -27,12 +28,16 @@ lock = threading.Lock()
 class Table:
     """A table of the namespace with the same name, so that every case has its own state."""
 
-    def __init__(self, name, gcs=False, refuse_new=False):
+    def __init__(self, name, gcs=False, refuse_new=False, short_lived=False):
         self.location = f"s3://bucket/{name}/t"
         self.gcs = gcs
         self.refuse_new = refuse_new
         self.expired = False
+        # Every load of the table gives new credentials, named after their expiration, 1 s later. The storage accepts them for
+        # 2 s more, so that a slow request does not fail.
+        self.short_lived = short_lived
         self.data_uploads = []
+        self.rejected = 0
         self.version = 0
         self.metadata = {
             "format-version": 2, "table-uuid": "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e", "location": self.location,
@@ -67,13 +72,19 @@ class Table:
         config = {}
         if not (self.expired and self.refuse_new):
             name = "new" if self.expired else "old"
+            if self.short_lived:
+                name = str(int(time.time() * 1000) + 1000)
             config = {"gcs.oauth2.token": name} if self.gcs else {
                 "s3.access-key-id": name, "s3.secret-access-key": "secret", "s3.session-token": "token"}
+            if self.short_lived:
+                config["gcs.oauth2.token-expires-at" if self.gcs else "s3.session-token-expires-at-ms"] = name
         return {"metadata-location": self.metadata_location, "metadata": self.metadata, "config": config}
 
 
 objects = {}
-tables = {"s3": Table("s3"), "gcs": Table("gcs", gcs=True), "refused": Table("refused", refuse_new=True)}
+tables = {"s3": Table("s3"), "gcs": Table("gcs", gcs=True), "refused": Table("refused", refuse_new=True),
+          "s3_expiration": Table("s3_expiration", short_lived=True),
+          "gcs_expiration": Table("gcs_expiration", gcs=True, short_lived=True)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -99,6 +110,8 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             if parts[0] == "uploads":
                 return self.reply(200, " ".join(tables[parts[1]].data_uploads).encode())
+            if parts[0] == "rejected":
+                return self.reply(200, str(tables[parts[1]].rejected).encode())
             if parts[0] == "v1":
                 return self.catalog_request(parts[1:], body)
             self.storage_request("/".join(parts), parse_qs(url.query), body)
@@ -123,7 +136,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "PUT" and "/data/" in path:
             table.data_uploads.append(key)
             table.expired = True
-        if key != ("new" if table.expired else "old"):
+        if table.short_lived:
+            accepted = time.time() * 1000 < int(key) + 2000
+        else:
+            accepted = key == ("new" if table.expired else "old")
+        if not accepted:
+            table.rejected += 1
             return self.s3_error(401, "AuthenticationRequired") if table.gcs else self.s3_error(400, "ExpiredToken")
         if self.command == "PUT":
             objects[path] = body
@@ -164,11 +182,30 @@ function insert()
         SET allow_database_iceberg = 1, allow_insert_into_iceberg = 1;
         CREATE DATABASE lake ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/v1')
         SETTINGS catalog_type = 'rest', warehouse = 'warehouse', storage_endpoint = 'http://127.0.0.1:${PORT}/bucket';
-        INSERT INTO lake.\`$1.t\` SELECT number FROM numbers(10);
+        INSERT INTO lake.\`$1.t\` SELECT number FROM numbers(10) ${2:-};
         SELECT count(), sum(x) FROM lake.\`$1.t\`" 2>&1
+}
+
+function insert_and_show_uploads()
+{
+    insert "$1"
     echo "credentials of the data uploads: $(${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/uploads/$1")"
 }
 
-insert s3
-insert gcs
-insert refused | grep -oE '^-- .*|ExpiredToken|^credentials of the data uploads:.*' | uniq
+function insert_slowly_and_show_rejected()
+{
+    # 4 s, longer than the storage accepts the credentials that the query starts with.
+    insert "$1" "WHERE sleepEachRow(0.4) = 0 SETTINGS max_block_size = 5"
+    echo "rejected requests: $(${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/rejected/$1")"
+}
+
+insert_and_show_uploads s3
+insert_and_show_uploads gcs
+insert_and_show_uploads refused | grep -oE '^-- .*|Cannot refresh the temporary credentials that the storage rejected: the source gave [a-z ]*credentials|^credentials of the data uploads:.*' | uniq
+
+insert_slowly_and_show_rejected gcs_expiration > "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.gcs" &
+GCS_PID=$!
+insert_slowly_and_show_rejected s3_expiration
+wait $GCS_PID
+cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.gcs"
+rm "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.gcs"

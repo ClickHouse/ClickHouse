@@ -17,6 +17,7 @@
 #include <Databases/DataLake/RestCatalog.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
+#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
@@ -2695,7 +2696,16 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             static constexpr auto access_key_id_str = "s3.access-key-id";
             static constexpr auto secret_access_key_str = "s3.secret-access-key";
             static constexpr auto session_token_str = "s3.session-token";
+            static constexpr auto gcs_token_expires_at_str = "gcs.oauth2.token-expires-at";
+            static constexpr auto session_token_expires_at_ms_str = "s3.session-token-expires-at-ms";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
+
+            const auto get_expiration = [&](const std::string & name) -> std::optional<std::chrono::system_clock::time_point>
+            {
+                if (object->isNull(name))
+                    return std::nullopt;
+                return parseCredentialsExpiration(object->get(name).convert<String>(), log);
+            };
 
             String gcs_token;
             if (object->has(gcs_token_str))
@@ -2703,7 +2713,7 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             if (!gcs_token.empty())
             {
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
-                return {std::make_shared<GCSCredentials>(gcs_token), ""};
+                return {std::make_shared<GCSCredentials>(gcs_token, get_expiration(gcs_token_expires_at_str)), ""};
             }
 
             std::string access_key_id;
@@ -2720,7 +2730,10 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
                 storage_endpoint = object->get(storage_endpoint_str).extract<String>();
 
             LOG_DEBUG(log, "get tokens for location {}", location);
-            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token), storage_endpoint};
+            return {
+                std::make_shared<S3Credentials>(
+                    access_key_id, secret_access_key, session_token, get_expiration(session_token_expires_at_ms_str)),
+                storage_endpoint};
         }
         case StorageType::Azure:
         {

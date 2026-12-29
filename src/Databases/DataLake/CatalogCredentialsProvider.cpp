@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 #include <IO/S3/RefreshableCredentialsProvider.h>
+#include <aws/core/utils/DateTime.h>
 #endif
 
 namespace DB::ErrorCodes
@@ -33,10 +34,21 @@ std::shared_ptr<Credentials> fetchCredentials(const std::function<std::shared_pt
 
 Aws::Auth::AWSCredentials toAWSCredentials(const S3Credentials & credentials)
 {
-    return Aws::Auth::AWSCredentials(
+    Aws::Auth::AWSCredentials result(
         Aws::String(credentials.getAccessKeyId()),
         Aws::String(credentials.getSecretAccessKey()),
         Aws::String(credentials.getSessionToken()));
+    if (const auto expiration = credentials.getExpiration())
+        result.SetExpiration(Aws::Utils::DateTime(*expiration));
+    return result;
+}
+
+DB::S3::GCSToken toGCSToken(const GCSCredentials & credentials)
+{
+    DB::S3::GCSToken result{.token = DB::SecretString(credentials.getToken())};
+    if (const auto expiration = credentials.getExpiration())
+        result.expiration = *expiration;
+    return result;
 }
 
 }
@@ -62,17 +74,26 @@ CredentialsProviderPtr makeCredentialsProvider(
     if (const auto * initial_token = dynamic_cast<const GCSCredentials *>(initial_credentials.get()))
     {
         return std::make_shared<DB::S3::GCSTokenCredentialsProvider>(
-            DB::SecretString(initial_token->getToken()),
-            [fetch_ = std::move(fetch)]() -> std::optional<DB::SecretString>
+            toGCSToken(*initial_token),
+            [fetch_ = std::move(fetch)]() -> std::optional<DB::S3::GCSToken>
             {
                 auto fetched = fetchCredentials<GCSCredentials>(fetch_);
                 if (!fetched)
                     return std::nullopt;
-                return DB::SecretString(fetched->getToken());
+                return toGCSToken(*fetched);
             });
     }
 
     return nullptr;
+}
+
+std::shared_ptr<S3Credentials> makeS3Credentials(const Aws::Auth::AWSCredentials & credentials)
+{
+    std::optional<std::chrono::system_clock::time_point> expiration = credentials.GetExpiration().UnderlyingTimestamp();
+    if (expiration == std::chrono::system_clock::time_point::max())
+        expiration.reset();
+    return std::make_shared<S3Credentials>(
+        credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken(), expiration);
 }
 
 #else

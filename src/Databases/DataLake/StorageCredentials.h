@@ -7,6 +7,9 @@
 #include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 #include <fmt/format.h>
 
+#include <chrono>
+#include <optional>
+
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -29,10 +32,12 @@ public:
     S3Credentials(
         std::string_view access_key_id_,
         std::string_view secret_access_key_,
-        std::string_view session_token_)
+        std::string_view session_token_,
+        std::optional<std::chrono::system_clock::time_point> expiration_ = {})
         : access_key_id(access_key_id_)
         , secret_access_key(secret_access_key_)
         , session_token(session_token_)
+        , expiration(expiration_)
     {}
 
     [[nodiscard]] bool isEmpty() const { return access_key_id.empty() || secret_access_key.empty(); }
@@ -57,17 +62,22 @@ public:
         return session_token;
     }
 
+    /// `std::nullopt` if the catalog did not say when the credentials expire.
+    [[nodiscard]] std::optional<std::chrono::system_clock::time_point> getExpiration() const { return expiration; }
+
 private:
     std::string access_key_id;
     DB::SecretString secret_access_key;
     DB::SecretString session_token;
+    std::optional<std::chrono::system_clock::time_point> expiration;
 };
 
 class GCSCredentials final : public IStorageCredentials
 {
 public:
-    explicit GCSCredentials(std::string_view oauth_token_)
+    explicit GCSCredentials(std::string_view oauth_token_, std::optional<std::chrono::system_clock::time_point> expiration_ = {})
         : oauth_token(oauth_token_)
+        , expiration(expiration_)
     {}
 
     void addCredentialsToEngineArgs(DB::ASTs & engine_args) const override
@@ -88,8 +98,12 @@ public:
 
     [[nodiscard]] std::string_view getToken() const { return oauth_token; }
 
+    /// `std::nullopt` if the catalog did not say when the token expires.
+    [[nodiscard]] std::optional<std::chrono::system_clock::time_point> getExpiration() const { return expiration; }
+
 private:
     DB::SecretString oauth_token;
+    std::optional<std::chrono::system_clock::time_point> expiration;
 };
 
 class AzureCredentials final : public IStorageCredentials

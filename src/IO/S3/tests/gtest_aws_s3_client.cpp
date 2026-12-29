@@ -3201,7 +3201,8 @@ TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshedOncePerRequest)
     EXPECT_EQ(denied.fetches, 1);
     EXPECT_EQ(denied.requests, 2);
     EXPECT_THROW(DB::S3::getObjectInfo(*client, denied.uri.bucket, denied.uri.key), DB::S3Exception);
-    EXPECT_EQ(denied.fetches, 2);
+    /// The credentials have just been replaced.
+    EXPECT_EQ(denied.fetches, 1);
     EXPECT_EQ(denied.requests, 4);
 
     RefreshableCredentialsTest missing("NoSuchKey", HTTPStatus::HTTP_NOT_FOUND, UNKNOWN_KEY);
@@ -3211,7 +3212,7 @@ TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshedOncePerRequest)
     EXPECT_EQ(missing.requests, 1);
 }
 
-/// The source has no new credentials: the current ones stay in use, and the error of S3 is reported.
+/// The source has no new credentials: the request fails without a repeat, and the current ones stay in use.
 TEST(IOTestAwsS3Client, RejectedCredentialsStayIfSourceHasNoNewOnes)
 {
     initializeFiberSchedulerForTests();
@@ -3219,7 +3220,8 @@ TEST(IOTestAwsS3Client, RejectedCredentialsStayIfSourceHasNoNewOnes)
     auto provider = std::make_shared<DB::S3::RefreshableCredentialsProvider>(
         Aws::Auth::AWSCredentials("first_access_key", "first_secret_key", "first_session_token"), [] { return std::nullopt; });
     auto client = test.createClient({.credentials_provider = provider});
-    EXPECT_THROW(doReadRequest(client, test.uri), DB::S3Exception);
+    EXPECT_THROW(doReadRequest(client, test.uri), DB::Exception);
+    EXPECT_EQ(test.requests, 1);
     EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "first_access_key");
 }
 
@@ -3231,11 +3233,11 @@ TEST(IOTestAwsS3Client, RejectedGCSTokenIsRefreshed)
     auto create_client = [&]
     {
         auto provider = std::make_shared<DB::S3::GCSTokenCredentialsProvider>(
-            DB::SecretString("first_token"),
-            [&]() -> std::optional<DB::SecretString>
+            DB::S3::GCSToken{.token = DB::SecretString("first_token")},
+            [&]() -> std::optional<DB::S3::GCSToken>
             {
                 ++test.fetches;
-                return DB::SecretString("refreshed_token");
+                return DB::S3::GCSToken{.token = DB::SecretString("refreshed_token")};
             });
         return test.createClient({.no_sign_request = true, .credentials_provider = provider});
     };

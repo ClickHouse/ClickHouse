@@ -3,8 +3,11 @@
 
 #if USE_PARQUET
 
+#include <chrono>
+#include <optional>
 #include <unordered_set>
 #include <Core/Types.h>
+#include <Common/Logger.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
@@ -24,6 +27,10 @@ Poco::JSON::Object::Ptr buildUnityCreateTableBody(
 
 /// The key is present and its value is not null or empty.
 bool hasValueAndItsNotNone(const std::string & value, const Poco::JSON::Object::Ptr & object);
+
+/// `expiration_time` of a response with temporary credentials.
+std::optional<std::chrono::system_clock::time_point>
+parseUnityCredentialsExpiration(const Poco::JSON::Object::Ptr & response, const LoggerPtr & log);
 
 /// `securable_kind` and `data_source_format` values that the Delta-only Unity catalog accepts.
 inline const std::unordered_set<std::string> UNITY_DELTA_SECURABLE_KINDS = {"TABLE_DELTA", "TABLE_DELTA_EXTERNAL"};

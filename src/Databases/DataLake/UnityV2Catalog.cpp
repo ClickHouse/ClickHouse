@@ -814,7 +814,8 @@ std::shared_ptr<IStorageCredentials> UnityV2Catalog::parseS3Credentials(const Po
     return std::make_shared<S3Credentials>(
         creds_object->get("access_key_id").extract<String>(),
         creds_object->get("secret_access_key").extract<String>(),
-        creds_object->get("session_token").extract<String>());
+        creds_object->get("session_token").extract<String>(),
+        parseUnityCredentialsExpiration(response, log));
 }
 
 std::shared_ptr<IStorageCredentials> UnityV2Catalog::parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const

@@ -526,9 +526,7 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 
     if (storage_type == StorageType::S3)
     {
-        auto credentials = credentials_provider->GetAWSCredentials();
-        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
-        metadata.setStorageCredentials(s3_creds);
+        metadata.setStorageCredentials(makeS3Credentials(credentials_provider->GetAWSCredentials()));
     }
     else
     {
@@ -542,16 +540,12 @@ CredentialsProviderPtr GlueCatalog::getCredentialsProvider(
 {
     /// The AWS SDK credentials provider chain (instance profile, STS assume-role, web-identity, etc.) refreshes its
     /// cached credentials internally before expiry, but `setCredentials` captures them once at table-load time.
-    /// So when S3 rejects the captured ones in a long query, the same chain is asked for the current ones.
+    /// So when the captured ones are about to expire, or S3 rejects them, the same chain is asked for the current ones.
     /// `self` keeps the catalog alive while the S3 client holds the provider.
     return makeCredentialsProvider(table_metadata.getStorageCredentials(), [this, self = shared_from_this(), storage_id]() -> std::shared_ptr<IStorageCredentials>
     {
-        LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
-        auto credentials = credentials_provider->GetAWSCredentials();
-        return std::make_shared<S3Credentials>(
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
-            credentials.GetSessionToken());
+        LOG_DEBUG(log, "Refreshing AWS credentials for {}", storage_id.getNameForLogs());
+        return makeS3Credentials(credentials_provider->GetAWSCredentials());
     });
 }
 

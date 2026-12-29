@@ -112,7 +112,7 @@ public:
         const DB::StorageID & storage_id, const TableMetadata & table_metadata) const override;
 
     /// Loads the table again to get new vended credentials. `nullptr` if the catalog gives none.
-    std::shared_ptr<IStorageCredentials> fetchVendedCredentials(const DB::StorageID & storage_id) const;
+    virtual std::shared_ptr<IStorageCredentials> fetchVendedCredentials(const DB::StorageID & storage_id) const;
 
     void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 

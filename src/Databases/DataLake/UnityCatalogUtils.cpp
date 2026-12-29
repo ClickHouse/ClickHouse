@@ -3,6 +3,7 @@
 #if USE_PARQUET
 
 #include <Common/Exception.h>
+#include <Databases/DataLake/Common.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
 #include <Poco/String.h>
@@ -118,6 +119,14 @@ Poco::JSON::Object::Ptr buildUnityCreateTableBody(
 bool hasValueAndItsNotNone(const std::string & value, const Poco::JSON::Object::Ptr & object)
 {
     return object->has(value) && !object->isNull(value) && !object->get(value).isEmpty();
+}
+
+std::optional<std::chrono::system_clock::time_point>
+parseUnityCredentialsExpiration(const Poco::JSON::Object::Ptr & response, const LoggerPtr & log)
+{
+    if (!hasValueAndItsNotNone("expiration_time", response))
+        return std::nullopt;
+    return parseCredentialsExpiration(response->get("expiration_time").convert<String>(), log);
 }
 
 bool isUnityDeltaTable(const Poco::JSON::Object::Ptr & table_json)

@@ -2549,7 +2549,7 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
     refresh_log_count = int(
         node.query(
             "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Refreshing AWS credentials%after expired token%' "
+            "WHERE message LIKE '%Refreshing AWS credentials for%' "
             "AND event_time >= now() - INTERVAL 5 MINUTE"
         ).strip()
     )

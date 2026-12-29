@@ -9,6 +9,7 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/StorageCredentials.h>
 #include <IO/HTTPCommon.h>
 #include <Interpreters/Context.h>
 
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -465,6 +467,21 @@ public:
                 response,
                 R"({"metadata-location":"s3://bucket/snapshots_table/metadata/v1.metadata.json",)"
                 R"("metadata":{"table-uuid":"22222222-3333-4444-5555-666666666666","location":"s3://bucket/snapshots_table"}})");
+            return;
+        }
+
+        /// Vended credentials with their expiration.
+        const std::map<std::string, std::string> credentials_configs{
+            {"expiring_keys", R"("s3.access-key-id":"key","s3.secret-access-key":"secret","s3.session-token-expires-at-ms":"1800000000123")"},
+            {"invalid_expiration", R"("s3.access-key-id":"key","s3.secret-access-key":"secret","s3.session-token-expires-at-ms":"soon")"},
+            {"expiring_token", R"("gcs.oauth2.token":"token","gcs.oauth2.token-expires-at":"1800000000123")"}};
+        if (const auto it = credentials_configs.find(path.substr(path.rfind('/') + 1)); it != credentials_configs.end())
+        {
+            writeJSON(
+                response,
+                R"({"metadata-location":"s3://bucket/t/metadata/v1.metadata.json",)"
+                R"("metadata":{"table-uuid":"44444444-5555-6666-7777-888888888888","location":"s3://bucket/t"},"config":{)"
+                + it->second + "}}");
             return;
         }
 
@@ -935,6 +952,34 @@ TEST(RestCatalog, LoadTableSendsNoSnapshotsParameterByDefault)
     EXPECT_EQ(metadata.getLocation(), "s3://bucket/snapshots_table");
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 1u);
     EXPECT_EQ(counters.load_table_refs.load(), 0u);
+}
+
+/// Both the load of the table and the refresh give the expiration. An invalid one is ignored, and the credentials are used.
+TEST(RestCatalog, VendedCredentialsHaveExpiration)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    const auto check = [&]<typename Credentials>(const std::string & table, std::optional<std::chrono::system_clock::time_point> expected)
+    {
+        SCOPED_TRACE(table);
+        auto metadata = TableMetadata().withLocation().withStorageCredentials();
+        EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", table, metadata));
+        const auto loaded = std::dynamic_pointer_cast<Credentials>(metadata.getStorageCredentials());
+        ASSERT_TRUE(loaded);
+        EXPECT_EQ(loaded->getExpiration(), expected);
+
+        const auto refreshed
+            = std::dynamic_pointer_cast<Credentials>(catalog->fetchVendedCredentials(DB::StorageID("db", "namespace." + table)));
+        ASSERT_TRUE(refreshed);
+        EXPECT_EQ(refreshed->getExpiration(), expected);
+    };
+    const std::chrono::system_clock::time_point expiration{std::chrono::milliseconds(1800000000123)};
+    check.operator()<DataLake::S3Credentials>("expiring_keys", expiration);
+    check.operator()<DataLake::S3Credentials>("invalid_expiration", std::nullopt);
+    check.operator()<DataLake::GCSCredentials>("expiring_token", expiration);
 }
 
 TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)

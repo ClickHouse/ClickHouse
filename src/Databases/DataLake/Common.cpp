@@ -22,11 +22,13 @@
 #include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 
 #include <Common/checkStackSize.h>
+#include <Common/logger_useful.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
 #include <cctype>
+#include <charconv>
 
 namespace DB::ErrorCodes
 {
@@ -248,6 +250,23 @@ std::pair<std::string, std::string> parseTableName(const std::string & name)
     if (!result)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
     return *result;
+}
+
+std::optional<std::chrono::system_clock::time_point> parseCredentialsExpiration(std::string_view milliseconds, const LoggerPtr & log)
+{
+    using TimePoint = std::chrono::system_clock::time_point;
+    /// Larger values do not fit into `TimePoint`.
+    static constexpr Int64 max_value = std::chrono::duration_cast<std::chrono::milliseconds>(TimePoint::duration::max()).count();
+
+    Int64 value = 0;
+    const auto * end = milliseconds.data() + milliseconds.size();
+    const auto [parsed_end, error] = std::from_chars(milliseconds.data(), end, value);
+    if (error != std::errc{} || parsed_end != end || value <= 0 || value >= max_value)
+    {
+        LOG_WARNING(log, "Ignoring the invalid expiration of the vended credentials: '{}'", milliseconds);
+        return std::nullopt;
+    }
+    return TimePoint(std::chrono::milliseconds(value));
 }
 
 void rewriteS3CredentialArguments(DB::ASTs & engine_args)

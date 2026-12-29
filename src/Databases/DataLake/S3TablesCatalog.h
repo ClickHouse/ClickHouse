@@ -46,6 +46,9 @@ public:
         const std::string & table_name,
         TableMetadata & result) const override;
 
+    /// The IAM credentials of the catalog if it vends none, as in `tryGetTableMetadata`.
+    std::shared_ptr<IStorageCredentials> fetchVendedCredentials(const DB::StorageID & storage_id) const override;
+
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
 protected:
