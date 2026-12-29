@@ -14,6 +14,7 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
+#include <Poco/DOM/DOMBuilder.h>
 #include <Poco/SAX/InputSource.h>
 #include <Poco/XML/FileInput.h>
 #include <Poco/XML/XMLWriter.h>
@@ -56,6 +57,7 @@ namespace ErrorCodes
 {
     extern const int FILE_DOESNT_EXIST;
     extern const int CANNOT_LOAD_CONFIG;
+    extern const int TOO_DEEP_RECURSION;
 #if USE_SSL
     extern const int BAD_ARGUMENTS;
 #endif
@@ -146,7 +148,7 @@ ConfigProcessor::ConfigProcessor(
 
 [[clang::no_destroy]] static std::unordered_map<std::string, std::string_view> embedded_configs;
 
-void ConfigProcessor::registerEmbeddedConfig(std::string name, std::string_view content)
+void ConfigProcessor::registerEmbeddedConfig(const std::string & name, std::string_view content)
 {
     embedded_configs[name] = content;
 }
@@ -240,6 +242,15 @@ static void deleteAttributesRecursive(Node * root)
     }
 }
 
+static size_t getMaxDepth(const Node * node)
+{
+    size_t max_depth = 0;
+    for (const Node * child = node->firstChild(); child; child = child->nextSibling())
+        if (child->nodeType() == Node::ELEMENT_NODE)
+            max_depth = std::max(max_depth, getMaxDepth(child) + 1);
+    return max_depth;
+}
+
 static void mergeAttributes(Element & config_element, Element & with_element)
 {
     auto * with_element_attributes = with_element.attributes();
@@ -286,8 +297,15 @@ Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, check for valid characters [0-9a-fA-F] and length");
     }
 
+    if (encrypted_value.size() < ICompressionCodec::getHeaderSize())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, it is shorter than the header of the codec");
+
+    UInt32 decrypted_size = codec.readDecompressedBlockSize(encrypted_value.data());
+    if (decrypted_size > encrypted_value.size() - ICompressionCodec::getHeaderSize())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, the declared size is larger than the value");
+
     Poco::XML::XMLString decrypted_value;
-    decrypted_value.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
+    decrypted_value.resize(decrypted_size);
     codec.decompress(encrypted_value.data(), static_cast<UInt32>(encrypted_value.size()), decrypted_value.data());
     return decrypted_value;
 }
@@ -491,7 +509,8 @@ void ConfigProcessor::doIncludesRecursive(
     Node * node,
     zkutil::ZooKeeperNodeCache * zk_node_cache,
     const Coordination::EventPtr & zk_changed_event,
-    std::unordered_set<std::string> * contributing_zk_paths)
+    std::unordered_set<std::string> * contributing_zk_paths,
+    size_t depth)
 {
     if (node->nodeType() == Node::TEXT_NODE)
     {
@@ -514,6 +533,12 @@ void ConfigProcessor::doIncludesRecursive(
 
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
+
+    /// An element is visited again after each of its substitutions, so the recursion can be deeper than the document.
+    if (depth >= 2 * DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "Elements and substitutions are nested deeper than {} levels at element <{}>, probably a substitution includes itself",
+            2 * DOMBuilder::MAX_DEPTH, node->nodeName());
 
     std::map<std::string, const Node *> attr_nodes;
     NamedNodeMapPtr attributes = node->attributes();
@@ -625,7 +650,8 @@ void ConfigProcessor::doIncludesRecursive(
                 for (Node * attr = from_attrs->item(0); attr; attr = next_attr)
                 {
                     next_attr = attr->nextSibling();
-                    element.setAttributeNode(dynamic_cast<Attr *>(config->importNode(attr, true)));
+                    NodePtr new_attr = config->importNode(attr, true);
+                    element.setAttributeNode(dynamic_cast<Attr *>(new_attr.get()));
                 }
 
                 included_something = true;
@@ -754,7 +780,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (included_something)
         doIncludesRecursive(
             config, include_from, substitutions, throw_on_bad_incl,
-            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths);
+            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
     else
     {
         NodeListPtr children = node->childNodes();
@@ -764,7 +790,7 @@ void ConfigProcessor::doIncludesRecursive(
             next_child = child->nextSibling();
             doIncludesRecursive(
                 config, include_from, substitutions, throw_on_bad_incl,
-                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths);
+                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
         }
     }
 }
@@ -1032,6 +1058,11 @@ void ConfigProcessor::processIncludes(
     doIncludesRecursive(
         config, include_from, substitutions, throw_on_bad_incl, dom_parser, log,
         getRootNode(config.get()), zk_node_cache, zk_changed_event, contributing_zk_paths);
+
+    /// The preprocessed configuration is read back with the same limit.
+    if (getMaxDepth(config.get()) > DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "The configuration has more than {} nested elements after substitutions", DOMBuilder::MAX_DEPTH);
 }
 
 ConfigProcessor::LoadedConfig ConfigProcessor::loadConfig(bool allow_zk_includes, bool is_config_changed)
@@ -1112,10 +1143,22 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         if (preprocessed_path.empty())
         {
             fs::path preprocessed_configs_path("preprocessed_configs/");
+            /// The name of the preprocessed file: the path of the config, relative to the directory of the main
+            /// config if it is under it, made a single name.
             auto new_path = loaded_config.config_path;
+#if defined(OS_WINDOWS)
+            /// `main_config_path` has `/` there as well, while the path of the config is as it was given.
+            std::replace(new_path.begin(), new_path.end(), '\\', '/');
+#endif
             if (new_path.starts_with(main_config_path))
                 new_path.erase(0, main_config_path.size());
             std::replace(new_path.begin(), new_path.end(), '/', '_');
+#if defined(OS_WINDOWS)
+            /// The colon of a drive. With it or with a backslash left in the name, the name is still a path, and an
+            /// absolute one (`D:/dir/config.xml`) replaces the directory that it is appended to below: the
+            /// preprocessed config was written over the config itself.
+            std::replace(new_path.begin(), new_path.end(), ':', '_');
+#endif
 
             /// If we have config file in YAML format, the preprocessed config will inherit .yaml extension
             /// but will contain config in XML format, so some tools like clickhouse extract-from-config won't work

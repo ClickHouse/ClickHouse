@@ -103,15 +103,6 @@ std::pair<std::string_view, std::string_view> getColumnAndSubcolumnPair(std::str
         boost::join(storage_columns, ", "));
 }
 
-std::optional<std::pair<std::string_view, std::string_view>> tryGetColumnAndSubcolumnPair(
-    std::string_view name, const std::function<bool(std::string_view)> & is_column)
-{
-    for (auto pair : getAllColumnAndSubcolumnPairs(name))
-        if (is_column(pair.first))
-            return pair;
-    return std::nullopt;
-}
-
 std::string_view getColumnFromSubcolumn(std::string_view name, const NameSet & storage_columns)
 {
     return getColumnAndSubcolumnPair(name, storage_columns).first;
@@ -442,7 +433,9 @@ static ColumnPtr reconstructTupleColumnImpl(const DataTypePtr & data_type, const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "flattened_idx out of range in reconstructTupleColumns");
     }
-    return flattened_columns[flattened_idx++];
+    const size_t idx = flattened_idx;
+    ++flattened_idx;
+    return flattened_columns[idx];
 }
 
 /// Reconstruct tuple columns: input header and flattened columns, return a new vector with tuples reconstructed
@@ -745,19 +738,20 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
         return *column;
     }
 
-    const ColumnWithTypeAndName * root = nullptr;
-    const auto nested_names = Nested::tryGetColumnAndSubcolumnPair(column_name, [&](std::string_view name)
-    {
-        root = block.findByName(name, case_insentive);
-        return root != nullptr;
-    });
-    if (!nested_names)
-        return {};
-    const String subcolumn_name(nested_names->second);
+    /// The shortest prefix that names a column of the block with this subcolumn is the root.
+    for (const auto & [root_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        if (const auto * root = block.findByName(String(root_name), case_insentive))
+            if (auto column = extractSubcolumn(*root, String(subcolumn_name), column_name, name_in_block))
+                return column;
+    return {};
+}
 
-    const auto & subcolumns = subcolumnsOf(*root);
+std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractSubcolumn(
+    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & column_name, String * name_in_block)
+{
+    const auto & subcolumns = subcolumnsOf(root);
     if (!subcolumns.complete)
-        return resolveSubcolumn(*root, subcolumn_name, column_name, name_in_block);
+        return resolveSubcolumn(root, subcolumn_name, column_name, name_in_block);
 
     /// A spelling that is itself a subcolumn name resolves to it, as it does in
     /// `IDataType::getSubcolumnData`; only one that names none is matched case-insensitively.
@@ -777,7 +771,7 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
 
     const auto subcolumn_data = ISerialization::createFromPath(it->second, it->second.size());
     if (name_in_block)
-        *name_in_block = Nested::concatenateName(root->name, it->first);
+        *name_in_block = Nested::concatenateName(root.name, it->first);
     return ColumnWithTypeAndName{subcolumn_data.column, subcolumn_data.type, column_name};
 }
 

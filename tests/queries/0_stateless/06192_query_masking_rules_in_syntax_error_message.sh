@@ -14,4 +14,6 @@ $CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" --data-binary "SELECT * FRM t WHERE x = T
 $CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" --data-binary "SELECT * FRM t WHERE x = TOPSECRET'TOPSECRET' AND y = 'a'" 2>&1 | grep -o 'Syntax error.*Expected'
 
 # Without a match of the rule the secrets are hidden as usual.
-$CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" --data-binary "SELECT * FRM t WHERE x = TOPSECRET'qwerty'" 2>&1 | grep -o 'Syntax error.*Expected'
+# Do not use the word `TOPSECRET` here: the unmasked part of the excerpt goes to `system.errors`,
+# and `00956_sensitive_data_masking` running in parallel checks that no error message contains it.
+$CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" --data-binary "SELECT * FRM t WHERE x = NOTSECRET'qwerty'" 2>&1 | grep -o 'Syntax error.*Expected'
