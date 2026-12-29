@@ -27,19 +27,16 @@ INSERT INTO t_sorted SELECT number, number, if(number < 300, 0, number), intDiv(
 SET max_threads = 1, max_block_size = 5;
 
 SELECT 'one group has the least values';
-SELECT k FROM t_sorted ORDER BY k LIMIT 1 BY g LIMIT 10;
-
-SELECT 'threshold skips marks';
-SELECT k FROM t_sorted ORDER BY k LIMIT 1 BY g LIMIT 10 FORMAT Null SETTINGS log_comment = '06100_limit_1_by';
-SELECT k FROM t_sorted ORDER BY k LIMIT 2 BY h LIMIT 5 FORMAT Null SETTINGS log_comment = '06100_limit_2_by';
-
-SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, read_rows < 1000 FROM system.query_log
-WHERE current_database = currentDatabase() AND log_comment LIKE '06100_limit_%_by' AND type = 'QueryFinish'
-ORDER BY log_comment;
+SELECT k FROM t_sorted ORDER BY k LIMIT 1 BY g LIMIT 10 SETTINGS log_comment = '06100_limit_1_by';
 
 SELECT 'two rows of each group';
-SELECT k FROM t_sorted ORDER BY k LIMIT 2 BY h LIMIT 5;
+SELECT k FROM t_sorted ORDER BY k LIMIT 2 BY h LIMIT 5 SETTINGS log_comment = '06100_limit_2_by';
+
+SELECT 'threshold skips marks';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, read_rows < 1000 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment IN ('06100_limit_1_by', '06100_limit_2_by') AND type = 'QueryFinish'
+ORDER BY log_comment;
 
 SELECT 'group is not a column of the sort';
 SELECT k FROM t_sorted ORDER BY k LIMIT 1 BY g % 7 LIMIT 3;

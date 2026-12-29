@@ -9,15 +9,15 @@ one group has the least values
 306
 307
 308
-threshold skips marks
-06100_limit_1_by	1
-06100_limit_2_by	1
 two rows of each group
 0
 1
 100
 101
 200
+threshold skips marks
+06100_limit_1_by	1
+06100_limit_2_by	1
 group is not a column of the sort
 0
 300
