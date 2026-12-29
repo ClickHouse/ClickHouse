@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/Set.h>
 #include <Processors/IProcessor.h>
 
 #include <memory>
@@ -43,7 +42,6 @@ public:
     static StatePtr createState(
         SetAndKeyPtr set_and_key,
         PreparedSetsCachePtr prepared_sets_cache,
-        SetSpillSettings spill_settings,
         bool recoverable_build,
         size_t num_streams,
         size_t max_build_workers,

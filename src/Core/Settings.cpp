@@ -4591,7 +4591,7 @@ See [IN in external memory](/reference/statements/in#in-in-external-memory).
     DECLARE(Bool, enable_adaptive_set, false, R"(
 Builds the set of `IN` with a subquery on the threads that read it. It applies to fixed-size keys packed into 4, 8, 16 or 32 bytes.
 The threads remove repeated keys and build the hash table in parallel, one partition at a time.
-The ordinary build handles sets with automatic or workload spilling enabled.
+The parallel build keeps the set in memory and ignores `max_bytes_before_external_set` and `max_bytes_ratio_before_external_set`.
 )", 0, \
         {"27.1", false, false, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
     \
