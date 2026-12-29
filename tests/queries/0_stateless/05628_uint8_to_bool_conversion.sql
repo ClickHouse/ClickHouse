@@ -170,3 +170,8 @@ SELECT 'Set operations';
 -- A set operation compares the bytes without a conversion, also when it runs as a join.
 SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT materialize(2::UInt8))), (SELECT count() FROM (SELECT true AS x EXCEPT DISTINCT SELECT materialize(2::UInt8))) SETTINGS rewrite_intersect_except_distinct_to_join = 1;
 SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT materialize(2::UInt8))), (SELECT count() FROM (SELECT true AS x EXCEPT DISTINCT SELECT materialize(2::UInt8))) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
+
+DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
+DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, legacy;
+DROP TABLE pending, flags, flags_saf, keyed, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, vsrc, vdst;
+DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;
