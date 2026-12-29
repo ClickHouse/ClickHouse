@@ -1164,6 +1164,13 @@ def test_catalog_managed_delta_table(started_cluster):
         f"SELECT count() FROM {full_name} SETTINGS delta_lake_snapshot_version = 2"
     ) == "3\n"
 
+    # A commit must be ratified by the catalog, which the writer does not do: nothing is written.
+    for write_settings in ["", " SETTINGS allow_delta_lake_writes = 1"]:
+        assert "NOT_IMPLEMENTED" in node.query_and_get_error(
+            f"INSERT INTO {full_name}{write_settings} VALUES (100, 'row 100', 'new')"
+        )
+    assert node.query(f"SELECT count(), max(id) FROM {full_name}") == "5\t4\n"
+
     assert "NOT_IMPLEMENTED" in node.query_and_get_error(
         f"SELECT count() FROM {full_name}"
         " SETTINGS delta_lake_snapshot_start_version = 1, delta_lake_snapshot_end_version = 2"

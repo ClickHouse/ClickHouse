@@ -246,9 +246,6 @@ struct DeltaCatalogCommits
     std::vector<DeltaCatalogCommit> commits;
 };
 
-/// Fetches the current `DeltaCatalogCommits` of one table. Called on every snapshot refresh.
-using DeltaCatalogCommitsProvider = std::function<DeltaCatalogCommits()>;
-
 /// Base class for catalog implementation.
 /// Used for communication with the catalog.
 class ICatalog : public std::enable_shared_from_this<ICatalog>
@@ -396,13 +393,9 @@ public:
         return std::nullopt;
     }
 
-    /// For a catalog-managed Delta table (see `TableMetadata::isDeltaCatalogManaged`), returns a provider of the
-    /// catalog's latest commits. Returns `nullptr` if the catalog does not manage commits of the table.
-    virtual DeltaCatalogCommitsProvider getDeltaCatalogCommitsProvider(
-        const std::string & /*namespace_name*/, const std::string & /*table_name*/, const TableMetadata & /*table_metadata*/) const
-    {
-        return nullptr;
-    }
+    /// The commits that the catalog ratified for a catalog-managed Delta table (see `TableMetadata::isDeltaCatalogManaged`),
+    /// including those not published to `_delta_log` yet. Only a catalog that marks tables as catalog-managed implements it.
+    virtual DeltaCatalogCommits getDeltaCatalogCommits(const std::string & namespace_name, const std::string & table_name) const;
 
     /// Result of `prepareSettingsChanges`: the new catalog state built off to the side,
     /// ready to be published by `commitSettingsChanges`.

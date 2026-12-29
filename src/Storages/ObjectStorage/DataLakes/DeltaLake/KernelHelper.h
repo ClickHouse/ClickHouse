@@ -62,12 +62,12 @@ public:
 
     /// Set for a catalog-managed Delta table (`catalogManaged` table feature): every snapshot is built
     /// with the catalog's unpublished commits as the log tail, bounded by the catalog's latest version.
-    void setCatalogCommitsProvider(DataLake::DeltaCatalogCommitsProvider provider) { catalog_commits_provider = std::move(provider); }
+    void setCatalogCommits(DataLake::DeltaCatalogCommits commits) { catalog_commits = std::move(commits); }
 
-    [[nodiscard]] bool isCatalogManaged() const { return static_cast<bool>(catalog_commits_provider); }
+    [[nodiscard]] bool isCatalogManaged() const { return catalog_commits.has_value(); }
 
-    /// Fetches the catalog's latest commits; returns `std::nullopt` for a table that is not catalog-managed.
-    [[nodiscard]] std::optional<DataLake::DeltaCatalogCommits> getCatalogCommits() const;
+    /// The catalog's commits; `std::nullopt` for a table that is not catalog-managed.
+    [[nodiscard]] const std::optional<DataLake::DeltaCatalogCommits> & getCatalogCommits() const { return catalog_commits; }
 
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
     virtual void prepareForTableCreation() const {}
@@ -86,7 +86,7 @@ protected:
 
 private:
     DB::ObjectStoragePtr read_object_storage;
-    DataLake::DeltaCatalogCommitsProvider catalog_commits_provider;
+    std::optional<DataLake::DeltaCatalogCommits> catalog_commits;
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;

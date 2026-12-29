@@ -77,6 +77,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
@@ -85,6 +86,8 @@
 namespace ProfileEvents
 {
     extern const Event DatabaseTablesEnumerated;
+    extern const Event DeltaLakeCatalogCommitsRequests;
+    extern const Event DeltaLakeCatalogCommitsRequestMicroseconds;
 }
 
 namespace DB
@@ -1661,9 +1664,16 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     /// no table structure in table definition AST.
     StorageObjectStorageConfiguration::initialize(*configuration, args, context_copy, /* with_table_structure */false);
 
-    /// A catalog-managed Delta table must be read with the commits that only the catalog knows about.
-    configuration->delta_catalog_commits_provider
-        = catalog->getDeltaCatalogCommitsProvider(namespace_name, table_name, table_metadata);
+    /// A catalog-managed Delta table must be read with the commits that only the catalog knows about. They are fetched
+    /// once, for the query that looks the table up, so that all of its reads see the same version of the table.
+    /// A lightweight lookup does not read the table, so it does not fetch them.
+    if (table_metadata.isDeltaCatalogManaged() && !lightweight)
+    {
+        ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequests);
+        Stopwatch watch;
+        configuration->delta_catalog_commits = catalog->getDeltaCatalogCommits(namespace_name, table_name);
+        ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequestMicroseconds, watch.elapsedMicroseconds());
+    }
 
 #if USE_HDFS
     if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))

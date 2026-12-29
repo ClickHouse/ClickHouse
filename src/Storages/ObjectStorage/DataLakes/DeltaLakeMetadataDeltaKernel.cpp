@@ -349,7 +349,7 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
                 return std::make_shared<DeltaLake::NativeTableSnapshot>(std::move(segment), kernel_helper, object_storage, context, log);
             });
         }
-        else if (auto catalog_commits = kernel_helper->getCatalogCommits())
+        else if (const auto & catalog_commits = kernel_helper->getCatalogCommits())
         {
             /// A catalog-managed table: the catalog knows the latest version, so an unchanged table
             /// reuses its cached snapshot without listing `_delta_log` in the object storage.
@@ -902,6 +902,11 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage_, context);
+    /// A commit to a catalog-managed table must be ratified by the catalog, which the writer does not do yet.
+    if (kernel_helper->isCatalogManaged())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Writing to a catalog-managed Delta table (the `catalogManaged` table feature) is not supported");
     if (!context->getSettingsRef()[Setting::allow_delta_lake_writes])
     {
         throw Exception(

@@ -1258,10 +1258,14 @@ namespace
 /// The location of a staged commit of a catalog-managed table: `{table location}/_delta_log/_staged_commits/{file name}`.
 std::string getStagedCommitLocation(std::string_view table_location, std::string_view file_name)
 {
-    std::string location(table_location);
-    if (!location.ends_with('/'))
+    constexpr std::string_view staged_commits_directory = "_delta_log/_staged_commits/";
+    const bool needs_slash = !table_location.ends_with('/');
+    std::string location;
+    location.reserve(table_location.size() + needs_slash + staged_commits_directory.size() + file_name.size());
+    location += table_location;
+    if (needs_slash)
         location += '/';
-    location += "_delta_log/_staged_commits/";
+    location += staged_commits_directory;
     location += file_name;
     return location;
 }
@@ -1328,7 +1332,7 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     /// A catalog-managed table: its latest commits may be known only to the catalog. Pass them to the
     /// kernel as the log tail and bound the snapshot by the catalog's latest version, as the Delta
     /// protocol requires for the `catalogManaged` table feature.
-    auto catalog_commits = helper_.getCatalogCommits();
+    const auto & catalog_commits = helper_.getCatalogCommits();
     if (!catalog_commits)
     {
         /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor

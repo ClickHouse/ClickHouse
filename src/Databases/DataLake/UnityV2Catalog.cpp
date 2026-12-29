@@ -1097,14 +1097,6 @@ DeltaCatalogCommits UnityV2Catalog::getDeltaCatalogCommits(const std::string & s
         json.extract<Poco::JSON::Object::Ptr>(), fmt::format("{}.{}.{}", warehouse, schema_name, table_name));
 }
 
-DeltaCatalogCommitsProvider UnityV2Catalog::getDeltaCatalogCommitsProvider(
-    const std::string & schema_name, const std::string & table_name, const TableMetadata & table_metadata) const
-{
-    if (!table_metadata.isDeltaCatalogManaged())
-        return nullptr;
-    return makeDeltaCatalogCommitsProvider<UnityV2Catalog>(*this, schema_name, table_name);
-}
-
 }
 
 #endif

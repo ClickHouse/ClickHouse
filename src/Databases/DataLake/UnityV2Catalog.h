@@ -88,13 +88,8 @@ public:
     ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
         const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
 
-    /// Catalog-managed Delta tables only: the provider asks the Unity Delta-Tables API for the
-    /// commits that the catalog ratified but has not published to `_delta_log` yet.
-    DeltaCatalogCommitsProvider getDeltaCatalogCommitsProvider(
-        const std::string & schema_name, const std::string & table_name, const TableMetadata & table_metadata) const override;
-
     /// Reads `delta/v1/catalogs/{warehouse}/schemas/{schema}/tables/{table}`.
-    DeltaCatalogCommits getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const;
+    DeltaCatalogCommits getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const override;
 
     /// Delta tables only: Iceberg tables get write credentials from the Iceberg REST catalog.
     ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;
