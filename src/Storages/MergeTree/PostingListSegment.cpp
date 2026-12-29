@@ -228,24 +228,14 @@ PostingListSegmentWeights readPostingListSegmentWeights(MergeTreeReaderStream & 
     stream.getDataBuffer()->readStrict(reinterpret_cast<char *>(weights.buffer.data()), segment.weights_bytes);
 
     /// The weights blocks have no index: their offsets follow from the sizes of the blocks.
-    std::span<const std::byte> blocks(reinterpret_cast<const std::byte *>(weights.buffer.data()), segment.weights_bytes - arrays_bytes);
-    size_t offset = 0;
+    const std::span<const std::byte> blocks(reinterpret_cast<const std::byte *>(weights.buffer.data()), segment.weights_bytes - arrays_bytes);
+    const size_t blocks_bytes = weights_codec->calculateBlockOffsets(blocks, segment.doc_count, weights.block_offsets);
 
-    for (size_t block_idx = 0; block_idx < segment.block_count; ++block_idx)
-    {
-        size_t count = IPostingListBlockCodec::BLOCK_SIZE;
-        if (block_idx == segment.block_count - 1 && segment.tail_size > 0)
-            count = segment.tail_size;
-
-        weights.block_offsets[block_idx] = offset;
-        offset += weights_codec->skipBlock(blocks, count);
-    }
-
-    if (!blocks.empty())
+    if (blocks_bytes != blocks.size())
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted posting list segment: {} bytes are left after the weights blocks of {} row ids",
-            blocks.size(), segment.doc_count);
+            blocks.size() - blocks_bytes, segment.doc_count);
     }
 
     return weights;
