@@ -664,8 +664,10 @@ class Runner:
                 for label, hint in HostMetricsCollector.classify(host_metrics):
                     result.set_label(label, hint=hint)
             if host_metrics.get("oom_kill"):
-                job_relevant = cls._attach_oom_evidence(
-                    result, int(host_metrics["oom_kill"])
+                oom_should_fail = cls._attach_oom_evidence(
+                    result,
+                    int(host_metrics["oom_kill"]),
+                    allow_oom_process_re=(getattr(job, "ext", None) or {}).get("allow_oom_process_re"),
                 )
                 # A job-relevant OOM kill fails the job, regardless of exit code:
                 # "exit 0 despite an OOM" is exactly the silent failure we're
@@ -678,8 +680,10 @@ class Runner:
                 # an unrelated co-tenant - e.g. a host security sensor hitting
                 # its own cgroup limit - still bumps it; _attach_oom_evidence
                 # reads the kernel log and returns False for such kills so they
-                # are surfaced as a warning without failing the job.)
-                if job_relevant and (not result.is_completed() or result.is_ok()):
+                # are surfaced as a warning without failing the job.) A job that
+                # declares ext["allow_oom_process_re"] and whose every OOM victim matches it
+                # keeps its own verdict (see _attach_oom_evidence).
+                if oom_should_fail and (not result.is_completed() or result.is_ok()):
                     result.set_status(Result.Status.ERROR)
         if exit_code != 0:
             if not result.is_completed():
@@ -753,8 +757,40 @@ class Runner:
                 return True  # a memcg kill we do not recognize as a co-tenant
         return False  # every OOM kill was an ignored co-tenant cgroup
 
+    @staticmethod
+    def _oom_victim_comms(kernel_log):
+        """The comm (process) names the kernel OOM killer took, from both the
+        ``oom-kill:...,task=<comm>`` and ``Killed process N (<comm>)`` lines."""
+        comms = set()
+        for line in kernel_log.splitlines():
+            m = re.search(r"\btask=([^,\s]+)", line)
+            if m:
+                comms.add(m.group(1))
+            m = re.search(r"Killed process\s+\d+\s+\(([^)]+)\)", line)
+            if m:
+                comms.add(m.group(1))
+        return comms
+
+    @staticmethod
+    def _oom_all_victims_allowed(comms, allow_oom_process_re):
+        """True if every OOM victim comm is tolerated by ``allow_oom_process_re`` (a regex,
+        a list of regexes, or ``True``/``"*"`` for any). Fails closed on no
+        identifiable victim or an unparseable pattern."""
+        if not comms:
+            return False
+        if allow_oom_process_re is True or allow_oom_process_re == "*":
+            return True
+        patterns = allow_oom_process_re if isinstance(allow_oom_process_re, (list, tuple)) else [allow_oom_process_re]
+        compiled = []
+        for p in patterns:
+            try:
+                compiled.append(re.compile(p))
+            except re.error:
+                return False
+        return all(any(rx.search(c) for rx in compiled) for c in comms)
+
     @classmethod
-    def _attach_oom_evidence(cls, result, oom_kill_count):
+    def _attach_oom_evidence(cls, result, oom_kill_count, allow_oom_process_re=None):
         """Surface a kernel OOM kill that fired during the job.
 
         The host-metrics collector saw ``/proc/vmstat`` ``oom_kill`` increase
@@ -767,7 +803,8 @@ class Runner:
         root) and a journald backend; a miss just omits the attachment.
 
         Returns ``True`` if the kill should fail the job, ``False`` if it was an
-        unrelated co-tenant (see ``_oom_kill_is_job_relevant``).
+        unrelated co-tenant (see ``_oom_kill_is_job_relevant``) or every victim is
+        tolerated by the job's ``allow_oom_process_re`` pattern.
         """
         try:
             metrics = (result.ext or {}).get("metrics") or {}
@@ -802,16 +839,29 @@ class Runner:
             if "Killed process" in line:
                 killed = line.split("Killed process", 1)[1].strip()
         job_relevant = cls._oom_kill_is_job_relevant(kernel_log)
-        if job_relevant:
-            msg = (
-                f"Runner OOM: the kernel OOM killer fired {oom_kill_count}x during "
-                f"this job — likely why it was killed or went unresponsive."
-                f"{peak}" + (f" Killed process {killed}." if killed else "")
+        tolerated = bool(
+            job_relevant
+            and allow_oom_process_re
+            and cls._oom_all_victims_allowed(
+                cls._oom_victim_comms(kernel_log), allow_oom_process_re
             )
-        else:
+        )
+        if not job_relevant:
             msg = (
                 f"Kernel OOM killer fired {oom_kill_count}x during this job in an "
                 f"unrelated co-tenant cgroup — not counted as a job failure."
+                f"{peak}" + (f" Killed process {killed}." if killed else "")
+            )
+        elif tolerated:
+            msg = (
+                f"Kernel OOM killer fired {oom_kill_count}x during this job; every "
+                f"victim matches the job's allow_oom_process_re, so the job's own verdict "
+                f"stands.{peak}" + (f" Killed process {killed}." if killed else "")
+            )
+        else:
+            msg = (
+                f"Runner OOM: the kernel OOM killer fired {oom_kill_count}x during "
+                f"this job — likely why it was killed or went unresponsive."
                 f"{peak}" + (f" Killed process {killed}." if killed else "")
             )
         result.add_warning(msg)
@@ -841,7 +891,7 @@ class Runner:
                 result.set_files([oom_file], strict=False)
             except OSError as e:
                 print(f"WARNING: could not write OOM kernel log: {e}")
-        return job_relevant
+        return job_relevant and not tolerated
 
     def _run(
         self,

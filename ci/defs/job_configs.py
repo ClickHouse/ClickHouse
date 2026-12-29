@@ -1981,6 +1981,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2048,6 +2053,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2101,6 +2111,10 @@ class JobConfigs:
         name=JobNames.LACASADELDOLOR,
         runs_on=[],  # from parametrize()
         command="python3 ./ci/jobs/lacasadeldolor_job.py",
+        # Shares ast_fuzzer_job's analyzer, which accepts a sanitizer ClickHouse
+        # process exiting 137 (shadow memory exhausts the cgroup); keep that
+        # verdict instead of promoting the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/integration",

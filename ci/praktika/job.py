@@ -158,6 +158,16 @@ class Job:
         # the native jobs exist. Empty for a plain single-predecessor attach.
         job_chain_links: List[tuple] = field(default_factory=list)
 
+        # Free-form per-job extension bag for opt-in behaviours the framework reads
+        # but that are not worth a dedicated field. Recognised keys:
+        #   "allow_oom_process_re": a regex (or list of regexes) matched against the comm of
+        #     each OOM-killed process; when every job-relevant OOM victim matches,
+        #     the runner keeps the job's own verdict instead of promoting it to
+        #     ERROR. `True`/"*" tolerates any process. For jobs that expect a
+        #     cgroup OOM (e.g. sanitizer fuzzers whose shadow memory blows the
+        #     cgroup independently of the server's own limit).
+        ext: dict = field(default_factory=dict)
+
         def __post_init__(self):
             # `enable_gh_auth` pre-authenticates `gh` before the job command
             # starts, which recreates exactly the credential exposure that
