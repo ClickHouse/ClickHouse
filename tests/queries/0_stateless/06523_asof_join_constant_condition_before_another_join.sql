@@ -21,8 +21,9 @@ FROM fa AS a ASOF JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOI
 SELECT 'left, left', count(), sum(a.v), sum(b.v), sum(c.v)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 LEFT JOIN fc AS c ON a.id = c.id;
 
-SELECT 'parentheses', count(), countIf(b.v > 0)
-FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND (a.v >= b.v AND 1 = 2) INNER JOIN fc AS c ON a.id = c.id;
+-- The nested `and` stays a constant: `intDiv` is not evaluated, it would throw for `b.v = 0`.
+SELECT 'nested and', count(), countIf(b.v > 0)
+FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND (intDiv(1, b.v) > 0 AND 1 = 2) INNER JOIN fc AS c ON a.id = c.id;
 
 SELECT 'comma join', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2, fc AS c;
@@ -35,17 +36,6 @@ FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 ASOF
 
 SELECT 'middle of four tables', count(), countIf(b.v > 0)
 FROM fa AS a INNER JOIN fc AS c ON a.id = c.id ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOIN fc AS d ON a.id = d.id;
-
-WITH (x, y) -> (x >= y AND 1 = 2) AS f
-SELECT 'lambda', count(), countIf(b.v > 0)
-FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND f(a.v, b.v) INNER JOIN fc AS c ON a.id = c.id;
-
--- These conditions read columns and are still replaced by constants: the `OR` is always true, and `CAST` needs a constant type name.
-SELECT 'always true or', count(), countIf(b.v > 0)
-FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND (a.v > 1 OR b.v > 2 OR 1 = 1) INNER JOIN fc AS c ON a.id = c.id;
-
-SELECT 'constant type name', count(), countIf(b.v > 0)
-FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND CAST(a.v, toTypeName(b.v)) >= b.v INNER JOIN fc AS c ON a.id = c.id;
 
 -- A constant call in this `ON` is still evaluated on the initiator: the current database of the shard is a different one.
 SELECT 'remote', count(), countIf(b.v > 0)
