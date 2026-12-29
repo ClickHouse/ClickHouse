@@ -427,6 +427,8 @@ struct ReplaceRegexpImpl
                 if (common::addOverflow(new_size, instructions.replacementSizeBound(match_length, capture_starts, capture_ends), new_size))
                     throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The result of a regular expression replacement is too large");
                 res_data.reserve(new_size);
+                /// The unused capacity is not accessible under ASan, so the size is set before the writes and corrected after them.
+                res_data.resize_assume_reserved(new_size);
                 char * out = reinterpret_cast<char *>(res_data.data() + res_offset);
                 memcpySmallAllowReadWriteOverflow15(out, haystack_data + copy_pos, bytes_to_copy);
                 out += bytes_to_copy;
