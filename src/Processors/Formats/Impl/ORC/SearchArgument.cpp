@@ -419,11 +419,26 @@ TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics 
                 break;
             const auto & lower = stats.string_statistics->getLowerBound();
             const auto & upper = stats.string_statistics->getUpperBound();
-            /// The ORC C++ writer uses strncmp, so bytes after a NUL can invalidate either bound.
-            if (!lower || !upper || lower->contains('\0') || upper->contains('\0'))
+            if (!lower || !upper)
                 break;
+
+            /// The ORC C++ writer compares with strncmp. Enclose every possible suffix after
+            /// the first NUL, even when the stored extrema coincide. This only widens the
+            /// bounds, so it also works for truncated statistics and negated predicates.
+            const auto lower_nul = lower->find('\0');
+            const auto upper_nul = upper->find('\0');
+            std::string widened_lower;
+            std::string widened_upper;
+            if (lower_nul != std::string::npos)
+                widened_lower.assign(*lower, 0, lower_nul);
+            if (upper_nul != std::string::npos)
+            {
+                widened_upper.assign(*upper, 0, upper_nul);
+                widened_upper.push_back('\x01');
+            }
             result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
-                *lower, *upper, has_null);
+                lower_nul == std::string::npos ? *lower : widened_lower,
+                upper_nul == std::string::npos ? *upper : widened_upper, has_null);
             break;
         }
         case PredicateDataType::DATE:
