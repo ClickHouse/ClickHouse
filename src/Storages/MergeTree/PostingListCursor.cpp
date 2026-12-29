@@ -78,18 +78,40 @@ PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_)
     : is_embedded(true)
     , shared_values(std::move(shared_values_))
 {
-    if (!shared_values || shared_values->empty())
+    /// Iterate directly over the shared, immutable, pre-flattened array.
+    if (shared_values)
+        setEmbeddedValues({shared_values->data(), shared_values->size()});
+    else
+        is_valid = false;
+}
+
+PostingListCursor::PostingListCursor(std::span<const UInt32> row_ids)
+    : is_embedded(true)
+{
+    if (row_ids.size() > std::size(decoded_values))
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list without a block index has {} row ids, the maximum is {}",
+            row_ids.size(), std::size(decoded_values));
+
+    std::ranges::copy(row_ids, decoded_values);
+    setEmbeddedValues({decoded_values, row_ids.size()});
+}
+
+void PostingListCursor::setEmbeddedValues(std::span<const UInt32> values)
+{
+    chassert(is_embedded);
+    chassert(std::ranges::is_sorted(values));
+
+    if (values.empty())
     {
         is_valid = false;
         return;
     }
 
-    chassert(std::ranges::is_sorted(*shared_values));
-    /// Iterate directly over the shared, immutable, pre-flattened array.
-    decoded_count = shared_values->size();
-    decoded_values_ptr = shared_values->data();
+    decoded_count = values.size();
+    decoded_values_ptr = values.data();
 
-    double span = static_cast<double>(shared_values->back()) - static_cast<double>(shared_values->front()) + 1.0;
+    double span = static_cast<double>(values.back()) - static_cast<double>(values.front()) + 1.0;
     density_val = span > 0.0 ? static_cast<double>(decoded_count) / span : 0.0;
 }
 
@@ -561,9 +583,8 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
 
     /// Dense shortcut: if every row in the range is in the posting list,
     /// pad the entire clipped region at once without binary search.
-    chassert(shared_values != nullptr);
-    size_t embedded_begin = static_cast<UInt64>(shared_values->front());
-    size_t embedded_end = static_cast<UInt64>(shared_values->back());
+    size_t embedded_begin = decoded_values_ptr[0];
+    size_t embedded_end = decoded_values_ptr[decoded_count - 1];
     size_t range_span = embedded_end - embedded_begin + 1;
 
     if (decoded_count == range_span)

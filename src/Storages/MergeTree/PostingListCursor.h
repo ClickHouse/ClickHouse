@@ -155,6 +155,12 @@ public:
     }
 
 protected:
+    /// Short posting list of at most one packed block, copied into `decoded_values`.
+    explicit PostingListCursor(std::span<const UInt32> row_ids);
+
+    /// Makes `values` the only decoded block of an embedded cursor. The cursor does not own them.
+    void setEmbeddedValues(std::span<const UInt32> values);
+
     /// Point `current_segment` at the `segment_idx`-th segment (from the cache or `buildPostingSegment`)
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
     /// Virtual so that `PostingListScoringCursor` also prepares the weights of the segment.
@@ -207,9 +213,8 @@ protected:
     /// Set for the shared-array cursor: the postings are read from this shared, immutable, sorted array.
     PaddedPODArrayPtr shared_values;
 
-    /// Decoded doc_ids of the current packed block. Used as a scratch buffer when
-    /// iterating compressed posting lists; `decoded_values_ptr` is then redirected to
-    /// point at this buffer.
+    /// Decoded doc_ids of the current packed block, or all doc_ids of a short posting list.
+    /// `decoded_values_ptr` then points at this buffer.
     /// For shared-array cursors, `decoded_values_ptr` instead points directly
     /// into `shared_values`, avoiding a copy and supporting arrays larger than a block.
     alignas(16) uint32_t decoded_values[IPostingListBlockCodec::BLOCK_SIZE]{};

@@ -5,12 +5,11 @@
 #include <Storages/MergeTree/TextIndexDocLengthsReader.h>
 #include <Storages/MergeTree/BM25Kernel.h>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace DB
 {
-
-struct ScoringPostings;
 
 /// Scoring extension of `PostingListCursor`: also decodes per-block term frequencies and exposes
 /// the per-block / per-segment block-max upper-bound (UB) inputs for BM25 pruning (WAND / MaxScore).
@@ -26,8 +25,9 @@ public:
         TextIndexPostingsCache * postings_cache_ = nullptr,
         const String & index_id_for_cache_ = {});
 
-    /// Embedded cursor over already-decoded flat postings.
-    PostingListScoringCursor(std::shared_ptr<const ScoringPostings> scoring_postings_, const TextIndexDocLengthsReader * doc_lengths_);
+    /// Embedded cursor over a short posting list without a block index. It copies the row ids and their weights.
+    /// Empty `weights` mean that all of them are 1, as in a posting list that stores no weights.
+    PostingListScoringCursor(std::span<const UInt32> row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_);
 
     /// Exact term frequency of the current row.
     [[nodiscard]] UInt32 termFrequency() const;
@@ -76,8 +76,8 @@ private:
     /// Term frequencies of the current packed block, parallel to `decoded_values`.
     alignas(16) UInt32 decoded_tfs[IPostingListBlockCodec::BLOCK_SIZE]{};
 
-    /// Embedded-only: the flat postings (sorted row ids with their term frequencies) the cursor iterates.
-    std::shared_ptr<const ScoringPostings> embedded_scoring_postings;
+    /// Embedded-only: max saturating `(term frequency - 1)` of the posting list.
+    UInt8 embedded_max_tf_minus_one = 0;
 };
 
 /// A scoring cursor of one scoring token with its BM25 weight and cardinality.

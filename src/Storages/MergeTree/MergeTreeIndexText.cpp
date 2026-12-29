@@ -1393,7 +1393,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
     return postings;
 }
 
-ScoringPostingsPtr MergeTreeIndexGranuleText::readScoringPostings(
+std::pair<PostingListPtr, PODArrayPtr> MergeTreeIndexGranuleText::readPostingsWithWeights(
     MergeTreeIndexReaderStream & stream,
     MergeTreeIndexDeserializationState & state,
     const TokenPostingsInfo & token_info,
@@ -1403,27 +1403,38 @@ ScoringPostingsPtr MergeTreeIndexGranuleText::readScoringPostings(
     if (token_info.offsets.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed posting list of {} segments of a scoring token", token_info.offsets.size());
 
-    const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
-    const UInt64 offset_in_file = token_info.offsets.front();
+    if (!(token_info.header & PostingsSerialization::HasWeights))
+        return {readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches), nullptr};
 
-    const auto load_postings = [&]
+    const auto postings_cache = assert_cast<const MergeTreeIndexConditionText &>(*state.condition).postingsCache();
+    const UInt64 offset_in_file = token_info.offsets.front();
+    PostingListPtr postings;
+
+    /// The weights are stored right after the row ids, so both are read at once and cached.
+    const auto load_weights = [&]
     {
         ProfileEvents::increment(ProfileEvents::TextIndexReadPostings);
         stream.seekToMark({offset_in_file, 0});
 
-        auto postings = std::make_shared<ScoringPostings>();
-        postings_serialization.deserializeToArray(*stream.getDataBuffer(), token_info, 0, postings->row_ids, &postings->term_frequencies);
-        postings->calculateMaxTermFrequency();
-        return std::make_shared<TextIndexPostingsCacheCell>(ScoringPostingsPtr(std::move(postings)));
+        PaddedPODArray<UInt32> row_ids;
+        PaddedPODArray<UInt32> weights;
+        postings_serialization.deserializeToArray(*stream.getDataBuffer(), token_info, 0, row_ids, &weights);
+
+        postings = std::make_shared<PostingList>();
+        postings->addMany(row_ids.size(), row_ids.data());
+
+        const auto bitmap_key = TextIndexPostingsCache::hash(index_id_for_caches, offset_in_file, static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
+        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
+        return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<const PODArray<UInt32>>(weights.begin(), weights.end()));
     };
 
-    auto hash = TextIndexPostingsCache::hash(index_id_for_caches, offset_in_file, static_cast<UInt8>(TextIndexPostingsCacheKind::ScoringPostings));
-    auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    auto postings = std::get<ScoringPostingsPtr>(cell->value);
+    const auto weights_key = TextIndexPostingsCache::hash(index_id_for_caches, offset_in_file, static_cast<UInt8>(TextIndexPostingsCacheKind::RawWeights));
+    const auto weights_cell = postings_cache->getOrSet(weights_key, load_weights);
 
-    /// `deserializeToArray` checked the postings against the range of the token that built them, maybe another one.
-    token_info.checkSegmentRowRange(0, postings->row_ids.size(), postings->row_ids.front(), postings->row_ids.back());
-    return postings;
+    if (!postings)
+        postings = readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
+
+    return {std::move(postings), std::get<PODArrayPtr>(weights_cell->value)};
 }
 
 TextIndexTokensLookup lookupTextIndexTokens(
@@ -1602,10 +1613,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
         block_filter = analyzer->getPostingsBlockFilter(token, token_info);
 
     /// The scoring cursors of the reader need the weights of the token as well, so they are read here together with the row ids.
-    const bool is_scoring_token = state.index_read_task
+    const bool need_weights = (token_info.header & PostingsSerialization::HasWeights)
+        && state.index_read_task
         && state.index_read_task->scoring_tokens.contains(String(token));
 
-    if (!block_filter && !is_scoring_token)
+    if (!block_filter && !need_weights)
         return readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
 
     const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
@@ -1623,13 +1635,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
     }
 
     if (!has_block_index)
-    {
-        const auto scoring_postings = readScoringPostings(stream, state, token_info, postings_serialization, index_id_for_caches);
-        auto postings = std::make_shared<PostingList>();
-        postings->addMany(scoring_postings->row_ids.size(), scoring_postings->row_ids.data());
-        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
-        return postings;
-    }
+        return readPostingsWithWeights(stream, state, token_info, postings_serialization, index_id_for_caches).first;
 
     /// The compressed segment does not depend on the query, so it is cached under the same key as in `PostingListCursor::prepareSegment`.
     /// If it is cached, the token is read again, so the whole list is decoded once and cached for the next reads.
@@ -1653,7 +1659,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
 
     /// The stream is at the weights now, so reading them here saves the scoring cursors a separate read.
     /// They are cached under the same key as in `PostingListScoringCursor::prepareSegment`.
-    if (is_scoring_token && postings_scoring != TextIndexScoringKind::None)
+    if (need_weights)
     {
         const auto weights_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::SegmentWeights));
         postings_cache->getOrSet(weights_key, [&]

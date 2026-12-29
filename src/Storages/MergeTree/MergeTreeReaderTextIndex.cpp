@@ -432,17 +432,7 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
         if (token_info.embedded_postings.empty())
             return nullptr;
 
-        auto scoring_postings = std::make_shared<ScoringPostings>();
-        scoring_postings->row_ids.insert(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
-
-        /// Embedded postings without stored weights imply `tf == 1` for every row: with BM25 the weight is the term frequency.
-        if (token_info.embedded_weights.empty())
-            scoring_postings->term_frequencies.resize_fill(scoring_postings->row_ids.size(), 1u);
-        else
-            scoring_postings->term_frequencies.insert(token_info.embedded_weights.begin(), token_info.embedded_weights.end());
-
-        scoring_postings->calculateMaxTermFrequency();
-        return std::make_shared<PostingListScoringCursor>(std::move(scoring_postings), score_doc_lengths.get());
+        return std::make_shared<PostingListScoringCursor>(token_info.embedded_postings, token_info.embedded_weights, score_doc_lengths.get());
     }
 
     if (!postings_serialization.has_value())
@@ -455,9 +445,13 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
     /// Only a compressed posting list has a block index. An uncompressed one is short, so it is decoded in whole.
     if (!PostingsSerialization::hasBlockIndex(token_info))
     {
-        auto scoring_postings = MergeTreeIndexGranuleText::readScoringPostings(
+        const auto [postings, weights] = MergeTreeIndexGranuleText::readPostingsWithWeights(
             *stream_it->second, *deserialization_state, token_info, *postings_serialization, granule->getIndexIdForCaches());
-        return std::make_shared<PostingListScoringCursor>(std::move(scoring_postings), score_doc_lengths.get());
+
+        PaddedPODArray<UInt32> row_ids(postings->cardinality());
+        postings->toUint32Array(row_ids.data());
+        return std::make_shared<PostingListScoringCursor>(
+            row_ids, weights ? std::span<const UInt32>(*weights) : std::span<const UInt32>{}, score_doc_lengths.get());
     }
 
     return std::make_shared<PostingListScoringCursor>(

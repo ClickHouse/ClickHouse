@@ -133,24 +133,6 @@ struct MergeTreeIndexTextParams
 using PostingList = roaring::Roaring;
 using PostingListPtr = std::shared_ptr<PostingList>;
 
-/// Flat postings of a short uncompressed posting list decoded for BM25 scoring.
-/// Sorted row ids and per-row term frequencies (parallel arrays).
-struct ScoringPostings
-{
-    PaddedPODArray<UInt32> row_ids;
-    PaddedPODArray<UInt32> term_frequencies;
-    UInt8 max_tf_minus_one = 0;
-
-    void calculateMaxTermFrequency()
-    {
-        const UInt32 max_tf = term_frequencies.empty() ? 1u : *std::ranges::max_element(term_frequencies);
-        max_tf_minus_one = static_cast<UInt8>(std::min<UInt32>(255u, max_tf - 1u));
-    }
-};
-
-/// The decoded flat postings are immutable and shared between the postings cache and the scoring cursors.
-using ScoringPostingsPtr = std::shared_ptr<const ScoringPostings>;
-
 /// Builds per-row term frequencies of one token during the index build, parallel to the posting-list builder's
 /// buffered row ids. With BM25 scoring the term frequency is the weight, so the builder is created lazily
 /// on the token's first in-row repeat.
@@ -563,7 +545,6 @@ public:
     [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
     [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
-
     [[nodiscard]] const TextIndexScoringStats & getTextIndexScoringStats() const { return scoring_stats; }
 
     static PostingListPtr readPostingsBlock(
@@ -574,8 +555,9 @@ public:
         PostingsSerialization & postings_serialization,
         const String & index_id_for_caches);
 
-    /// Reads an uncompressed posting list with its term frequencies through the postings cache.
-    static ScoringPostingsPtr readScoringPostings(
+    /// Reads an uncompressed posting list with its weights through the postings cache, where they are separate entries.
+    /// The weights are null if the posting list stores none, which means that all of them are 1.
+    static std::pair<PostingListPtr, PODArrayPtr> readPostingsWithWeights(
         MergeTreeIndexReaderStream & stream,
         MergeTreeIndexDeserializationState & state,
         const TokenPostingsInfo & token_info,

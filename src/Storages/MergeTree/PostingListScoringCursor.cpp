@@ -34,19 +34,32 @@ PostingListScoringCursor::PostingListScoringCursor(
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: compressed posting list of a scoring index has no weights");
 }
 
-PostingListScoringCursor::PostingListScoringCursor(std::shared_ptr<const ScoringPostings> scoring_postings_, const TextIndexDocLengthsReader * doc_lengths_)
-    : PostingListCursor(PaddedPODArrayPtr(scoring_postings_, &scoring_postings_->row_ids))
+PostingListScoringCursor::PostingListScoringCursor(
+    std::span<const UInt32> row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_)
+    : PostingListCursor(row_ids)
     , doc_lengths(doc_lengths_)
-    , embedded_scoring_postings(std::move(scoring_postings_))
 {
     chassert(doc_lengths);
-    chassert(embedded_scoring_postings->term_frequencies.size() == decoded_count);
+
+    if (weights.empty())
+    {
+        std::fill_n(decoded_tfs, decoded_count, 1u);
+        return;
+    }
+
+    /// The row ids and the weights are cached separately, so they may have been read by different tokens.
+    if (weights.size() != decoded_count)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list has {} row ids and {} weights", decoded_count, weights.size());
+
+    std::ranges::copy(weights, decoded_tfs);
+    embedded_max_tf_minus_one = static_cast<UInt8>(std::min<UInt32>(255, std::ranges::max(weights) - 1));
 }
 
 UInt32 PostingListScoringCursor::termFrequency() const
 {
     chassert(index < decoded_count);
-    return is_embedded ? embedded_scoring_postings->term_frequencies[index] : decoded_tfs[index];
+    return decoded_tfs[index];
 }
 
 UInt8 PostingListScoringCursor::documentLengthByte() const
@@ -118,9 +131,7 @@ UInt8 PostingListScoringCursor::minDocumentLengthByte(size_t block_idx) const
 
 UInt8 PostingListScoringCursor::maxTermFrequencyMinusOne(size_t block_idx) const
 {
-    return is_embedded
-        ? embedded_scoring_postings->max_tf_minus_one
-        : current_weights->blockMaxWeightMinusOne(block_idx);
+    return is_embedded ? embedded_max_tf_minus_one : current_weights->blockMaxWeightMinusOne(block_idx);
 }
 
 UInt8 PostingListScoringCursor::segmentMinDocumentLengthByte() const
@@ -130,9 +141,7 @@ UInt8 PostingListScoringCursor::segmentMinDocumentLengthByte() const
 
 UInt8 PostingListScoringCursor::segmentMaxTermFrequencyMinusOne() const
 {
-    return is_embedded
-        ? embedded_scoring_postings->max_tf_minus_one
-        : current_segment->max_weight_minus_one;
+    return is_embedded ? embedded_max_tf_minus_one : current_segment->max_weight_minus_one;
 }
 
 Float32 PostingListScoringCursor::blockMaxScore(const BM25Weight & w) const
