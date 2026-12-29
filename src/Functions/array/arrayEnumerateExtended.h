@@ -224,7 +224,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         ColumnArray::OffsetsView offsets,
         const ColumnRawPtrs & columns,
         const Sizes & key_sizes,
-        [[maybe_unused]] std::optional<NullMapView> null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt32::Container & res_values) const
 {
     typename Method::Set indices;
@@ -246,7 +246,8 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
                 {
                     if ((*null_map)[j])
                     {
-                        res_values[j] = ++null_count;
+                        ++null_count;
+                        res_values[j] = null_count;
                         continue;
                     }
                 }
@@ -275,7 +276,10 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
                     if ((*null_map)[j])
                     {
                         if (!null_index)
-                            null_index = ++rank;
+                        {
+                            ++rank;
+                            null_index = rank;
+                        }
 
                         res_values[j] = null_index;
                         continue;
@@ -287,7 +291,8 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
 
                 if (!idx)
                 {
-                    idx = ++rank;
+                    ++rank;
+                    idx = rank;
                     emplace_result.setMapped(idx);
                 }
 
