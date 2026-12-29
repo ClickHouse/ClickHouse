@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-shared-merge-tree
 # Tag no-fasttest: the native GCS backend is not in the fast-test build.
+# Tag no-shared-merge-tree: the test counts the requests of the `MergeTree` backup path to custom disks, and the backup of
+# a `SharedMergeTree` table on the encrypted disk reads its data file once more.
 #
 # `BACKUP` of a table on a native GCS disk to an `S3(...)` destination of the same service, and `RESTORE` from it, copy
 # the files inside the service (`objects.rewrite`) instead of streaming them through the server.
