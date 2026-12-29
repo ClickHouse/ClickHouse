@@ -18,12 +18,13 @@ INNER ANY JOIN
 ) AS r ON l.k = r.k;
 
 -- Joins that set used flags while the flags exceed L2 defer each match until its prefetched flag arrives.
--- 1048577 right keys are the fewest that take 4194304 cells (4 MiB of flags) whether the table grows or is preallocated.
--- The right keys are not unique, and some left keys have no match. `l.m` and `r.m` tell matched rows from defaults.
--- Each 1000-row block on the left is one search batch, and several of them end between two rows of one key.
+-- A `serial` table is never preallocated: 600000 right keys grow it to 4194304 cells (4 MiB of flags).
+-- Every matched right key has two rows, and some left keys have no match. `l.m` and `r.m` tell matched rows from defaults.
+-- Each 1023-row block on the left is one search batch. Several of them end between two rows of one key, and the last one has
+-- only 11 matches, fewer than the 32 that can wait.
 -- The expected values on the right come from `GROUP BY` over both sides, without a join.
 SET join_use_nulls = 0, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
-SET max_block_size = 1000, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET max_block_size = 1023, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
 DROP VIEW IF EXISTS amac_left;
 DROP VIEW IF EXISTS amac_right;
@@ -35,9 +36,9 @@ SELECT number AS i, if(number < 8195, 31 * intDiv(number, 64) + number % 64 % 31
 FROM numbers(8200);
 
 CREATE VIEW amac_right AS
-SELECT number AS v, if(number < 1048577, number, number % 1048577 * 2048) AS id,
+SELECT number AS v, number % 600000 AS id,
     id * toUInt64(11400714819323198485) AS k, toUInt8(1) AS m
-FROM numbers(1048577 + 512)
+FROM numbers(608192)
 SETTINGS max_block_size = 65536;
 
 CREATE TABLE amac_expected ENGINE = Memory AS
