@@ -86,9 +86,8 @@ private:
      */
     DequeWithMemoryTracking<ReadWorkerPtr> read_workers;
 
-    /// Triggered when new data available.
-    /// `_any` because the waits use different mutexes (`worker_mutex` of the first worker in the queue):
-    /// on macOS `std::condition_variable` can fail such a wait with EINVAL and terminate.
+    /// Triggered when new data available
+    /// Successive waits use different mutexes, which `std::condition_variable` on macOS can reject with EINVAL.
     std::condition_variable_any next_condvar;
 
     std::mutex exception_mutex;
