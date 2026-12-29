@@ -1,5 +1,4 @@
 ---
-slug: /clickstack/observability/integration-examples/circleci
 title: 'Monitoring CircleCI with ClickHouse Observability'
 sidebarTitle: 'CircleCI'
 description: 'Send pipeline, workflow, job, and step traces from CircleCI to ClickHouse Observability over OTLP.'
@@ -63,4 +62,4 @@ Run a pipeline. When it finishes, open **Search** in ClickHouse Observability, s
 - **Nothing arrives.** Check that the protocol is `http` and that the endpoint ends in `/v1/traces`, then run a new pipeline.
 - **The header looks right, but nothing arrives.** Check that the value is `Bearer`, a space, and your API key, not `Bearer%20`.
 
-This guide covers traces, the only signal CircleCI exports.
+This guide covers traces, the only signal CircleCI exports. To add the exporter through the API, or to see how pipelines map to spans, see [OpenTelemetry for CI/CD](https://circleci.com/docs/guides/integration/open-telemetry-integration) in the CircleCI docs.
