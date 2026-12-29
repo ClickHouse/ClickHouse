@@ -174,7 +174,7 @@ TEST(Statistics, Estimator)
         column_desc.name = column_name;
         column_desc.type = data_type;
         column_desc.statistics = mock_description;
-        return MergeTreeStatisticsFactory::instance().get(column_desc);
+        return MergeTreeStatisticsFactory::instance().get(column_desc, COMPATIBLE_STATISTICS_FILE_VERSION);
     };
     ColumnStatisticsPtr stats_a = mock_statistics("a");
     stats_a->build(std::move(a));
@@ -735,7 +735,7 @@ TEST(Statistics, LikeSelectivity)
     column_desc.name = "a";
     column_desc.type = data_type;
     column_desc.statistics = mock_description;
-    auto stats = MergeTreeStatisticsFactory::instance().get(column_desc);
+    auto stats = MergeTreeStatisticsFactory::instance().get(column_desc, COMPATIBLE_STATISTICS_FILE_VERSION);
     stats->build(std::move(col));
 
     ConditionSelectivityEstimatorBuilder estimator_builder(getContext().context);
