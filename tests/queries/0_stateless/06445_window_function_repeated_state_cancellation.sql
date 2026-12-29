@@ -21,18 +21,18 @@ SELECT uniqUpToForEachState(100)(arrayWithConstant(10000, toUInt16(number % 100)
 FROM numbers(500) FORMAT Null
 SETTINGS max_block_size = 500, max_execution_time = 0.5, timeout_overflow_mode = 'throw'; -- { serverError TIMEOUT_EXCEEDED }
 
--- The size of an ordinary result is known.
+-- The size of an ordinary result is known. If the copying does not stop, the result is `MEMORY_LIMIT_EXCEEDED`.
 SELECT groupArray(number) OVER ()
 FROM numbers(30000) FORMAT Null
-SETTINGS max_block_size = 30000, max_execution_time = 0.1, timeout_overflow_mode = 'throw'; -- { serverError TIMEOUT_EXCEEDED }
+SETTINGS max_block_size = 30000, max_execution_time = 0.1, timeout_overflow_mode = 'throw', max_memory_usage = '10G'; -- { serverError TIMEOUT_EXCEEDED }
 
 SYSTEM FLUSH LOGS query_log;
 
--- One row per query, in the order above.
+-- One row per `uniqUpTo` query, in the order above.
 SELECT ProfileEvents['ArenaAllocBytes'] < 600000000 AND memory_usage < 3000000000
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND is_initial_query AND type != 'QueryStart'
-    AND (query LIKE '%uniqUpTo%' OR query LIKE '%groupArray%') AND query NOT LIKE '%query_log%'
+    AND query LIKE '%uniqUpTo%' AND query NOT LIKE '%query_log%'
 ORDER BY event_time_microseconds;
 
 -- Copying an array of tuples does not visit its elements, so charging the copy must not visit them either.

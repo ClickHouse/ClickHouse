@@ -170,8 +170,7 @@ struct TableFixture
         const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
         /// Exactly what `ReadFromMergeTree::deserialize` reconstructs, so the round-trip compares
-        /// like with like. Modifiers also stand in for the query AST: `SelectQueryInfo::isFinal`
-        /// falls back to dereferencing `query` when they are absent.
+        /// like with like.
         SelectQueryInfo query_info;
         query_info.table_expression_modifiers.emplace(/*has_final=*/false, std::nullopt, std::nullopt);
 
