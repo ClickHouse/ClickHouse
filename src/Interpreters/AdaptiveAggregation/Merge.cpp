@@ -78,7 +78,7 @@ namespace
     /// block read back from a spill, which the next block overwrites, so the holder copies the key into
     /// `arena` when a table keeps it.
     template <bool copy_keys, typename Key>
-    auto ALWAYS_INLINE stagedKeyHolder(const Key & key, [[maybe_unused]] DB::Arena * arena)
+    auto ALWAYS_INLINE stagedKeyHolder(const Key & key, DB::Arena * arena)
     {
         if constexpr (copy_keys && std::is_same_v<Key, std::string_view>)
             return DB::ArenaKeyHolder{key, *arena};
