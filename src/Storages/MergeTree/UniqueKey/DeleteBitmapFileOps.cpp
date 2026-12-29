@@ -99,7 +99,8 @@ void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBi
 
 /// The file goes straight to its final name: it is written into a part nothing can see before `publish`,
 /// so a crash leaves a torn file only in a temporary part.
-MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync)
+std::unique_ptr<WriteBufferFromFileBase> writePack(
+    IDataPartStorage & holder, const PackedFilesWriter & pack, MergeTreeDataPartChecksums & out_checksums)
 {
     /// A pack hardlinked from another part would be truncated in place, damaging that part too.
     if (holder.existsFile(PACKED_FILE_NAME))
@@ -110,12 +111,10 @@ MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFiles
     HashingWriteBuffer hashing(*buf);
     pack.finalize(hashing, /*files_order_hint=*/{}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
     hashing.finalize();
-    const MergeTreeDataPartChecksum checksum{hashing.count(), hashing.getHash()};
-    if (sync)
-        buf->sync();
-    buf->finalize();
+    out_checksums.addFile(PACKED_FILE_NAME, hashing.count(), hashing.getHash());
+    buf->preFinalize();
 
-    return checksum;
+    return buf;
 }
 
 DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFilesReader * pack, const BitmapFile & file)
