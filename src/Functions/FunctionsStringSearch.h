@@ -208,7 +208,7 @@ public:
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionsStringSearch>(context); }
 
-    explicit FunctionsStringSearch([[maybe_unused]] ContextPtr context)
+    explicit FunctionsStringSearch(ContextPtr context)
     {
         if constexpr (haystack_needle_order_is_configurable == HaystackNeedleOrderIsConfigurable::Yes)
         {
@@ -492,7 +492,8 @@ public:
             return {};
         };
 
-        if constexpr (!Impl::use_default_implementation_for_constants)
+        /// The default implementation for constants needs all arguments constant, so a column start_pos still reaches here.
+        if constexpr (!Impl::use_default_implementation_for_constants || Impl::supports_start_pos)
         {
             if (col_haystack_const && col_needle_const)
             {
