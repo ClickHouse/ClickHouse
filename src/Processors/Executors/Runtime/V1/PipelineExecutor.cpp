@@ -669,6 +669,9 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                         tasks.downscale(resources.getCPULeaseSlotId());
                         /// The slot may be granted again later: start a thread for it then.
                         tasks.requestThreads(1);
+                        /// It may also have been granted before this request.
+                        if (pool)
+                            tasks.notifySlotGranted();
                         break; // Downscaling. Unable to renew the lease - thread should stop (but could be rerun later).
                     }
                 }

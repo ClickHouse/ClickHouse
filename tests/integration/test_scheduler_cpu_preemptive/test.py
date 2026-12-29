@@ -794,11 +794,11 @@ def test_thread_starts_on_grant(query, ready_rows):
             lambda: scheduler_value("queue_length", "request_queue", "%/victim/%") == 1,
             "the victim to request the second slot",
         )
-        upscales = victim_value("ProfileEvents['ConcurrencyControlUpscales']")
+        rows = victim_value("read_rows")
 
         node.query(f"kill query where query_id = '{competitor_id}' sync")
         wait_for(
-            lambda: victim_value("ProfileEvents['ConcurrencyControlUpscales']") > upscales,
+            lambda: victim_value("read_rows") > rows,
             "the victim to start a thread on the granted slot",
             timeout=30,
         )
