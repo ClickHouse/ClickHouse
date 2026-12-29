@@ -3,7 +3,6 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/AliasAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/AliasAnalysisEvaluator.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/AliasSetTracker.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/Analysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/AssumeBundleQueries.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/AssumptionCache.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/BasicAliasAnalysis.cpp
@@ -31,10 +30,8 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/DemandedBits.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DependenceAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DependenceGraphBuilder.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/DevelopmentModeInlineAdvisor.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DomConditionCache.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DominanceFrontier.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/DomPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DomTreeUpdater.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DXILMetadataAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/DXILResource.cpp
@@ -82,11 +79,9 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/MemorySSA.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/MemorySSAUpdater.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/MLInlineAdvisor.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/ModelUnderTrainingRunner.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ModuleDebugInfoPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ModuleSummaryAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/MustExecute.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/NoInferenceModelRunner.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ObjCARCAliasAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ObjCARCAnalysisUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ObjCARCInstKind.cpp
@@ -99,7 +94,6 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/PtrUseVisitor.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/RegionInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/RegionPass.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/RegionPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ReplayInlineAdvisor.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/RuntimeLibcallInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/ScalarEvolutionAliasAnalysis.cpp
@@ -111,12 +105,10 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/StackSafetyAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/StaticDataProfileInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/StructuralHash.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/SyntheticCountsUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TargetLibraryInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TargetTransformInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TensorSpec.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TFLiteUtils.cpp
-    ${LLVM_SOURCE_DIR}/lib/Analysis/Trace.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TrainingLogger.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TypeBasedAliasAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/TypeMetadataUtils.cpp

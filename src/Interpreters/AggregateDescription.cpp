@@ -168,7 +168,7 @@ void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
 }
 
 void serializeAggregateDescriptions(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key, const Block * input_header)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * input_header)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
@@ -202,7 +202,7 @@ void serializeAggregateDescriptions(
                 writeCacheKeyColumnName(aggregate.argument_names[i], input_header, out);
             else
                 writeStringBinary(aggregate.argument_names[i], out);
-            encodeDataType(argument_types[i], out);
+            encodeDataType(argument_types[i], out, type_encoding_version);
         }
 
         writeStringBinary(aggregate.function->getName(), out);
@@ -217,21 +217,19 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.resize(num_aggregates);
-    for (auto & aggregate : aggregates)
+    aggregates.clear();
+    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
     {
+        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
-        aggregate.argument_names.resize(num_args);
 
         DataTypes argument_types;
-        argument_types.reserve(num_args);
-
-        for (auto & arg_name : aggregate.argument_names)
+        for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
         {
-            readStringBinary(arg_name, in);
+            readStringBinary(aggregate.argument_names.emplace_back(), in);
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
         }
 
@@ -240,9 +238,8 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        aggregate.parameters.resize(num_params);
-        for (auto & param : aggregate.parameters)
-            param = readFieldBinary(in);
+        for (size_t param_num = 0; param_num < num_params; ++param_num)
+            aggregate.parameters.push_back(readFieldBinary(in));
 
         auto action = NullsAction::EMPTY; /// As I understand, it should be resolved to function name.
         AggregateFunctionProperties properties;
@@ -253,7 +250,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 }
 
 void serializeAggregateDescriptionsWithoutArguments(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key, const Block * /*input_header*/)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * /*input_header*/)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
@@ -268,7 +265,7 @@ void serializeAggregateDescriptionsWithoutArguments(
         const auto & argument_types = aggregate.function->getArgumentTypes();
         writeVarUInt(argument_types.size(), out);
         for (const auto & argument_type : argument_types)
-            encodeDataType(argument_type, out);
+            encodeDataType(argument_type, out, type_encoding_version);
 
         writeVarUInt(aggregate.parameters.size(), out);
         for (const auto & param : aggregate.parameters)
@@ -280,9 +277,10 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.resize(num_aggregates);
-    for (auto & aggregate : aggregates)
+    aggregates.clear();
+    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
     {
+        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         String function_name;
@@ -291,15 +289,13 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
         DataTypes argument_types;
-        argument_types.reserve(num_args);
         for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        aggregate.parameters.resize(num_params);
-        for (auto & param : aggregate.parameters)
-            param = readFieldBinary(in);
+        for (size_t param_num = 0; param_num < num_params; ++param_num)
+            aggregate.parameters.push_back(readFieldBinary(in));
 
         /// `argument_names` stays empty, mirroring the writer's state (see the header comment).
         AggregateFunctionProperties properties;

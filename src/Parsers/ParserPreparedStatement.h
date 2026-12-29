@@ -40,6 +40,7 @@ class ASTDeallocate : public IAST
 public:
     ASTDeallocate() = default;
 
+    bool all = false;
     String function_name;
 
     String getID(char) const override { return "Deallocate"; }
