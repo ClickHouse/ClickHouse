@@ -328,22 +328,10 @@ namespace
             return;
         }
 
-        if (auto * identifier = dynamic_cast<ASTIdentifier *>(arg.get()))
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arg.get()))
         {
             /// ASTIdentifier or ASTTableIdentifier
             auto table_identifier = identifier->createTable();
-            /// A path `db.ns.t` (`enable_table_namespaces`) names table `ns.t` of database `db` and keeps its written form.
-            if (!table_identifier && !identifier->isParam() && identifier->name_parts.size() > 2)
-            {
-                const auto & parts = identifier->name_parts;
-                QualifiedTableName qualified_name{parts[0], fmt::format("{}", fmt::join(parts.begin() + 1, parts.end(), "."))};
-                auto new_qualified_name = data.renaming_map.getNewTableName(qualified_name);
-                if (new_qualified_name.table != qualified_name.table)
-                    arg = make_intrusive<ASTTableIdentifier>(new_qualified_name.database, new_qualified_name.table);
-                else if (new_qualified_name.database != qualified_name.database)
-                    identifier->setNamePart(0, new_qualified_name.database);
-                return;
-            }
             /// Just return if table identified is invalid
             if (!table_identifier)
                 return;
@@ -424,16 +412,13 @@ namespace
 
     void visitFunction(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
     {
-        if (isRemoteTableFunction(function))
+        if (auto table_name_argument = getTableNameArgumentIndex(function))
         {
-            auto local_data = data;
-            for (auto & argument : getLocalArguments(function))
-                DDLRenamingVisitor::Visitor{local_data}.visit(argument);
-        }
-        else if (auto table_name_argument = getTableNameArgumentIndex(function))
-        {
-            /// A string on the right side of `IN` is a value, not a table name.
-            replaceTableNameInArgument(function, data, *table_name_argument, /*accept_string=*/ !functionIsInOrGlobalInOperator(function.name));
+            /// The right side of an `IN` can be a column, or a string, which is a value. Only the plain `in` is renamed here:
+            /// `DatabaseRenamingInViewDefinition` checks and renames the operands of every variant.
+            bool is_in = functionIsInOrGlobalInOperator(function.name);
+            if (!is_in || function.name == "in")
+                replaceTableNameInArgument(function, data, *table_name_argument, /*accept_string=*/ !is_in);
         }
         else if (function.name == "merge")
         {
@@ -460,7 +445,7 @@ void DDLRenamingVisitor::visit(ASTPtr ast, const Data & data)
         visitTableEngine(*storage, data);
 }
 
-bool DDLRenamingVisitor::needChildVisit(const ASTPtr & node, const ASTPtr &) { return !isRemoteTableFunction(*node); }
+bool DDLRenamingVisitor::needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
 
 
 void DDLRenamingMap::setNewTableName(const QualifiedTableName & old_table_name, const QualifiedTableName & new_table_name)
@@ -758,6 +743,27 @@ namespace
                 return found;
         return nullptr;
     }
+
+    /// `DDLRenamingVisitor` that keeps the names a remote table function sends to other servers.
+    class LocalRenamingVisitor
+    {
+    public:
+        using Data = DDLRenamingVisitor::Data;
+        using Visitor = InDepthNodeVisitor<LocalRenamingVisitor, false>;
+
+        static bool needChildVisit(const ASTPtr & node, const ASTPtr &) { return !isRemoteTableFunction(*node); }
+
+        static void visit(ASTPtr ast, Data & data)
+        {
+            if (!isRemoteTableFunction(*ast))
+            {
+                DDLRenamingVisitor::visit(ast, data);
+                return;
+            }
+            for (auto & argument : getLocalArguments(*ast->as<ASTFunction>()))
+                Visitor{data}.visit(argument);
+        }
+    };
 }
 
 DatabaseRenamingInViewDefinition::DatabaseRenamingInViewDefinition(
@@ -783,13 +789,13 @@ void DatabaseRenamingInViewDefinition::addName(const Strings & parts, bool multi
     names.push_back(std::move(name));
 }
 
-void DatabaseRenamingInViewDefinition::addTableArgument(const ASTFunction & function, const IAST & argument)
+void DatabaseRenamingInViewDefinition::addTableArgument(const ASTFunction & function, IAST & argument)
 {
     bool is_in = functionIsInOrGlobalInOperator(function.name);
     String table_name;
     if (const auto * literal = argument.as<ASTLiteral>(); literal && !is_in && literal->value.getType() == Field::Types::String)
         table_name = literal->value.safeGet<String>();
-    else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument); identifier && !identifier->isParam())
+    else if (auto * identifier = dynamic_cast<ASTIdentifier *>(&argument); identifier && !identifier->isParam())
     {
         table_name = identifier->name();
         if (is_in && identifier->name_parts.size() > 1 && identifier->name_parts[0] == old_database_name)
@@ -1072,10 +1078,13 @@ void DatabaseRenamingInViewDefinition::apply(const ContextPtr & global_context)
 {
     for (auto * candidate : candidates)
         candidate->setNamePart(0, new_database_name);
+    for (auto * operand : in_operands)
+        operand->setNamePart(0, new_database_name);
 
     DDLRenamingMap renaming_map;
     renaming_map.setNewDatabaseName(old_database_name, new_database_name);
-    renameDatabaseAndTableNameInCreateQuery(create_query, renaming_map, global_context);
+    DDLRenamingVisitor::Data data{create_query, renaming_map, global_context};
+    LocalRenamingVisitor::Visitor{data}.visit(create_query);
 }
 
 void DatabaseRenamingInViewDefinition::checkTableFunctions() const

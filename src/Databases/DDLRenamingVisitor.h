@@ -58,8 +58,8 @@ public:
 };
 
 /// Renames a database in the definition of a view or a TimeSeries table: in its table references, as
-/// `renameDatabaseAndTableNameInCreateQuery` does, and in the names `db.table.column`, `db.table.*` and
-/// `db.table.COLUMNS(...)` bound to a table expression `db.table` of their scope.
+/// `renameDatabaseAndTableNameInCreateQuery` does, on the right side of every variant of `IN`, and in the names
+/// `db.table.column`, `db.table.*` and `db.table.COLUMNS(...)` bound to a table expression `db.table` of their scope.
 class DatabaseRenamingInViewDefinition
 {
 public:
@@ -107,7 +107,7 @@ private:
     void collect(const ASTPtr & ast, NamePosition position);
     void collectIdentifier(ASTIdentifier & identifier, NamePosition position);
     void addName(const Strings & parts, bool multi_component = false);
-    void addTableArgument(const ASTFunction & function, const IAST & argument);
+    void addTableArgument(const ASTFunction & function, IAST & argument);
     [[nodiscard]] std::optional<size_t> findTableExpressionScope(const String & table_name) const;
     [[nodiscard]] std::vector<QualifiedTableName> getScopeTables(bool throw_if_not_table) const;
     /// Whether `qualifier.name` can be a column of the definition.
@@ -125,7 +125,7 @@ private:
     NameSet in_tables;
     NameSet function_literals;
     /// The right sides of `IN` written as `database.table` or `database.namespace.table`.
-    std::vector<const ASTIdentifier *> in_operands;
+    std::vector<ASTIdentifier *> in_operands;
     /// The aliases, CTEs and lambda arguments, which can qualify a column like a table name does.
     NameSet qualifiers;
     /// The tables the definition selects from.
