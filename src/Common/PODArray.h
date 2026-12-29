@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/getPageSize.h>
+#include <base/unaligned.h>
 #include <boost/noncopyable.hpp>
 #include <Common/Allocator.h>
 #include <Common/BitHelpers.h>
@@ -77,6 +78,25 @@ void protectMemoryRegion(void * addr, size_t len, int prot);
 
 [[noreturn]] void throw_alloc_error(); /// NOLINT
 
+/// The values of the guards before and after an array, see `PODArrayBase::left_guard_size`.
+/// The constants are XOR-ed with an address in the executable, so that data written over a guard cannot restore it
+/// by knowing the constant. ASLR changes the address in every run of a position-independent executable (Linux on
+/// amd64 and aarch64, macOS); the executables of other platforms are linked at a fixed address, so the values are
+/// the same in every run. An address is below 2^48, so the top 16 bits of the constant stay: the value is never
+/// zero and never a valid pointer.
+inline UInt64 leftGuard()
+{
+    return 0xC2B2AE3D27D4EB4FULL ^ reinterpret_cast<UInt64>(&empty_pod_array);
+}
+
+inline UInt64 rightGuard()
+{
+    return 0x9E3779B97F4A7C15ULL ^ reinterpret_cast<UInt64>(&empty_pod_array);
+}
+
+/// The guard before the beginning or after the end of an array is damaged: something wrote outside of the array.
+[[noreturn]] void guardFailed(bool is_left, size_t bytes, size_t element_size);
+
 /// The amount of memory occupied by the num_elements of the elements.
 inline size_t byte_size(size_t num_elements, size_t element_size)
 {
@@ -111,6 +131,22 @@ public:
     /// Empty array will point to this static memory as padding and begin/end.
     static constexpr char * null = const_cast<char *>(empty_pod_array) + pad_left;
 
+    /// Guards against writes outside of the array. They are checked when the memory is reallocated or freed,
+    /// and a damaged guard terminates the program: it means that memory is corrupted.
+    /// The left guard is a word in the left padding before the element -1, so it takes no memory.
+    /// The element -1 is zero, and its 8 bytes next to the elements are checked as well: the bytes before them,
+    /// in an element wider than 8 bytes, are not.
+    static constexpr size_t left_guard_size = pad_left >= ELEMENT_SIZE + sizeof(UInt64) ? sizeof(UInt64) : 0;
+    /// The right guard is a word after the right padding, in bytes of its own, because writing to the right
+    /// padding is allowed by design. It is rounded up to a whole number of elements, like the padding.
+    static constexpr size_t right_guard_size = pad_right ? integerRoundUp(sizeof(UInt64), ELEMENT_SIZE) : 0;
+
+    /// The bytes to allocate for `num_elements` elements with the padding and the guards.
+    static size_t minimumMemoryForElements(size_t num_elements)
+    {
+        return PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, right_reserved_size);
+    }
+
 protected:
     static_assert(pad_left <= empty_pod_array_size && "Left Padding exceeds empty_pod_array_size. Is the element size too large?");
     static_assert(pad_left % ELEMENT_SIZE == 0, "pad_left must be multiple of element alignment");
@@ -124,32 +160,137 @@ protected:
     char * c_end            = null;
     char * c_end_of_storage = null;    /// Does not include pad_right.
 
+    /// The bytes after `c_end_of_storage`.
+    static constexpr size_t right_reserved_size = pad_right + right_guard_size;
+    /// The bytes before `c_start` that are zero: the element -1. Up to a word of them is checked.
+    static constexpr size_t left_zero_size = pad_left ? ELEMENT_SIZE : 0;
+    static constexpr size_t left_zero_checked_size = std::min(left_zero_size, sizeof(UInt64));
+
     void alloc_for_num_elements(size_t num_elements) /// NOLINT
     {
-        alloc(PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, pad_right));
+        alloc(minimumMemoryForElements(num_elements));
+    }
+
+    /// The right guard follows the padding of a full array. The capacity is a whole number of elements,
+    /// so a few bytes of the storage may be left after the guard.
+    [[nodiscard]] static char * rightGuardPosition(char * start, const char * end_of_storage)
+    {
+        return start + (end_of_storage - start) / ELEMENT_SIZE * ELEMENT_SIZE + pad_right;
+    }
+
+    [[nodiscard]] char * rightGuardPosition() const { return rightGuardPosition(c_start, c_end_of_storage); }
+
+    /// For storage that is accessible as a whole. The element -1 is zeroed separately.
+    static void writeGuardWords(char * start, const char * end_of_storage)
+    {
+        if constexpr (left_guard_size > 0)
+            unalignedStore<UInt64>(start - left_zero_size - left_guard_size, PODArrayDetails::leftGuard());
+
+        writeRightGuard(start, end_of_storage);
+    }
+
+    static void writeRightGuard(char * start, const char * end_of_storage)
+    {
+        if constexpr (right_guard_size > 0)
+            unalignedStore<UInt64>(rightGuardPosition(start, end_of_storage), PODArrayDetails::rightGuard());
+    }
+
+    void writeRightGuard() const { writeRightGuard(c_start, c_end_of_storage); }
+
+    /// Before the capacity grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
+    void clearRightGuard() const
+    {
+        if constexpr (right_guard_size > 0)
+            unalignedStore<UInt64>(rightGuardPosition(), 0);
+    }
+
+    /// For storage that is accessible as a whole.
+    void checkGuards() const
+    {
+        if constexpr (left_zero_checked_size > 0)
+        {
+            UInt64 element = 0;
+            memcpy(&element, c_start - left_zero_checked_size, left_zero_checked_size);
+            if (unlikely(element != 0))
+                PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
+        }
+
+        if constexpr (left_guard_size > 0)
+        {
+            if (unlikely(unalignedLoad<UInt64>(c_start - left_zero_size - left_guard_size) != PODArrayDetails::leftGuard()))
+                PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
+        }
+
+        if constexpr (right_guard_size > 0)
+        {
+            if (unlikely(unalignedLoad<UInt64>(rightGuardPosition()) != PODArrayDetails::rightGuard()))
+                PODArrayDetails::guardFailed(false, allocated_bytes(), ELEMENT_SIZE);
+        }
+    }
+
+    /// The guards are written and checked out of line, in the calls that replace the calls of the allocator and take
+    /// the same arguments. The inlined code of `alloc` and `realloc` is then the same as without the guards, and so are
+    /// the inlining decisions and the code layout of the functions that create an array. If `alloc` grew, the functions
+    /// such as `COWHelper::create` of a column would not be inlined: a size passed to them by reference would escape,
+    /// and the loops bounded by it would not be vectorized. A change of the code layout moves the hot loops in
+    /// the cache lines, which changes the speed of some queries.
+    template <typename ... TAllocatorParams>
+    NO_INLINE char * allocWithGuards(size_t bytes, TAllocatorParams &&... allocator_params)
+    {
+        char * allocated = reinterpret_cast<char *>(TAllocator::alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...));
+        writeGuardWords(allocated + pad_left, allocated + bytes - right_reserved_size);
+        return allocated;
+    }
+
+    template <typename ... TAllocatorParams>
+    NO_INLINE char * reallocWithGuards(char * buf, size_t old_size, size_t new_size, TAllocatorParams &&... allocator_params)
+    {
+        checkGuards();
+        clearRightGuard();
+
+        char * allocated = nullptr;
+        try
+        {
+            allocated = reinterpret_cast<char *>(TAllocator::realloc(buf, old_size, new_size, std::forward<TAllocatorParams>(allocator_params)...));
+        }
+        catch (...)
+        {
+            /// The array keeps its storage.
+            writeRightGuard();
+            throw;
+        }
+
+        writeGuardWords(allocated + pad_left, allocated + new_size - right_reserved_size);
+        return allocated;
     }
 
     template <typename ... TAllocatorParams>
     void alloc(size_t bytes, TAllocatorParams &&... allocator_params)
     {
-        char * allocated = reinterpret_cast<char *>(TAllocator::alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...));
+        char * allocated = allocWithGuards(bytes, std::forward<TAllocatorParams>(allocator_params)...);
 
         c_start = allocated + pad_left;
         c_end = c_start;
-        c_end_of_storage = allocated + bytes - pad_right;
+        c_end_of_storage = allocated + bytes - right_reserved_size;
         poisonStorage();
 
-        if (pad_left)
-            memset(c_start - ELEMENT_SIZE, 0, ELEMENT_SIZE);
+        if constexpr (left_zero_size > 0)
+            memset(c_start - left_zero_size, 0, left_zero_size);
     }
 
     void dealloc()
     {
-        if (c_start == null)
-            return;
+        if (c_start != null)
+            deallocNonEmpty();
+    }
 
+    /// Not inlined, so that the functions which destroy an array, such as the destructor of a column, stay small
+    /// enough to be inlined. See `allocWithGuards`.
+    NO_INLINE void deallocNonEmpty()
+    {
         unprotect();
         unpoisonStorage();
+        checkGuards();
 
         TAllocator::free(c_start - pad_left, allocated_bytes());
     }
@@ -171,8 +312,7 @@ protected:
         char * allocated = nullptr;
         try
         {
-            allocated = reinterpret_cast<char *>(
-                TAllocator::realloc(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...));
+            allocated = reallocWithGuards(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...);
         }
         catch (...)
         {
@@ -183,18 +323,18 @@ protected:
 
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
-        c_end_of_storage = allocated + bytes - pad_right;
+        c_end_of_storage = allocated + bytes - right_reserved_size;
         poisonStorage();
     }
 
     /// Under ASan, the storage is annotated as a double-ended container, so that an access outside of its used part
-    /// is reported as a container overflow: `[c_start - ELEMENT_SIZE, c_end + pad_right)` is accessible, the rest
-    /// of the storage is not. The element -1 is accessible when there is left padding, because it is zero and may be
-    /// read, such as the offset before the first row. ASan cannot poison a part of its 8-byte granules that is followed
-    /// by accessible bytes, so the bytes that share a granule with the element -1 stay accessible as well.
-    /// The right padding past `c_end` stays accessible, because reading and writing it is allowed by design.
-    /// Every change of `c_end` goes through `setEnd`, and the storage is unpoisoned as a whole before it is
-    /// given back to the allocator, which may copy or reuse it.
+    /// is reported as a container overflow: `[c_start - left_zero_size, c_end + pad_right)` is accessible, the rest
+    /// of the storage is not, which includes both guards. The element -1 is accessible when there is left padding,
+    /// because it is zero and may be read, such as the offset before the first row. ASan cannot poison a part of its
+    /// 8-byte granules that is followed by accessible bytes, so the bytes that share a granule with the element -1
+    /// stay accessible as well. The right padding past `c_end` stays accessible, because reading and writing it is
+    /// allowed by design. Every change of `c_end` goes through `setEnd`, and the storage is unpoisoned as a whole
+    /// before its guards are checked and before it is given back to the allocator, which may copy or reuse it.
     void annotate(
         const char * old_begin [[maybe_unused]],
         const char * old_end [[maybe_unused]],
@@ -203,32 +343,30 @@ protected:
     {
 #if defined(ADDRESS_SANITIZER)
         __sanitizer_annotate_double_ended_contiguous_container(
-            c_start - pad_left, c_end_of_storage + pad_right, old_begin, old_end, new_begin, new_end);
+            c_start - pad_left, storageEnd(), old_begin, old_end, new_begin, new_end);
 #endif
     }
 
-    [[nodiscard]] const char * usedBegin() const { return pad_left ? c_start - ELEMENT_SIZE : c_start; }
+    [[nodiscard]] const char * storageEnd() const { return c_end_of_storage + right_reserved_size; }
 
-    void annotateEnd(const char * old_end, const char * new_end) const
+    /// The arguments are the old and the new end of the accessible part.
+    void annotateAccessibleEnd(const char * old_end, const char * new_end) const
     {
         if (old_end != new_end)
-            annotate(usedBegin(), old_end + pad_right, usedBegin(), new_end + pad_right);
+            annotate(c_start - left_zero_size, old_end, c_start - left_zero_size, new_end);
     }
 
     /// Set `c_end`. Call it before writing the new elements: they are not accessible until then.
     void setEnd(char * new_end)
     {
-        annotateEnd(c_end, new_end);
+        chassert(new_end <= c_end_of_storage);
+        annotateAccessibleEnd(c_end + pad_right, new_end + pad_right);
         c_end = new_end;
     }
 
-    /// For storage whose capacity is accessible, keeping the left padding as it is.
-    void poisonUnusedCapacity() const { annotateEnd(c_end_of_storage, c_end); }
-    void unpoisonUnusedCapacity() const { annotateEnd(c_end, c_end_of_storage); }
-
     /// For storage that is accessible as a whole, such as just allocated, and before it is given back to the allocator.
-    void poisonStorage() const { annotate(c_start - pad_left, c_end_of_storage + pad_right, usedBegin(), c_end + pad_right); }
-    void unpoisonStorage() const { annotate(usedBegin(), c_end + pad_right, c_start - pad_left, c_end_of_storage + pad_right); }
+    void poisonStorage() const { annotate(c_start - pad_left, storageEnd(), c_start - left_zero_size, c_end + pad_right); }
+    void unpoisonStorage() const { annotate(c_start - left_zero_size, c_end + pad_right, c_start - pad_left, storageEnd()); }
 
     [[nodiscard]] bool isInitialized() const
     {
@@ -251,7 +389,7 @@ protected:
             // The allocated memory should be multiplication of ELEMENT_SIZE to hold the element, otherwise,
             // memory issue such as corruption could appear in edge case.
             realloc(std::max(integerRoundUp(initial_bytes, ELEMENT_SIZE),
-                             PODArrayDetails::minimum_memory_for_elements(1, ELEMENT_SIZE, pad_left, pad_right)),
+                             minimumMemoryForElements(1)),
                     std::forward<TAllocatorParams>(allocator_params)...);
         }
         else
@@ -261,7 +399,7 @@ protected:
     template <typename ... TAllocatorParams>
     NO_INLINE void reallocPowerOfTwoElements(size_t n, TAllocatorParams &&... allocator_params)
     {
-        realloc(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(n, ELEMENT_SIZE, pad_left, pad_right)), std::forward<TAllocatorParams>(allocator_params)...);
+        realloc(roundUpToPowerOfTwoOrZero(minimumMemoryForElements(n)), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
 #ifndef NDEBUG
@@ -272,7 +410,7 @@ protected:
         static size_t PROTECT_PAGE_SIZE = ::getPageSize();
 
         char * left_rounded_up = reinterpret_cast<char *>((reinterpret_cast<intptr_t>(c_start) - pad_left + PROTECT_PAGE_SIZE - 1) / PROTECT_PAGE_SIZE * PROTECT_PAGE_SIZE);
-        char * right_rounded_down = reinterpret_cast<char *>((reinterpret_cast<intptr_t>(c_end_of_storage) + pad_right) / PROTECT_PAGE_SIZE * PROTECT_PAGE_SIZE);
+        char * right_rounded_down = reinterpret_cast<char *>((reinterpret_cast<intptr_t>(c_end_of_storage) + right_reserved_size) / PROTECT_PAGE_SIZE * PROTECT_PAGE_SIZE);
 
         if (right_rounded_down > left_rounded_up)
         {
@@ -291,7 +429,7 @@ public:
     [[nodiscard]] size_t capacity() const { return (c_end_of_storage - c_start) / ELEMENT_SIZE; }
 
     /// This method is safe to use only for information about memory usage.
-    size_t allocated_bytes() const { return c_end_of_storage - c_start + pad_right + pad_left; } /// NOLINT
+    size_t allocated_bytes() const { return c_end_of_storage - c_start + right_reserved_size + pad_left; } /// NOLINT
 
     void clear() { setEnd(c_start); }
 
@@ -306,7 +444,7 @@ public:
     void reserve_exact(size_t n, TAllocatorParams &&... allocator_params) /// NOLINT
     {
         if (n > capacity())
-            realloc(PODArrayDetails::minimum_memory_for_elements(n, ELEMENT_SIZE, pad_left, pad_right), std::forward<TAllocatorParams>(allocator_params)...);
+            realloc(minimumMemoryForElements(n), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
     template <typename ... TAllocatorParams>
@@ -326,7 +464,7 @@ public:
     template <typename ... TAllocatorParams>
     void shrink_to_fit(TAllocatorParams &&... allocator_params)
     {
-        realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right), std::forward<TAllocatorParams>(allocator_params)...);
+        realloc(minimumMemoryForElements(size()), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
     void resize_assume_reserved(const size_t n) /// NOLINT
@@ -673,10 +811,11 @@ public:
             char * stack_c_start = arr1.c_start;
             /// The stack memory of arr1 is given to arr2 below, or not used anymore.
             arr1.unpoisonStorage();
+            arr1.checkGuards();
 
             /// arr1 takes ownership of the heap memory of arr2.
             arr1.c_start = arr2.c_start;
-            arr1.c_end_of_storage = arr1.c_start + heap_allocated - arr2.pad_right - arr2.pad_left;
+            arr1.c_end_of_storage = arr1.c_start + heap_allocated - Base::right_reserved_size - Base::pad_left;
             arr1.c_end = arr1.c_start + PODArrayDetails::byte_size(heap_size, sizeof(T));
 
             /// Allocate stack space for arr2.
@@ -697,6 +836,7 @@ public:
 
                 /// The stack memory of src is not used anymore.
                 src.unpoisonStorage();
+                src.checkGuards();
                 src.c_start = Base::null;
                 src.c_end = Base::null;
                 src.c_end_of_storage = Base::null;
@@ -726,9 +866,14 @@ public:
 
         if (this->isAllocatedFromStack() && rhs.isAllocatedFromStack())
         {
-            /// The elements are copied past the size of the smaller array.
-            this->unpoisonUnusedCapacity();
-            rhs.unpoisonUnusedCapacity();
+            /// The elements are copied past the size of the smaller array, and the right guards are written anew:
+            /// the capacities are swapped, so the old guard of the smaller array would stay among its elements.
+            this->unpoisonStorage();
+            rhs.unpoisonStorage();
+            this->checkGuards();
+            rhs.checkGuards();
+            this->clearRightGuard();
+            rhs.clearRightGuard();
 
             size_t min_size = std::min(this->size(), rhs.size());
             size_t max_size = std::max(this->size(), rhs.size());
@@ -757,14 +902,18 @@ public:
             size_t rhs_size = rhs.size();
             size_t rhs_allocated = rhs.allocated_bytes();
 
-            this->c_end_of_storage = this->c_start + rhs_allocated - Base::pad_right - Base::pad_left;
-            rhs.c_end_of_storage = rhs.c_start + lhs_allocated - Base::pad_right - Base::pad_left;
+            this->c_end_of_storage = this->c_start + rhs_allocated - Base::right_reserved_size - Base::pad_left;
+            rhs.c_end_of_storage = rhs.c_start + lhs_allocated - Base::right_reserved_size - Base::pad_left;
 
             this->c_end = this->c_start + PODArrayDetails::byte_size(rhs_size, sizeof(T));
             rhs.c_end = rhs.c_start + PODArrayDetails::byte_size(lhs_size, sizeof(T));
 
-            this->poisonUnusedCapacity();
-            rhs.poisonUnusedCapacity();
+            /// The end of the storage moved, and the right guard with it.
+            this->writeRightGuard();
+            rhs.writeRightGuard();
+
+            this->poisonStorage();
+            rhs.poisonStorage();
         }
         else if (this->isAllocatedFromStack() && !rhs.isAllocatedFromStack())
         {

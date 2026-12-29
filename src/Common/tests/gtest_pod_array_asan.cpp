@@ -18,7 +18,7 @@ namespace
 {
 
 /// Check that exactly `[data - element, end + pad_right)` of the storage is accessible, or `[data, end + pad_right)`
-/// without left padding.
+/// without left padding. The rest includes both guards.
 template <typename Array>
 void checkAnnotations(const Array & arr)
 {
@@ -30,7 +30,7 @@ void checkAnnotations(const Array & arr)
     const char * storage_begin = begin - Array::pad_left;
     const char * used_begin = Array::pad_left ? begin - sizeof(T) : begin;
     const char * used_end = begin + arr.size() * sizeof(T) + Array::pad_right;
-    const char * storage_end = begin + arr.capacity() * sizeof(T) + Array::pad_right;
+    const char * storage_end = begin + arr.capacity() * sizeof(T) + Array::pad_right + Array::right_guard_size;
     EXPECT_EQ(__sanitizer_double_ended_contiguous_container_find_bad_address(storage_begin, used_begin, used_end, storage_end), nullptr)
         << "size " << arr.size() << ", capacity " << arr.capacity();
 }
