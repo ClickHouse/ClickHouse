@@ -1975,10 +1975,8 @@ void AggregatingStep::replaceAggregatesWithOne(const NameSet & replaced, Aggrega
         chassert(!is_replaced(params.aggregates[index]));
         return index - std::ranges::count_if(params.aggregates | std::views::take(index), is_replaced);
     };
-    if (params.bucket_top_k)
-        params.bucket_top_k_rank_index = new_index(params.bucket_top_k_rank_index);
-    if (params.result_bucket_top_k)
-        params.result_bucket_top_k_rank_index = new_index(params.result_bucket_top_k_rank_index);
+    if (params.bucket_top_k.getLimit())
+        params.bucket_top_k.setAggregateIndex(new_index(params.bucket_top_k.getAggregateIndex()));
     if (params.threshold_top_k)
         params.threshold_top_k->aggregate_index = new_index(params.threshold_top_k->aggregate_index);
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
