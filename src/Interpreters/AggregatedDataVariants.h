@@ -76,11 +76,12 @@ struct AggregatedDataVariants : private boost::noncopyable
 
     std::unique_ptr<AggregationMethodOneNumber<UInt32, AggregatedDataWithUInt64Key>>         key32;
     std::unique_ptr<AggregationMethodOneNumber<UInt64, AggregatedDataWithUInt64Key>>         key64;
+
     /// Void-mapped variants for `GROUP BY` of fixed-width keys with no aggregate functions (effectively
-    /// `DISTINCT`): the cells store only the key, with no dead `AggregateDataPtr` slot. For the
-    /// `AggregationMethodOneNumber` variants consecutive_keys_optimization is disabled (the cache stores a
-    /// `value.second` that the void cell, value_type == Key, does not have, and unique-key workloads gain
-    /// nothing from it); `AggregationMethodKeysFixed` already disables it by default.
+    /// `DISTINCT`). Each cell holds only the key. The `AggregationMethodOneNumber` variants disable
+    /// `consecutive_keys_optimization` because the cache stores `value.second`, which a set cell
+    /// (`value_type == Key`) does not have. Unique-key workloads gain nothing from this optimization.
+    /// `AggregationMethodKeysFixed` already disables it by default.
     std::unique_ptr<AggregationMethodOneNumber<UInt32, AggregatedDataWithUInt64KeyVoid, false>> key32_void;
     std::unique_ptr<AggregationMethodOneNumber<UInt64, AggregatedDataWithUInt64KeyVoid, false>> key64_void;
     std::unique_ptr<AggregationMethodStringNoCache<AggregatedDataWithShortStringKey>>               key_string;

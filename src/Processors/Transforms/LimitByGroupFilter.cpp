@@ -41,16 +41,6 @@ extern const char limit_by_transform_mid_loop_pause[];
 namespace
 {
 
-AggregateDataPtr mappedFromGroupIndex(size_t group_index)
-{
-    return reinterpret_cast<AggregateDataPtr>(static_cast<uintptr_t>(group_index) + 1);
-}
-
-size_t groupIndexFromMapped(AggregateDataPtr mapped)
-{
-    return static_cast<size_t>(reinterpret_cast<uintptr_t>(mapped) - 1);
-}
-
 /// Whether comparing values of `type` orders them consistently with their equality, so that spilled keys
 /// can be told apart by comparison. An aggregate state has no order: it compares as equal to every other
 /// state, also inside a `Variant`, which reports itself comparable whatever its variants. `Dynamic` and
@@ -315,10 +305,10 @@ public:
             return true;
         };
 
-        auto add_group = [&](const auto & key, AggregateDataPtr mapped)
+        auto add_group = [&](const auto & key, const AggregateStateSlot & mapped)
         {
             method.insertKeyIntoColumns(key, raw_columns, sizes);
-            counts.push_back(group_counts[groupIndexFromMapped(mapped)]);
+            counts.push_back(group_counts[mapped.groupIndex()]);
             return has_room();
         };
 
@@ -332,7 +322,7 @@ public:
                 if (method.data.hasNullKeyData())
                 {
                     raw_columns[0]->insertDefault();
-                    counts.push_back(group_counts[groupIndexFromMapped(method.data.getNullKeyData())]);
+                    counts.push_back(group_counts[method.data.getNullKeyData().groupIndex()]);
                 }
             }
         }
@@ -662,7 +652,7 @@ bool LimitByGroupFilter::consumeImpl(
             /// before anything that can throw; see `num_assigned_groups`.
             const size_t group_idx = num_assigned_groups;
             ++num_assigned_groups;
-            emplace_result.setMapped(mappedFromGroupIndex(group_idx));
+            emplace_result.setMapped(AggregateStateSlot::fromGroupIndex(group_idx));
             if (retains_fingerprints)
                 addGroupFingerprint(row, grouping_key_columns);
             group_counts.push_back(0);
@@ -704,7 +694,7 @@ bool LimitByGroupFilter::consumeImpl(
                 {
                     auto find_result = state.findKey(hash_method.data, row_idx, pool);
                     if (find_result.isFound())
-                        row_group_idx = groupIndexFromMapped(find_result.getMapped());
+                        row_group_idx = find_result.getMapped().groupIndex();
                     else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row_idx, 1)))
                     {
                         auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
@@ -727,7 +717,7 @@ bool LimitByGroupFilter::consumeImpl(
                         row_group_idx = insert_group(key_emplace_result, row_idx);
                     else /// Existing grouping key
                     {
-                        row_group_idx = groupIndexFromMapped(key_emplace_result.getMapped());
+                        row_group_idx = key_emplace_result.getMapped().groupIndex();
                         chassert(row_group_idx < group_counts.size());
                     }
                 }

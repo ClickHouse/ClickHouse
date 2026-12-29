@@ -132,9 +132,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
         return std::nullopt;
     else
     {
-        /// The caller never passes a lone `count`, which keeps its count in the cell instead of a state (see
-        /// `mergeAndConvertOneBucketToChunk`): the merge reads and merges states only.
-        chassert(!is_simple_count);
+        /// The threshold merge takes ownership of arena pointers (see `mergeAndConvertOneBucketToChunk`).
+        chassert(!storesStateInline());
 
         auto & merged_data = *variants[0];
         const auto & top_k = *params.threshold_top_k;
@@ -248,8 +247,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
             tables[i]->forEachValue(
                 [&](const auto & key, auto & mapped)
                 {
-                    list.places.push_back(mapped);
-                    list.entries.push_back(Entry{key, &mapped, static_cast<UInt32>(list.entries.size())});
+                    list.places.push_back(mapped.pointer());
+                    list.entries.push_back(Entry{key, &mapped.pointer(), static_cast<UInt32>(list.entries.size())});
                 });
             list.heap_size = list.entries.size();
         }
@@ -611,7 +610,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
             const auto take_key = [&](Table & table) -> AggregateDataPtr
             {
                 auto it = find_in(table, entry.key);
-                return it ? std::exchange(it->getMapped(), nullptr) : nullptr;
+                return it ? std::exchange(it->getMapped().pointer(), nullptr) : nullptr;
             };
             resolve_group(std::exchange(*entry.slot, nullptr), entry_table, take_key, entry.key, /*null_key=*/false);
         };
@@ -629,7 +628,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     if (!table.hasNullKeyData())
                         return nullptr;
                     table.hasNullKeyData() = false;
-                    return std::exchange(table.getNullKeyData(), nullptr);
+                    return std::exchange(table.getNullKeyData().pointer(), nullptr);
                 };
                 for (Table * table : tables)
                 {
@@ -790,8 +789,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                         {
                             if (!mapped)
                                 return;
-                            destroy_place(mapped);
-                            mapped = nullptr;
+                            destroy_place(mapped.pointer());
+                            mapped = {};
                         });
                 }
             }

@@ -10,6 +10,7 @@
 #include <span>
 #include <type_traits>
 
+#include <AggregateFunctions/AggregateFunctionCountData.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 
 #include <Core/Block.h>
@@ -83,18 +84,6 @@ using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflow
   *  also overflow_row is added or not added (depending on the totals_mode setting) also - this will be TOTALS.
   */
 
-
-/// The state representation of simple-count aggregation (a lone `count()`): the mapped value
-/// itself is the UInt64 counter, so there is no allocated place to point to.
-inline UInt64 & getCountState(AggregateDataPtr __restrict place) /// NOLINT(readability-non-const-parameter)
-{
-    return *reinterpret_cast<UInt64 *>(place);
-}
-
-inline UInt64 & getInlineCountState(AggregateDataPtr & ptr)
-{
-    return getCountState(reinterpret_cast<AggregateDataPtr>(&ptr));
-}
 
 /// What a conversion that materializes only some of the bucket's groups - the Top-K one or the HAVING
 /// pre-filter - reports to the runtime dataflow statistics about the groups it did not materialize.
@@ -741,9 +730,9 @@ public:
     /// When the merge reads the tables through their cell indexes (see `mergesByCellIndex`), the partitions are those of
     /// the indexes. Otherwise partition `p` is the keys whose two-level bucket `b` satisfies `b % num_partitions == p`,
     /// and `num_partitions` is a power of two up to the 256 buckets.
-    /// The merge adopts the aggregate state pointers of first-seen keys and nulls the visited source cells, so distinct
-    /// partitions may run concurrently over the same source tables and the tables' destruction afterwards cannot
-    /// double-destroy. The NULL key of the single-key nullable methods belongs to partition 0. `destination_size_hint`
+    /// Each worker adopts the slot of each new key and clears only the source slots it consumes.
+    /// Workers can merge disjoint partitions concurrently, and each state is destroyed only once.
+    /// For a single nullable key, the `NULL` group belongs to partition 0. `destination_size_hint`
     /// pre-sizes the destination table; the caller derives it from the source tables before any partition starts, since
     /// once the workers run, the source tables are mutated concurrently and may not be read outside the partitions that
     /// a worker claimed. In the merge by cell index (see `mergesByCellIndex`), `parallel_merge` tells when the states
@@ -940,12 +929,37 @@ private:
     /// The aggregator tracker when the current thread reports to the query it accounts for, nullptr otherwise.
     MemoryTracker * aggregatorTracker() const;
 
-    /// Indicates whether the aggregation is a simple `count()` / `count(*)` / `count(non-nullable_column)`
-    ///
-    /// If true, we can apply an important performance optimization:
-    /// - The aggregation logic can be inlined, meaning each row is aggregated immediately during hash table probing.
-    /// - There's no need to allocate and maintain full aggregation state.
-    bool is_simple_count = false;
+    /// The aggregator chooses storage once for all its main tables. The temporary table of a
+    /// count-first merge always stores counts, even when the main tables hold pointers.
+    enum class StateStorage : UInt8
+    {
+        Arena,
+        InlineCount,
+    };
+    StateStorage state_storage = StateStorage::Arena;
+
+    [[nodiscard]] StateStorage chooseStateStorage() const;
+    [[nodiscard]] bool storesStateInline() const { return state_storage != StateStorage::Arena; }
+    [[nodiscard]] bool usesSimpleCount() const { return state_storage == StateStorage::InlineCount; }
+
+    /// A new group takes the whole slot. For a duplicate this combines the counts or discards
+    /// the key-only marker. Returns false for two arena states and leaves the source in its
+    /// slot for the caller to merge.
+    [[nodiscard]] bool tryAdoptOrMergeInline(bool inserted, AggregateStateSlot & dst, AggregateStateSlot & src) const
+    {
+        if (inserted)
+            dst = src;
+        else if (usesSimpleCount())
+            dst.count() += src.count();
+        else if (params.aggregates_size)
+            return false;
+
+        src = {};
+        return true;
+    }
+
+    /// The cache returns a copy of the mapped value, so an update to an inline state would be lost.
+    [[nodiscard]] bool useConsecutiveKeysCache(const LastElementCacheStats & stats) const;
 
     /// A plain `count` among other aggregates stores its count directly in its state. The adaptive
     /// merge can count first and build the remaining states only for the best groups (see
@@ -954,7 +968,7 @@ private:
 
     /// Every other rank needs the result of its aggregate, including `count` of a `Nullable`
     /// argument and the distinct counts of `uniqExact` and `uniqExactIf`.
-    bool bucketTopKRankNeedsFinalization() const { return !is_simple_count && !ranks_by_count_state; }
+    [[nodiscard]] bool bucketTopKRankNeedsFinalization() const { return !usesSimpleCount() && !ranks_by_count_state; }
     MutableColumnPtr createBucketTopKRankScratch() const;
 
     LoggerPtr log = getLogger("Aggregator");
@@ -978,15 +992,17 @@ private:
       */
     void compileAggregateFunctionsIfNeeded();
 
-    /** Create states of aggregate functions for one key.
-      */
-    template <bool skip_compiled_aggregate_functions = false>
-    void createAggregateStates(AggregateDataPtr & aggregate_data) const;
+    /// Creates one row of states. The caller can publish the pointer once every state is ready.
+    /// A top-K heap can supply storage reclaimed from an evicted key.
+    [[nodiscard]] AggregateDataPtr createAggregateStates(
+        Arena & arena, bool use_compiled_functions = false, AggregateDataPtr reuse = nullptr) const;
 
-    /// The same, choosing the creation path the way the consume loop does: the compiled
-    /// functions' states in one JIT call plus the rest generically when the query's functions
-    /// are compiled, everything generically otherwise.
-    void createAggregateStates(AggregateDataPtr & aggregate_data, bool use_compiled_functions) const;
+    /// Constructs the states in the supplied storage. When using compiled functions, one JIT call
+    /// creates their states and the loop constructs the rest.
+    void createAggregateStatesAt(AggregateDataPtr aggregate_data, bool use_compiled_functions = false) const;
+
+    template <bool skip_compiled_aggregate_functions>
+    void createAggregateStatesImpl(AggregateDataPtr aggregate_data) const;
 
     /// Destroys the states of aggregate functions for one key.
     void destroyAggregateStates(AggregateDataPtr aggregate_data) const;
@@ -1704,10 +1720,10 @@ private:
     /// can parallelize its merge and there is a thread pool to run it on.
     bool worthDeferringLargeMerges() const { return has_function_with_parallelizable_merge && params.max_threads > 1; }
 
-    /// Merge the pairs deferred by `mergeDataImpl` / `mergeSingleLevelPartitionsImpl` / `mergeStreamsImplCase`,
-    /// using the thread pool. With `destroy_sources` the source states are destroyed afterwards (they were
-    /// detached from the source hash tables); without it they stay owned by the caller (aggregate columns
-    /// of a block of partial states). If `is_cancelled` is set, nothing is merged and only the destruction happens.
+    /// Merges the pairs deferred by `mergeDataImpl`, `mergeSingleLevelPartitionsImpl` or
+    /// `mergeArenaStatesFromBlock` on the thread pool. With `destroy_sources`, the merge destroys
+    /// the source states detached from the hash tables. Otherwise, the block's aggregate columns
+    /// retain ownership. Cancellation skips the merge and still destroys any detached states.
     void mergeDeferredLargeStates(DeferredMerges & deferred, Arena * arena, std::atomic<bool> & is_cancelled, bool destroy_sources) const;
 
     /// The total number of deferred pairs of all aggregate functions.
@@ -1898,9 +1914,8 @@ private:
         UntruncatedAggregationKeys * untruncated_keys = nullptr,
         bool keep_table_buffer = false) const;
 
-    template <typename Mapped>
     void insertAggregatesIntoColumns(
-        Mapped & mapped,
+        AggregateDataPtr & place,
         MutableColumns & final_aggregate_columns,
         Arena * arena) const;
 
@@ -2049,7 +2064,7 @@ private:
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
     /// rank or the key of its finalized result in `scratch`.
-    UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
+    [[nodiscard]] UInt64 bucketTopKRank(const AggregateStateSlot & mapped, IColumn * scratch, Arena * arena) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2128,7 +2143,7 @@ private:
 
     template <typename State, typename Table>
     requires MapAggregationState<State>
-    void mergeStreamsImplCase(
+    void mergeArenaStatesFromBlock(
         Arena * aggregates_pool,
         State & state,
         Table & data,
@@ -2138,24 +2153,8 @@ private:
         size_t row_end,
         const AggregateColumnsConstData & aggregate_columns_data,
         std::atomic<bool> & is_cancelled,
-        Arena * arena_for_keys,
-        DeferredMerges * deferred = nullptr) const;
-
-    /// A set method has no aggregate states: merging a block back only re-registers its keys.
-    template <typename State, typename Table>
-    requires SetAggregationState<State>
-    void mergeStreamsImplCase(
-        Arena * aggregates_pool,
-        State & state,
-        Table & data,
-        bool no_more_keys,
-        AggregateDataPtr overflow_row,
-        size_t row_begin,
-        size_t row_end,
-        const AggregateColumnsConstData & aggregate_columns_data,
-        std::atomic<bool> & is_cancelled,
-        Arena * arena_for_keys,
-        DeferredMerges * deferred = nullptr) const;
+        Arena & arena_for_keys,
+        DeferredMerges * deferred) const;
 
     /// `arena_for_keys` used to store serialized aggregation keys (in methods like `serialized`) to save some space.
     /// If not provided, aggregates_pool is used instead. Refer to mergeBlocks() for an usage example.
@@ -2323,14 +2322,14 @@ private:
         Arena * arena);
 };
 
-inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const
+inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(const AggregateStateSlot & mapped, IColumn * scratch, Arena * arena) const
 {
-    if (is_simple_count)
-        return getInlineCountState(mapped);
+    if (usesSimpleCount())
+        return mapped.count();
     if (ranks_by_count_state)
-        return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k.getAggregateIndex()]);
+        return getCountState(mapped.pointer() + offsets_of_aggregate_states[params.bucket_top_k.getAggregateIndex()]);
     chassert(scratch);
-    return finalizeBucketTopKRank(mapped, *scratch, arena);
+    return finalizeBucketTopKRank(mapped.pointer(), *scratch, arena);
 }
 
 /** Get the aggregation variant by its type. */

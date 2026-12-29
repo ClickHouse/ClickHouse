@@ -71,12 +71,12 @@ public:
     using CachedValuesPtr = std::shared_ptr<CachedValues>;
 
     explicit LowCardinalityDictionaryCache(const HashMethodContextSettings & settings)
-        : simple_count(settings.simple_count)
+        : mapped_in_table_only(settings.mapped_in_table_only)
         , cache(CurrentMetrics::end(), CurrentMetrics::end(), settings.max_threads)
     {}
 
-    /// See `HashMethodContextSettings::simple_count`.
-    const bool simple_count;
+    /// See `HashMethodContextSettings::mapped_in_table_only`.
+    const bool mapped_in_table_only;
 
     CachedValuesPtr get(const DictionaryKey & key) { return cache.get(key); }
     void set(const DictionaryKey & key, const CachedValuesPtr & mapped) { cache.set(key, mapped); }
@@ -122,15 +122,14 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     /// Hold dictionary in case saved_hash is from cache to be sure it won't be deleted.
     ColumnPtr dictionary_holder;
 
-    /// Cache AggregateDataPtr for current column in order to decrease the number of hash table usages.
+    /// Caches a copy of the mapped value for each dictionary position to skip repeated lookups.
     columns_hashing_impl::MappedCache<Mapped> mapped_cache;
     PaddedPODArray<VisitValue> visit_cache;
 
     PaddedPODArray<UInt64> filled_visit_cache_indexes;
 
-    /// With the inline count the mapped value is the counter itself, so no copy of it may be handed out:
-    /// `emplaceKey` and `findKey` then return the table cell and never fill `mapped_cache` or `visit_cache`.
-    /// The inline count runs only through `StateNoCache`, so the cached state has it off at compile time.
+    /// When callers update the mapped value in place, `emplaceKey` and `findKey` must return the
+    /// table cell. Such callers use `StateNoCache`, so the cached state can skip this check.
     bool mapped_in_table_only = false;
 
     [[nodiscard]] ALWAYS_INLINE bool mappedInTableOnly() const { return !use_cache && mapped_in_table_only; }
@@ -190,11 +189,11 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
 
         if constexpr (has_mapped && !use_cache)
-            mapped_in_table_only = lcd_cache && lcd_cache->simple_count;
+            mapped_in_table_only = lcd_cache && lcd_cache->mapped_in_table_only;
         else
-            chassert(!lcd_cache || !lcd_cache->simple_count);
+            chassert(!lcd_cache || !lcd_cache->mapped_in_table_only);
 
-        /// The dictionary cache shares hashes, never mapped values, so the inline count keeps it.
+        /// The dictionary cache shares hashes, never mapped values, so inline states can use it.
         const bool use_dictionary_cache = use_cache || mappedInTableOnly();
 
         const auto * dict = column->getDictionary().getNestedNotNullableColumn().get();
@@ -594,11 +593,10 @@ struct HashMethodSerialized
     /// The positions to serialize the rows of the current chunk into.
     mutable PODArray<char *> memories;
 
-    /// Dense cache of aggregate state pointers keyed by the linearized positions of the
-    /// `LowCardinality` dictionaries. It is enabled when every key is a non-nullable
-    /// `LowCardinality` column and the product of the dictionary sizes is small, so that a repeated
-    /// key tuple skips serializing and hashing the key entirely. The hash table still stores the
-    /// serialized key values, so the output, merge and spill paths are not affected.
+    /// Caches mapped values by the linearized positions of the `LowCardinality` dictionaries.
+    /// The cache requires stable mapped values, non-nullable `LowCardinality` keys and a small
+    /// product of dictionary sizes. Repeated keys skip serialization and hashing. The table still
+    /// holds the serialized keys for output, merging and spilling.
     static constexpr size_t lc_cache_max_size = 1 << 16;
     using LcCacheValue = std::conditional_t<std::is_void_v<Mapped>, char *, Mapped>;
     bool lc_cache_enabled = false;
@@ -609,7 +607,7 @@ struct HashMethodSerialized
     struct LcHashedSlot
     {
         size_t position = 0;
-        LcCacheValue value = nullptr;
+        LcCacheValue value{};
     };
     std::vector<LcHashedSlot> lc_hashed_cache;
     size_t lc_hashed_shift = 0;
@@ -676,7 +674,7 @@ struct HashMethodSerialized
 
         if constexpr (!nullable && Base::has_mapped)
         {
-            if (!hash_serialized_context->settings.simple_count)
+            if (!hash_serialized_context->settings.mapped_in_table_only)
                 initLowCardinalityCache(row_range);
         }
 
@@ -783,7 +781,7 @@ struct HashMethodSerialized
                 return;
             }
         }
-        lc_cache.assign(product, nullptr);
+        lc_cache.assign(product, {});
     }
 
     static bool isConstantOnRange(const IColumn & column, size_t begin, size_t end)
@@ -815,7 +813,7 @@ struct HashMethodSerialized
                 if (slot.position != position)
                 {
                     slot.position = position;
-                    slot.value = nullptr;
+                    slot.value = {};
                 }
                 return slot.value;
             }
@@ -831,7 +829,7 @@ struct HashMethodSerialized
             if (lc_cache_enabled)
             {
                 LcCacheValue & cached = getLowCardinalityCacheSlot(row);
-                if (cached != nullptr)
+                if (cached)
                     return EmplaceResult(cached, cached, false);
 
                 auto result = Base::emplaceKey(data, row, pool);
@@ -851,7 +849,7 @@ struct HashMethodSerialized
             if (lc_cache_enabled)
             {
                 LcCacheValue & cached = getLowCardinalityCacheSlot(row);
-                if (cached != nullptr)
+                if (cached)
                     return FindResult(&cached, true, 0);
             }
         }

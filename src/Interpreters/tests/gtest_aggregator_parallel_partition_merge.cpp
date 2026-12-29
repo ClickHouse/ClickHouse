@@ -257,7 +257,7 @@ TEST_F(AggregatorParallelPartitionMerge, Key64Sum)
     EXPECT_EQ(scenario.mergePartitions({scenario.aggregate(block_a), scenario.aggregate(block_b)}, 1), expected);
 }
 
-/// The inline count path (`is_simple_count`): split keys add their counts without any state objects.
+/// The inline `count` path adds the counts of split keys without allocating any states.
 TEST_F(AggregatorParallelPartitionMerge, SimpleCount)
 {
     Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {makeAggregate("count", {}, {})}));
