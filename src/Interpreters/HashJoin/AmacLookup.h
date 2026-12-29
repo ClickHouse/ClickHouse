@@ -31,14 +31,14 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     static_assert(BuildsKeys<KeyGetter>);
     static_assert(std::is_trivially_copyable_v<Key> && alignof(Key) <= alignof(UInt64));
 
-    KeyGetter & key_getter = keptKeyGetter<KeyGetter, is_asof_join>(args);
+    KeyGetter & key_getter = keptKeyGetter<KeyGetter, is_asof_join>(args, /*prefetches=*/ false);
     const size_t first = args.rows.first;
     const size_t size = args.rows.size;
 
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        if (!key_getter.prepared_keys.empty())
-            return key_getter.prepared_keys.data() + first;
+        if (const Key * packed = key_getter.preparedKeysForRange(first, size))
+            return packed;
     }
 
     auto & buffer = args.disjunct.ready_keys_buffer;
@@ -47,13 +47,11 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     Key * const keys = reinterpret_cast<Key *>(buffer.data());
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        Arena pool;
         for (size_t i = 0; i < size; ++i)
         {
             if (skip && skip[first + i])
                 continue;
-            auto key_holder = key_getter.getKeyHolder(first + i, pool);
-            keys[i] = keyHolderGetKey(key_holder);
+            keys[i] = key_getter.packRow(first + i);
         }
     }
     else
@@ -110,7 +108,8 @@ void amacRun(Policy & policy_arg, size_t rows)
     {
         while (next_row < rows)
         {
-            const size_t row = next_row++;
+            const size_t row = next_row;
+            ++next_row;
             if (policy.start(ring, s, row))
                 return true;
         }
@@ -207,7 +206,7 @@ struct AmacFindPolicy
     const UInt8 * used_flags = nullptr;
     const bool * bucket_is_robin_hood = nullptr;
 
-    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket [[maybe_unused]]) const
+    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket) const
     {
         if constexpr (one_bucket)
             return table;
@@ -215,7 +214,7 @@ struct AmacFindPolicy
             return buckets[bucket];
     }
 
-    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketOf(const Ring & ring [[maybe_unused]], size_t s [[maybe_unused]]) const
+    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketOf(const Ring & ring, size_t s) const
     {
         if constexpr (one_bucket)
             return table;
@@ -377,7 +376,8 @@ struct AmacFindPolicy
                 return miss(ring, s);
             ring.distance[s] = distance + 1;
         }
-        if (++cell == bucket.cells_end) [[unlikely]]
+        ++cell;
+        if (cell == bucket.cells_end) [[unlikely]]
             cell = bucket.cells;
         ring.cell[s] = cell;
         prefetchCell(cell);
@@ -402,12 +402,12 @@ struct AmacLookup
     }();
 
     template <typename Policy, typename KeyGetter, bool is_asof_join>
-    ALWAYS_INLINE static decltype(auto) keyGetterFor(const FindKeysArgs & args [[maybe_unused]])
+    ALWAYS_INLINE static decltype(auto) keyGetterFor(const FindKeysArgs & args)
     {
         if constexpr (Policy::reads_ready_keys)
             return typename Policy::NoKeyGetter{};
         else
-            return keyGetterOf<KeyGetter, is_asof_join>(args);
+            return keyGetterOf<KeyGetter, is_asof_join>(args, /*prefetches=*/ false);
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, typename OnRow>

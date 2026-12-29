@@ -10,7 +10,7 @@
 #include <Storages/StorageSnapshot.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Parsers/IAST_fwd.h>
 

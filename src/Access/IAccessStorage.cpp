@@ -16,7 +16,6 @@
 #include <base/scope_guard.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Poco/UUIDGenerator.h>
 #include <Poco/Logger.h>
 #include <base/FnTraits.h>
@@ -670,8 +669,8 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
                 throwAddressNotAllowed(address);
 
             /// `MySQLHandler` chooses the `mysql_native_password` plugin from an earlier snapshot of the user, and the user
-            /// can be altered while the client is answering. Re-check on the snapshot used for the authentication: if any
-            /// method cannot be enforced by the Native41 auth response, reject it instead of letting that method silently
+            /// can be altered between that choice and the authentication. Re-check on the snapshot used for the authentication:
+            /// if any method cannot be enforced by the Native41 auth response, reject it instead of letting that method silently
             /// drop out of the checks below. See `Authentication::mysqlNative41CannotVerify`.
             if (typeid_cast<const MySQLNative41Credentials *>(&credentials)
                 && std::ranges::any_of(user->authentication_methods, Authentication::mysqlNative41CannotVerify))
@@ -821,7 +820,7 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
 }
 
 bool IAccessStorage::acceptsEmptyPassword(
-    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until)
+    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until, bool skip_bcrypt)
 {
     /// The rules of `authenticateImpl` for an empty password. A method that accepts it is verified locally, so the fail-close
     /// ambiguity scan there takes it into account: the login succeeds if an allowed method accepts the empty password and has
@@ -832,6 +831,7 @@ bool IAccessStorage::acceptsEmptyPassword(
     for (const auto & method : user.authentication_methods)
     {
         if (!authenticationTypeIsAllowed(method.getType(), allow_no_password, allow_plaintext_password)
+            || (skip_bcrypt && method.getType() == AuthenticationType::BCRYPT_PASSWORD)
             || !Authentication::acceptsEmptyPassword(method))
             continue;
 
@@ -1093,11 +1093,6 @@ void IAccessStorage::throwBackupNotAllowed() const
 void IAccessStorage::throwRestoreNotAllowed() const
 {
     throw Exception(ErrorCodes::ACCESS_STORAGE_DOESNT_ALLOW_BACKUP, "Restore of access entities is not allowed in {}", getStorageName());
-}
-
-bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name)
-{
-    return parseIdentifierOrStringLiteral(pos, expected, storage_name);
 }
 
 }
