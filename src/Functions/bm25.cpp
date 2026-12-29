@@ -77,10 +77,7 @@ Limitations:
 
 - The text-search predicates of a query must use exactly one scoring-enabled text index, and all `bm25` calls of a query must have the same arguments.
 - Every text-search predicate that adds to the score must be evaluated by the direct read from the text index, so `PREWHERE` and `WHERE` cannot both have one.
-- The statistics come from all active parts of the table on the server, regardless of the filter of the query.
-- The function throws a `BAD_ARGUMENTS` exception while any part of the table has rows deleted by a lightweight `DELETE` or has pending lightweight updates, because the statistics stored in the index would be stale. Run `ALTER TABLE ... APPLY DELETED MASK`, `ALTER TABLE ... APPLY PATCHES` or `OPTIMIZE TABLE ... FINAL` first.
 - In a `Distributed` query each shard scores its rows with the statistics of its own parts, so the scores of rows from different shards are computed against different collections.
-- A query that computes `bm25` does not use automatic parallel replicas. With `parallel_replicas_plan_based`, it is not distributed to parallel replicas either, if `bm25` is computed above another step, e.g. in the `SELECT` list of a query sorted by something else.
 
 The function is experimental and requires the setting `allow_experimental_bm25_scoring`.
     )";
@@ -97,7 +94,7 @@ The function is experimental and requires the setting `allow_experimental_bm25_s
 CREATE TABLE tab (
     id UInt32,
     body String,
-    INDEX idx(body) TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', scoring = 'bm25')
+    INDEX idx(body) TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'pfor', scoring = 'bm25')
 )
 ENGINE = MergeTree
 ORDER BY id
