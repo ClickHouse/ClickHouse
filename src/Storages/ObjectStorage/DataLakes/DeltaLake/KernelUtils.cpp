@@ -263,6 +263,21 @@ void KernelUtils::forgetCallbackExceptions(const void * owner)
     }
 }
 
+void KernelUtils::discardError(::EngineError * error)
+{
+    if (error == nullptr)
+        return;
+    const uintptr_t error_ptr = ptrToInt(error);
+    const bool is_known_allocation = isKernelErrorAllocation(error_ptr);
+    delete error;
+    if (is_known_allocation)
+    {
+        /// A callback may have stored the exception that caused this error; it is not rethrown, so drop it too.
+        std::string error_message = forgetKernelErrorAllocation(error_ptr);
+        (void)takeCallbackException(error_message);
+    }
+}
+
 std::string appendToLogicalPath(const std::string & logical_path, const std::string & field_name)
 {
     std::string result = logical_path;

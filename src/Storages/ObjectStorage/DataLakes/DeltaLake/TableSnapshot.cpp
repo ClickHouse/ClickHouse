@@ -1312,25 +1312,59 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     engine = buildEngine(helper_.createReadBuilder(object_metadata_cache));
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
-    KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
-        ::get_snapshot_builder(
-            KernelUtils::toDeltaString(helper_.getTableLocation()),
-            engine.get()),
-        "get_snapshot_builder"));
-    /// `snapshot_builder_with_version` takes the builder and returns it.
-    if (snapshot_version_.has_value())
-        snapshot_builder = ::snapshot_builder_with_version(snapshot_builder.release(), snapshot_version_.value());
+    auto make_snapshot_builder = [&]
+    {
+        KernelSnapshotBuilder builder(KernelUtils::unwrapResult(
+            ::get_snapshot_builder(
+                KernelUtils::toDeltaString(helper_.getTableLocation()),
+                engine.get()),
+            "get_snapshot_builder"));
+        /// `snapshot_builder_with_version` takes the builder and returns it.
+        if (snapshot_version_.has_value())
+            builder = ::snapshot_builder_with_version(builder.release(), snapshot_version_.value());
+        return builder;
+    };
 
     /// A catalog-managed table: its latest commits may be known only to the catalog. Pass them to the
     /// kernel as the log tail and bound the snapshot by the catalog's latest version, as the Delta
     /// protocol requires for the `catalogManaged` table feature.
-    if (auto catalog_commits = helper_.getCatalogCommits())
-        snapshot_builder = withCatalogCommits(std::move(snapshot_builder), helper_.getTableLocation(), *catalog_commits);
-    /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
-    /// from double-freeing on success. The destructor still frees on early exception paths.
-    snapshot = KernelUtils::unwrapResult(
-        ::snapshot_builder_build(snapshot_builder.release()),
-        "snapshot_builder_build");
+    auto catalog_commits = helper_.getCatalogCommits();
+    if (!catalog_commits)
+    {
+        /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
+        /// from double-freeing on success. The destructor still frees on early exception paths.
+        snapshot = KernelUtils::unwrapResult(
+            ::snapshot_builder_build(make_snapshot_builder().release()),
+            "snapshot_builder_build");
+    }
+    else
+    {
+        if (snapshot_version_.has_value() && *snapshot_version_ > catalog_commits->max_catalog_version)
+            throw DB::Exception(
+                DB::ErrorCodes::BAD_ARGUMENTS,
+                "Cannot read version {} of catalog-managed Delta table `{}`: the latest version its catalog reports is {}",
+                *snapshot_version_, helper_.getTableLocation(), catalog_commits->max_catalog_version);
+
+        auto result = ::snapshot_builder_build(
+            withCatalogCommits(make_snapshot_builder(), helper_.getTableLocation(), *catalog_commits).release());
+
+        /// A table can enable `catalogManaged` after it was created. Its versions from before that are not
+        /// catalog-managed, and the kernel refuses a catalog bound for them. With the requested version not
+        /// above the catalog's version, a `MaxCatalogVersionError` from the build means exactly that, so the
+        /// version is read from `_delta_log` alone, as for any other table.
+        if (snapshot_version_.has_value() && result.tag == decltype(result)::Tag::Err && result.err._0
+            && result.err._0->etype == ::FFIKernelError::MaxCatalogVersionError)
+        {
+            KernelUtils::discardError(result.err._0);
+            snapshot = KernelUtils::unwrapResult(
+                ::snapshot_builder_build(make_snapshot_builder().release()),
+                "snapshot_builder_build");
+        }
+        else
+        {
+            snapshot = KernelUtils::unwrapResult(result, "snapshot_builder_build");
+        }
+    }
 
     snapshot_version = ::version(snapshot.get());
     scan = KernelUtils::unwrapResult(
