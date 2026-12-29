@@ -82,6 +82,13 @@ CreatingSetStep::CreatingSetStep(
 
 void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
+    /// A parallel build keeps the set in memory. Each stream drops its own repeats.
+    if (canBuildAdaptiveSet())
+    {
+        buildAdaptiveSet(pipeline, build_settings);
+        return;
+    }
+
     const size_t max_bytes_before_external_set = getMaxBytesBeforeExternalProcessing(
         set_settings.max_bytes_before_external_set,
         set_settings.max_bytes_ratio_before_external_set,
@@ -112,13 +119,6 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
             .max_bytes_for_cache = set_settings.max_bytes_for_external_set_cache,
             .process_list_element = build_settings.process_list_element,
         };
-    }
-
-    /// Each stream of a parallel build removes its own repeats, so it needs no preliminary distinct.
-    if (canBuildAdaptiveSet() && !spill_settings.tmp_data)
-    {
-        buildAdaptiveSet(pipeline, build_settings, std::move(spill_settings));
-        return;
     }
 
     /// With a single input stream the set fill deduplicates just as well on its own; the pre-distinct
@@ -162,8 +162,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         recoverable_build);
 }
 
-void CreatingSetStep::buildAdaptiveSet(
-    QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings, SetSpillSettings spill_settings)
+void CreatingSetStep::buildAdaptiveSet(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     pipeline.dropTotalsAndExtremes();
 
@@ -200,8 +199,7 @@ void CreatingSetStep::buildAdaptiveSet(
         : build_settings.max_threads;
 
     auto build_state = AdaptiveCreatingSetsTransform::createState(
-        set_and_key, prepared_sets_cache, std::move(spill_settings), recoverable_build, pipeline.getNumStreams(), max_build_workers,
-        reads_all_rows);
+        set_and_key, prepared_sets_cache, recoverable_build, pipeline.getNumStreams(), max_build_workers, reads_all_rows);
 
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)

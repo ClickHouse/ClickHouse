@@ -25,12 +25,11 @@ public:
     State(
         SetAndKeyPtr set_and_key,
         PreparedSetsCachePtr prepared_sets_cache,
-        SetSpillSettings spill_settings,
         bool recoverable_build,
         size_t num_streams_,
         size_t max_build_workers_,
         bool reads_all_rows_)
-        : build_state(std::move(set_and_key), prepared_sets_cache, recoverable_build, std::move(spill_settings))
+        : build_state(std::move(set_and_key), prepared_sets_cache, recoverable_build, SetSpillSettings{})
         , num_streams(num_streams_)
         , max_build_workers(max_build_workers_)
         , reads_all_rows(reads_all_rows_)
@@ -139,7 +138,6 @@ private:
 AdaptiveCreatingSetsTransform::StatePtr AdaptiveCreatingSetsTransform::createState(
     SetAndKeyPtr set_and_key,
     PreparedSetsCachePtr prepared_sets_cache,
-    SetSpillSettings spill_settings,
     bool recoverable_build,
     size_t num_streams,
     size_t max_build_workers,
@@ -148,7 +146,6 @@ AdaptiveCreatingSetsTransform::StatePtr AdaptiveCreatingSetsTransform::createSta
     return std::make_shared<State>(
         std::move(set_and_key),
         std::move(prepared_sets_cache),
-        std::move(spill_settings),
         recoverable_build,
         num_streams,
         max_build_workers,
