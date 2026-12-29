@@ -25,10 +25,12 @@ private:
 
     std::optional<QualifiedArguments> getQualifiedArguments(const ContextPtr &) const override
     {
-        if (config.num_table_arguments == 0)
+        if (!config.num_unqualified_table_arguments)
             return {};
         const auto & table_id = config.time_series_storage_id;
-        return QualifiedArguments{config.num_table_arguments, {table_id.getDatabaseName(), table_id.getTableName()}};
+        if (*config.num_unqualified_table_arguments == 0)
+            return QualifiedArguments{.named_database = table_id.getDatabaseName()};
+        return QualifiedArguments{*config.num_unqualified_table_arguments, {table_id.getDatabaseName(), table_id.getTableName()}};
     }
 
     StoragePtr executeImpl(

@@ -100,7 +100,9 @@ public:
     {
         /// How many leading arguments of the call `arguments` replace.
         size_t num_arguments = 0;
-        Strings arguments;
+        Strings arguments = {};
+        /// Not empty if the call names its arguments: the value of the argument `database = '...'`.
+        String named_database = {};
     };
 
     /// The leading arguments that name what this call reads, with its database written out: `loop(t)` is

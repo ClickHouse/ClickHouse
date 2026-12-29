@@ -18,8 +18,8 @@ public:
     struct Configuration
     {
         StorageID time_series_storage_id = StorageID::createEmpty();
-        /// Leading table function arguments naming the TimeSeries table: two with the database, 0 if one of them is given by name.
-        size_t num_table_arguments = 0;
+        /// Set if the table is in the current database: how many leading arguments name it, 0 if it is given by name.
+        std::optional<size_t> num_unqualified_table_arguments;
 
         /// Data types of the `id` column, the timestamps and the values in the TimeSeries table.
         DataTypePtr table_id_type;

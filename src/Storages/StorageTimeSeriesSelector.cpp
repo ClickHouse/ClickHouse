@@ -354,7 +354,9 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         time_series_storage_id.database_name = getStringConstArgument(database_arg, context, "database");
     }
 
-    const size_t num_table_arguments = positional_args.size() == 3 ? 2 : (positional_args.size() == 2 && !database_arg ? 1 : 0);
+    std::optional<size_t> num_unqualified_table_arguments;
+    if (time_series_storage_id.database_name.empty())
+        num_unqualified_table_arguments = positional_args.size() == 3 ? 2 : (positional_args.size() == 2 && !database_arg ? 1 : 0);
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
     /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
@@ -413,7 +415,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
 
     Configuration config;
     config.time_series_storage_id = std::move(time_series_storage_id);
-    config.num_table_arguments = num_table_arguments;
+    config.num_unqualified_table_arguments = num_unqualified_table_arguments;
     config.table_id_type = std::move(table_id_type);
     config.table_timestamp_type = std::move(table_timestamp_type);
     config.table_value_type = std::move(table_value_type);

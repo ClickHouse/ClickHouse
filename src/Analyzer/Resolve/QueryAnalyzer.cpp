@@ -7237,6 +7237,29 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                 for (auto & index : skip_analysis_arguments_indexes)
                     index = index + qualified->arguments.size() - qualified->num_arguments;
             }
+
+            if (!qualified->named_database.empty())
+            {
+                auto database_node = std::make_shared<ConstantNode>(qualified->named_database);
+                auto it = std::ranges::find_if(argument_nodes, [&](const QueryTreeNodePtr & node)
+                {
+                    const auto * function_node = node->as<FunctionNode>();
+                    return function_node && function_node->getFunctionName() == "equals"
+                        && is_written(function_node->getArguments().getNodes().front(), "database");
+                });
+                if (it != argument_nodes.end())
+                {
+                    (*it)->as<FunctionNode &>().getArguments().getNodes().back() = std::move(database_node);
+                }
+                else
+                {
+                    auto database_argument = std::make_shared<FunctionNode>("equals");
+                    database_argument->markAsOperator();
+                    database_argument->getArguments().getNodes() = {std::make_shared<IdentifierNode>(Identifier("database")), std::move(database_node)};
+                    skip_analysis_arguments_indexes.push_back(argument_nodes.size());
+                    argument_nodes.push_back(std::move(database_argument));
+                }
+            }
         }
     }
 
