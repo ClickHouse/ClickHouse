@@ -55,8 +55,8 @@ namespace
 /// With `XXH_INLINE_ALL` every function of xxHash is marked as unused.
 #pragma clang diagnostic ignored "-Wused-but-marked-unused"
 
-    /// Two independent 64-bit hashes. The high one is the sampling key, which every new group needs anyway.
-    /// Both hash every name and value separately, so that {'a': 'bc'} and {'ab': 'c'} have different hashes.
+    /// The high half is the sampling key.
+    /// Names and values are hashed separately, so that {'a': 'bc'} and {'ab': 'c'} have different hashes.
     UInt128 getHashOfTags(const TagNamesAndValues & tags, UInt64 seed)
     {
         UInt64 hash = seed;

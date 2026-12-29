@@ -241,10 +241,10 @@ private:
     /// Sampling key (stable UInt64 hash of tags) for each group.
     VectorWithMemoryTracking<UInt64> sampling_keys TSA_GUARDED_BY(mutex);
 
-    /// The tags themselves are not compared. The seed is random, so that different tags with the same hash cannot be prepared in advance.
+    /// Random, so that different tags with the same hash cannot be prepared in advance.
     const UInt64 hash_seed;
 
-    /// The key is a 128-bit hash of the tags, see getHashOfTags().
+    /// The key is a 128-bit hash of the tags, see getHashOfTags(). The tags themselves are not compared.
     AbslFlatHashMap<UInt128, Group, UInt128TrivialHash> groups_for_tags TSA_GUARDED_BY(mutex);
 
     /// Identifier maps: a typed map per common fixed-size id layout, and the generic map for other id types.
