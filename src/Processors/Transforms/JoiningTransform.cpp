@@ -113,6 +113,8 @@ IProcessor::Status JoiningTransform::prepare()
     /// Output if has data.
     if (output_chunk)
     {
+        if (limit_hint)
+            limit_hint->addJoinedRows(output_chunk->getNumRows());
         output.push(std::move(*(output_chunk)));
         output_chunk.reset();
 

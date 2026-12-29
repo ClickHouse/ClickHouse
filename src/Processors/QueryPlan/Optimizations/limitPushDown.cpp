@@ -259,13 +259,13 @@ void pushLimitIntoJoin(const Stack & stack)
     IQueryPlanStep * step = stack.back().node->step.get();
     if (auto * join = typeid_cast<JoinStep *>(step))
     {
-        if (canStopReadingEarly(stack))
-            join->setLimitAbove();
+        if (const auto limit = getEarlyStopLimit(stack))
+            join->setLimitAbove(*limit);
     }
     else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
     {
-        if (canStopReadingEarly(stack))
-            nested_loop_join->setLimitAbove();
+        if (const auto limit = getEarlyStopLimit(stack))
+            nested_loop_join->setLimitAbove(*limit);
     }
 }
 

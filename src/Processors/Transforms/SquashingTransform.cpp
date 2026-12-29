@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <limits>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <Columns/ColumnConst.h>
@@ -93,16 +92,16 @@ size_t squashedBytes(const Chunk & chunk)
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool grow_min_block_size_rows_, bool pass_first_rows_,
-    bool pass_replicated_and_sparse_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_,
+    JoinLimitHintPtr limit_hint_, bool count_joined_rows_)
     : IInflatingTransform(header, header)
-    , squashing(header, grow_min_block_size_rows_ ? 1 : min_block_size_rows, min_block_size_bytes)
+    , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
     , pass_replicated_and_sparse(pass_replicated_and_sparse_)
     , pass_first_rows(pass_first_rows_)
-    , target_min_block_size_rows(min_block_size_rows ? min_block_size_rows : std::numeric_limits<size_t>::max())
-    , growing_min_block_size_rows(grow_min_block_size_rows_)
+    , limit_hint(std::move(limit_hint_))
+    , count_joined_rows(count_joined_rows_)
 {
 }
 
@@ -142,57 +141,51 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
 
 Chunk SimpleSquashingChunksTransform::generate()
 {
+    Chunk result;
     if (flushed_chunk)
     {
-        Chunk result;
         result.swap(flushed_chunk);
-        growMinBlockSizeRows(result.getNumRows());
-        return result;
     }
-
-    if (passed_chunk)
+    else if (passed_chunk)
     {
-        Chunk result;
         result.swap(passed_chunk);
-        growMinBlockSizeRows(result.getNumRows());
-        return result;
+    }
+    else
+    {
+        /// Without a full block, `limit_hint` has asked for the rows. Other streams change it, so it is not asked again.
+        result = Squashing::squash(
+            squashing.canGenerate() ? squashing.generate() : squashing.flush(), getOutputPort().getSharedHeader());
+
+        if (result.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't generate chunk in SimpleSquashingChunksTransform");
     }
 
-    squashed_chunk = Squashing::squash(squashing.generate(), getOutputPort().getSharedHeader());
-
-    if (squashed_chunk.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't generate chunk in SimpleSquashingChunksTransform");
-
-    Chunk result;
-    result.swap(squashed_chunk);
-    growMinBlockSizeRows(result.getNumRows());
+    countReleasedRows(result.getNumRows());
     return result;
 }
 
 bool SimpleSquashingChunksTransform::canGenerate()
 {
-    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate();
+    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate()
+        || (limit_hint && squashing.getRows() >= limit_hint->getMinRowsToRelease(released_rows));
 }
 
 Chunk SimpleSquashingChunksTransform::getRemaining()
 {
     chassert(!flushed_chunk && !passed_chunk);
-    return Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
+    Chunk result = Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
+    countReleasedRows(result.getNumRows());
+    return result;
 }
 
-void SimpleSquashingChunksTransform::growMinBlockSizeRows(size_t released)
+void SimpleSquashingChunksTransform::countReleasedRows(size_t rows)
 {
-    if (!growing_min_block_size_rows)
+    if (!limit_hint)
         return;
 
-    released_rows += released;
-    /// Only while `squashing` is empty: `consume` relies on a generation round emptying it.
-    if (squashing.getRows())
-        return;
-
-    const size_t next = std::min(target_min_block_size_rows, std::max<size_t>(released_rows, 1));
-    squashing.setMinBlockSizeRows(next);
-    growing_min_block_size_rows = next < target_min_block_size_rows;
+    released_rows += rows;
+    if (count_joined_rows)
+        limit_hint->addJoinedRows(rows);
 }
 
 ProgressiveSquashingChunksTransform::ProgressiveSquashingChunksTransform(

@@ -446,7 +446,9 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
-bool canStopReadingEarly(const Stack & stack);
+/// The rows that a `LIMIT` above the step at the top of `stack` needs when it can stop reading early, i.e. when no step in
+/// between reads its input till the end; zero when their number is not known.
+std::optional<size_t> getEarlyStopLimit(const Stack & stack);
 /// Marks the join at the top of `stack` when a `LIMIT` above it can stop reading early.
 void pushLimitIntoJoin(const Stack & stack);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);

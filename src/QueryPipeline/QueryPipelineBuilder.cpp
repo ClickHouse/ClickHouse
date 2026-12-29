@@ -745,7 +745,7 @@ static bool addJoiningTransforms(
     size_t max_block_size,
     size_t min_block_size_rows,
     size_t min_block_size_bytes,
-    bool grow_left_squashing,
+    const JoinLimitHintPtr & limit_hint,
     bool default_totals,
     const std::function<void(ProcessorPtr)> & add_processor)
 {
@@ -794,7 +794,8 @@ static bool addJoiningTransforms(
         {
             auto squashing = std::make_shared<SimpleSquashingChunksTransform>(
                 left_header, min_block_size_rows, min_block_size_bytes,
-                /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0, grow_left_squashing, pass_first_rows);
+                /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0, pass_first_rows,
+                /*pass_replicated_and_sparse_=*/ false, limit_hint);
             connect(*left_port, squashing->getInputs().front());
             left_port = &squashing->getOutputPort();
             add_processor(std::move(squashing));
@@ -802,6 +803,9 @@ static bool addJoiningTransforms(
 
         auto joining = std::make_shared<JoiningTransform>(
             left_header, output_header, join, max_block_size, false, default_totals, joining_finish_counter, joining_right_rows_match_counter, emit_non_joined);
+
+        if (limit_hint && !limit_hint->output_is_squashed)
+            joining->setLimitHint(limit_hint);
 
         connect(*left_port, joining->getInputs().front());
         connect(*build_ports[i], joining->getInputs().back());
@@ -898,7 +902,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     size_t max_block_size,
     size_t min_block_size_rows,
     size_t min_block_size_bytes,
-    bool grow_left_squashing,
+    const JoinLimitHintPtr & limit_hint,
     size_t max_streams,
     IQueryPlanStep * join_step,
     bool keep_left_pipeline_layout,
@@ -1037,7 +1041,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                     /// The maximum counts a constant column at its materialized size; a chunk with a replicated or sparse column passes as it is.
                     return std::make_shared<SimpleSquashingChunksTransform>(
                         header, squash_rows, squash_bytes, /*max_block_size_rows_=*/0, /*max_block_size_bytes_=*/2 * serial_build_squash_bytes,
-                        /*grow_min_block_size_rows_=*/false, /*pass_first_rows_=*/false, /*pass_replicated_and_sparse_=*/true);
+                        /*pass_first_rows_=*/false, /*pass_replicated_and_sparse_=*/true);
                 });
         }
 
@@ -1067,7 +1071,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     SharedHeader left_header = left->getSharedHeader();
     if (addJoiningTransforms(
             left->pipe.output_ports, build_ports, left_header, output_header, join,
-            max_block_size, min_block_size_rows, min_block_size_bytes, grow_left_squashing, default_totals, add_to_left_pipe))
+            max_block_size, min_block_size_rows, min_block_size_bytes, limit_hint, default_totals, add_to_left_pipe))
     {
         left->pipe.header = output_header;
         left->resize(num_streams);
@@ -1108,7 +1112,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     size_t max_block_size,
     size_t min_block_size_rows,
     size_t min_block_size_bytes,
-    bool grow_left_squashing,
+    const JoinLimitHintPtr & limit_hint,
     const VectorWithMemoryTracking<size_t> & shard_streams,
     bool wait_for_all_shards,
     IQueryPlanStep * join_step,
@@ -1290,7 +1294,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
 
         if (addJoiningTransforms(
                 ports, build_ports[shard], left_header, output_header, joins[shard],
-                max_block_size, min_block_size_rows, min_block_size_bytes, grow_left_squashing, /*default_totals=*/ false, add_to_left_pipe))
+                max_block_size, min_block_size_rows, min_block_size_bytes, limit_hint, /*default_totals=*/ false, add_to_left_pipe))
             ports = resizePorts(ports, shard_num_streams, add_to_left_pipe);
 
         joined_ports.insert(joined_ports.end(), ports.begin(), ports.end());

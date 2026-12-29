@@ -111,7 +111,7 @@ public:
     /// on the join itself. Does not downgrade an already required order.
     void keepLeftPipelineLayout();
 
-    void setLimitAbove() { limit_above = true; }
+    void setLimitAbove(size_t limit) { limit_above = limit; }
 
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
@@ -141,8 +141,8 @@ private:
     size_t min_block_size_rows;
     size_t min_block_size_bytes;
     size_t max_streams;
-    /// A LIMIT above may stop reading early, so the probe-side and output squashing grows its minimum from one row.
-    bool limit_above = false;
+    /// The rows that a `LIMIT` above needs if it can stop reading early, zero when not known: the squashing then holds few rows, see `JoinLimitHint`.
+    std::optional<size_t> limit_above;
 
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;

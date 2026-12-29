@@ -1983,8 +1983,7 @@ bool readingFromParallelReplicas(const QueryPlan::Node * node)
 
 }
 
-/// Whether a `LIMIT` above the step at the top of `stack` can stop reading early, i.e. no step in between reads its input till the end.
-bool canStopReadingEarly(const Stack & stack)
+std::optional<size_t> getEarlyStopLimit(const Stack & stack)
 {
     for (size_t i = stack.size(); i > 0;)
     {
@@ -1992,23 +1991,23 @@ bool canStopReadingEarly(const Stack & stack)
         const QueryPlan::Node & node = *stack[i].node;
         const IQueryPlanStep * step = node.step.get();
         if (const auto * limit = typeid_cast<const LimitStep *>(step))
-            return !limit->alwaysReadTillEnd();
+            return limit->alwaysReadTillEnd() ? std::nullopt : std::optional(limit->getLimitWithOffset().value_or(0));
         if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step); limit_range && limit_range->canStopReadingEarly())
-            return true;
+            return 0;
         if (const auto * distinct = typeid_cast<const DistinctStep *>(step); distinct && distinct->getLimitHint())
-            return true;
+            return distinct->getLimitHint();
         if (typeid_cast<const SortingStep *>(step) || typeid_cast<const AggregatingStep *>(step)
             || typeid_cast<const CreatingSetStep *>(step))
-            return false;
+            return {};
         /// A join reads the input it builds its table from till the end, and which input that is is known only for a `JoinStep`.
         if (typeid_cast<const JoinStepLogical *>(step))
-            return false;
+            return {};
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst && i + 1 < stack.size()
             && stack[i + 1].node != node.children[0])
-            return false;
+            return {};
     }
-    return false;
+    return {};
 }
 
 QueryPlan::Node * findReadingStepForReadInOrder(QueryPlan::Node & node, bool read_in_order_through_join)
@@ -2622,7 +2621,7 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
     if (!distinct->getSortDescription().empty())
         return;
 
-    auto order_info = buildInputOrderInfo(*distinct, *node.children.front(), optimization_settings, canStopReadingEarly(stack));
+    auto order_info = buildInputOrderInfo(*distinct, *node.children.front(), optimization_settings, getEarlyStopLimit(stack).has_value());
     if (order_info.input_order)
         distinct->applyOrder(std::move(order_info.sort_description));
 }

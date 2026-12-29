@@ -220,6 +220,10 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
         /// No probe stream, the totals stream included, may pull a row before the store is closed.
         probe_pipeline->addPipelineBefore(std::move(*build_pipeline));
 
+        JoinLimitHintPtr limit_hint;
+        if (limit_above)
+            limit_hint = std::make_shared<JoinLimitHint>(*limit_above, probe_pipeline->getNumStreams(), /*output_is_squashed_=*/ false);
+
         if (min_input_block_size > 0 || min_input_block_bytes > 0)
         {
             probe_pipeline->addSimpleTransform(
@@ -228,7 +232,8 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
                     if (stream_type != QueryPipelineBuilder::StreamType::Main)
                         return nullptr;
                     return std::make_shared<SimpleSquashingChunksTransform>(
-                        header, min_input_block_size, min_input_block_bytes, 0, 0, limit_above);
+                        header, min_input_block_size, min_input_block_bytes, /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0,
+                        /*pass_first_rows_=*/ false, /*pass_replicated_and_sparse_=*/ false, limit_hint);
                 });
         }
 
@@ -236,9 +241,11 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
         {
             if (stream_type == QueryPipelineBuilder::StreamType::Totals)
                 return std::make_shared<BlockNestedLoopTotalsTransform>(header, output_header, data, probe_totals_are_default);
-            return std::make_shared<BlockNestedLoopProbeTransform>(
+            auto probe = std::make_shared<BlockNestedLoopProbeTransform>(
                 header, output_header, data, predicate, max_block_size, max_block_bytes, analyze_mode,
                 max_streams);
+            probe->setLimitHint(limit_hint);
+            return probe;
         });
 
         if (data->getRules().keep_unmatched_build_rows)

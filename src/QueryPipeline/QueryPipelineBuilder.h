@@ -47,6 +47,8 @@ using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 struct MaterializedCTE;
 using MaterializedCTEPtr = std::shared_ptr<MaterializedCTE>;
 
+class JoinLimitHint;
+
 class QueryPipelineBuilder
 {
 public:
@@ -168,7 +170,7 @@ public:
         size_t max_block_size,
         size_t min_block_size_rows,
         size_t min_block_size_bytes,
-        bool grow_left_squashing,
+        const std::shared_ptr<JoinLimitHint> & limit_hint,
         size_t max_streams,
         IQueryPlanStep * join_step,
         bool keep_left_pipeline_layout,
@@ -189,7 +191,7 @@ public:
         size_t max_block_size,
         size_t min_block_size_rows,
         size_t min_block_size_bytes,
-        bool grow_left_squashing,
+        const std::shared_ptr<JoinLimitHint> & limit_hint,
         const VectorWithMemoryTracking<size_t> & shard_streams,
         bool wait_for_all_shards,
         IQueryPlanStep * join_step,

@@ -3,6 +3,7 @@
 DROP TABLE IF EXISTS t_probe;
 DROP TABLE IF EXISTS t_build;
 DROP TABLE IF EXISTS t_dense;
+DROP TABLE IF EXISTS t_dense_first;
 DROP TABLE IF EXISTS t_many;
 DROP TABLE IF EXISTS t_join;
 DROP TABLE IF EXISTS t_sorted;
@@ -14,6 +15,11 @@ CREATE TABLE t_build (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_build VALUES (7, '7');
 CREATE TABLE t_dense (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_dense SELECT number FROM numbers(1000);
+-- one row in 10 matches in the first 200000 rows: 20000 rows; then none
+CREATE TABLE t_dense_first (k UInt64, v String) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO t_dense_first SELECT number < 200000 AND number % 10 = 7 ? 7 : 8, toString(number) FROM numbers(2000000);
+-- one part, so that the dense rows are read first
+OPTIMIZE TABLE t_dense_first FINAL;
 CREATE TABLE t_many (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_many SELECT 7 FROM numbers(1000);
 CREATE TABLE t_join (k UInt64, marker UInt64) ENGINE = Join(ANY, LEFT, k);
@@ -101,6 +107,16 @@ SETTINGS join_algorithm = 'parallel_hash', enable_join_runtime_filters = 0, max_
 -- one probe row joins 1000 build rows
 SELECT v FROM t_probe AS p INNER JOIN t_many AS m ON p.k = m.k LIMIT 50000 FORMAT Null
 SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, log_comment = '05629_join_limit_stops_reading_multiply';
+-- the matches end while the squashing may still hold as many rows as it has released: it does not hold those that the
+-- LIMIT needs. The table is read in order, by one stream that does not get ahead of the join: it is slow, or the only thread.
+SELECT v FROM (SELECT * FROM t_dense_first WHERE sleepEachRow(0.000001) = 0) AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 16000 FORMAT Null
+SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    max_streams_for_merge_tree_reading = 1, log_comment = '05629_join_limit_stops_reading_dense_first_output';
+SELECT v FROM t_dense_first AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 16000 FORMAT Null
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threads = 1,
+    log_comment = '05629_join_limit_stops_reading_dense_first_input';
+SELECT v FROM t_dense_first AS p LEFT JOIN t_build AS b ON p.k < b.k WHERE p.k = 7 LIMIT 16000 FORMAT Null
+SETTINGS max_threads = 1, log_comment = '05629_join_limit_stops_reading_dense_first_nested_loop';
 -- with the LIMIT out of reach, the squashing grows back to min_joined_block_size_rows
 SELECT max(bs) >= 100 FROM (SELECT blockSize() AS bs FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 100000000)
 SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
@@ -114,6 +130,7 @@ ORDER BY log_comment;
 DROP TABLE t_probe;
 DROP TABLE t_build;
 DROP TABLE t_dense;
+DROP TABLE t_dense_first;
 DROP TABLE t_many;
 DROP TABLE t_join;
 DROP TABLE t_sorted;

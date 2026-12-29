@@ -52,7 +52,7 @@ public:
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
-    void setLimitAbove() { limit_above = true; }
+    void setLimitAbove(size_t limit) { limit_above = limit; }
 
     void describePipeline(FormatSettings & settings) const override;
 
@@ -92,8 +92,8 @@ private:
     /// and `min_joined_block_size_bytes`.
     size_t min_input_block_size;
     size_t min_input_block_bytes;
-    /// A LIMIT above may stop reading early, so the probe-side squashing grows its minimum from one row.
-    bool limit_above = false;
+    /// The rows that a `LIMIT` above needs if it can stop reading early, zero when not known: the squashing then holds few rows, see `JoinLimitHint`.
+    std::optional<size_t> limit_above;
     /// Whether the operator counts what `EXPLAIN ANALYZE` reports, and how much of it: `Exact` also
     /// buys the numbers the join has no use for itself.
     JoinAnalyzeMode analyze_mode;

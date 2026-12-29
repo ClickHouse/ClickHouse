@@ -6,6 +6,7 @@
 #include <Processors/IInflatingTransform.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Transforms/ApplySquashingTransform.h>
+#include <Processors/Transforms/JoinLimitHint.h>
 
 namespace DB
 {
@@ -40,14 +41,13 @@ class SimpleSquashingChunksTransform final : public IInflatingTransform
 public:
     /// Non-zero max bounds stop merging before the merged chunks' total rows or bytes would exceed them; a single chunk is never split.
     /// The byte bound is an estimate: it sums the input chunks, and concatenation can change a column's representation.
-    /// With `grow_min_block_size_rows_`, the rows minimum starts at one row and follows the rows released so far up to
-    /// `min_block_size_rows`, so a consumer that may stop early never waits for more rows than it has got.
     /// With `pass_first_rows_` the first chunk with rows passes at once, for a consumer that waits for a row before it starts.
     /// With `pass_replicated_and_sparse_` a chunk with a replicated or sparse column passes as it is: its compact size is not what is materialized.
+    /// With `limit_hint_` the rows are also released when the hint asks for them; with `count_joined_rows_` they are counted in it.
     explicit SimpleSquashingChunksTransform(
         SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool grow_min_block_size_rows_ = false,
-        bool pass_first_rows_ = false, bool pass_replicated_and_sparse_ = false);
+        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool pass_first_rows_ = false,
+        bool pass_replicated_and_sparse_ = false, JoinLimitHintPtr limit_hint_ = nullptr, bool count_joined_rows_ = false);
 
     String getName() const override { return "SimpleSquashingTransform"; }
 
@@ -59,7 +59,6 @@ protected:
 
 private:
     Squashing squashing;
-    Chunk squashed_chunk;
 
     const size_t max_block_size_rows;
     const size_t max_block_size_bytes;
@@ -71,11 +70,11 @@ private:
     Chunk passed_chunk;
     bool pass_first_rows;
 
-    const size_t target_min_block_size_rows;
+    const JoinLimitHintPtr limit_hint;
+    const bool count_joined_rows;
     size_t released_rows = 0;
-    bool growing_min_block_size_rows;
 
-    void growMinBlockSizeRows(size_t released);
+    void countReleasedRows(size_t rows);
 };
 
 /// Like `SimpleSquashingChunksTransform`, but for a consumer that takes the rows as they come:
