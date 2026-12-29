@@ -39,8 +39,8 @@ std::optional<BucketTopK::HavingBound> topKHavingBound(
 
     /// Put the operand that sorts first on the left, so `r > 2` and `2 < r` match the same descending sort.
     const auto & name = predicate->function_base->getName();
-    auto * lhs = predicate->children[0]->getWithoutAlias();
-    auto * rhs = predicate->children[1]->getWithoutAlias();
+    const auto * lhs = predicate->children[0]->getWithoutAlias();
+    const auto * rhs = predicate->children[1]->getWithoutAlias();
     if (name == "greater" || name == "greaterOrEquals")
         std::swap(lhs, rhs);
     else if (name != "less" && name != "lessOrEquals")
