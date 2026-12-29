@@ -6,6 +6,7 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
+#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/multiIf.h>
 
@@ -57,6 +58,29 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyIfNodes(const QueryNode & 
     return result;
 }
 
+bool hasDateTime(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & node) { return isDateTime(node) || isDateTime64(node); });
+}
+
+/// `isSameType` compares names, and the name does not show an implicit time zone. Implicit time zones can differ:
+/// a table column keeps the one it was created with, and an expression takes the current `session_timezone`.
+bool isSameTypeAndTimeZone(const IDataType & lhs, const IDataType & rhs)
+{
+    auto get_time_zones = [](const IDataType & type)
+    {
+        std::vector<const DateLUTImpl *> time_zones;
+        forEachInTypeTree(type, [&](const IDataType & node)
+        {
+            if (const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&node))
+                time_zones.push_back(&time_zone->getTimeZone());
+        });
+        return time_zones;
+    };
+
+    return isSameType(lhs, rhs) && get_time_zones(lhs) == get_time_zones(rhs);
+}
+
 class IfChainToMultiIfPassVisitor : public InDepthQueryTreeVisitorWithContext<IfChainToMultiIfPassVisitor>
 {
 public:
@@ -94,7 +118,7 @@ public:
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
 
         const auto result_type = function_node->getFunctionOrThrow()->getResultType();
-        const bool has_date_time = anyInTypeTree(*result_type, [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
+        const bool has_date_time = hasDateTime(*result_type);
 
         while (true)
         {
@@ -108,7 +132,8 @@ public:
                 break;
 
             /// The inner `if` converts its branches to its own type first, and with another time zone this gives other values.
-            if (has_date_time && !isSameType(*if_chain_function_node->getResultType(), *result_type))
+            const auto if_chain_result_type = if_chain_function_node->getResultType();
+            if ((has_date_time || hasDateTime(*if_chain_result_type)) && !isSameTypeAndTimeZone(*if_chain_result_type, *result_type))
                 break;
 
             /// Replace last `multiIf` argument with `if` function arguments
@@ -130,9 +155,9 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
-        /// Ignore if returned type changed. `equals` is not enough, it ignores the time zone of `DateTime` and `DateTime64`.
+        /// Ignore if returned type changed. `equals` is not enough, it ignores time zones.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (!isSameType(*multi_if_function->getResultType(), *result_type))
+        if (!isSameTypeAndTimeZone(*multi_if_function->getResultType(), *result_type))
             return;
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
