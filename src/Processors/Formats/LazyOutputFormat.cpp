@@ -3,6 +3,9 @@
 #include <Processors/Port.h>
 #include <Processors/QueryResultPreview.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Common/Scheduler/CurrentCPULease.h>
+
+#include <optional>
 
 
 namespace DB
@@ -21,15 +24,21 @@ Chunk LazyOutputFormat::getChunk(UInt64 milliseconds)
         return {};
 
     Chunk chunk;
-    if (milliseconds)
     {
-        if (!queue.tryPop(chunk, milliseconds))
-            return {};
-    }
-    else
-    {
-        if (!queue.pop(chunk))
-            return {};
+        std::optional<CPULeaseParkGuard> park;
+        if (queue.empty())
+            park.emplace();
+
+        if (milliseconds)
+        {
+            if (!queue.tryPop(chunk, milliseconds))
+                return {};
+        }
+        else
+        {
+            if (!queue.pop(chunk))
+                return {};
+        }
     }
 
     /// Query result previews (see `QueryResultPreview.h`) are not part of the result and must not
@@ -38,6 +47,16 @@ Chunk LazyOutputFormat::getChunk(UInt64 milliseconds)
         info.update(chunk.getNumRows(), chunk.allocatedBytes());
 
     return chunk;
+}
+
+void LazyOutputFormat::consume(Chunk chunk)
+{
+    /// This is the only producer, so a free place stays free.
+    std::optional<CPULeaseParkGuard> park;
+    if (queue.size() >= queue.maxFill())
+        park.emplace();
+
+    (void)(queue.emplace(std::move(chunk)));
 }
 
 Chunk LazyOutputFormat::getTotals()

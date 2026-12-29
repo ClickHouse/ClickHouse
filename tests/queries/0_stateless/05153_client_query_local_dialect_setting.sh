@@ -10,7 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # with, so the other side re-parses it the same way.
 
 ${CLICKHOUSE_LOCAL} -q "SELECT 'local_query_local_dialect', 1 SETTINGS dialect = 'kusto'"
-${CLICKHOUSE_LOCAL} -q "SELECT 'local_query_local_dialect_prql', 2 SETTINGS dialect = 'prql'"
+${CLICKHOUSE_LOCAL} -q "SELECT 'local_query_local_dialect_trino', 2 SETTINGS dialect = 'trino'"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'client_query_local_dialect', 3 SETTINGS dialect = 'kusto'"
 
 # The setting still takes effect for the statements that follow it.

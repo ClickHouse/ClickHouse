@@ -1659,7 +1659,6 @@ AggregatingTransform::AggregatingTransform(
     , key_columns(params->params.keys_size)
     , aggregate_columns(params->params.aggregates_size)
     , many_data(std::move(many_data_))
-    , variants(*many_data->variants[current_variant_])
     , variant_index(current_variant_)
     , query_result_previews(std::move(query_result_previews_))
     , max_threads(max_threads_)
@@ -1848,7 +1847,7 @@ void AggregatingTransform::consume(Chunk chunk)
         if (params->params.only_merge)
         {
             materializeChunk(chunk);
-            if (!params->aggregator.mergeOnBlock(chunk.detachColumns(), num_rows, false, variants, no_more_keys, is_cancelled))
+            if (!params->aggregator.mergeOnBlock(chunk.detachColumns(), num_rows, false, *activeTable(), no_more_keys, is_cancelled))
                 is_consume_finished = true;
         }
         else
@@ -1857,7 +1856,7 @@ void AggregatingTransform::consume(Chunk chunk)
                     chunk.detachColumns(),
                     0,
                     num_rows,
-                    variants,
+                    activeTable(),
                     key_columns,
                     aggregate_columns,
                     no_more_keys,
@@ -2021,6 +2020,7 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
 
 void AggregatingTransform::capturePerStreamKeptKeysSeed()
 {
+    auto & variants = *activeTable();
     const auto & aggregator_params = params->params;
 
     /// Only for the cutoff of the trivial `GROUP BY ... LIMIT` optimization, which caps the
@@ -2050,6 +2050,7 @@ void AggregatingTransform::capturePerStreamKeptKeysSeed()
 
 void AggregatingTransform::applySharedKeptKeysCutoff(bool may_freeze)
 {
+    auto & variants = *activeTable();
     auto & shared = *many_data->shared_kept_keys;
     const auto & aggregator = params->aggregator;
 
@@ -2102,10 +2103,12 @@ ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
     /// producer, next to its staged records, as it is. That write converts nothing, so it needs no reservation.
     if (is_consume_finished || !params->params.tmp_data_scope)
         return {};
+    const auto & variants = *activeTable();
     ProcessorMemoryStats res;
     if (adaptive_context)
     {
-        res.spillable_memory_bytes = adaptive_context->stagedBytes() + (variants.hasData() ? variants.memoryUsage() : 0);
+        res.spillable_memory_bytes = adaptive_context->stagedBytes() + adaptive_context->completed_table_bytes
+            + (variants.hasData() ? variants.memoryUsage() : 0);
     }
     else if (variants.hasData() && params->aggregator.canSpill(variants))
     {
@@ -2138,14 +2141,15 @@ size_t AggregatingTransform::spill(size_t at_least_bytes)
         applySharedKeptKeysCutoff(/*may_freeze=*/false);
 
     if (adaptive_context)
-        return params->aggregator.spillAdaptiveProducer(variants, *adaptive_context, at_least_bytes);
-    return params->aggregator.spill(variants, no_more_keys);
+        return params->aggregator.spillAdaptiveProducer(*activeTable(), *adaptive_context, at_least_bytes);
+    return params->aggregator.spill(*activeTable(), no_more_keys);
 }
 
 void AggregatingTransform::initGenerate()
 {
     if (is_generate_initialized.test_and_set())
         return;
+    auto & variants = *activeTable();
 
     /// Until the finish barrier below, another transform may still be consuming and snapshotting
     /// this variant for a query result preview (see tryEmitQueryResultPreview), so everything that
@@ -2163,7 +2167,7 @@ void AggregatingTransform::initGenerate()
             params->aggregator.mergeOnBlock(getInputs().front().getHeader().getColumns(), 0, false, variants, no_more_keys, is_cancelled);
         else
             params->aggregator.executeOnBlock(
-                getInputs().front().getHeader().getColumns(), 0, 0, variants, key_columns, aggregate_columns, no_more_keys,
+                getInputs().front().getHeader().getColumns(), 0, 0, activeTable(), key_columns, aggregate_columns, no_more_keys,
                 /* adaptive= */ nullptr);
     }
 
@@ -2195,8 +2199,8 @@ void AggregatingTransform::initGenerate()
             params->aggregator.writeToTemporaryFile(variants);
     }
 
-    /// Hand this thread's staged records and count bins over before the finish barrier below: the
-    /// last finisher assembles the merge assuming the session holds every producer's contribution.
+    /// Hand over this thread's staged records, completed tables and count bins before the finish
+    /// barrier so the last finisher can assemble the merge from every producer's contribution.
     if (adaptive_context)
         params->aggregator.finishAdaptiveProducer(variants, *adaptive_context);
 

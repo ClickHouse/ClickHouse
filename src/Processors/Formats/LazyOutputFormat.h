@@ -72,10 +72,7 @@ public:
     bool canWriteQueryResultPreviews() const override { return with_query_result_previews; }
 
 protected:
-    void consume(Chunk chunk) override
-    {
-        (void)(queue.emplace(std::move(chunk)));
-    }
+    void consume(Chunk chunk) override;
 
     void consumeQueryResultPreview(Chunk chunk) override
     {
