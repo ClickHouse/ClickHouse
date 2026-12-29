@@ -4,6 +4,7 @@ _dst.inline_mv: 5
 _dst.tgt: 5
 _dst.pv: 5
 _dst.not_in_v: 5
+_dst.in_array_v: 1
 _dst.tgt2: 5
 _dst.qualified_v: 5
 _dst.regexp_v: 5
@@ -38,6 +39,7 @@ _dst.inline_mv: 10
 _dst.tgt: 10
 _dst.pv: 10
 _dst.not_in_v: 10
+_dst.in_array_v: 1
 _dst.tgt2: 10
 _dst.qualified_v: 10
 _dst.regexp_v: 10

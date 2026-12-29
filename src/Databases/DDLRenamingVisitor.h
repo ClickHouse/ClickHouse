@@ -7,6 +7,7 @@
 #include <Parsers/InDepthNodeVisitor.h>
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 
@@ -109,6 +110,8 @@ private:
     void addTableArgument(const ASTFunction & function, const IAST & argument);
     [[nodiscard]] std::optional<size_t> findTableExpressionScope(const String & table_name) const;
     [[nodiscard]] std::vector<QualifiedTableName> getScopeTables(bool throw_if_not_table) const;
+    /// Whether `qualifier.name` can be a column of the definition.
+    [[nodiscard]] bool canBeColumn(const String & qualifier, const String & name, const ContextPtr & context) const;
     [[noreturn]] void throwAmbiguous(const String & reason) const;
 
     ASTPtr create_query;
@@ -121,6 +124,12 @@ private:
     /// as the analyzer writes them in column names.
     NameSet in_tables;
     NameSet function_literals;
+    /// The right sides of `IN` written as `database.table` or `database.namespace.table`.
+    std::vector<const ASTIdentifier *> in_operands;
+    /// The aliases, CTEs and lambda arguments, which can qualify a column like a table name does.
+    NameSet qualifiers;
+    /// The tables the definition selects from.
+    std::set<QualifiedTableName> selected_tables;
     std::vector<ASTIdentifier *> candidates;
     std::vector<ScopeTableExpression> scope_table_expressions;
     NameSet cte_names;

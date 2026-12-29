@@ -77,6 +77,65 @@ sed -n -e "s/.*because ext\.\([a-z_]*\) refers to it in the table function .*(\(
 cat "${LOCAL_DIR}.out"
 rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
 
+echo "-- the right side of IN is a column, or becomes one with the new name"
+# Each view still reads what it read before the refused rename. The last two name no column, so the rename succeeds.
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "
+    CREATE DATABASE a ENGINE = Atomic;
+    CREATE DATABASE ext ENGINE = Atomic;
+    CREATE TABLE a.arr (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE a.z (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE a.j (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
+    INSERT INTO a.arr VALUES (5);
+    INSERT INTO a.j VALUES (1, 5);
+    CREATE TABLE ext.a (arr Array(UInt64), n Nested(z UInt64)) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE ext.nested (a Nested(z UInt64)) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE ext.other (a UInt64) ENGINE = MergeTree ORDER BY a;
+    INSERT INTO ext.a VALUES ([1], [1]);
+    INSERT INTO ext.nested VALUES ([1]);
+    INSERT INTO ext.other VALUES (5), (6);
+    CREATE VIEW ext.alias_v AS SELECT 1 IN a.arr AS r FROM (SELECT [1] AS arr) AS a;
+    CREATE VIEW ext.cte_v AS WITH a AS (SELECT [1] AS arr) SELECT 1 IN a.arr AS r FROM a;
+    CREATE VIEW ext.function_v AS SELECT 1 IN a.y AS r FROM values('\`a.y\` Array(UInt64)', [1]);
+    CREATE VIEW ext.lambda_v AS SELECT arrayMap(a -> 1 IN a.arr, [tuple([1])::Tuple(arr Array(UInt64))]) AS r;
+    CREATE VIEW ext.nested_v AS SELECT 1 IN a.z AS r FROM (SELECT * FROM ext.nested);
+    CREATE VIEW ext.new_alias_v AS SELECT 1 IN a.arr AS r FROM (SELECT [1] AS arr) AS b;
+    CREATE VIEW ext.path_v AS SELECT 1 IN a.n.z AS r FROM ext.a;
+    CREATE VIEW ext.table_v AS SELECT 1 IN a.arr AS r FROM ext.a;
+    CREATE VIEW ext.set_v AS WITH a AS (SELECT 1) SELECT joinGet('a.j', 'v', 1::UInt64) AS r WHERE 1 IN a;
+    CREATE VIEW ext.unambiguous_v AS SELECT a AS r FROM ext.other WHERE a IN a.arr;
+    RENAME DATABASE a TO b;
+    SELECT 'alias_v', r FROM ext.alias_v;
+    DROP VIEW ext.alias_v;
+    RENAME DATABASE a TO b;
+    SELECT 'cte_v', r FROM ext.cte_v;
+    DROP VIEW ext.cte_v;
+    RENAME DATABASE a TO b;
+    SELECT 'function_v', r FROM ext.function_v;
+    DROP VIEW ext.function_v;
+    RENAME DATABASE a TO b;
+    SELECT 'lambda_v', r FROM ext.lambda_v;
+    DROP VIEW ext.lambda_v;
+    RENAME DATABASE a TO b;
+    SELECT 'nested_v', r FROM ext.nested_v;
+    DROP VIEW ext.nested_v;
+    RENAME DATABASE a TO b;
+    SELECT 'new_alias_v', r FROM ext.new_alias_v;
+    DROP VIEW ext.new_alias_v;
+    RENAME DATABASE a TO b;
+    SELECT 'path_v', r FROM ext.path_v;
+    DROP VIEW ext.path_v;
+    RENAME DATABASE a TO b;
+    SELECT 'table_v', r FROM ext.table_v;
+    DROP VIEW ext.table_v;
+    RENAME DATABASE a TO b;
+    SELECT 'set_v', r FROM ext.set_v;
+    SELECT 'unambiguous_v', r FROM ext.unambiguous_v;
+    EXISTS DATABASE b;
+" > "${LOCAL_DIR}.out" 2> "${LOCAL_DIR}.err"
+sed -n -e "s/.*the names in ext\.\([a-z_]*\) refer to: the right side of an IN can be a column.*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
+cat "${LOCAL_DIR}.out"
+rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
+
 echo "-- a TimeSeries table of a newer version is not altered"
 # Only a stored definition can have a newer version, so the stored definition of a table of version 9 is edited.
 ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table=1 -m -q "

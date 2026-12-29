@@ -5,6 +5,7 @@
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/misc.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/isLocalAddress.h>
@@ -789,7 +790,11 @@ void DatabaseRenamingInViewDefinition::addTableArgument(const ASTFunction & func
     if (const auto * literal = argument.as<ASTLiteral>(); literal && !is_in && literal->value.getType() == Field::Types::String)
         table_name = literal->value.safeGet<String>();
     else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument); identifier && !identifier->isParam())
+    {
         table_name = identifier->name();
+        if (is_in && identifier->name_parts.size() > 1 && identifier->name_parts[0] == old_database_name)
+            in_operands.push_back(identifier);
+    }
 
     auto qualified_name = QualifiedTableName::tryParseFromString(table_name);
     if (!qualified_name || qualified_name->database != old_database_name)
@@ -806,7 +811,10 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
         return;
 
     if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(ast.get()); with_alias && !with_alias->alias.empty())
+    {
         addName({with_alias->alias});
+        qualifiers.insert(with_alias->alias);
+    }
 
     if (auto * identifier = dynamic_cast<ASTIdentifier *>(ast.get()))
     {
@@ -828,6 +836,8 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
     }
     else if (const auto * table_expression = ast->as<ASTTableExpression>())
     {
+        if (const auto * table_name = tryGetTableName(*table_expression); table_name && table_name->name_parts.size() == 2)
+            selected_tables.insert({table_name->name_parts[0], table_name->name_parts[1]});
         for (const auto & child : ast->children)
             collect(child, child == table_expression->database_and_table_name ? NamePosition::Table : NamePosition::Expression);
     }
@@ -839,6 +849,10 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
                 collect(argument, NamePosition::Expression);
             return;
         }
+
+        if (function->name == "lambda")
+            for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+                qualifiers.insert(name);
 
         auto table_name_argument = getTableNameArgumentIndex(*function);
         for (const auto & child : ast->children)
@@ -872,6 +886,7 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
     else if (const auto * with_element = ast->as<ASTWithElement>())
     {
         cte_names.insert(with_element->name);
+        qualifiers.insert(with_element->name);
         addName({with_element->name});
         for (const auto & child : ast->children)
             collect(child, NamePosition::Expression);
@@ -966,7 +981,29 @@ std::vector<QualifiedTableName> DatabaseRenamingInViewDefinition::getScopeTables
 
 std::vector<QualifiedTableName> DatabaseRenamingInViewDefinition::getTablesToCheck() const
 {
-    return getScopeTables(/*throw_if_not_table=*/ false);
+    auto res = getScopeTables(/*throw_if_not_table=*/ false);
+    if (!in_operands.empty())
+        res.insert(res.end(), selected_tables.begin(), selected_tables.end());
+    return res;
+}
+
+bool DatabaseRenamingInViewDefinition::canBeColumn(const String & qualifier, const String & name, const ContextPtr & context) const
+{
+    if (qualifiers.contains(qualifier))
+        return true;
+    /// The column can come from any table of the definition, through a subquery.
+    for (const auto & table_name : selected_tables)
+    {
+        auto table = DatabaseCatalog::instance().tryGetTable(StorageID{table_name.database, table_name.table}, context);
+        if (!table)
+            continue;
+        auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+        const auto & columns = metadata->getColumns();
+        if (columns.hasColumnOrSubcolumn(GetColumnsOptions::All, qualifier + "." + name)
+            || (table_name.table == qualifier && columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name)))
+            return true;
+    }
+    return false;
 }
 
 void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_columns, const ContextPtr & context) const
@@ -980,6 +1017,17 @@ void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_col
     {
         if ((name.multi_component || !candidates.empty()) && std::ranges::any_of(name.components, is_renamed_database))
             throwAmbiguous(fmt::format("it uses the name {}", fmt::join(name.components, ".")));
+    }
+
+    /// `x IN a.b` reads the array column `b` of `a` if there is one, else the table `a.b`.
+    for (const auto * operand : in_operands)
+    {
+        if (std::ranges::contains(candidates, operand))
+            continue;
+        String table = fmt::format("{}", fmt::join(operand->name_parts.begin() + 1, operand->name_parts.end(), "."));
+        if (!DatabaseCatalog::instance().tryGetTable(StorageID{old_database_name, table}, context)
+            || canBeColumn(old_database_name, table, context) || canBeColumn(new_database_name, table, context))
+            throwAmbiguous("the right side of an IN can be a column");
     }
 
     /// A column named `db.table.column` is how the analyzer names a column qualified with the database.

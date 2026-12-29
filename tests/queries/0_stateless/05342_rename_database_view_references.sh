@@ -58,6 +58,9 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE MATERIALIZED VIEW ${SRC}.to_mv TO ${SRC}.tgt AS SELECT a FROM ${SRC}.sample;
     CREATE VIEW ${SRC}.pv AS SELECT a FROM ${SRC}.sample;
     CREATE VIEW ${SRC}.not_in_v AS SELECT a FROM ${SRC}.sample WHERE a NOT IN ${SRC}.excluded;
+    CREATE TABLE ${SRC}.arrays (a UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY a;
+    INSERT INTO ${SRC}.arrays VALUES (1, [1]), (2, [1]);
+    CREATE VIEW ${SRC}.in_array_v AS SELECT a FROM ${SRC}.arrays WHERE a IN ${SRC}.arrays.arr;
 
     CREATE TABLE ${SRC}.tgt2 (a UInt64) ENGINE = MergeTree ORDER BY a;
     CREATE MATERIALIZED VIEW ${SRC}.qualified_mv TO ${SRC}.tgt2 AS SELECT ${SRC}.sample.a AS a FROM ${SRC}.sample;
@@ -124,14 +127,14 @@ ${CLICKHOUSE_CLIENT} -q "
 function check()
 {
     ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${DST}.sample SELECT number FROM numbers(5); INSERT INTO ${EXT}.s SELECT number FROM numbers(2)"
-    rows ${DST}.inline_mv ${DST}.tgt ${DST}.pv ${DST}.not_in_v ${DST}.tgt2 ${DST}.qualified_v ${DST}.regexp_v ${DST}.list_v ${DST}.join_v \
+    rows ${DST}.inline_mv ${DST}.tgt ${DST}.pv ${DST}.not_in_v ${DST}.in_array_v ${DST}.tgt2 ${DST}.qualified_v ${DST}.regexp_v ${DST}.list_v ${DST}.join_v \
         ${DST}.intersect_v ${DST}.except_v ${DST}.literal_v ${DST}.tgt4 ${EXT}.tgt ${EXT}.cte_tgt ${DST}.tgt3 ${EXT}.v ${EXT}.ns_in_v ${MEM}.v ${EXT}.merge_v ${EXT}.param_call_v ${EXT}.literal_arg_v \
         ${EXT}.remote_local_v ${EXT}.remote_key_v ${EXT}.remote_nc_v
 }
 
 echo "-- after the rename"
 check
-echo "occurrences of the old name: $(occurrences "${SRC}" ${DST}.inline_mv ${DST}.to_mv ${DST}.pv ${DST}.not_in_v ${DST}.qualified_mv \
+echo "occurrences of the old name: $(occurrences "${SRC}" ${DST}.inline_mv ${DST}.to_mv ${DST}.pv ${DST}.not_in_v ${DST}.in_array_v ${DST}.qualified_mv \
     ${DST}.qualified_v ${DST}.regexp_v ${DST}.list_v ${DST}.join_v ${DST}.intersect_v ${DST}.except_v ${DST}.union_mv ${DST}.union_rmv ${EXT}.mv ${EXT}.cte_mv ${EXT}.mv2 \
     ${EXT}.v ${EXT}.ns_in_v ${MEM}.v ${DST}.rmv ${EXT}.rmv ${EXT}.merge_v ${DST}.param_v ${EXT}.param_call_v ${EXT}.param_rmv ${EXT}.remote_local_v ${EXT}.remote_key_v ${EXT}.remote_nc_v)"
 
