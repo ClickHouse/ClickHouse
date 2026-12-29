@@ -38,6 +38,9 @@ SELECT 'two prefixes, filter', id FROM file(currentDatabase() || '_05896_prefixe
 SELECT 'without the subcolumn', id, `a.b.c`, `x.y.z` FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, `a.b.c` Int32, `x.y.z` Int32') ORDER BY id;
 SELECT 'read too', id, a, `a.b.c`, x, `x.y.z` FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, a Int32, `a.b.c` Int32, x Tuple(y Int32), `x.y.z` Int32') ORDER BY id;
 
+-- The filter on the longer prefix is pushed down: `indexHint` alone leaves no rows.
+SELECT 'pushed down', count() FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, `a.b.c` Int32') WHERE indexHint(`a.b.c` = 1) SETTINGS input_format_orc_filter_push_down = 1;
+
 -- A subcolumn that is not a field, such as the sizes of a list, counts too: the filter is not pushed down to the field of the longer prefix.
 INSERT INTO FUNCTION file(currentDatabase() || '_05896_sizes.orc', 'ORC') SELECT
     tuple([1, 2])::Tuple(m Array(Int32)) AS g,
