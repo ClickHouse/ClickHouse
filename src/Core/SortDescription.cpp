@@ -121,6 +121,12 @@ SortDescription getNamedSortDescription(const PositionalSortDescription & descri
     return result;
 }
 
+PositionalSortDescription
+rebindSortDescription(const PositionalSortDescription & description, const Block & old_header, const Block & new_header)
+{
+    return bindSortDescription(getNamedSortDescription(description, old_header), new_header);
+}
+
 NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header)
 {
     NameSet names;
