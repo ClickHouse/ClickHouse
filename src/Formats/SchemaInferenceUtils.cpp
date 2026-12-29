@@ -688,17 +688,21 @@ namespace
 
         /// Scalar alternatives prevent the ordinary recursive pass from descending into arrays.
         /// Merge only object alternatives at corresponding depths, leaving other array types distinct.
-        if (std::ranges::count_if(types, [](const auto & type) { return isArray(type); }) < 2)
+        /// Unfinished JSON arrays (for example, an object and null) are represented
+        /// as unnamed tuples until final inference. Named tuples represent objects.
+        auto is_deferred_array = [](const DataTypePtr & type)
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+            return tuple && !tuple->hasExplicitNames();
+        };
+        if (std::ranges::count_if(types, [&](const auto & type) { return isArray(type) || is_deferred_array(type); }) < 2)
             return;
 
-        /// A sampled array may itself contain a Variant. Expose its alternatives at this
-        /// depth, then restore the original array boundaries and element nullability.
+        /// Expose all alternatives at this depth, then restore the sampled array
+        /// boundaries, tuple positions and element nullability.
         DataTypes elements;
-        for (const auto & type : types)
+        auto collect = [&](const DataTypePtr & nested)
         {
-            if (!isArray(type))
-                continue;
-            const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
             if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
             {
                 const auto & alternatives = variant->getVariants();
@@ -706,30 +710,48 @@ namespace
             }
             else
                 elements.push_back(removeNullable(nested));
+        };
+        for (const auto & type : types)
+        {
+            if (isArray(type))
+                collect(assert_cast<const DataTypeArray &>(*type).getNestedType());
+            else if (is_deferred_array(type))
+                for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
+                    collect(element);
         }
 
         mergeVariantObjectTypes(elements, settings, json_info);
         auto it = elements.begin();
-        for (auto & type : types)
+        auto restore = [&](const DataTypePtr & nested) -> DataTypePtr
         {
-            if (!isArray(type))
-                continue;
-            const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
-            DataTypePtr merged;
             if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
             {
                 auto end = it + variant->getVariants().size();
-                merged = make_intrusive<DataTypeVariant>(DataTypes(it, end));
+                auto merged = make_intrusive<DataTypeVariant>(DataTypes(it, end));
                 it = end;
+                return merged;
             }
-            else
+
+            auto merged = *it;
+            ++it;
+            return nested->isNullable() ? makeNullable(merged) : merged;
+        };
+        for (auto & type : types)
+        {
+            if (isArray(type))
             {
-                merged = *it++;
-                if (nested->isNullable())
-                    merged = makeNullable(merged);
+                const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
+                auto merged = restore(nested);
+                if (merged != nested)
+                    type = make_intrusive<DataTypeArray>(merged);
             }
-            if (merged != nested)
-                type = make_intrusive<DataTypeArray>(merged);
+            else if (is_deferred_array(type))
+            {
+                auto fields = assert_cast<const DataTypeTuple &>(*type).getElements();
+                for (auto & field : fields)
+                    field = restore(field);
+                type = make_intrusive<DataTypeTuple>(fields);
+            }
         }
     }
 

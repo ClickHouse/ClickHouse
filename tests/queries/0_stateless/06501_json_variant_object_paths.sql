@@ -26,3 +26,6 @@ INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_arr_1.jsonl'), Lin
 INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_arr_2.jsonl'), LineAsString, 'line String') SELECT '{"d":[{"b":3}]}\n{"d":4}';
 SELECT d FROM file(concat(currentDatabase(), '_variant_arr_{1,2}.jsonl'), JSONEachRow)
 ORDER BY _file, toJSONString(d) SETTINGS schema_inference_mode = 'union' FORMAT JSONEachRow;
+
+SELECT d FROM format(JSONEachRow, '{"d":[[{"a":1},null]]}, {"d":2}, {"d":[[{"b":3},null]]}') FORMAT JSONEachRow;
+SELECT d FROM format(JSONEachRow, '{"d":[[{"a":1}]]}, {"d":2}, {"d":[[null,{"b":3}]]}') FORMAT JSONEachRow;
