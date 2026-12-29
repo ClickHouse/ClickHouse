@@ -92,7 +92,7 @@ public:
 
     [[nodiscard]] virtual QueryPlanStepPtr clone() const;
 
-    [[nodiscard]] virtual const SortDescription & getSortDescription() const;
+    [[nodiscard]] virtual SortDescription getSortDescription() const;
 
     using FormatSettings = ExplainFormatSettings;
 

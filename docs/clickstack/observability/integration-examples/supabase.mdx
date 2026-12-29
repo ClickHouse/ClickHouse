@@ -58,6 +58,8 @@ Include the `/v1/logs` path in the endpoint. To check the connection, open the m
 
 Use your project, for example with an API request or a sign-in, then open **Search** in ClickHouse Observability and select your logs source. Supabase sends a batch every second, or sooner once 250 events are waiting. It forwards new logs only, not earlier ones.
 
+Supabase sends the log message as the event name, so look for it in `EventName`, for example with `EventName:authorized`. `Body` holds the event's other fields as JSON. A search without a field name covers `Body` only, so it doesn't find the message.
+
 ## Troubleshooting {#troubleshooting}
 
 - **Nothing arrives.** Check that the endpoint ends in `/v1/logs` and that the header value is `Bearer`, a space, and your API key.
