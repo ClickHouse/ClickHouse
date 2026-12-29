@@ -16,6 +16,7 @@ namespace DB
 
 class WriteBuffer;
 class IDataType;
+class IAggregateFunction;
 class ActionsDAG;
 
 struct ExpressionStatistics
@@ -42,6 +43,11 @@ struct ExpressionStatistics
     /// scan volume can exceed the output estimate by orders of magnitude. Zero when unknown or
     /// for non-read expressions; only the read cost consults it.
     Float64 physical_read_bytes = 0;
+
+    /// Bytes of the columns that a table-read expression scans only for its filter (`PREWHERE`). These columns
+    /// are not in its output, so `physical_read_bytes` does not have them. Zero when unknown or for non-read
+    /// expressions; only the read cost consults it, with the weight `filter_column_read_weight`.
+    Float64 physical_filter_read_bytes = 0;
 
     /// Statistics for output columns of the expression
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_statistics;
@@ -77,7 +83,8 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
 
 /// Column widths for a read whose row width is hinted: type-based estimates scaled so that the columns
 /// that the read emits sum to the hinted row width, ignoring the parts' sizes. The hint is the width of
-/// the rows that a read of the table emits, whatever its columns.
+/// the rows that a read of the table emits, whatever its columns. A column that the read needs only for
+/// its filter gets its type-based estimate with the same scale.
 UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidthsScaledToRow(const ReadFromMergeTree & read_step, Float64 row_bytes);
 
 OptimizerStatisticsPtr createStatisticsFromHint(const String & statistics_hint_json);
@@ -100,6 +107,16 @@ Float64 estimateRowWidth(const Block & header, const UnorderedMapWithMemoryTrack
 Float64 estimateOutputRowWidth(
     const Block & header, const UnorderedMapWithMemoryTracking<String, ColumnStats> & column_statistics, Float64 input_row_width);
 
+/// The average bytes of a state of `function` that holds `distinct_values` values: the fixed part of the state
+/// and the bytes of the values. Zero if the function does not give the bytes of a value
+/// (`IAggregateFunction::getStateBytesPerDistinctInput`).
+Float64 estimateAggregateStateBytes(const IAggregateFunction & function, Float64 distinct_values);
+
+/// The distinct values that the aggregate states in the rows of `header` hold. The column statistics have the
+/// size of a state, and the function of the state converts it to the count of the values. An exchange and a
+/// merge of such states work for each value.
+Float64 estimateDistinctValuesInStates(const Block & header, const ExpressionStatistics & statistics);
+
 /// Changes the column statistics of the input of a step that runs `actions` into those of its output, which has
 /// `output_header`. The outputs of `actions` get their statistics as in `remapColumnStats`. The step also emits
 /// the input columns that `actions` do not read; these keep their statistics.
@@ -113,6 +130,10 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 /// surviving granule is read whole. The output estimate acts as a lower bound: stat hints mark
 /// tiny stand-in tables whose physical selection says nothing about the pretended size.
 void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_selected_rows);
+
+/// The same for a `MergeTree` read, and it also sets `physical_filter_read_bytes` from the widths of the columns
+/// that the read needs and does not output. `statistics` must be those of the read itself.
+void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows);
 
 
 }

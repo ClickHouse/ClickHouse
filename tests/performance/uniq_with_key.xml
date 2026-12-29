@@ -17,6 +17,8 @@
     <create_query>create table t_{uniq_keys}(a UInt64, b UInt64) engine=MergeTree order by tuple()</create_query>
 
     <fill_query>insert into t_{uniq_keys} select number, number % {uniq_keys} from numbers_mt(5e7)</fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE t_{uniq_keys} FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>SELECT uniqExact(a) FROM t_{uniq_keys} group by b</query>
     <query>SELECT intDiv(number, 65536) AS k, uniqExact(number % 64) FROM numbers_mt(1600000000) GROUP BY k FORMAT Null</query>

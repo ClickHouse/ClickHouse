@@ -33,6 +33,7 @@
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <IO/BufferWithOwnMemory.h>
 
+#include <array>
 #include <bit>
 #include <bitset>
 #include <cmath>
@@ -261,7 +262,8 @@ template <typename T, typename ContainerLeft, typename ContainerRight>
                 result = ::testing::AssertionFailure();
             }
 
-            if (++mismatching_items <= MAX_MISMATCHING_ITEMS)
+            ++mismatching_items;
+            if (mismatching_items <= MAX_MISMATCHING_ITEMS)
             {
                 result << "\nmismatching " << sizeof(T) << "-byte item #" << i
                    << "\nexpected: " << bin(left_value) << " (0x" << std::hex << size_t(left_value) << ")"
@@ -323,8 +325,8 @@ struct CodecTestSequence
     DataTypePtr data_type;
 
     CodecTestSequence(std::string name_, std::vector<char> serialized_data_, DataTypePtr data_type_)
-        : name(name_),
-          serialized_data(serialized_data_),
+        : name(std::move(name_)),
+          serialized_data(std::move(serialized_data_)),
           data_type(data_type_)
     {}
 
@@ -476,7 +478,7 @@ private:
     std::vector<std::tuple<const char*, UInt64>> results;
 };
 
-CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr data_type)
+CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr & data_type)
 {
     const std::string codec_statement = "(" + codec_string + ")";
     Tokens tokens(codec_statement.data(), codec_statement.data() + codec_statement.size());
@@ -788,7 +790,9 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        if (step++ % 2 == 0)
+        const int old_step = step;
+        ++step;
+        if (old_step % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }
@@ -1463,10 +1467,6 @@ TEST(T64Test, TranscodeRawInput)
 
 TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
 {
-    /// The payloads below are little-endian, and so are the transposes they pin.
-    if constexpr (std::endian::native == std::endian::big)
-        return;
-
     /// These payloads are the `T64` on-disk format, produced by the scalar transposes. Every
     /// implementation of either transpose has to keep reproducing them byte for byte, including
     /// one that changes encode and decode together.
@@ -1619,18 +1619,19 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
         ASSERT_EQ(memcmp(decoded.data(), values, values_size), 0) << label;
     };
 
-    std::vector<UInt64> u64_nb16;
-    std::vector<UInt64> u64_nb20;
-    std::vector<UInt64> u64_nb64;
-    std::vector<Int64> i64_sign;
-    std::vector<UInt32> u32_nb16;
+    /// The input to the codec is the serialized little-endian stream on all hosts.
+    std::array<UInt64, 64> u64_nb16{};
+    std::array<UInt64, 64> u64_nb20{};
+    std::array<UInt64, 64> u64_nb64{};
+    std::array<Int64, 64> i64_sign{};
+    std::array<UInt32, 64> u32_nb16{};
     for (size_t i = 0; i < 64; ++i)
     {
-        u64_nb16.push_back(i * 613 + 7);
-        u64_nb20.push_back(i * 16000 + 5);
-        u64_nb64.push_back(i * 0x0123456789ABCDEFULL);
-        i64_sign.push_back(static_cast<Int64>(i) * 613 - 19000);
-        u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
+        unalignedStoreLittleEndian<UInt64>(&u64_nb16[i], i * 613 + 7);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb20[i], i * 16000 + 5);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb64[i], i * 0x0123456789ABCDEFULL);
+        unalignedStoreLittleEndian<Int64>(&i64_sign[i], static_cast<Int64>(i) * 613 - 19000);
+        unalignedStoreLittleEndian<UInt32>(&u32_nb16[i], static_cast<UInt32>(i * 613 + 7));
     }
 
     const auto u64 = make_intrusive<DataTypeUInt64>();
@@ -2427,6 +2428,124 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
     }
     ASSERT_TRUE(rejected_dimensions)
         << "Decompression must reject tampered interpolation dimensions before any out-of-bounds access";
+}
+
+template <typename T>
+void checkSZ3InterpolationHeaderField(
+    size_t field_offset, T invalid_value, const char * field_name, size_t num_values = 8192, size_t vector_dimension = 32)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+    codec->setAndCheckVectorDimension(vector_dimension);
+
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 2u);
+    ASSERT_EQ(config.num, num_values);
+
+    PODArray<char> decoded(source_size);
+    ASSERT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    ASSERT_GE(inner.size(), field_offset + sizeof(T));
+    memcpy(inner.data() + field_offset, &invalid_value, sizeof(T));
+    auto tampered = sz3RebuildBlockWithInner(encoded.data(), encoded_size, inner);
+
+    try
+    {
+        codec->decompress(tampered.data(), static_cast<UInt32>(tampered.size()), decoded.data());
+        FAIL() << "Invalid " << field_name << " was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find(field_name), std::string::npos) << e.message();
+    }
+}
+
+constexpr size_t sz3BlocksizeOffset = 2 * sizeof(size_t);
+constexpr size_t sz3InterpIdOffset = sz3BlocksizeOffset + sizeof(unsigned int);
+constexpr size_t sz3DirectionIdOffset = sz3InterpIdOffset + sizeof(int);
+constexpr size_t sz3AnchorStrideOffset = sz3DirectionIdOffset + sizeof(int);
+
+TEST(SZ3Test, DecompressRejectsInvalidAnchorStride)
+{
+    checkSZ3InterpolationHeaderField(sz3AnchorStrideOffset, size_t{3}, "anchor_stride");
+}
+
+TEST(SZ3Test, DecompressRejectsZeroBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 0u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsOddBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 3u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsHugeEvenBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 1u << 31, "blocksize", 262144, 131072);
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, -1, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, 2, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, -1, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, 2, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressAcceptsZeroAnchorStride)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+
+    constexpr size_t num_values = 4096;
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 1u);
+    ASSERT_EQ(config.num, num_values);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    constexpr size_t anchor_stride_offset = sizeof(size_t) + sizeof(unsigned int) + 2 * sizeof(int);
+    ASSERT_GE(inner.size(), anchor_stride_offset + sizeof(size_t));
+    size_t anchor_stride = 1;
+    memcpy(&anchor_stride, inner.data() + anchor_stride_offset, sizeof(anchor_stride));
+    ASSERT_EQ(anchor_stride, 0u);
+
+    PODArray<char> decoded(source_size);
+    EXPECT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
 }
 
 TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
