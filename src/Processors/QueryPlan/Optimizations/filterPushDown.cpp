@@ -1909,15 +1909,9 @@ static bool hasStepSensitiveToEvaluationCount(const QueryPlan::Node * node)
             filter && isSensitiveToEvaluationCount(filter->getExpression()))
             return true;
 
-        /// a prewhere and a row policy are inside the source
-        if (const auto * source = dynamic_cast<const SourceStepWithFilterBase *>(node->step.get()))
-        {
-            const auto prewhere = source->getPrewhereInfo();
-            const auto row_filter = source->getRowLevelFilter();
-            if ((prewhere && isSensitiveToEvaluationCount(prewhere->prewhere_actions))
-                || (row_filter && isSensitiveToEvaluationCount(row_filter->actions)))
-                return true;
-        }
+        /// a prewhere, a row policy and the defaults of missing columns are inside the read
+        if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node->step.get()); read && !givesSameRowsInEachRun(*read))
+            return true;
     }
     return false;
 }
