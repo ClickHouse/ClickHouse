@@ -28,6 +28,20 @@ Granules: 1/2
 1	1
 1	1
 1	1
+-- date-time text on a partition key
+1	1
+Min-Max
+Condition: (dt in [1704153600, 1704153600])
+Parts: 2/2
+Partition
+Condition: (toDayOfMonth(dt) in [2, 2])
+Parts: 1/2
+-- date-time text on a minmax skip index, one granule at a time and in bulk
+1	1
+1
+1
+Condition: (dt in [1704153600, 1704153600])
+Granules: 1/2
 -- date-time text against statistics
 1	1
 Statistics
