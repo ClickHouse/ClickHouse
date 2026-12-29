@@ -385,6 +385,11 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
+ISlotLease * PipelineExecutor::getCPULease() const
+{
+    return dynamic_cast<ISlotLease *>(single_thread_cpu_slot.get());
+}
+
 void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
@@ -417,10 +422,13 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
     for (size_t thread_num = 0; thread_num < tasks.getNumThreads(); ++thread_num)
         tasks.getThreadContext(thread_num).flushWorkIntervals();
 
+    /// Loaded before the check of the time limit: a query that is killed sets its own state before it cancels the
+    /// executor, so a reason seen here was already seen by the check.
+    const auto reason = cancel_reason.load();
+
     if (process_list_element)
         process_list_element->checkTimeLimit();
 
-    const auto reason = cancel_reason.load();
     if (reason != IProcessor::CancelReason::NotCancelled && reason != IProcessor::CancelReason::CancelledByTimeout)
     {
         logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
@@ -477,6 +485,11 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
     for (const auto & processor : graph->getProcessors())
         processor->onPipelineFinished();
 
+    /// A query killed while the output formats wrote their epilogue may have got an incomplete result (the parallel
+    /// formatting drops the rows it has not written yet when it is cancelled), so it must not be reported as a success.
+    if (process_list_element)
+        process_list_element->throwIfKilled();
+
     logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 }
 
@@ -504,6 +517,15 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
     WorkloadResources resources(std::move(resources_));
 
     auto & context = tasks.getThreadContext(thread_num);
+
+    /// A pipeline outside of the process list (e.g. of a merge or a mutation) stops when its thread group is cancelled,
+    /// but not one nested in a query of the process list (e.g. of a `Buffer` flush): a `KILL` of the query does not cancel it.
+    bool check_thread_group_cancellation = false;
+    if (!process_list_element)
+    {
+        auto query_context = CurrentThread::tryGetQueryContext();
+        check_thread_group_cancellation = !query_context || !query_context->getProcessListElementSafe();
+    }
 
     /// Kept between the executed tasks, so that memory is not allocated after executing every task.
     Queue queue;
@@ -537,6 +559,20 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
             {
                 cancel(IProcessor::CancelReason::CancelledByTimeout);
                 break;
+            }
+
+            if (check_thread_group_cancellation)
+            {
+                try
+                {
+                    CurrentThread::checkIfNotCancelled();
+                }
+                catch (...)
+                {
+                    context.setException(std::current_exception());
+                    cancelWithException(std::current_exception());
+                    break;
+                }
             }
 
 #ifndef NDEBUG

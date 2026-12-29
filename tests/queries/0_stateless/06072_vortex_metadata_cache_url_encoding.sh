@@ -22,19 +22,15 @@ for rows in 20000 30000; do
     ${CLICKHOUSE_LOCAL} --query "SELECT number AS x, cityHash64(number) AS h FROM numbers(${rows}) FORMAT Vortex" > "${work_dir}/${rows}.vortex"
 done
 
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+# The server binds an ephemeral port itself and reports it in a file: picking a free port first and binding it later
+# races with other tests that take the same port in between.
+port_file="${work_dir}/port"
 
 python3 -c "
+import os
 import sys
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-port = int(sys.argv[1])
 files = {'/d/a%2Fb.vortex': open(sys.argv[2], 'rb').read(), '/d/a/b.vortex': open(sys.argv[3], 'rb').read()}
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,17 +77,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
-" "${HTTP_PORT}" "${work_dir}/20000.vortex" "${work_dir}/30000.vortex" &
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+port = server.server_address[1]
+with open(sys.argv[1] + '.tmp', 'w') as f:
+    f.write(str(port))
+os.rename(sys.argv[1] + '.tmp', sys.argv[1])
+server.serve_forever()
+" "${port_file}" "${work_dir}/20000.vortex" "${work_dir}/30000.vortex" &
 HTTP_PID=$!
 trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+
+for _ in $(seq 1 100); do
+    [ -s "${port_file}" ] && break
+    sleep 0.1
+done
+HTTP_PORT=$(cat "${port_file}")
 
 for _ in $(seq 1 50); do
     curl -s "http://127.0.0.1:$HTTP_PORT/d/" -o /dev/null 2>/dev/null && break
     sleep 0.1
 done
 
-settings="use_vortex_metadata_cache = 1, use_page_cache_for_object_storage = 1, use_cache_for_count_from_files = 0, allow_url_wildcard_from_index_pages = 1, http_max_tries = 1"
+settings="use_vortex_metadata_cache = 1, use_page_cache_for_object_storage = 1, use_cache_for_count_from_files = 0, http_max_tries = 1"
 
 for order in "0 1" "1 0"; do
     rm -rf "${work_dir}/db"
