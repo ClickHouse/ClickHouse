@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
@@ -90,6 +91,7 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
+    MergeTreeSubstreamNamingVersion substream_naming_version = MergeTreeSubstreamNamingVersion::BASIC,
     const NameSet & additional_available_columns = {});
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.

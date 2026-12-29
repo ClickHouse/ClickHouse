@@ -417,6 +417,7 @@ void IMergeTreeReader::fillMissingColumns(
                 storage_snapshot,
                 frozen_column_names,
                 share_nested,
+                stream_file_name_settings.substream_naming_version,
                 previous_step_columns);
 
             should_evaluate_missing_defaults
