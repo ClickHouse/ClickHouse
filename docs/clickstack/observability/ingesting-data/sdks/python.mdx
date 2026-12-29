@@ -92,16 +92,21 @@ Headers can contain credentials, so list only the ones you need. OpenTelemetry d
 ## Troubleshooting {#troubleshooting}
 
 - **Nothing arrives, and your application shows no error.** While log export is on, the SDK's own error messages might not reach your console. Start your application once with `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION=false` to print them, for example `Failed to export spans batch code: 401, reason: Unauthorized` when the key is wrong. This setting also turns off log export, so remove it afterwards.
-- **Logs are missing.** Check your application's logger and handler levels. Set them to capture the severity of the messages you expect.
+- **Logs are missing.** Make sure `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION` isn't set to `false`. Then check your application's logger and handler levels, and set them to capture the severity of the messages you expect.
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Python troubleshooting guide](https://opentelemetry.io/docs/zero-code/python/troubleshooting/).
 
 ## Migrating from the HyperDX Python SDK {#migration}
 
-The `hyperdx-opentelemetry` package is deprecated. Uninstall it, follow the steps above, and replace its settings:
+The `hyperdx-opentelemetry` package is deprecated. It fails to load with OpenTelemetry SDK 1.46.0 and later, so your application runs but sends nothing.
 
-| `hyperdx-opentelemetry` | OpenTelemetry |
+Uninstall the package and follow the steps above. If `pip` reports conflicts between OpenTelemetry packages, continue: the bootstrap command updates the remaining ones. Then replace or remove these settings:
+
+| With `hyperdx-opentelemetry` | With OpenTelemetry |
 | --- | --- |
-| `HYPERDX_API_KEY` | `OTEL_EXPORTER_OTLP_HEADERS`, using the authorization format for your destination above |
-| `HYPERDX_API_ENDPOINT` | `OTEL_EXPORTER_OTLP_ENDPOINT` |
-| `HYPERDX_ENABLE_ADVANCED_NETWORK_CAPTURE` | The header variables in [Optional configuration](#optional-configuration) |
+| `HYPERDX_API_KEY` | Use `OTEL_EXPORTER_OTLP_HEADERS`, with the authorization format for your destination above. |
+| `HYPERDX_API_ENDPOINT` | Use `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION='false'` | Remove it. It turns off log export. |
+| `OTEL_LOG_LEVEL` | Remove it. It has no effect, so set the level in your application's logging configuration. |
+| `HYPERDX_ENABLE_ADVANCED_NETWORK_CAPTURE` | Use the header variables in [Optional configuration](#optional-configuration). |
+| `configure_opentelemetry()` in a Gunicorn or uWSGI hook | Remove the call and its import, or your application fails to start. If you run several workers, see [Pre-fork server issues](https://opentelemetry.io/docs/zero-code/python/troubleshooting/#pre-fork-server-issues). |
