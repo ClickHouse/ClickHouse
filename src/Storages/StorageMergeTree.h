@@ -352,11 +352,15 @@ private:
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.
-    [[noreturn]] void removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVector & new_parts, Transaction & transaction);
+    /// `remove_clones` is called only if they are all gone: a part that they cover on disk is not loaded after a restart.
+    [[noreturn]] void removeRolledBackEmptyPartsAndRethrow(
+        MutableDataPartsVector & new_parts, Transaction & transaction, const std::function<void()> & remove_clones = {});
 
     /// Copy the parts to `detached/`. The caller is responsible for the ordering against the removal
     /// of those parts: see `renameAndCommitEmptyParts` and `dropPartsImpl`.
-    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+    /// Unless the returned guard is released, it removes the copies of the parts that are still in the table: `ATTACH` would
+    /// add their rows again.
+    scope_guard clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
     /// removal: find out that the clone cannot pick a free name in `detached/` before anything is written.

@@ -89,6 +89,7 @@
 #include <Common/escapeForFileName.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -4562,8 +4563,12 @@ static std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_gua
 }
 
 
-void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVector & new_parts, Transaction & transaction)
+void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(
+    MutableDataPartsVector & new_parts, Transaction & transaction, const std::function<void()> & remove_clones)
 {
+    /// The memory limit can be the very reason for this cleanup, so it must not interrupt it.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     /// Without a transaction nothing on disk marks the empty parts as rolled back. If they stayed on disk until
     /// the background cleanup, a restart would load them as covering parts and resurrect the failed operation,
     /// and a merge of the parts inside their ranges would write a part intersecting them, so the table could not
@@ -4649,6 +4654,8 @@ void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVect
                 throw Exception(getCurrentExceptionCode(), "{}. {}", getCurrentExceptionMessage(false), warning.text);
             }
         }
+        if (remove_clones)
+            remove_clones();
     }
     throw;
 }
@@ -4665,6 +4672,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
     DataPartsVector removed_parts;
     size_t next_part_index = 0;
     bool batch_precommitted = false;
+    scope_guard remove_clones;
 
     auto timeout_ms = getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     QueryStatusPtr query_status;
@@ -4708,7 +4716,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
                 }
 
                 checkPartsCanBeRemovedNonTransactionally(parts_to_remove, NonTransactionalRemovalKind::Discard);
-                clonePartsToDetached(parts_to_remove, query_context);
+                remove_clones = clonePartsToDetached(parts_to_remove, query_context);
             }
 
             transaction.renameParts();
@@ -4720,6 +4728,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
             });
 
             removed_parts = transaction.commit(part_lock);
+            remove_clones.release();
             break;
         }
         catch (const Exception & e)
@@ -4727,7 +4736,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
             /// The precommitted empty parts have storage transactions the rollback does not undo, and once renamed they are on disk,
             /// so remove them right away, see `removeRolledBackEmptyPartsAndRethrow`. It locks the parts, which are unlocked here.
             if (batch_precommitted)
-                removeRolledBackEmptyPartsAndRethrow(new_parts, transaction);
+                removeRolledBackEmptyPartsAndRethrow(new_parts, transaction, remove_clones.release());
 
             if (e.code() != ErrorCodes::PART_IS_TEMPORARILY_LOCKED)
                 throw;
@@ -4741,7 +4750,7 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
         catch (...)
         {
             if (batch_precommitted)
-                removeRolledBackEmptyPartsAndRethrow(new_parts, transaction);
+                removeRolledBackEmptyPartsAndRethrow(new_parts, transaction, remove_clones.release());
             throw;
         }
 
@@ -4777,17 +4786,47 @@ void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts)
         deduplication_log->dropPart(part->info);
 }
 
-void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context)
+scope_guard StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context)
 {
     auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
+
+    auto clones = std::make_shared<std::vector<std::pair<DataPartPtr, MutableDataPartStoragePtr>>>();
+    clones->reserve(parts.size());
+
+    scope_guard remove_clones = [this, clones]
+    {
+        for (const auto & [part, clone] : *clones)
+        {
+            try
+            {
+                /// A failed commit can have recorded the removal of some of the parts on disk already. They are gone after a
+                /// restart, so their copies must stay. A removal known only in memory is forgotten then.
+                bool is_removed_on_disk = part->getDataPartStorage().existsFile(VersionMetadata::TXN_VERSION_METADATA_FILE_NAME);
+                if (is_removed_on_disk)
+                {
+                    part->version->loadAndUpdateMetadata();
+                    is_removed_on_disk = part->version->getInfo().isRemoved();
+                }
+                if (!is_removed_on_disk)
+                    clone->removeRecursive();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("while removing {}, the copy of a part that is still in the table", clone->getFullPath()));
+            }
+        }
+    };
 
     for (const auto & part : parts)
     {
         String part_dir = part->getDataPartStorage().getPartDirectory();
         LOG_INFO(log, "Detaching {}", part_dir);
         auto holder = getTemporaryPartDirectoryHolder(String(DETACHED_DIR_NAME) + "/" + part_dir);
-        part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {});
+        if (auto clone = part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {}))
+            clones->emplace_back(part, std::move(clone));
     }
+
+    return remove_clones;
 }
 
 void StorageMergeTree::checkPartsCanBeClonedToDetached(const DataPartsVector & parts)
@@ -5076,7 +5115,7 @@ void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool de
     {
         /// If DETACH clone parts to detached/ directory
         /// NOTE: no race with background cleanup until we hold pointers to parts
-        clonePartsToDetached(parts_to_remove, query_context);
+        clonePartsToDetached(parts_to_remove, query_context).release();
     }
 
     dropDeduplicationLogParts(parts_to_remove);

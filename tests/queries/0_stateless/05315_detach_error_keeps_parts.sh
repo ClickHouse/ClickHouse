@@ -2,8 +2,8 @@
 # Tags: no-replicated-database, no-shared-merge-tree
 # no-shared-merge-tree: the non-transactional DETACH of plain MergeTree on a local blob disk
 #
-# A DETACH PART / DETACH PARTITION that fails midway (here: an injected memory fault) must not lose a
-# part: every part is still in the table or has a copy in detached/, whether the DETACH succeeded or not.
+# A DETACH PART / DETACH PARTITION that fails midway (here: an injected memory fault) must neither lose nor duplicate a
+# part: every part is either still in the table or has a copy in detached/, whether the DETACH succeeded or not.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -51,14 +51,20 @@ for i in $(seq 0 19); do
         "${CLICKHOUSE_URL}&memory_tracker_fault_probability=${probability}&max_untracked_memory=524288" \
         -d "$detach" 2>/dev/null)
     if [ "$code" != "200" ]; then some_failed=1; fi
+
+    # The state on disk counts: an empty part that a failed DETACH left there hides the parts it covers.
+    query "DETACH TABLE t_detach_failure_$i SYNC"
+    query "ATTACH TABLE t_detach_failure_$i"
 done
 
-read -r lost checked <<< "$(query "SELECT
-        countIf((table, name) NOT IN (SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active)
-            AND (table, name) NOT IN (SELECT table, name FROM system.detached_parts WHERE database = currentDatabase())),
-        count()
-    FROM parts_before FORMAT TSV")"
+read -r lost duplicated checked <<< "$(query "SELECT
+        countIf(NOT in_table AND NOT in_detached), countIf(in_table AND in_detached), count()
+    FROM (SELECT
+            (table, name) IN (SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active) AS in_table,
+            (table, name) IN (SELECT table, name FROM system.detached_parts WHERE database = currentDatabase()) AS in_detached
+        FROM parts_before) FORMAT TSV")"
 echo "lost $lost"
+echo "duplicated $duplicated"
 echo "checked parts $checked"
 echo "some DETACH failed $some_failed"
 
