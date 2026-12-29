@@ -100,6 +100,11 @@ SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY if(1, a, a) WIT
 SELECT if(1, a, a) AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WITH FILL FROM 5 TO 9;
 SELECT sum(if(a > 5, 1, 0)) AS x FROM t_with_fill_substitute WHERE k < 100 GROUP BY k ORDER BY countIf(a > 5) WITH FILL FROM 0 TO 3
 SETTINGS optimize_rewrite_sum_if_to_count_if = 1;
+DROP TABLE IF EXISTS t_with_fill_constant;
+CREATE TABLE t_with_fill_constant (k UInt64, a UInt64, d UInt8, CONSTRAINT c ASSUME d = 1) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_with_fill_constant VALUES (0, 5, 1), (3, 8, 1);
+SELECT if(d, a, k) AS x FROM t_with_fill_constant WHERE k < 100 ORDER BY a WITH FILL FROM 5 TO 9;
+DROP TABLE t_with_fill_constant;
 
 SELECT 'constraint substitution, GROUP BY key that is not selected';
 SELECT max(k) AS m, max(a) AS x FROM t_with_fill_substitute WHERE a < 100 GROUP BY a ORDER BY a WITH FILL FROM 5 TO 9;

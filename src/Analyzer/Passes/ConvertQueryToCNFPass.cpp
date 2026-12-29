@@ -729,7 +729,7 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
             {
                 std::unordered_set<std::string> names;
                 ColumnNameCollectorVisitor{names, nullptr}.visit(node);
-                /// A sort key can be a constant too.
+                /// A constant can be a sort key, and it can fold a condition: `if(d, a, b)` becomes `a` when `d` is always 1.
                 return names.empty() || std::ranges::any_of(names, [&](const auto & name) { return filled_column_names.contains(name); });
             };
 

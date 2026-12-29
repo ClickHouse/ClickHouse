@@ -173,6 +173,10 @@ constraint substitution, the selected column and the sort key become equal later
 0
 1
 2
+5
+0
+0
+8
 constraint substitution, GROUP BY key that is not selected
 0	5
 0	0
