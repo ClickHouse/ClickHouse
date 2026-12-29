@@ -181,5 +181,8 @@
             <cluster_username>default</cluster_username>
             <cluster_secret>replicated_database_cluster_secret</cluster_secret>
         </replicated_database_cluster_secret>
+        <substrait_unreachable_backend>
+            <url>http://localhost:1</url>
+        </substrait_unreachable_backend>
     </named_collections>
 </clickhouse>

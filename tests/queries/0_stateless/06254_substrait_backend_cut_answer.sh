@@ -36,9 +36,11 @@ BACKEND_PID=$!
 trap 'kill $BACKEND_PID' EXIT
 read -r PORT <&"$backend"
 
+BACKEND="${CLICKHOUSE_DATABASE}_backend"
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t (k Int64, v Int64) ENGINE = File(Parquet);
     INSERT INTO t VALUES (0, 0);
+    CREATE NAMED COLLECTION $BACKEND AS url = 'http://127.0.0.1:$PORT';
 "
 
 # The test profile sets limits, and a step with a limit is not offloaded.
@@ -47,6 +49,9 @@ WITHOUT_LIMITS=(--max_rows_to_read 0 --max_bytes_to_read 0 --max_bytes_to_read_l
 for answer in whole shorter_than_content_length chunked_without_last_chunk without_length
 do
     echo "$answer"
-    $CLICKHOUSE_CLIENT "${WITHOUT_LIMITS[@]}" --substrait_backend_url "http://127.0.0.1:$PORT/$answer" --query "SELECT k, sum(v) AS s FROM t GROUP BY k" 2>&1 \
+    $CLICKHOUSE_CLIENT --query "ALTER NAMED COLLECTION $BACKEND SET url = 'http://127.0.0.1:$PORT/$answer'"
+    $CLICKHOUSE_CLIENT "${WITHOUT_LIMITS[@]}" --substrait_backend "$BACKEND" --query "SELECT k, sum(v) AS s FROM t GROUP BY k" 2>&1 \
         | grep -o -m1 -P '^1\t2$|Unexpected EOF|The backend must send its answer with'
 done
+
+$CLICKHOUSE_CLIENT --query "DROP NAMED COLLECTION $BACKEND"

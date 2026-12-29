@@ -1,0 +1,4 @@
+A user without the grant on the named collection cannot use the backend
+ACCESS_DENIED
+With the grant the server calls the backend, where nothing listens
+POCO_EXCEPTION

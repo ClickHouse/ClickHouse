@@ -3,7 +3,7 @@
 
 -- A backend does not check the limits of ClickHouse, so a step with a limit stays in ClickHouse.
 
-SET substrait_backend_url = 'http://localhost:1';
+SET substrait_backend = 'substrait_unreachable_backend';
 
 -- The test profile sets these limits.
 SET max_rows_to_read = 0, max_bytes_to_read = 0, max_bytes_to_read_leaf = 0;

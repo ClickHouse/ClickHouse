@@ -405,7 +405,7 @@ void optimizeTreeSecondPass(
 
 /// After index analysis, before PREWHERE folds filters into reads and before joins turn physical.
 #if USE_SUBSTRAIT
-    if (!optimization_settings.substrait_backend_url.empty())
+    if (!optimization_settings.substrait_backend.empty())
         applySubstraitOffload(root, optimization_settings);
 #endif
 

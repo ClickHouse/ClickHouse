@@ -35,13 +35,18 @@ $CLICKHOUSE_CLIENT --query "
     INSERT INTO t_nullable VALUES (NULL);
     CREATE TABLE t_constant (k Int64) ENGINE = File(Parquet);
     INSERT INTO t_constant VALUES (7);
+    CREATE NAMED COLLECTION ${CLICKHOUSE_DATABASE}_nullable AS url = 'http://127.0.0.1:$PORT/nullable';
+    CREATE NAMED COLLECTION ${CLICKHOUSE_DATABASE}_constant AS url = 'http://127.0.0.1:$PORT/constant';
 
     -- The test profile sets limits, and a step with a limit is not offloaded.
     SET max_rows_to_read = 0, max_bytes_to_read = 0, max_bytes_to_read_leaf = 0;
 
     -- A NULL of the answer stays a NULL when the schema inference of the query makes no column Nullable.
-    SELECT k FROM t_nullable SETTINGS schema_inference_make_columns_nullable = 0, substrait_backend_url = 'http://127.0.0.1:$PORT/nullable';
+    SELECT k FROM t_nullable SETTINGS schema_inference_make_columns_nullable = 0, substrait_backend = '${CLICKHOUSE_DATABASE}_nullable';
 
     -- A constant of the query is an ordinary column in the answer.
-    SELECT k, 1 AS c FROM t_constant SETTINGS substrait_backend_url = 'http://127.0.0.1:$PORT/constant';
+    SELECT k, 1 AS c FROM t_constant SETTINGS substrait_backend = '${CLICKHOUSE_DATABASE}_constant';
+
+    DROP NAMED COLLECTION ${CLICKHOUSE_DATABASE}_nullable;
+    DROP NAMED COLLECTION ${CLICKHOUSE_DATABASE}_constant;
 "

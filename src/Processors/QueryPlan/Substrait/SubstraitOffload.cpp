@@ -10,6 +10,8 @@
 #include <Storages/StorageFile.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
+#include <Common/NamedCollections/NamedCollections.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
@@ -92,8 +94,10 @@ void applySubstraitOffload(QueryPlan::Node & root, const QueryPlanOptimizationSe
     /// The context of a read is the context of the query it belongs to.
     const auto context = firstRead(*subtree.root).getContext();
 
+    const auto backend = NamedCollectionFactory::instance().get(settings.substrait_backend, context);
+
     auto step = std::make_unique<ReadFromSubstraitBackend>(
-        subtree.root->step->getOutputHeader(), std::move(*plan), settings.substrait_backend_url, context);
+        subtree.root->step->getOutputHeader(), std::move(*plan), backend->get<String>("url"), context);
     step->setStepDescription(fmt::format("{} steps absorbed", subtree.step_count), settings.max_step_description_length);
 
     subtree.root->step = std::move(step);
