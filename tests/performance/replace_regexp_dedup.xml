@@ -1,7 +1,7 @@
 <test>
     <!-- Results of repeated haystacks are reused only on the RE2 path, so the JIT is disabled. -->
     <settings>
-        <min_count_to_compile_regular_expression>1000000000</min_count_to_compile_regular_expression>
+        <compile_regular_expressions>0</compile_regular_expressions>
     </settings>
 
     <query>SELECT count() FROM test.hits WHERE NOT ignore(replaceRegexpAll(Referer, '^https?://(?:www\\.)?([^/]+)/.*$', '\\1'))</query>
