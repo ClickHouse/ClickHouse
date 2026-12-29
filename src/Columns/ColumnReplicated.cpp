@@ -428,7 +428,11 @@ void insertReferencedRows(
             }
             const size_t range_start = row;
             while (row != nested_rows && referenced[row])
-                new_index[row++] = static_cast<IndexType>(next++);
+            {
+                new_index[row] = static_cast<IndexType>(next);
+                ++row;
+                ++next;
+            }
             ranges.push_back({.column = &src_nested, .start = range_start, .length = row - range_start});
         }
 
