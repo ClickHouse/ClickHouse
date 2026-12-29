@@ -238,9 +238,11 @@ TTLTransform::TTLTransform(
     time_t current_time_,
     bool apply_ttl_,
     bool force_,
-    std::shared_ptr<WriteBuffer> ttl_skip_flags_)
+    std::shared_ptr<WriteBuffer> ttl_skip_flags_,
+    std::set<String> already_finished_group_by_ttls_)
     : IAccumulatingTransform(header_, addExpiredColumnsToBlock(header_, expired_columns_))
     , apply_ttl(apply_ttl_)
+    , already_finished_group_by_ttls(std::move(already_finished_group_by_ttls_))
     , ttl_skip_flags(std::move(ttl_skip_flags_))
     , data_part(data_part_)
     , expired_columns(expired_columns_)
@@ -301,7 +303,8 @@ TTLTransform::TTLTransform(
         algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
                 getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
                 old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
-                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_));
+                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_,
+                already_finished_group_by_ttls.contains(group_by_ttl.result_column)));
 
     const auto column_ttls = metadata_snapshot_->getColumnTTLs();
 

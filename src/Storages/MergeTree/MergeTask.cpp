@@ -9,6 +9,7 @@
 #include <Storages/ColumnsDescription.h>
 
 #include <memory>
+#include <set>
 #include <fmt/format.h>
 
 #include <Core/Settings.h>
@@ -3895,12 +3896,13 @@ public:
         time_t current_time,
         bool apply_ttl_,
         bool force_,
-        std::shared_ptr<WriteBuffer> ttl_skip_flags_)
+        std::shared_ptr<WriteBuffer> ttl_skip_flags_,
+        std::set<String> already_finished_group_by_ttls_ = {})
         : ITransformingStep(input_header_, TTLTransform::addExpiredColumnsToBlock(input_header_, expired_columns_), getTraits())
     {
         transform = std::make_shared<TTLTransform>(
             context_, input_header_, storage_, metadata_snapshot_, data_part_, expired_columns_, current_time, apply_ttl_, force_,
-            std::move(ttl_skip_flags_));
+            std::move(ttl_skip_flags_), std::move(already_finished_group_by_ttls_));
 
         /// Build sets eagerly here rather than via addCreatingSetsStep.
         /// If they were built inside the merge pipeline, the subquery progress (rows read)
@@ -4496,6 +4498,22 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// merge writes rather than from pre-patch infos, so the carried flag must not be put back.
         global_ctx->preserved_group_by_ttl.reset();
 
+        /// A merge of a single source part whose GROUP BY entry is finished already holds one row
+        /// per group: aggregating it again would recompute `SET` over that single row. `update()`
+        /// strips `ttl_finished` when folding source infos, so read it from the source part here,
+        /// and only when no patch parts are applied by this merge.
+        std::set<String> already_finished_group_by_ttls;
+        if (global_ctx->future_part->parts.size() == 1 && global_ctx->future_part->patch_parts.empty())
+        {
+            const auto & only_source_part = global_ctx->future_part->parts.front();
+            for (const auto & group_by_ttl : global_ctx->metadata_snapshot->getGroupByTTLs())
+            {
+                auto it = only_source_part->ttl_infos.group_by_ttl.find(group_by_ttl.result_column);
+                if (it != only_source_part->ttl_infos.group_by_ttl.end() && it->second.initialized() && it->second.finished())
+                    already_finished_group_by_ttls.insert(group_by_ttl.result_column);
+            }
+        }
+
         auto ttl_step = std::make_unique<TTLStep>(
             merge_parts_query_plan.getCurrentHeader(),
             global_ctx->context,
@@ -4506,7 +4524,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             global_ctx->time_of_merge,
             ctx->need_remove_expired_values,
             ctx->force_ttl,
-            ctx->ttl_skip_flags);
+            ctx->ttl_skip_flags,
+            std::move(already_finished_group_by_ttls));
 
         ttl_step->setStepDescription("TTL step");
         merge_parts_query_plan.addStep(std::move(ttl_step));

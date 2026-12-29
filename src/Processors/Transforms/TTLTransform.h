@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include <Interpreters/PreparedSets.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -27,7 +29,8 @@ public:
         time_t current_time,
         bool apply_ttl_,
         bool force_,
-        std::shared_ptr<WriteBuffer> ttl_skip_flags_ = nullptr
+        std::shared_ptr<WriteBuffer> ttl_skip_flags_ = nullptr,
+        std::set<String> already_finished_group_by_ttls_ = {}
     );
 
     String getName() const override { return "TTL"; }
@@ -66,6 +69,8 @@ private:
     /// If false, only fills default values for `expired_columns`: no TTL algorithm runs and the part keeps its TTL infos.
     /// TODO: move the fill into its own step, build `TTLStep` only when the merge applies TTL, and drop this flag.
     const bool apply_ttl = true;
+    /// GROUP BY rules (by `result_column`) whose source part is already aggregated; their algorithms pass rows through.
+    const std::set<String> already_finished_group_by_ttls;
     /// If set, `consume` writes one byte per input row to it: 1 if dropped, 0 if kept, as the skip flag of `RowSourcePart`.
     const std::shared_ptr<WriteBuffer> ttl_skip_flags;
     /// The column in which `consume` tags each row with its position in the chunk, if `ttl_skip_flags` is set.

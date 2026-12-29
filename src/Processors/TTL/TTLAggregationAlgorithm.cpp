@@ -102,9 +102,11 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     const Block & header_,
     const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
-    const StorageMetadataPtr & metadata_snapshot_)
+    const StorageMetadataPtr & metadata_snapshot_,
+    bool already_aggregated_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
     , header(header_)
+    , already_aggregated(already_aggregated_)
 {
     const auto & context = storage_.getContext();
     const auto & storage_columns = metadata_snapshot_->getColumns();
@@ -250,6 +252,13 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     aggregator = std::make_unique<Aggregator>(aggregator_header, params);
 
+    /// The source part's rows for this rule are already aggregated: aggregating them again would
+    /// recompute `SET` over one row per group instead of the rows it was aggregated from. Keep the
+    /// source bounds and let `execute` pass the block through. Only set for a merge of a single
+    /// source part whose entry for this rule is finished and which carries no patch parts.
+    if (already_aggregated)
+        new_ttl_info = old_ttl_info;
+
     /// Retired until a row says otherwise: taking this from the pre-merge `old_ttl_info.max`
     /// instead would retire the rule on rows a patch applied by this merge moved past the TTL.
     new_ttl_info.ttl_finished = true;
@@ -257,6 +266,10 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
 void TTLAggregationAlgorithm::execute(Block & block)
 {
+    /// Rows of an already-aggregated part are passed through unchanged: aggregating them again
+    /// would recompute `SET` over one row per group.
+    if (already_aggregated)
+        return;
 
     bool some_rows_were_aggregated = false;
     bool has_aggregated_rows = false;
