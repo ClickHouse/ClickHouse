@@ -1,0 +1,21 @@
+-- postprocessor
+Charg% on/off	8	8
+charg% on/off	8	8
+Parts: 1 | Granules: 8
+Granules: 8/8
+-- mapKeys and JSONAllPaths
+map pro% on/off/direct-read-off	16	16	16
+json pro% on/off/direct-read-off	16	16	16
+-- LowCardinality
+charg% on/off/direct-read-off	8	8	8
+%harg% on/off	16	16
+all charg%/twice on/off	8	8
+hasAnyTokenLike	1	0
+-- ngrams and sparseGrams
+ngrams har% on/off	32	32
+ngrams charg% on/off	0	0
+ngrams _ar on/off	32	32
+ngrams oracle	32	0	32
+sparseGrams ged% on/off	8	8
+sparseGrams %harg% on/off	16	16
+sparseGrams oracle	8	16
