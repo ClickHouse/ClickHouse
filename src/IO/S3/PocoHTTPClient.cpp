@@ -359,6 +359,11 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
+        /// Refuse a forbidden header before the `gcp_oauth` client requests its token and before a connection is made.
+        /// `makeRequestInternalImpl` checks again right before each send, as a config reload or a `307` can come in between.
+        if (http_header_filter)
+            http_header_filter->checkHeaders(headers_to_check);
+
         auto response = Aws::MakeShared<PocoHTTPResponse>("PocoHTTPClient", request);
         makeRequestInternal(*request, response, readLimiter, writeLimiter);
         return response;
