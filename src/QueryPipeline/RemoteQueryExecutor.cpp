@@ -1,4 +1,5 @@
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
@@ -10,6 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/logger_useful.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
@@ -456,7 +458,9 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            const size_t occurrence = occurrences[elem.name]++;
+            size_t & num_occurrences = occurrences[elem.name];
+            const size_t occurrence = num_occurrences;
+            ++num_occurrences;
             auto it = block_positions_by_name.find(elem.name);
             if (it == block_positions_by_name.end())
             {
@@ -511,7 +515,8 @@ static Block adaptBlockStructure(Block block, const Block & header)
                 throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {} in block. There are only columns: {}", elem.name, block.dumpNames());
 
             auto & col = block.getByPosition(*source_position);
-            const bool is_last_use = --remaining_uses[*source_position] == 0;
+            --remaining_uses[*source_position];
+            const bool is_last_use = remaining_uses[*source_position] == 0;
             if (typeid_cast<const ColumnBLOB *>(col.column.get()))
             {
                 /// The block is owned here, so move the column out on its last use to let `IColumn::mutate`
@@ -828,6 +833,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (query_plan)
         connections->sendQueryPlan(*query_plan);
 
+    if (extension && extension->parallel_reading_coordinator)
+        if (const auto statistics = extension->parallel_reading_coordinator->getDataflowStatistics())
+            connections->sendDataflowStatistics(*statistics);
+
     sendExternalTables();
 }
 
@@ -914,7 +923,12 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         /// below runs. `finish()` takes that mutex itself, which is not held at this point.
         fiu_do_on(FailPoints::remote_query_executor_cancel_and_drain_in_receive_window, { finish(); });
 
-        auto packet = connections->receivePacket();
+        Packet packet;
+        {
+            /// Non-CPU wait for the remote side: park the CPU lease while blocked
+            CPULeaseParkGuard cpu_park;
+            packet = connections->receivePacket();
+        }
 
         LockAndBlocker lock(was_cancelled_mutex);
         if (was_cancelled)

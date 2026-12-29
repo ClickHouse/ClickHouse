@@ -4,6 +4,7 @@
 #include <Processors/Formats/LazyOutputFormat.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/saturatedDuration.h>
 
 
@@ -70,6 +71,14 @@ bool hasAggregateFunctionColumn(const IColumn & column)
     return found;
 }
 
+/// Gives the CPU slot of the thread back before a wait. Releases `lock` meanwhile, so the condition has to be checked again.
+void parkCPULease(std::unique_lock<std::mutex> & lock, std::optional<CPULeaseParkGuard> & park)
+{
+    lock.unlock();
+    park.emplace();
+    lock.lock();
+}
+
 }
 
 bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
@@ -82,12 +91,19 @@ bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
             chunk.getColumns(), [](const ColumnPtr & column) { return hasAggregateFunctionColumn(*column); });
         chunk_bytes = has_aggregate_states ? max_bytes + 1 : chunk.allocatedBytes();
     }
+
+    std::optional<CPULeaseParkGuard> park;
     {
         std::unique_lock lock(mutex);
-        push_condition.wait(lock, [&]
+        auto ready = [&]
         {
             return finished || chunks.size() < min_chunks || (chunks.size() < max_chunks && bytes + chunk_bytes <= max_bytes);
-        });
+        };
+        if (!ready())
+        {
+            parkCPULease(lock, park);
+            push_condition.wait(lock, ready);
+        }
         if (finished)
             return false;
         chunks.emplace_back(std::move(chunk), chunk_bytes);
@@ -99,16 +115,18 @@ bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
 
 bool LazyOutputFormat::ChunkQueue::pop(Chunk & chunk, std::optional<UInt64> timeout_milliseconds)
 {
+    std::optional<CPULeaseParkGuard> park;
     {
         std::unique_lock lock(mutex);
         auto ready = [&] { return finished || !chunks.empty(); };
-        if (timeout_milliseconds)
+        if (!ready())
         {
-            if (!pop_condition.wait_for(lock, saturatedMilliseconds(*timeout_milliseconds), ready))
+            parkCPULease(lock, park);
+            if (!timeout_milliseconds)
+                pop_condition.wait(lock, ready);
+            else if (!pop_condition.wait_for(lock, saturatedMilliseconds(*timeout_milliseconds), ready))
                 return false;
         }
-        else
-            pop_condition.wait(lock, ready);
 
         if (chunks.empty())
             return false;
