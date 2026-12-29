@@ -129,14 +129,6 @@ bool IdentifierResolveScope::isResolvingAsofJoinExpression() const
         && expressions_in_resolve_process_stack.has(join_node->getJoinExpression().get());
 }
 
-bool IdentifierResolveScope::isResolvingAnyAsofJoinExpression() const
-{
-    /// A lambda or a subquery in the `ON` inherits `resolving_join_on_expression`, but has its own expression stack.
-    const auto * join_node = resolving_join_on_expression ? resolving_join_on_expression->as<JoinNode>() : nullptr;
-    return join_node && join_node->getStrictness() == JoinStrictness::Asof
-        && expressions_in_resolve_process_stack.has(join_node->getJoinExpression().get());
-}
-
 AnalysisTableExpressionData & IdentifierResolveScope::getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node)
 {
     auto it = table_expression_node_to_data.find(table_expression_node);

@@ -7643,6 +7643,26 @@ static bool getOrderedColumnsFromTableExpression(
     return true;
 }
 
+/// Puts back an `and` that was replaced by a constant, and the ones among its operands. Other constants stay as they are.
+static void restoreFoldedConjunction(QueryTreeNodePtr & node)
+{
+    if (const auto * constant_node = node->as<ConstantNode>())
+    {
+        QueryTreeNodePtr source_expression = constant_node->getSourceExpression();
+        const auto * source_function = source_expression ? source_expression->as<FunctionNode>() : nullptr;
+        if (!source_function || source_function->getFunctionName() != "and")
+            return;
+        node = std::move(source_expression);
+    }
+
+    auto * function_node = node->as<FunctionNode>();
+    if (!function_node || function_node->getFunctionName() != "and")
+        return;
+
+    for (auto & argument : function_node->getArguments().getNodes())
+        restoreFoldedConjunction(argument);
+}
+
 /// Resolve join node in scope
 void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
 {
@@ -7741,6 +7761,10 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         scope.resolving_join_on_expression = join_node.get();
         SCOPE_EXIT(scope.resolving_join_on_expression = previous_resolving_join_on_expression);
         resolveExpressionNode(join_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+        /// The planner takes the keys and the inequality of an `ASOF JOIN` from the operands of the `and` in its `ON`.
+        if (join_node_typed.getStrictness() == JoinStrictness::Asof)
+            restoreFoldedConjunction(join_expression);
 
         join_node_typed.getJoinExpression() = std::move(join_expression);
     }

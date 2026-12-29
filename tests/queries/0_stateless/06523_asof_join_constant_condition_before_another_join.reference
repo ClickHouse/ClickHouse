@@ -6,4 +6,7 @@ comma join	180
 array join	40
 two asof joins	20
 middle of four tables	72
+lambda	24
+always true or	24	12
+constant type name	24	12
 remote	24	12

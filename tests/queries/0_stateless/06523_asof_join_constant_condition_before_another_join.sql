@@ -33,6 +33,17 @@ FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 ASOF
 SELECT 'middle of four tables', count()
 FROM fa AS a INNER JOIN fc AS c ON a.id = c.id ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOIN fc AS d ON a.id = d.id;
 
+WITH (x, y) -> (x >= y AND 1 = 2) AS f
+SELECT 'lambda', count()
+FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND f(a.v, b.v) INNER JOIN fc AS c ON a.id = c.id;
+
+-- These conditions read columns and are still replaced by constants: the `OR` is always true, and `CAST` needs a constant type name.
+SELECT 'always true or', count(), countIf(b.v > 0)
+FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND (a.v > 1 OR b.v > 2 OR 1 = 1) INNER JOIN fc AS c ON a.id = c.id;
+
+SELECT 'constant type name', count(), countIf(b.v > 0)
+FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND CAST(a.v, toTypeName(b.v)) >= b.v INNER JOIN fc AS c ON a.id = c.id;
+
 -- A constant call in this `ON` is still evaluated on the initiator: the current database of the shard is a different one.
 SELECT 'remote', count(), countIf(b.v > 0)
 FROM remote('127.0.0.2', currentDatabase(), fa) AS a

@@ -259,12 +259,8 @@ struct IdentifierResolveScope
 
     IdentifierResolveScope * getNearestQueryScope();
 
-    /// True while the expression of the root `ASOF JOIN` of the nearest query is being resolved. Functions are not constant-folded there.
+    /// True while the `ASOF JOIN` expression of the nearest query is being resolved. Functions are not constant-folded there.
     [[nodiscard]] bool isResolvingAsofJoinExpression() const;
-
-    /// True while the `ON` of any `ASOF JOIN` of this scope is being resolved, not only of the root join.
-    /// A function that reads columns is not replaced by a constant there.
-    [[nodiscard]] bool isResolvingAnyAsofJoinExpression() const;
 
     AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node);
 

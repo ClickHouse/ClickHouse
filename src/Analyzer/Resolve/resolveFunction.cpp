@@ -3750,8 +3750,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 if (column && column->empty() && isColumnConst(*column))
                     column = column->cloneResized(1);
             }
-            /// The planner takes the keys and the inequality of an `ASOF JOIN` from the functions in its `ON` that read columns.
-            else if (!scope.isResolvingAnyAsofJoinExpression())
+            else
             {
                 column = function_base->getConstantResultForNonConstArguments(argument_columns, result_type);
             }
