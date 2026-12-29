@@ -1,4 +1,5 @@
 #include <WindowFunctions/IAggregateWindowFunction.h>
+#include <WindowFunctions/Aggregate/AggregateWindowFunctionCount.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionCrossTab.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionPrefix.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionRecalculate.h>
@@ -19,7 +20,9 @@ namespace ErrorCodes
 
 AggregateWindowFunctionPtr createAggregateWindowFunction(AggregateFunctionPtr function, const WindowDescription & window, const WindowFunctionSettings & settings)
 {
-    if (auto cross_tab = tryCreateAggregateWindowFunctionCrossTab(function, window))
+    if (auto count = tryCreateAggregateWindowFunctionCount(function))
+        return count;
+    else if (auto cross_tab = tryCreateAggregateWindowFunctionCrossTab(function, window))
         return cross_tab;
     else if (auto prefix = tryCreateAggregateWindowFunctionPrefix(function, window))
         return prefix;
