@@ -110,11 +110,6 @@ public:
         return nullptr;
     }
 
-    /// close all process FDs except
-    /// 0-2 -- stdin, stdout, stderr
-    /// also doesn't close global internal pipes for signal handling
-    static void closeFDs();
-
     /// If this method is called after initialization and before run,
     /// will fork child process and setup watchdog that will print diagnostic info, if the child terminates.
     /// argv0 is needed to change process name (consequently, it is needed for scripts involving "pgrep", "pidof" to work correctly).
