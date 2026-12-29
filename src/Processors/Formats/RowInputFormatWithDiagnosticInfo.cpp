@@ -66,12 +66,14 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     const auto & header = getPort().getHeader();
     MutableColumns columns = header.cloneEmptyColumns(serializations);
 
-    /// It is possible to display detailed diagnostics only if the last and next to last rows are still in the read buffer.
+    /// It is possible to display detailed diagnostics only if the row with error is still in the read buffer.
+    /// The previous row may already have fallen out of the buffer (e.g. if the row with error is the first
+    /// row after a buffer refill, or the first row of the input), it is printed only if it is still in the buffer.
     size_t bytes_read_at_start_of_buffer = in->count() - in->offset();
-    if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_prev_row)
+    if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_current_row)
     {
-        out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
-        out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";
+        out_diag << "Could not print diagnostic info because the row with error is no longer in the read buffer (rare case)\n";
+        out_data << "Could not collect raw data because the row with error is no longer in the read buffer (rare case)\n";
         return std::make_pair(out_diag.str(), out_data.str());
     }
 
@@ -85,7 +87,9 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
 
     /// Roll back the cursor to the beginning of the previous or current row and parse all over again. But now we derive detailed information.
 
-    if (!is_errors_record && offset_of_prev_row <= in->buffer().size())
+    /// No previous row: `offset_of_prev_row` is max, so only the current row is printed even if byte counts match.
+    const bool previous_row_in_buffer = bytes_read_at_start_of_buffer_on_prev_row == bytes_read_at_start_of_buffer;
+    if (!is_errors_record && previous_row_in_buffer && offset_of_prev_row <= in->buffer().size())
     {
         in->position() = in->buffer().begin() + offset_of_prev_row;
 
@@ -95,6 +99,19 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     }
     else
     {
+        /// When the error is recorded to the errors file, the replay below moves the read position and does not
+        /// restore it, so `syncAfterError` starts from the moved position instead of the original failure position.
+        /// Keep requiring the previous row to be in the buffer for this case (including the first row when header
+        /// detection advanced the buffer start), otherwise a valid row that starts at a buffer boundary can be
+        /// skipped. Remove this restriction once the replay restores the position
+        /// (https://github.com/ClickHouse/ClickHouse/issues/147846).
+        if (is_errors_record && !previous_row_in_buffer)
+        {
+            out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
+            out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";
+            return std::make_pair(out_diag.str(), out_data.str());
+        }
+
         if (in->buffer().size() < offset_of_current_row)
         {
             out_diag << "Could not print diagnostic info because parsing of data hasn't started.\n";

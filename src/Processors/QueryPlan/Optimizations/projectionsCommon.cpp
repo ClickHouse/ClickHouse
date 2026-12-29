@@ -5,6 +5,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/assert_cast.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -20,6 +21,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
@@ -187,8 +189,13 @@ bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context
 
     try
     {
+        /// The rows of a projection are filtered in the time zone of merges.
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
-        return resolver && resolver->build(getFunctionArgumentColumns(node))->getResultType()->equals(*node.result_type);
+        if (!resolver)
+            return false;
+        const auto result_type = resolver->build(getFunctionArgumentColumns(node))->getResultType();
+        return result_type->equals(*node.result_type) && haveSameImplicitTimeZones(*result_type, *node.result_type);
     }
     catch (const Exception &)
     {
@@ -596,7 +603,7 @@ bool analyzeProjectionCandidate(
 
     /// Under `force_primary_key` a scan must be restricted by the primary key of whatever is read.
     /// Only check after filterPartsByProjection to still utilize parts pruning
-    if (context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful)
+    if (context->forcesPrimaryKey() && !projection_result_ptr->pk_condition_useful)
         return false;
 
     candidate.selected_parts = projection_result_ptr->selected_parts;
@@ -736,7 +743,7 @@ void filterPartsAndCollectProjectionCandidates(
     /// otherwise let a full-scan projection read in. Part-level pruning below stays: it only removes
     /// parent parts whose ranges are proven empty and reads nothing from the projection.
     bool projection_index_allowed
-        = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
+        = !context->forcesPrimaryKey() || projection_result_ptr->pk_condition_useful;
 
     auto & desc = reading.getProjectionIndexReadDescription();
     bool in_use = false;
