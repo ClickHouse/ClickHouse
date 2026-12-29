@@ -251,7 +251,7 @@ private:
         {
             if (format.states_field.with_rank)
                 group.rank = getCountState(
-                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index]);
+                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
 
             current_group = &group;
             states_out.startGroup();
@@ -379,7 +379,7 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
 {
     /// The merge uses each table's ranks to prune groups without reading them back.
     adaptive.ensureTopKBins();
-    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
+    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.bucket_top_k.prunes(), /*max_rank_per_bucket=*/nullptr);
 
     /// The index gives the writer each partition without converting the table to two levels. The
     /// scope guard releases it under the same memory tracker even if the write fails.
