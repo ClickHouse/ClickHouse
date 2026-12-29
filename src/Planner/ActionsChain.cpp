@@ -21,7 +21,7 @@ namespace DB
 namespace
 {
 
-/// Whether a second execution of the node gives the same value. A higher-order function is as deterministic as its lambdas.
+/// A higher-order function is as deterministic as its lambdas.
 bool givesSameValueWhenExecutedAgain(const ActionsDAG::Node & node)
 {
     const auto is_deterministic = [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); };
