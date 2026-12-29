@@ -85,7 +85,7 @@ SettingsChanges sortedChanges(const Settings & settings)
     return changes;
 }
 
-void readQueryPacket(ReadBuffer & in, UInt64 revision)
+void readQueryPacket(ReadBufferFromMemory & in, UInt64 revision)
 {
     String query_id;
     readStringBinary(query_id, in, MAX_HELLO_STRING_SIZE);
@@ -99,10 +99,22 @@ void readQueryPacket(ReadBuffer & in, UInt64 revision)
         [&](WriteBuffer & out) { client_info.write(out, revision); },
         [&](ReadBuffer & reread_in) { client_info.read(reread_in, revision); });
 
-    Settings settings;
     if (revision >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
     {
-        settings.read(in);
+        const char * settings_begin = in.position();
+        SettingsChanges settings_changes = Settings::readChanges(in);
+        const char * settings_end = in.position();
+
+        Settings settings;
+        ReadBufferFromMemory reread_raw(settings_begin, settings_end - settings_begin);
+        settings.read(reread_raw);
+        if (!reread_raw.eof())
+            __builtin_trap();
+
+        std::ranges::sort(settings_changes, {}, &SettingChange::name);
+        if (settings_changes != sortedChanges(settings))
+            __builtin_trap();
+
         checkReread(
             settings,
             [](const Settings & value, WriteBuffer & out) { value.write(out); },

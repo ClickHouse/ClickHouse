@@ -1,10 +1,28 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+
 
 namespace DB
 {
 
 struct Settings;
+class SettingsChanges;
+enum class OverflowMode : uint8_t;
+
+/// The subset of settings passed by the initiator that the server of a secondary query inspects after
+/// applying its own settings constraints. Extracted directly from `SettingsChanges` to avoid materializing
+/// a full `Settings` object or expanding `compatibility` before constraints are applied.
+struct SecondaryQueryInitiatorSettings
+{
+    std::optional<bool> enable_packed_string_keys_in_aggregation;
+    std::optional<bool> enable_fixed_and_packed_string_keys_in_aggregation;
+    std::optional<OverflowMode> group_by_overflow_mode;
+
+    SecondaryQueryInitiatorSettings() = default;
+    explicit SecondaryQueryInitiatorSettings(const SettingsChanges & initiator_changes);
+};
 
 /// Adjusts the copy of the initiator's settings that an interserver sender is about to serialize into a
 /// secondary query: `MultiplexedConnections` and `HedgedConnections` for `SELECT`, `RemoteInserter` for
@@ -44,7 +62,7 @@ void markAggregationMethodSettingsChanged(Settings & settings);
 /// `enable_packed_string_keys_in_aggregation = 0` as `READONLY` aggregates a single `String` key with the
 /// legacy method, while the initiator takes the packed one, and the two methods put a 12-byte key into
 /// different buckets.
-bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_settings, const Settings & settings);
+bool aggregationMethodSettingsDifferFromInitiator(const SecondaryQueryInitiatorSettings & initiator_settings, const Settings & settings);
 
 /// For the server of a secondary query. Returns whether the initiator passed `group_by_overflow_mode`
 /// (`initiator_settings`), and `settings`, the settings of the query after the server applied its settings
@@ -54,6 +72,6 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// the shard would cap the groups and suppress the `throw` of the user, for example when a nested `SETTINGS` clause
 /// or the profile of the remote user enables `optimize_trivial_group_by_limit_query`. A value that the
 /// constraints changed is not restored.
-bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
+bool explicitGroupByOverflowModeIsLost(const SecondaryQueryInitiatorSettings & initiator_settings, const Settings & settings);
 
 }

@@ -2,8 +2,8 @@
 
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <Common/SettingsChanges.h>
 
-#include <algorithm>
 #include <array>
 
 
@@ -29,6 +29,19 @@ std::array<SettingsBool, 2> aggregationMethodSettings()
 
 }
 
+SecondaryQueryInitiatorSettings::SecondaryQueryInitiatorSettings(const SettingsChanges & initiator_changes)
+{
+    for (const auto & change : initiator_changes)
+    {
+        if (change.name == "enable_packed_string_keys_in_aggregation")
+            enable_packed_string_keys_in_aggregation = SettingFieldBool(change.value).value;
+        else if (change.name == "enable_fixed_and_packed_string_keys_in_aggregation")
+            enable_fixed_and_packed_string_keys_in_aggregation = SettingFieldBool(change.value).value;
+        else if (change.name == "group_by_overflow_mode")
+            group_by_overflow_mode = SettingFieldOverflowModeGroupBy(change.value).value;
+    }
+}
+
 void prepareSecondaryQuerySettings(Settings & settings)
 {
     settings.markSettingsChangedByCompatibilityAsUnchanged();
@@ -41,18 +54,23 @@ void markAggregationMethodSettingsChanged(Settings & settings)
         settings[setting] = static_cast<bool>(settings[setting]);
 }
 
-bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_settings, const Settings & settings)
+bool aggregationMethodSettingsDifferFromInitiator(const SecondaryQueryInitiatorSettings & initiator_settings, const Settings & settings)
 {
-    return std::ranges::any_of(aggregationMethodSettings(), [&](const auto setting)
-    {
-        return initiator_settings[setting].changed && initiator_settings[setting].value != settings[setting].value;
-    });
+    if (initiator_settings.enable_packed_string_keys_in_aggregation.has_value()
+        && *initiator_settings.enable_packed_string_keys_in_aggregation != settings[Setting::enable_packed_string_keys_in_aggregation].value)
+        return true;
+
+    if (initiator_settings.enable_fixed_and_packed_string_keys_in_aggregation.has_value()
+        && *initiator_settings.enable_fixed_and_packed_string_keys_in_aggregation != settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation].value)
+        return true;
+
+    return false;
 }
 
-bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings)
+bool explicitGroupByOverflowModeIsLost(const SecondaryQueryInitiatorSettings & initiator_settings, const Settings & settings)
 {
-    return initiator_settings[Setting::group_by_overflow_mode].changed && !settings[Setting::group_by_overflow_mode].changed
-        && initiator_settings[Setting::group_by_overflow_mode].value == settings[Setting::group_by_overflow_mode].value;
+    return initiator_settings.group_by_overflow_mode.has_value() && !settings[Setting::group_by_overflow_mode].changed
+        && *initiator_settings.group_by_overflow_mode == settings[Setting::group_by_overflow_mode].value;
 }
 
 }

@@ -16,7 +16,6 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
-#include <vector>
 
 #include <boost/blank.hpp>
 
@@ -464,6 +463,9 @@ public:
     [[nodiscard]] Iterator end() const { return allChanged().end(); }
 
 private:
+    template <typename OnBuiltin, typename OnCustom>
+    static size_t readImpl(ReadBuffer & in, Strings * unknown_names, OnBuiltin && on_builtin, OnCustom && on_custom);
+
     SettingFieldCustom & getCustomSetting(std::string_view name);
     [[nodiscard]] const SettingFieldCustom & getCustomSetting(std::string_view name) const;
     [[nodiscard]] const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
@@ -860,9 +862,9 @@ void BaseSettings<TTraits>::readBinary(ReadBuffer & in)
 }
 
 template <typename TTraits>
-size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, Strings * unknown_names)
+template <typename OnBuiltin, typename OnCustom>
+size_t BaseSettings<TTraits>::readImpl(ReadBuffer & in, Strings * unknown_names, OnBuiltin && on_builtin, OnCustom && on_custom)
 {
-    resetToDefault();
     const auto & accessor = Traits::Accessor::instance();
     size_t num_settings = 0;
     size_t num_unknown = 0;
@@ -884,33 +886,13 @@ size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, St
         bool is_important = (flags & Flags::IMPORTANT);
         bool is_custom = (flags & Flags::CUSTOM);
 
-        if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
+        if (index != static_cast<size_t>(-1))
         {
-            getCustomSetting(read_name).parseFromString(BaseSettingsHelpers::readString(in));
+            on_builtin(index, name, is_important, is_custom, BaseSettingsHelpers::readString(in));
         }
-        else if (index != static_cast<size_t>(-1))
+        else if (is_custom && Traits::allow_custom_settings)
         {
-            if (is_custom)
-            {
-                SettingFieldCustom temp;
-                temp.parseFromString(BaseSettingsHelpers::readString(in));
-                accessor.setValue(*this, index, static_cast<Field>(temp));
-            }
-            else
-            {
-                String value = BaseSettingsHelpers::readString(in);
-                try
-                {
-                    accessor.setValueString(*this, index, value);
-                }
-                catch (const Exception & e)
-                {
-                    if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
-                        throw;
-                    /// A failed parse may have assigned the field already.
-                    accessor.resetValueToDefault(*this, index);
-                }
-            }
+            on_custom(resolveCustomSettingName<TTraits>(read_name), BaseSettingsHelpers::readString(in));
         }
         else if (is_important)
         {
@@ -931,79 +913,126 @@ size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, St
 }
 
 template <typename TTraits>
-SettingsChanges BaseSettings<TTraits>::readChanges(ReadBuffer & in)
+size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, Strings * unknown_names)
 {
-    static constexpr size_t custom_index = static_cast<size_t>(-1);
+    resetToDefault();
     const auto & accessor = Traits::Accessor::instance();
-    /// The setting index is kept to order the result like `changes`: built-in settings by index, custom ones last.
-    std::vector<std::pair<size_t, SettingChange>> read_changes;
-    size_t num_settings = 0;
-
-    /// Later occurrences override earlier ones, like repeated assignments in `read`.
-    auto upsert = [&](size_t index, std::string_view name, Field value)
-    {
-        for (auto & entry : read_changes)
-        {
-            if (entry.second.name == name)
-            {
-                entry.second.value = std::move(value);
-                return;
-            }
-        }
-        read_changes.emplace_back(index, SettingChange{name, std::move(value)});
-    };
-
-    while (true)
-    {
-        String read_name = BaseSettingsHelpers::readName(in);
-        if (read_name.empty() /* empty string is a marker of the end of settings */)
-            break;
-
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
-            BaseSettingsHelpers::throwTooManySettings("settings");
-
-        std::string_view name = TTraits::resolveName(read_name);
-        size_t index = accessor.find(name);
-
-        using Flags = BaseSettingsHelpers::Flags;
-        UInt64 flags = BaseSettingsHelpers::readFlags(in);
-        bool is_important = (flags & Flags::IMPORTANT);
-        bool is_custom = (flags & Flags::CUSTOM);
-
-        if (index != custom_index)
+    return readImpl(
+        in,
+        unknown_names,
+        [&](size_t index, std::string_view name, bool is_important, bool is_custom, const String & value)
         {
             if (is_custom)
             {
                 SettingFieldCustom temp;
-                temp.parseFromString(BaseSettingsHelpers::readString(in));
-                upsert(index, accessor.getName(index), accessor.castValueUtil(index, static_cast<Field>(temp)));
+                temp.parseFromString(value);
+                accessor.setValue(*this, index, static_cast<Field>(temp));
             }
             else
-                upsert(index, accessor.getName(index), accessor.stringToValueUtil(index, BaseSettingsHelpers::readString(in)));
-        }
-        else if (is_custom && Traits::allow_custom_settings)
+            {
+                try
+                {
+                    accessor.setValueString(*this, index, value);
+                }
+                catch (const Exception & e)
+                {
+                    if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
+                        throw;
+                    /// A failed parse may have assigned the field already.
+                    accessor.resetValueToDefault(*this, index);
+                }
+            }
+        },
+        [&](std::string_view custom_name, const String & value)
+        {
+            getCustomSetting(custom_name).parseFromString(value);
+        });
+}
+
+template <typename TTraits>
+SettingsChanges BaseSettings<TTraits>::readChanges(ReadBuffer & in)
+{
+    struct ReadEntry
+    {
+        size_t index;
+        size_t seq;
+        SettingChange change;
+    };
+
+    static constexpr size_t custom_index = static_cast<size_t>(-1);
+    const auto & accessor = Traits::Accessor::instance();
+    VectorWithMemoryTracking<ReadEntry> entries;
+    size_t seq = 0;
+
+    readImpl(
+        in,
+        nullptr,
+        [&](size_t index, std::string_view /* name */, bool /* is_important */, bool is_custom, const String & value)
+        {
+            Field parsed;
+            if (is_custom)
+            {
+                SettingFieldCustom temp;
+                temp.parseFromString(value);
+                parsed = accessor.castValueUtil(index, static_cast<Field>(temp));
+            }
+            else
+            {
+                parsed = accessor.stringToValueUtil(index, value);
+            }
+            entries.push_back(ReadEntry{index, seq++, SettingChange{accessor.getName(index), std::move(parsed)}});
+        },
+        [&](std::string_view custom_name, const String & value)
         {
             SettingFieldCustom temp;
-            temp.parseFromString(BaseSettingsHelpers::readString(in));
-            upsert(custom_index, read_name, static_cast<Field>(temp));
-        }
-        else if (is_important)
-        {
-            BaseSettingsHelpers::throwSettingNotFound(name);
-        }
-        else
-        {
-            BaseSettingsHelpers::warningSettingNotFound(name);
-            BaseSettingsHelpers::readString(in);
-        }
-    }
-    BaseSettingsHelpers::flushWarnings();
+            temp.parseFromString(value);
+            entries.push_back(ReadEntry{custom_index, seq++, SettingChange{custom_name, static_cast<Field>(temp)}});
+        });
 
-    std::stable_sort(read_changes.begin(), read_changes.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+    if (entries.empty())
+        return {};
+
+    /// Sort built-in settings by `index` and custom settings last, keeping occurrence order via `seq`.
+    if (entries.size() > 1)
+    {
+        std::sort(
+            entries.begin(),
+            entries.end(),
+            [](const ReadEntry & lhs, const ReadEntry & rhs)
+            {
+                if (lhs.index != rhs.index)
+                    return lhs.index < rhs.index;
+                if (lhs.index == custom_index && lhs.change.name != rhs.change.name)
+                    return lhs.change.name < rhs.change.name;
+                return lhs.seq < rhs.seq;
+            });
+    }
+
+    auto same_key = [](const ReadEntry & lhs, const ReadEntry & rhs)
+    {
+        return lhs.index == rhs.index && (lhs.index != custom_index || lhs.change.name == rhs.change.name);
+    };
+
+    auto is_last = [&](size_t i)
+    {
+        return i + 1 == entries.size() || !same_key(entries[i], entries[i + 1]);
+    };
+
+    /// Keep only the last occurrence of each setting, matching repeated assignments in `read`.
+    size_t unique_count = 0;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        if (is_last(i))
+            ++unique_count;
+    }
+
     SettingsChanges res;
-    res.reserve(read_changes.size());
-    for (auto & entry : read_changes)
-        res.push_back(std::move(entry.second));
+    res.reserve(unique_count);
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        if (is_last(i))
+            res.push_back(std::move(entries[i].change));
+    }
     return res;
 }
 

@@ -2983,7 +2983,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     const Field * run_query_in_background = settings_changes.tryGet("run_query_in_background");
     state->run_query_in_background = run_query_in_background
-        ? run_query_in_background->safeGet<bool>()
+        ? static_cast<bool>(run_query_in_background->safeGet<bool>())
         : session->sessionOrGlobalContext()->getSettingsRef()[Setting::run_query_in_background].value;
 
     state->query_context = state->run_query_in_background
@@ -3037,12 +3037,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// the *previous* query's kind on this connection (and `NO_QUERY` for the first one).
     query_kind = state->query_context->getClientInfo().query_kind;
 
-    std::optional<Settings> initiator_settings;
+    SecondaryQueryInitiatorSettings initiator_settings;
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
-    {
-        initiator_settings.emplace();
-        initiator_settings->applyChanges(settings_changes);
-    }
+        initiator_settings = SecondaryQueryInitiatorSettings(settings_changes);
 
     if (state->stage == QueryProcessingStage::WithMergeableState
         && VersionNumber(client_info.connection_client_version_major, client_info.connection_client_version_minor, client_info.connection_client_version_patch)
@@ -3071,7 +3068,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// constraints allow rather than the initiator's: any client may mark its query as secondary, so taking
     /// the passed value would let a user get around its own constraints.
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        && aggregationMethodSettingsDifferFromInitiator(*initiator_settings, state->query_context->getSettingsRef()))
+        && aggregationMethodSettingsDifferFromInitiator(initiator_settings, state->query_context->getSettingsRef()))
     {
         LOG_DEBUG(
             log, "The settings constraints changed an aggregation method setting of the initiator, so two-level aggregation is disabled");
@@ -3083,8 +3080,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// explicit mode of the user would look like a default (see `explicitGroupByOverflowModeIsLost`). Mark it as
     /// changed again. The value stays the same, so this does not get around the constraints.
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        && explicitGroupByOverflowModeIsLost(*initiator_settings, state->query_context->getSettingsRef()))
-        state->query_context->setSetting("group_by_overflow_mode", initiator_settings->get("group_by_overflow_mode"));
+        && explicitGroupByOverflowModeIsLost(initiator_settings, state->query_context->getSettingsRef()))
+        state->query_context->setSetting(
+            "group_by_overflow_mode", state->query_context->getSettingsRef().get("group_by_overflow_mode"));
 
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins

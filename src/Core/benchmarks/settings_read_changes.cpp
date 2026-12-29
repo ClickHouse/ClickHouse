@@ -51,5 +51,5 @@ void BM_SettingsReadChanges(benchmark::State & state)
 
 }
 
-BENCHMARK(BM_SettingsRead)->Arg(0)->Arg(1)->Arg(8)->Arg(64);
-BENCHMARK(BM_SettingsReadChanges)->Arg(0)->Arg(1)->Arg(8)->Arg(64);
+BENCHMARK(BM_SettingsRead)->Arg(0)->Arg(1)->Arg(8)->Arg(64)->Arg(256)->Arg(1024);
+BENCHMARK(BM_SettingsReadChanges)->Arg(0)->Arg(1)->Arg(8)->Arg(64)->Arg(256)->Arg(1024);

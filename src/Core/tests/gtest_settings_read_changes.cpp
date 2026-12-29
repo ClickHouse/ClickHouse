@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 using namespace DB;
 
@@ -67,7 +68,7 @@ void expectSameChanges(const String & data)
 }
 
 /// Both readers must fail on the same input with the same error code.
-void expectSameError(const String & data, int expected_code)
+void expectSameError(const String & data, std::optional<int> expected_code = std::nullopt)
 {
     auto error_code = [&](auto && read)
     {
@@ -83,8 +84,12 @@ void expectSameError(const String & data, int expected_code)
         return 0;
     };
 
-    EXPECT_EQ(error_code([](ReadBuffer & in) { Settings().read(in); }), expected_code);
-    EXPECT_EQ(error_code([](ReadBuffer & in) { Settings::readChanges(in); }), expected_code);
+    const int old_code = error_code([](ReadBuffer & in) { Settings().read(in); });
+    const int new_code = error_code([](ReadBuffer & in) { Settings::readChanges(in); });
+    EXPECT_NE(old_code, 0);
+    EXPECT_EQ(old_code, new_code);
+    if (expected_code)
+        EXPECT_EQ(old_code, *expected_code);
 }
 
 }
@@ -128,19 +133,38 @@ TEST(SettingsReadChanges, WireEdgeCases)
         serialize(std::vector<Entry>(MAX_SETTINGS_IN_A_SEQUENCE + 1, Entry{"max_threads", 0, "1"})), ErrorCodes::TOO_LARGE_ARRAY_SIZE);
 }
 
+TEST(SettingsReadChanges, CustomMergeTreeAliases)
+{
+    expectSameChanges(serialize({
+        {"merge_tree_allow_experimental_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(1)).dump()},
+    }));
+
+    expectSameChanges(serialize({
+        {"merge_tree_allow_experimental_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(1)).dump()},
+        {"merge_tree_enable_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(0)).dump()},
+    }));
+
+    expectSameChanges(serialize({
+        {"merge_tree_enable_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(0)).dump()},
+        {"merge_tree_allow_experimental_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(1)).dump()},
+    }));
+}
+
+TEST(SettingsReadChanges, ManySettings)
+{
+    std::vector<Entry> entries;
+    entries.reserve(2010);
+    for (size_t i = 0; i < 2000; ++i)
+        entries.push_back({"custom_" + std::to_string(i), BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(i)).dump()});
+    entries.push_back({"custom_42", BaseSettingsHelpers::Flags::CUSTOM, Field("override").dump()});
+    entries.push_back({"max_threads", 0, "4"});
+    entries.push_back({"max_threads", 0, "8"});
+    entries.push_back({"merge_tree_allow_experimental_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(1)).dump()});
+    entries.push_back({"merge_tree_enable_block_number_column", BaseSettingsHelpers::Flags::CUSTOM, Field(UInt64(0)).dump()});
+    expectSameChanges(serialize(entries));
+}
+
 TEST(SettingsReadChanges, InvalidValue)
 {
-    String data = serialize({{"max_threads", 0, "not_a_number"}});
-    int code = 0;
-    try
-    {
-        ReadBufferFromString in(data);
-        Settings().read(in);
-    }
-    catch (const Exception & e)
-    {
-        code = e.code();
-    }
-    ASSERT_NE(code, 0);
-    expectSameError(data, code);
+    expectSameError(serialize({{"max_threads", 0, "not_a_number"}}));
 }

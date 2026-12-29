@@ -2,6 +2,8 @@
 
 #include <Client/SecondaryQuerySettings.h>
 #include <Core/Settings.h>
+#include <QueryPipeline/SizeLimits.h>
+#include <Common/SettingsChanges.h>
 
 using namespace DB;
 
@@ -70,4 +72,64 @@ TEST(SecondaryQuerySettings, ForcesClickHouseSQLForAnUntouchedSession)
 
     EXPECT_TRUE(settings.isChanged("dialect"));
     EXPECT_EQ(settings.get("dialect").safeGet<String>(), "clickhouse");
+}
+
+TEST(SecondaryQuerySettings, DetectsClampedAggregationMethodSettings)
+{
+    SettingsChanges changes;
+    changes.setSetting("enable_packed_string_keys_in_aggregation", Field(true));
+    SecondaryQueryInitiatorSettings initiator(changes);
+
+    Settings matching;
+    matching.set("enable_packed_string_keys_in_aggregation", Field(true));
+    EXPECT_FALSE(aggregationMethodSettingsDifferFromInitiator(initiator, matching));
+
+    Settings clamped;
+    clamped.set("enable_packed_string_keys_in_aggregation", Field(false));
+    EXPECT_TRUE(aggregationMethodSettingsDifferFromInitiator(initiator, clamped));
+
+    SettingsChanges fixed_changes;
+    fixed_changes.setSetting("enable_fixed_and_packed_string_keys_in_aggregation", Field(true));
+    SecondaryQueryInitiatorSettings fixed_initiator(fixed_changes);
+    Settings fixed_clamped;
+    fixed_clamped.set("enable_fixed_and_packed_string_keys_in_aggregation", Field(false));
+    EXPECT_TRUE(aggregationMethodSettingsDifferFromInitiator(fixed_initiator, fixed_clamped));
+}
+
+TEST(SecondaryQuerySettings, DoesNotExpandCompatibilityBeforeConstraints)
+{
+    SettingsChanges changes;
+    changes.setSetting("compatibility", Field("26.6"));
+    SecondaryQueryInitiatorSettings initiator(changes);
+    EXPECT_FALSE(initiator.enable_packed_string_keys_in_aggregation.has_value());
+    EXPECT_FALSE(initiator.enable_fixed_and_packed_string_keys_in_aggregation.has_value());
+
+    Settings shard_settings;
+    shard_settings.set("enable_packed_string_keys_in_aggregation", Field(false));
+    EXPECT_FALSE(aggregationMethodSettingsDifferFromInitiator(initiator, shard_settings));
+
+    SettingsChanges invalid_changes;
+    invalid_changes.setSetting("compatibility", Field("not_a_version"));
+    EXPECT_NO_THROW((void)SecondaryQueryInitiatorSettings(invalid_changes));
+}
+
+TEST(SecondaryQuerySettings, DetectsLostExplicitGroupByOverflowMode)
+{
+    SettingsChanges changes;
+    changes.setSetting("group_by_overflow_mode", Field("throw"));
+    SecondaryQueryInitiatorSettings initiator(changes);
+    ASSERT_TRUE(initiator.group_by_overflow_mode.has_value());
+    EXPECT_EQ(*initiator.group_by_overflow_mode, OverflowMode::THROW);
+
+    Settings unchanged_same;
+    EXPECT_TRUE(explicitGroupByOverflowModeIsLost(initiator, unchanged_same));
+
+    Settings changed_same;
+    changed_same.set("group_by_overflow_mode", Field("throw"));
+    EXPECT_FALSE(explicitGroupByOverflowModeIsLost(initiator, changed_same));
+
+    SettingsChanges any_changes;
+    any_changes.setSetting("group_by_overflow_mode", Field("any"));
+    SecondaryQueryInitiatorSettings any_initiator(any_changes);
+    EXPECT_FALSE(explicitGroupByOverflowModeIsLost(any_initiator, unchanged_same));
 }
