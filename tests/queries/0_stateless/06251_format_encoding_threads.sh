@@ -39,11 +39,13 @@ done
 
 # The files of an insert into an Iceberg table share the threads as well.
 ${CLICKHOUSE_CLIENT} -q "
-    CREATE TABLE iceberg (p Int32, x Int64, s String) ENGINE = IcebergLocal('${DIR}/iceberg/', 'Parquet') PARTITION BY p
+    CREATE TABLE iceberg (p Int32, x Int64, s String, a Int64, b Int64, c Int64, d Int64, e Int64, f Int64, g Int64, h Int64)
+        ENGINE = IcebergLocal('${DIR}/iceberg/', 'Parquet') PARTITION BY p
         SETTINGS output_format_parquet_row_group_size = 1000"
 ${CLICKHOUSE_CLIENT} --query_id "${U}_Iceberg_many" -q "
-    INSERT INTO iceberg SELECT toInt32(number % 32), toInt64(number), toString(number) FROM numbers(300000)
-        SETTINGS allow_insert_into_iceberg = 1, max_threads = 4, max_insert_threads = 1"
+    INSERT INTO iceberg SELECT toInt32(number % 32), toInt64(number), toString(number),
+            number + 1, number + 2, number + 3, number + 4, number + 5, number + 6, number + 7, number + 8 FROM numbers(300000)
+        SETTINGS allow_insert_into_iceberg = 1, iceberg_write_table_statistics_ndv = 1, max_threads = 4, max_insert_threads = 1"
 
 ${CLICKHOUSE_CLIENT} -q "
     SYSTEM FLUSH LOGS query_log;

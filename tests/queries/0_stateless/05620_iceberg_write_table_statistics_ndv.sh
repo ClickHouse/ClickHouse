@@ -104,3 +104,9 @@ run t_failed_write "INSERT INTO t_failed_write $(values 0 1000);"
 run t_failed_write "SYSTEM ENABLE FAILPOINT iceberg_writes_lose_statistics_write_response; INSERT INTO t_failed_write $(values 1000 1000);"
 stats t_failed_write "${NAMES}"
 counts t_failed_write
+
+echo "an insert with the default settings writes statistics"
+${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 -q "
+    CREATE TABLE t_default_setting (id Int64, s String) ENGINE = IcebergLocal('${WORK_DIR}/t_default_setting/');
+    INSERT INTO t_default_setting SELECT number, toString(number % 10) FROM numbers(1000);" -- --user_files_path="${WORK_DIR}"
+stats t_default_setting "id s"
