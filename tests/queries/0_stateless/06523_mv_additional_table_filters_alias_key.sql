@@ -1,0 +1,38 @@
+-- Tags: no-replicated-database
+-- no-replicated-database: a refreshable view with a non-replicated target is refused on a Replicated database
+
+-- An `additional_table_filters` entry keyed by a table's alias applies in the query of a materialized view and of `INSERT ... RETURNING`.
+
+CREATE TABLE a (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE o (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE a_refresh (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE dst (name String, n UInt64) ENGINE = MergeTree ORDER BY (name, n);
+
+INSERT INTO o RETURNING (SELECT 'returning', arraySort(groupArray(n)) FROM o AS t) SETTINGS additional_table_filters = {'t': 'n != 2'} VALUES (1), (2), (3);
+
+CREATE MATERIALIZED VIEW mv_own TO dst AS SELECT 'own filter, source' AS name, n FROM a AS t SETTINGS additional_table_filters = {'t': 'n != 2'};
+CREATE MATERIALIZED VIEW mv_own_join TO dst AS SELECT 'own filters, self join' AS name, l.n AS n FROM a AS l JOIN a AS r ON l.n = r.n
+    SETTINGS additional_table_filters = {'l': 'n != 1', 'r': 'n != 2'};
+CREATE MATERIALIZED VIEW mv_own_in TO dst AS SELECT 'own filter, source in IN' AS name, n FROM a WHERE n IN (SELECT n FROM a AS s)
+    SETTINGS additional_table_filters = {'s': 'n != 2'};
+CREATE MATERIALIZED VIEW mv_join TO dst AS SELECT 'filter of the insert, joined table' AS name, a.n AS n FROM a JOIN o AS j ON a.n = j.n;
+CREATE MATERIALIZED VIEW mv_in TO dst AS SELECT 'filter of the insert, IN' AS name, n FROM a WHERE n IN (SELECT n FROM o AS i);
+CREATE MATERIALIZED VIEW mv_source TO dst AS SELECT 'filter of the insert, source' AS name, n FROM a AS src;
+INSERT INTO a SETTINGS additional_table_filters = {'j': 'n != 2', 'i': 'n != 1', 'src': 'n != 2'} VALUES (1), (2), (3);
+
+-- A refreshable view that appends to the source of a materialized view, and one that reads its target.
+CREATE MATERIALIZED VIEW mv_refresh TO dst AS SELECT 'own filter, refreshable source' AS name, n FROM a_refresh AS t
+    SETTINGS additional_table_filters = {'t': 'n != 2'};
+CREATE MATERIALIZED VIEW rmv_append REFRESH EVERY 1 YEAR APPEND TO a_refresh EMPTY AS SELECT number + 1 AS n FROM numbers(3);
+CREATE MATERIALIZED VIEW rmv_read REFRESH EVERY 1 YEAR APPEND TO dst EMPTY
+    AS SELECT 'refreshable reading the target' AS name, d.n AS n FROM dst AS d WHERE d.name = 'own filter, source' SETTINGS additional_table_filters = {'d': 'n != 3'};
+SYSTEM REFRESH VIEW rmv_append;
+SYSTEM WAIT VIEW rmv_append;
+SYSTEM REFRESH VIEW rmv_read;
+SYSTEM WAIT VIEW rmv_read;
+
+SELECT name, arraySort(groupArray(n)) FROM dst GROUP BY name ORDER BY name;
+
+DROP TABLE rmv_append, rmv_read;
+DROP TABLE mv_own, mv_own_join, mv_own_in, mv_join, mv_in, mv_source, mv_refresh;
+DROP TABLE a, o, a_refresh, dst;

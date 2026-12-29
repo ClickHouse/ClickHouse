@@ -422,6 +422,8 @@ void replaceStorageInQueryTree(QueryTreeNodePtr & query_tree, const ContextPtr &
             continue;
 
         auto replacement_table_expression = std::make_shared<TableNode>(storage, context);
+        /// `setAlias` keeps the alias it replaces as the original one, by which `additional_table_filters` find the table.
+        replacement_table_expression->setAlias(node->getOriginalAlias());
         replacement_table_expression->setAlias(node->getAlias());
 
         if (auto table_expression_modifiers = table_node.getTableExpressionModifiers())
