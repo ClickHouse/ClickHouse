@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Tuple functions'
 sidebarTitle: 'Tuples'
-slug: /sql-reference/functions/tuple-functions
 title: 'Tuple functions'
 doc_type: 'reference'
 ---
@@ -248,27 +247,27 @@ SELECT tupleDivideByNumber((1, 2), 0.5)
 
 Introduced in: v1.1.0
 
-Extracts an element from a tuple by index or name.
+Extracts an element from a tuple by index or name, or a named alternative from a Variant.
 
-For access by index, an 1-based numeric index is expected.
-For access by name, the element name can be provided as a string (works only for named tuples).
-
-Negative indexes are supported. In this case, the corresponding element is selected, numbered from the end. For example, `tuple.-1` is the last element in the tuple.
+For tuple and QBit access by index, a 1-based numeric index is expected.
+For access by name, use a constant string (a named tuple field or a Variant alternative type such as 'String').
+Negative tuple indexes count from the end. For example, `tuple.-1` is the last element in the tuple.
 
 An optional third argument specifies a default value which is returned instead of throwing an exception when the accessed element does not exist.
-All arguments must be constants.
+The index or name must be constant; the input and default value can be expressions.
 
-This function has zero runtime cost and implements the operators `x.index` and `x.name`.
+This function implements the operators `x.index` and `x.name`. Tuple extraction normally reuses the underlying column;
+Variant alternative extraction may materialize null or default values.
 
 **Syntax**
 
 ```sql
-tupleElement(tuple, index|name[, default_value])
+tupleElement(tuple_or_variant, index|name[, default_value])
 ```
 
 **Arguments**
 
-- `tuple` — A tuple or array of tuples. [`Tuple(T)`](/reference/data-types/tuple) or [`Array(Tuple(T))`](/reference/data-types/array)
+- `tuple_or_variant` — A tuple, Variant, or array of tuples or Variants. [`Tuple(T)`](/reference/data-types/tuple) or [`Variant(T1, T2)`](/reference/data-types/variant) or [`Array(Tuple(T))`](/reference/data-types/array) or [`Array(Variant(T1, T2))`](/reference/data-types/array)
 - `index` — Column index, starting from 1. [`const UInt8/16/32/64`](/reference/data-types/int-uint)
 - `name` — Name of the element. [`const String`](/reference/data-types/string)
 - `default_value` — Default value returned when index is out of bounds or element doesn't exist. [`Any`](/reference/data-types/index)
@@ -309,6 +308,16 @@ SELECT tupleElement(values, 'name') FROM example;
 
 ```response title=Response
 Alice
+```
+
+**Variant alternative**
+
+```sql title=Query
+SELECT tupleElement(CAST(toUInt64(42), 'Variant(String, UInt64)'), 'UInt64')
+```
+
+```response title=Response
+42
 ```
 
 **With default value**

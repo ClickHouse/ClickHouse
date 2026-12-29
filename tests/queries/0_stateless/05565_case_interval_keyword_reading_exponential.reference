@@ -6,3 +6,5 @@ SELECT case(multiIf(1, 2, NULL)), caseWithExpression((case(1)), 1, 2, NULL), `in
 1
 1
 SELECT toIntervalYear(-1) * (toIntervalYear(-1) * [toIntervalYear(-1)], f(toIntervalYear(-1))), x[1], toIntervalYear(-1) * (`interval`)
+1
+SELECT arrayAll(lambda(tuple(_a), 1 < _a), [2, 3]), 1 < `ALL`(2, 3), 1 < `ALL`(arrayAll(lambda(tuple(_a), 1 < _a), [2]), 3), arrayAll(lambda(tuple(_a), 1 < _a), 1 < `ALL`(2, 3)), 1 LIKE `SOME`(1 LIKE `SOME`(x AS y), z)
