@@ -953,11 +953,20 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
-    /// The used flags take one byte per cell. Prefetching them pays only when they do not fit in the L2 cache.
+    /// The used flags take one byte per cell. Prefetching them pays when they do not fit in the L2 cache, on AArch64 also when
+    /// they fill it.
     const UInt8 * flags_to_prefetch = nullptr;
     if constexpr (prefetch_used_flags)
-        if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
+    {
+        const size_t flag_bytes = data.tables[0]->bufferSizeInCells();
+#if defined(__aarch64__)
+        const bool prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
+#else
+        const bool prefetch_pays = flag_bytes > getMinBytesForPrefetchInJoin();
+#endif
+        if (prefetch_pays)
             flags_to_prefetch = data.used_flags.offsetFlags();
+    }
 
     /// A match waits here until its prefetched flag arrives, `amac_ring_size` matches later.
     struct WaitingMatch
