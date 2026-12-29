@@ -186,3 +186,39 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP DATABASE IF EXISTS ${DST} SYNC;
     DROP DATABASE IF EXISTS ${EXT} SYNC;
 "
+
+echo "-- a table name of a SQL function, bound when the view is attached"
+# The stored definitions keep the name `allowed` without a database.
+${CLICKHOUSE_CLIENT} -q "
+    CREATE DATABASE ${SRC} ENGINE = Atomic;
+    CREATE DATABASE ${EXT} ENGINE = Atomic;
+    CREATE TABLE ${SRC}.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${EXT}.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO ${SRC}.t VALUES (1), (2), (3);
+    INSERT INTO ${EXT}.t VALUES (1), (2), (3);
+    CREATE TABLE ${EXT}.allowed (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${SRC}.allowed (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE allowed (x UInt64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO ${EXT}.allowed VALUES (1);
+    INSERT INTO ${SRC}.allowed VALUES (2);
+    INSERT INTO allowed VALUES (3);
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_is_allowed AS x -> x IN allowed;
+    CREATE VIEW ${EXT}.ext_v AS SELECT x FROM ${SRC}.t WHERE ${CLICKHOUSE_DATABASE}_is_allowed(x);
+    CREATE VIEW ${EXT}.src_v AS SELECT x FROM ${EXT}.t WHERE ${CLICKHOUSE_DATABASE}_is_allowed(x);
+    DETACH TABLE ${EXT}.ext_v;
+    DETACH TABLE ${EXT}.src_v;
+"
+# The new binding replaces the dependencies of the view, which is a warning.
+${CLICKHOUSE_CLIENT} --send_logs_level=error -q "USE ${EXT}; ATTACH TABLE ${EXT}.ext_v; USE ${SRC}; ATTACH TABLE ${EXT}.src_v"
+${CLICKHOUSE_CLIENT} -q "
+    RENAME DATABASE ${SRC} TO ${DST};
+    SELECT 'ext_v', x FROM ${EXT}.ext_v;
+    SELECT 'src_v', x FROM ${EXT}.src_v;
+"
+
+${CLICKHOUSE_CLIENT} -q "
+    DROP FUNCTION IF EXISTS ${CLICKHOUSE_DATABASE}_is_allowed;
+    DROP DATABASE IF EXISTS ${SRC} SYNC;
+    DROP DATABASE IF EXISTS ${DST} SYNC;
+    DROP DATABASE IF EXISTS ${EXT} SYNC;
+"

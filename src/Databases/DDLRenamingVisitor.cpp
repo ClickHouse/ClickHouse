@@ -123,63 +123,11 @@ namespace
         }
     }
 
-    /// The table functions that read the tables of other servers.
-    bool isRemoteTableFunction(const IAST & ast)
-    {
-        const auto * function = ast.as<ASTFunction>();
-        return function
-            && (function->name == "remote" || function->name == "remoteSecure" || function->name == "cluster"
-                || function->name == "clusterAllReplicas");
-    }
-
-    /// The arguments of such a table function that this server evaluates, as `parseRemoteFunctionArguments` reads them:
-    /// all but the names of the remote objects and a table function the remote servers run.
-    ASTs getLocalArguments(const ASTFunction & function)
-    {
-        ASTs res;
-        if (!function.arguments)
-            return res;
-        const auto & arguments = function.arguments->children;
-        /// Only the named collection form `remote(collection, key = value, ...)` has `key = value` as its second argument,
-        /// elsewhere `equals` is an expression such as a sharding key.
-        const auto * second = arguments.size() >= 2 ? arguments[1]->as<ASTFunction>() : nullptr;
-        const bool named_collection = (function.name == "remote" || function.name == "remoteSecure") && second && second->name == "equals";
-        for (auto argument : arguments)
-        {
-            const auto * pair = argument->as<ASTFunction>();
-            if (named_collection && pair && pair->name == "equals" && pair->arguments && pair->arguments->children.size() == 2)
-                argument = pair->arguments->children[1];
-            const auto * nested = argument->as<ASTFunction>();
-            if (!dynamic_cast<const ASTIdentifier *>(argument.get())
-                && !(nested && TableFunctionFactory::instance().isTableFunctionName(nested->name)))
-                res.push_back(argument);
-        }
-        return res;
-    }
-
-    /// A parameterized view is called like a table function named `db.view`.
-    void visitParameterizedViewCall(ASTFunction & function, const DDLRenamingVisitor::Data & data)
-    {
-        Strings parts;
-        splitInto<'.'>(parts, function.name);
-        if (parts.size() != 2 || parts[0].empty() || parts[1].empty())
-            return;
-
-        auto new_name = data.renaming_map.getNewTableName({parts[0], parts[1]});
-        /// The call splits the name on dots.
-        if (new_name.database.contains('.') || new_name.table.contains('.'))
-            return;
-        function.name = new_name.getFullName();
-    }
-
     /// ASTTableExpression represents a reference to a table in SELECT query.
     /// DDLRenamingVisitor should handle ASTTableExpression because some CREATE queries can contain SELECT queries after AS (e.g. CREATE VIEW).
     /// We'll try to replace database and table name.
     void visitTableExpression(ASTTableExpression & expr, const DDLRenamingVisitor::Data & data)
     {
-        if (auto * function = expr.table_function ? expr.table_function->as<ASTFunction>() : nullptr)
-            visitParameterizedViewCall(*function, data);
-
         if (!expr.database_and_table_name)
             return;
 
@@ -306,7 +254,7 @@ namespace
 
     /// Replaces a qualified table name in a specified function's argument.
     /// It can be either a string or an identifier with a dot in the middle.
-    void replaceTableNameInArgument(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx, bool accept_string = true)
+    void replaceTableNameInArgument(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
         /// Just ignore incorrect arguments, proper exception will be thrown later
         if (!function.arguments || function.arguments->children.size() <= arg_idx)
@@ -315,7 +263,7 @@ namespace
         auto & arg = function.arguments->as<ASTExpressionList>()->children[arg_idx];
         if (auto * literal = arg->as<ASTLiteral>())
         {
-            if (!accept_string || literal->value.getType() != Field::Types::String)
+            if (literal->value.getType() != Field::Types::String)
                 return;
 
             auto maybe_qualified_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
@@ -400,25 +348,15 @@ namespace
         }
     }
 
-    /// The argument of `function` that names a table, as in `dictGet('db.dict', ...)` or `x IN db.table`.
-    std::optional<size_t> getTableNameArgumentIndex(const ASTFunction & function)
-    {
-        if (functionIsJoinGet(function.name) || functionIsDictGet(function.name) || function.name == "dictionary")
-            return 0;
-        if (functionIsInOrGlobalInOperator(function.name))
-            return 1;
-        return {};
-    }
-
     void visitFunction(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
     {
-        if (auto table_name_argument = getTableNameArgumentIndex(function))
+        if (functionIsJoinGet(function.name) || functionIsDictGet(function.name))
         {
-            /// The right side of an `IN` can be a column, or a string, which is a value. Only the plain `in` is renamed here:
-            /// `DatabaseRenamingInViewDefinition` checks and renames the operands of every variant.
-            bool is_in = functionIsInOrGlobalInOperator(function.name);
-            if (!is_in || function.name == "in")
-                replaceTableNameInArgument(function, data, *table_name_argument, /*accept_string=*/ !is_in);
+            replaceTableNameInArgument(function, data, 0);
+        }
+        else if (Poco::toLower(function.name) == "in")
+        {
+            replaceTableNameInArgument(function, data, 1);
         }
         else if (function.name == "merge")
         {
@@ -514,6 +452,65 @@ void renameDatabaseAndTableNameInCreateQuery(ASTPtr ast, const DDLRenamingMap & 
 
 namespace
 {
+    /// The table functions that read the tables of other servers.
+    bool isRemoteTableFunction(const IAST & ast)
+    {
+        const auto * function = ast.as<ASTFunction>();
+        return function
+            && (function->name == "remote" || function->name == "remoteSecure" || function->name == "cluster"
+                || function->name == "clusterAllReplicas");
+    }
+
+    /// The arguments of such a table function that this server evaluates, as `parseRemoteFunctionArguments` reads them:
+    /// all but the names of the remote objects and a table function the remote servers run.
+    ASTs getLocalArguments(const ASTFunction & function)
+    {
+        ASTs res;
+        if (!function.arguments)
+            return res;
+        const auto & arguments = function.arguments->children;
+        /// Only the named collection form `remote(collection, key = value, ...)` has `key = value` as its second argument,
+        /// elsewhere `equals` is an expression such as a sharding key.
+        const auto * second = arguments.size() >= 2 ? arguments[1]->as<ASTFunction>() : nullptr;
+        const bool named_collection = (function.name == "remote" || function.name == "remoteSecure") && second && second->name == "equals";
+        for (auto argument : arguments)
+        {
+            const auto * pair = argument->as<ASTFunction>();
+            if (named_collection && pair && pair->name == "equals" && pair->arguments && pair->arguments->children.size() == 2)
+                argument = pair->arguments->children[1];
+            const auto * nested = argument->as<ASTFunction>();
+            if (!dynamic_cast<const ASTIdentifier *>(argument.get())
+                && !(nested && TableFunctionFactory::instance().isTableFunctionName(nested->name)))
+                res.push_back(argument);
+        }
+        return res;
+    }
+
+    /// A parameterized view is called like a table function named `db.view`.
+    void visitParameterizedViewCall(ASTFunction & function, const DDLRenamingVisitor::Data & data)
+    {
+        Strings parts;
+        splitInto<'.'>(parts, function.name);
+        if (parts.size() != 2 || parts[0].empty() || parts[1].empty())
+            return;
+
+        auto new_name = data.renaming_map.getNewTableName({parts[0], parts[1]});
+        /// The call splits the name on dots.
+        if (new_name.database.contains('.') || new_name.table.contains('.'))
+            return;
+        function.name = new_name.getFullName();
+    }
+
+    /// The argument of `function` that names a table, as in `dictGet('db.dict', ...)` or `x IN db.table`.
+    std::optional<size_t> getTableNameArgumentIndex(const ASTFunction & function)
+    {
+        if (functionIsJoinGet(function.name) || functionIsDictGet(function.name) || function.name == "dictionary")
+            return 0;
+        if (functionIsInOrGlobalInOperator(function.name))
+            return 1;
+        return {};
+    }
+
     const ASTPtr * tryGetMatcherQualifier(const IAST & ast)
     {
         if (const auto * asterisk = ast.as<ASTQualifiedAsterisk>())
@@ -736,7 +733,8 @@ namespace
         return std::ranges::any_of(ast.children, names_database);
     }
 
-    /// `DDLRenamingVisitor` that keeps the names a remote table function sends to other servers.
+    /// `DDLRenamingVisitor` for `RENAME DATABASE` only: it also renames parameterized view calls and the argument of
+    /// `dictionary`, and keeps the names a remote table function sends to other servers.
     class LocalRenamingVisitor
     {
     public:
@@ -747,13 +745,26 @@ namespace
 
         static void visit(ASTPtr ast, Data & data)
         {
-            if (!isRemoteTableFunction(*ast))
+            const auto * function = ast->as<ASTFunction>();
+            if (function && isRemoteTableFunction(*function))
             {
-                DDLRenamingVisitor::visit(ast, data);
+                for (auto & argument : getLocalArguments(*function))
+                    Visitor{data}.visit(argument);
                 return;
             }
-            for (auto & argument : getLocalArguments(*ast->as<ASTFunction>()))
-                Visitor{data}.visit(argument);
+
+            /// `apply` renames the tables on the right side of `IN`. A string there is a value.
+            if (function && functionIsInOrGlobalInOperator(function->name))
+                return;
+
+            DDLRenamingVisitor::visit(ast, data);
+
+            if (function && function->name == "dictionary")
+                replaceTableNameInArgument(*function, data, 0);
+
+            auto * table_expression = ast->as<ASTTableExpression>();
+            if (auto * call = table_expression && table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
+                visitParameterizedViewCall(*call, data);
         }
     };
 }

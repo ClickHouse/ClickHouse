@@ -1,17 +1,15 @@
 #include <Backups/BackupUtils.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTRenameQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/IDatabase.h>
-#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
-#include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
-#include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMaterializedView.h>
@@ -45,11 +43,8 @@ namespace Setting
 {
     extern const SettingsBool check_table_dependencies;
     extern const SettingsBool check_referential_table_dependencies;
-    extern const SettingsSetOperationMode except_default_mode;
-    extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_query_size;
-    extern const SettingsSetOperationMode union_default_mode;
 }
 
 namespace ErrorCodes
@@ -300,17 +295,16 @@ std::vector<StoragePtr> getAttachedInnerTables(const IStorage & table, const Con
     return res;
 }
 
-/// A definition read from metadata gets its set operations normalized and its CTEs expanded before a table uses it, as on load.
-void prepareDefinitionAsOnLoad(ASTPtr query, const ContextPtr & context)
+/// `definition` with the query `table` runs. Loading qualifies table names that the stored query can leave without a database.
+ASTPtr withLoadedQuery(ASTPtr definition, const IStorage & table, const ContextPtr & context)
 {
-    const auto & settings = context->getSettingsRef();
-    SelectIntersectExceptQueryVisitor::Data intersect_except_data{settings[Setting::intersect_default_mode], settings[Setting::except_default_mode]};
-    SelectIntersectExceptQueryVisitor{intersect_except_data}.visit(query);
-    NormalizeSelectWithUnionQueryVisitor::Data union_data{settings[Setting::union_default_mode]};
-    NormalizeSelectWithUnionQueryVisitor{union_data}.visit(query);
-    auto & create = query->as<ASTCreateQuery &>();
-    if (create.select && create.isView())
-        ApplyWithSubqueryVisitor::visit(*create.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
+    auto metadata = table.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+    const auto & query = metadata->getSelectQuery();
+    /// A view that is not materialized keeps only `inner_query`.
+    auto & create = definition->as<ASTCreateQuery &>();
+    if (const auto & select = query.select_query ? query.select_query : query.inner_query; create.select && select)
+        create.set(create.select, select->clone());
+    return definition;
 }
 
 /// Temporary views belong to their sessions and keep their definitions.
@@ -395,7 +389,7 @@ std::vector<ViewDefinitionsRenaming::View> ViewDefinitionsRenaming::scan(std::se
 
             QualifiedTableName name{database_name, it->name()};
             auto definition = database->tryGetCreateTableQuery(name.table, context);
-            if (definition && rename(definition, name, &tables_to_check))
+            if (definition && rename(withLoadedQuery(definition, *table, context), name, &tables_to_check))
                 res.push_back({database, name, table, nullptr});
         }
     }
@@ -430,10 +424,11 @@ void ViewDefinitionsRenaming::checkDetachedTables() const
                 /// The database is being dropped, detached or renamed.
                 if (guard->databaseLockBusy())
                     break;
+                /// The user may have no right to know that the table exists.
                 if (!guard->ownsTableLock())
                     throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-                        "Cannot acquire the DDL guard for {}.{}, lock_acquire_timeout is {} ms",
-                        backQuoteIfNeed(database_name), backQuoteIfNeed(it->table()), timeout.count());
+                        "Cannot rename database {} to {}, because another DDL query holds a detached table, lock_acquire_timeout is {} ms",
+                        backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), timeout.count());
             }
 
             ASTPtr definition;
@@ -446,11 +441,13 @@ void ViewDefinitionsRenaming::checkDetachedTables() const
                     definition = DatabaseOnDisk::parseQueryFromMetadata(
                         getLogger("InterpreterRenameQuery"), context->getGlobalContext(), disk, it->metadataPath(), /*throw_on_error=*/ false);
                 }
-                catch (const Exception &)
+                catch (const Exception & e)
                 {
                     /// A concurrent RENAME or DROP of the table removes its metadata file.
                     if (disk->existsFile(it->metadataPath()))
-                        throw;
+                        throw Exception(e.code(),
+                            "Cannot rename database {} to {}, because the definition of a detached table cannot be read",
+                            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name));
                 }
             }
             else
@@ -531,7 +528,8 @@ void ViewDefinitionsRenaming::stage()
     for (auto & view : views)
     {
         /// Read again: the scan may have read it before it was guarded.
-        auto definition = view.owner->getCreateTableQuery(view.name.table, context);
+        auto stored = view.owner->getCreateTableQuery(view.name.table, context);
+        auto definition = withLoadedQuery(stored->clone(), *view.table, context);
         view.definition = rename(definition, view.name, nullptr);
         if (!view.definition)
             continue;
@@ -544,7 +542,8 @@ void ViewDefinitionsRenaming::stage()
             .check(metadata->getColumns(), context);
 
         size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
-        size_t statement_size = getObjectDefinitionFromCreateQuery(view.definition).size();
+        auto renamed_stored = rename(stored, view.name, nullptr);
+        size_t statement_size = getObjectDefinitionFromCreateQuery(renamed_stored ? renamed_stored : stored).size();
         if (max_query_size && statement_size > max_query_size)
             throw Exception(ErrorCodes::QUERY_IS_TOO_LARGE,
                 "Cannot rename database {} to {}, because the definition of {} would exceed max_query_size ({} > {})",
@@ -567,7 +566,6 @@ void ViewDefinitionsRenaming::stage()
                     view.name.getFullName());
         }
 
-        prepareDefinitionAsOnLoad(view.definition, context->getGlobalContext());
         staged.push_back(view);
     }
     views = std::move(staged);

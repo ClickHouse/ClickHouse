@@ -65,3 +65,6 @@ _ext.remote_nc_v: 4
 -- parser limits of the rename query below the depth of a view
 1
 2
+-- a table name of a SQL function, bound when the view is attached
+ext_v	1
+src_v	2

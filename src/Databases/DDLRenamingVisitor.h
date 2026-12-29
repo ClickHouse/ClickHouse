@@ -58,8 +58,9 @@ public:
 };
 
 /// Renames a database in the definition of a view or a TimeSeries table: in its table references, as
-/// `renameDatabaseAndTableNameInCreateQuery` does, on the right side of every variant of `IN`, and in the names
-/// `db.table.column`, `db.table.*` and `db.table.COLUMNS(...)` bound to a table expression `db.table` of their scope.
+/// `renameDatabaseAndTableNameInCreateQuery` does, in calls of parameterized views and `dictionary`, on the right side of
+/// every variant of `IN`, and in the names `db.table.column`, `db.table.*` and `db.table.COLUMNS(...)` bound to a table
+/// expression `db.table` of their scope.
 class DatabaseRenamingInViewDefinition
 {
 public:
