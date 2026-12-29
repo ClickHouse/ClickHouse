@@ -67,6 +67,10 @@ public:
     /// take it for a field of a struct. The comparisons with such columns are not translated.
     [[nodiscard]] bool canReferenceColumn(const std::string & name) const;
 
+    /// Whether the column is read without a conversion that its statistics and partition values do not have:
+    /// with the type of its Delta field, or a Delta `date` as `Date` unless days outside the `Date` range are saturated.
+    [[nodiscard]] bool isReadAsDeltaType(const std::string & name, const DB::DataTypePtr & declared_type) const;
+
 private:
     const LoggerPtr log = getLogger("EnginePredicate");
 

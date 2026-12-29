@@ -249,6 +249,27 @@ bool EnginePredicate::canReferenceColumn(const std::string & name) const
     return false;
 }
 
+bool EnginePredicate::isReadAsDeltaType(const std::string & name, const DB::DataTypePtr & declared_type) const
+{
+    for (const auto & column : table_schema)
+    {
+        DB::DataTypePtr delta_type;
+        if (name == column.name)
+            delta_type = column.type;
+        else if (name.starts_with(column.name + '.'))
+            delta_type = column.type->tryGetSubcolumnType(std::string_view(name).substr(column.name.size() + 1));
+        if (!delta_type)
+            continue;
+
+        const auto delta = DB::removeNullable(delta_type);
+        const auto declared = DB::removeNullable(declared_type);
+        return DB::isSameType(*delta, *declared)
+            || (isDate32(delta) && isDate(declared)
+                && format_settings.date_time_overflow_behavior != DB::FormatSettings::DateTimeOverflowBehavior::Saturate);
+    }
+    return false;
+}
+
 /// Contains state for EngineIterator
 /// (an iterator over DB::ActionsDAG const node ptr's).
 struct EngineIteratorData
@@ -738,15 +759,15 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (literal_node && column_node)
                 {
-                    if (!iterator_data.predicate.canReferenceColumn(column_node->result_name))
+                    if (!iterator_data.predicate.canReferenceColumn(column_node->result_name)
+                        || !iterator_data.predicate.isReadAsDeltaType(column_node->result_name, column_node->result_type))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
                     const bool is_binary = iterator_data.predicate.isBinaryColumn(column_node->result_name);
                     /// `String` and `FixedString` compare zero-padded, and delta-kernel splits a name at every dot, which can resolve
                     /// a dotted name to another field: only `String` against `String` on a top-level column has an exact binary form.
                     if (is_binary
-                        && (!isString(getTypeOrNestedType(column_node)) || !isString(getTypeOrNestedType(literal_node))
-                            || column_node->result_name.contains('.')))
+                        && (!isString(getTypeOrNestedType(literal_node)) || column_node->result_name.contains('.')))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
                     /// If literal node has a different type from column's,
@@ -800,7 +821,8 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (auto comparison = matchDateComparison(
                         node, *visitors, iterator_data.predicate.getFormatSettings());
-                    comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name))
+                    comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name)
+                    && iterator_data.predicate.isReadAsDeltaType(comparison->column->result_name, comparison->column->result_type))
                     return unknownWhereNull(iterator_data, comparison->column, visitComparisonOverDateConversion(iterator_data, *comparison));
             }
 
