@@ -606,10 +606,11 @@ IProcessor::Status FilterTransform::prepare()
 }
 
 
-void FilterTransform::setPrefilteredExpression(ExpressionActionsPtr prefiltered_expression_, UInt64 token)
+void FilterTransform::setPrefilteredExpression(
+    ExpressionActionsPtr prefiltered_expression_, const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_, UInt64 token)
 {
     prefiltered_expression = std::move(prefiltered_expression_);
-    prefiltered_input_positions = prefiltered_expression->getInputPositions(getInputPort().getHeader());
+    prefiltered_input_positions = prefiltered_expression->getInputPositions(getInputPort().getHeader(), input_positions_);
     prefiltered_token = token;
 }
 

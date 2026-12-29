@@ -26,7 +26,6 @@
 #include <IO/Operators.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -937,20 +936,6 @@ static void collectConjunctionAtoms(const ActionsDAG::Node * node, ActionsDAG::N
     atoms.push_back(node);
 }
 
-/// A filter split in two: the leading atoms of its AND chain that the rows of the prefiltered chunks already passed,
-/// and the rest. Applied one after the other, they filter the same rows and give the same columns as the filter.
-struct PrefilteredConditionsSplit
-{
-    /// Filters by the conjunction of the atoms, and passes the input columns through.
-    ActionsDAG conditions;
-    /// The same columns as `conditions`, without evaluating them: for the prefiltered chunks.
-    ActionsDAG skipped_conditions;
-    /// The actions of the filter, with the conjunction of the other atoms as the filter column.
-    ActionsDAG rest;
-    /// The filter column of `conditions` and `skipped_conditions`, which is not a column of the input.
-    String conditions_column_name;
-};
-
 /// Conjunction of `atoms` in `dag` as a new node: `and` also converts a single atom to the truth value of a conjunction.
 static const ActionsDAG::Node & addConjunction(ActionsDAG & dag, ActionsDAG::NodeRawConstPtrs atoms)
 {
@@ -964,39 +949,76 @@ static const ActionsDAG::Node & addConjunction(ActionsDAG & dag, ActionsDAG::Nod
     return dag.addFunction(func_builder_and, std::move(atoms), {});
 }
 
-/// Whether the blocks have the same columns, with the same constness.
-static bool haveSameStructureAndConstness(const Block & lhs, const Block & rhs)
+/// Whether `block` has the names and the types of the columns of `header`, and its constants. A full column of `header`
+/// may be a constant, as after `FilterTransform::applyConstantColumnsAfterFilter`.
+static bool hasNamesTypesAndConstantsOf(const Block & block, const Block & header)
 {
-    if (!blocksHaveEqualStructure(lhs, rhs))
+    if (block.columns() != header.columns())
         return false;
     auto is_const = [](const ColumnWithTypeAndName & column) { return column.column && isColumnConst(*column.column); };
-    for (size_t i = 0; i < lhs.columns(); ++i)
-        if (is_const(lhs.getByPosition(i)) != is_const(rhs.getByPosition(i)))
+    for (size_t i = 0; i < block.columns(); ++i)
+    {
+        const auto & column = block.getByPosition(i);
+        const auto & header_column = header.getByPosition(i);
+        if (column.name != header_column.name || !column.type->equals(*header_column.type)
+            || (is_const(header_column) && !is_const(column)))
             return false;
+    }
     return true;
 }
 
-/// Splits off the leading atoms of the AND chain of the filter with `condition_hashes`. Only if their values are used only by
-/// the AND chain: otherwise the rest computes them once more. Not for stateful functions: the rest would see fewer rows.
-static std::optional<PrefilteredConditionsSplit> splitPrefilteredConditions(
-    const ActionsDAG & dag,
-    const String & filter_column_name,
-    bool remove_filter_column,
-    const UnorderedSetWithMemoryTracking<UInt64> & condition_hashes,
-    const Block & input_header)
+/// The hashes of the atoms of the AND chain of the filter that the filters of the chain do not evaluate for the chunks whose
+/// rows passed the atoms with `condition_hashes`. Only if the values of the atoms are used only by the AND chain: otherwise
+/// they are computed anyway, and the next filters of the chain, which read an atom split before them, read it only as an
+/// atom of the chain. Not for stateful functions: their results depend on the rows they see.
+static UnorderedSetWithMemoryTracking<UInt64> findSkippedPrefilteredConditions(
+    const ActionsDAG & dag, size_t filter_output, bool remove_filter_column, const UnorderedSetWithMemoryTracking<UInt64> & condition_hashes)
 {
-    /// The conditions find their columns by names.
-    if (QueryPlanOptimizations::hasDuplicatedNames(input_header))
-        return std::nullopt;
+    UnorderedSetWithMemoryTracking<UInt64> skipped;
+    if (dag.hasStatefulFunctions())
+        return skipped;
 
+    const auto * filter_node = dag.getOutputs().at(filter_output);
+    ActionsDAG::NodeRawConstPtrs atoms;
+    collectConjunctionAtoms(filter_node, atoms);
+
+    /// The hashes are of the atoms of this AND chain that the read applied, of any type: an atom may be a column itself,
+    /// like `flag` in `WHERE flag AND f(x)`, and the other atoms still read the column unchanged.
+    /// Atoms with the same hash are matched together, so a hash is skipped only if all its atoms can be skipped.
+    UnorderedSetWithMemoryTracking<UInt64> kept;
+    for (const auto * atom : atoms)
+    {
+        const UInt64 hash = atom->getHash();
+        if (!condition_hashes.contains(hash))
+            continue;
+        if (isComputedOnlyForConjunction(dag, atom, filter_node, atom != filter_node || remove_filter_column))
+            skipped.insert(hash);
+        else
+            kept.insert(hash);
+    }
+    for (const auto hash : kept)
+        skipped.erase(hash);
+    return skipped;
+}
+
+/// The actions of one filter of the AND chain for the chunks whose rows already passed the atoms with `skipped_hashes` (see
+/// `findSkippedPrefilteredConditions`): these atoms of its AND chain are not evaluated, and the filter column is the conjunction
+/// of the other atoms, which is 1 in the same rows of such a chunk. They have the inputs and the outputs of `dag`, so the
+/// AND chain is split into the same filters for all chunks, and the other chunks evaluate them as without the prefiltered
+/// conditions. The filter column may also be an output for the next filters of the chain, which read it as an atom of
+/// their chain, or a result, if it is an `and`: only its value in the rows that pass matters, which is 1.
+/// The inputs with `passed_inputs` read the filter column of a filter of the chain before this one, which is true in all rows
+/// that reach this one, so they are left out too.
+static std::optional<ActionsDAG> removePrefilteredConditions(
+    const ActionsDAG & dag,
+    size_t filter_output,
+    bool remove_filter_column,
+    const UnorderedSetWithMemoryTracking<UInt64> & skipped_hashes,
+    const VectorWithMemoryTracking<bool> & passed_inputs)
+{
+    /// A filter that is a column itself (`WHERE flag`) has nothing to skip, and the column may be a result.
     const auto & outputs = dag.getOutputs();
-    if (dag.hasStatefulFunctions()
-        || std::ranges::count_if(outputs, [&](const auto * node) { return node->result_name == filter_column_name; }) != 1)
-        return std::nullopt;
-
-    /// A filter column that is a result too must be an `and`: the rest replaces it with the conjunction of the other atoms,
-    /// which is 1 in the rows that pass. A filter that is a column itself (`WHERE flag`) has nothing to skip.
-    const auto * filter_node = &dag.findInOutputs(filter_column_name);
+    const auto * filter_node = outputs.at(filter_output);
     const bool is_conjunction = filter_node->type == ActionsDAG::ActionType::FUNCTION && filter_node->function_base->getName() == "and";
     if (filter_node->type == ActionsDAG::ActionType::INPUT || (!remove_filter_column && !is_conjunction))
         return std::nullopt;
@@ -1004,67 +1026,50 @@ static std::optional<PrefilteredConditionsSplit> splitPrefilteredConditions(
     ActionsDAG::NodeRawConstPtrs atoms;
     collectConjunctionAtoms(filter_node, atoms);
 
-    /// The hashes are of the atoms of this AND chain that the read applied, of any type: an atom may be a column itself,
-    /// like `flag` in `WHERE flag AND f(x)`, and the rest still reads the column unchanged.
-    size_t num_prefiltered = 0;
-    while (num_prefiltered < atoms.size() && condition_hashes.contains(atoms[num_prefiltered]->getHash()))
-        ++num_prefiltered;
-    if (num_prefiltered == 0)
-        return std::nullopt;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> passed;
+    for (size_t i = 0; i < passed_inputs.size(); ++i)
+        if (passed_inputs[i])
+            passed.insert(dag.getInputs().at(i));
 
-    const ActionsDAG::NodeRawConstPtrs prefiltered_atoms(atoms.begin(), atoms.begin() + num_prefiltered);
-    for (const auto * atom : prefiltered_atoms)
-        if (!isComputedOnlyForConjunction(dag, atom, filter_node, atom != filter_node || remove_filter_column))
-            return std::nullopt;
-
-    String conditions_column_name = "__prefiltered_conditions";
-    while (input_header.has(conditions_column_name))
-        conditions_column_name += "_";
-
-    /// The conditions, with all input columns passed through in the order of the header.
-    ActionsDAG conditions(input_header.getColumnsWithTypeAndName());
-    auto condition_nodes = addActionsOverSameBlock(conditions, ActionsDAG::cloneSubDAG(prefiltered_atoms, /*remove_aliases=*/ false));
-    conditions.getOutputs().insert(
-        conditions.getOutputs().begin(), &conditions.addAlias(addConjunction(conditions, condition_nodes), conditions_column_name));
-    conditions.removeUnusedActions(false, false);
-
-    ActionsDAG skipped_conditions(input_header.getColumnsWithTypeAndName());
-    skipped_conditions.getOutputs().insert(
-        skipped_conditions.getOutputs().begin(), &skipped_conditions.addAlias(addConjunction(skipped_conditions, {}), conditions_column_name));
-
-    /// The filter column keeps its name and its position among the outputs: `FilterTransform` finds it by position.
     ActionsDAG::NodeMapping copy_map;
-    ActionsDAG rest = dag.clone(copy_map);
-    ActionsDAG::NodeRawConstPtrs rest_atoms;
-    for (size_t i = num_prefiltered; i < atoms.size(); ++i)
-        rest_atoms.push_back(copy_map.at(atoms[i]));
-    auto & rest_outputs = rest.getOutputs();
-    auto rest_filter_it = std::ranges::find(rest_outputs, copy_map.at(filter_node));
-    const ActionsDAG::Node * rest_filter = &addConjunction(rest, std::move(rest_atoms));
-    if (!remove_filter_column)
+    ActionsDAG prefiltered = dag.clone(copy_map);
+    ActionsDAG::NodeRawConstPtrs other_atoms;
+    bool has_skipped_atom = false;
+    for (const auto * atom : atoms)
     {
-        /// The filter column is a result too: an `and` (checked above), so it is 1 in the rows that
-        /// pass, like the conjunction of the other atoms. It keeps its type and constness.
-        if (rest_filter->column && !filter_node->column)
-            rest_filter = &rest.addFunction(
-                std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionMaterialize<false>>()), {rest_filter}, {});
-        if (!rest_filter->result_type->equals(*filter_node->result_type))
-            rest_filter = &rest.addCast(*rest_filter, filter_node->result_type, {}, nullptr);
+        if (skipped_hashes.contains(atom->getHash()))
+            has_skipped_atom = true;
+        else if (!passed.contains(atom))
+            other_atoms.push_back(copy_map.at(atom));
     }
-    *rest_filter_it = &rest.addAlias(*rest_filter, filter_column_name);
-    rest.removeUnusedActions(false, false);
-
-    /// The two filters one after the other must give the same columns as the filter.
-    const Block conditions_header = FilterTransform::transformHeader(input_header, &conditions, conditions_column_name, true);
-    if (!haveSameStructureAndConstness(conditions_header, input_header)
-        || !haveSameStructureAndConstness(
-            FilterTransform::transformHeader(input_header, &skipped_conditions, conditions_column_name, true), input_header)
-        || !haveSameStructureAndConstness(
-            FilterTransform::transformHeader(conditions_header, &rest, filter_column_name, remove_filter_column),
-            FilterTransform::transformHeader(input_header, &dag, filter_column_name, remove_filter_column)))
+    if (!has_skipped_atom)
         return std::nullopt;
 
-    return PrefilteredConditionsSplit{std::move(conditions), std::move(skipped_conditions), std::move(rest), std::move(conditions_column_name)};
+    /// The outputs keep their names and positions: `FilterTransform` finds the filter column by position.
+    /// A removed filter column may be a constant or the only other atom, unless another output of the same name
+    /// has to keep the type.
+    auto & prefiltered_outputs = prefiltered.getOutputs();
+    if (remove_filter_column && std::ranges::count(outputs, filter_node) == 1)
+    {
+        const auto * filter = other_atoms.size() == 1 ? other_atoms.front() : &addConjunction(prefiltered, std::move(other_atoms));
+        prefiltered_outputs[filter_output] = &prefiltered.addAlias(*filter, filter_node->result_name);
+    }
+    else
+    {
+        /// The filter column is read after the filter: it keeps its type. A result keeps its constness too, while the next
+        /// filters of the chain may read a constant (like after `applyConstantColumnsAfterFilter`).
+        const auto * filter = &addConjunction(prefiltered, std::move(other_atoms));
+        if (!remove_filter_column && filter->column && !filter_node->column)
+            filter = &prefiltered.addFunction(
+                std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionMaterialize<false>>()), {filter}, {});
+        if (!filter->result_type->equals(*filter_node->result_type))
+            filter = &prefiltered.addCast(*filter, filter_node->result_type, {}, nullptr);
+        std::ranges::replace(prefiltered_outputs, copy_map.at(filter_node), &prefiltered.addAlias(*filter, filter_node->result_name));
+    }
+
+    /// The inputs stay, in their order, so the actions read the columns at the positions that `dag` reads.
+    prefiltered.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
+    return prefiltered;
 }
 
 void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -1080,37 +1085,24 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// `EXPLAIN ANALYZE` describes the step after the pipeline is built, so the step keeps its expression.
     auto remaining_actions = actions.clone();
 
-    /// The chunks of the rows that already passed the leading conditions skip them (see `setPrefilteredConditions`).
+    /// The chunks of the rows that already passed some of the conditions do not evaluate them (see `setPrefilteredConditions`).
+    UnorderedSetWithMemoryTracking<UInt64> skipped_prefiltered_conditions;
     if (prefiltered_conditions)
-    {
-        if (auto split = splitPrefilteredConditions(
-                remaining_actions.dag, filter_column_name, remove_filter_column, prefiltered_conditions->condition_hashes, pipeline.getHeader()))
-        {
-            auto expression = std::make_shared<ExpressionActions>(std::move(split->conditions), settings.getActionsSettings());
-            auto skipped_expression = std::make_shared<ExpressionActions>(std::move(split->skipped_conditions), settings.getActionsSettings());
-            auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
-            pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
-            {
-                bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
-                auto transform = std::make_shared<FilterTransform>(
-                    header, transformed_header, expression, split->conditions_column_name, true, on_totals, nullptr, cache_condition,
-                    /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
-                if (settings.query_condition_cache_sink)
-                    transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
-                transform->setPrefilteredExpression(skipped_expression, prefiltered_conditions->token);
-                return transform;
-            });
-            /// The transform returns the columns of its input in their order, and `rest` keeps the inputs of the expression.
-            remaining_actions.dag = std::move(split->rest);
-        }
-    }
+        skipped_prefiltered_conditions = findSkippedPrefilteredConditions(
+            actions.dag, filter_output, remove_filter_column, prefiltered_conditions->condition_hashes);
 
     /// The expressions of the filters, in the order of their execution.
     VectorWithMemoryTracking<ExpressionActionsPtr> filter_expressions;
 
     /// The filter column of `filter_actions` is its output `filter_position`.
-    const auto add_filter = [&](BoundActions filter_actions, size_t filter_position, bool remove_filter)
+    /// `passed_inputs` are the inputs of `filter_actions` that read the filter column of a filter before it, if they are known.
+    const auto add_filter = [&](BoundActions filter_actions, size_t filter_position, bool remove_filter, const VectorWithMemoryTracking<bool> & passed_inputs)
     {
+        std::optional<ActionsDAG> prefiltered_dag;
+        if (!skipped_prefiltered_conditions.empty())
+            prefiltered_dag = removePrefilteredConditions(
+                filter_actions.dag, filter_position, remove_filter, skipped_prefiltered_conditions, passed_inputs);
+
         auto expression = std::make_shared<ExpressionActions>(std::move(filter_actions.dag), settings.getActionsSettings());
         filter_expressions.push_back(expression);
 
@@ -1119,6 +1111,22 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
         /// of the DAG, and there is one transform per stream.
         auto transformed_header = std::make_shared<const Block>(
             expression->getActionsDAG().updateHeader(pipeline.getHeader(), filter_actions.input_positions));
+
+        /// It must give the columns of the expression, except for the type of a removed filter column.
+        ExpressionActionsPtr prefiltered_expression;
+        if (prefiltered_dag)
+        {
+            prefiltered_expression = std::make_shared<ExpressionActions>(std::move(*prefiltered_dag), settings.getActionsSettings());
+            Block header = *transformed_header;
+            Block prefiltered_header = prefiltered_expression->getActionsDAG().updateHeader(pipeline.getHeader(), filter_actions.input_positions);
+            if (remove_filter && prefiltered_header.columns() == header.columns())
+            {
+                header.erase(filter_position);
+                prefiltered_header.erase(filter_position);
+            }
+            if (!hasNamesTypesAndConstantsOf(prefiltered_header, header))
+                prefiltered_expression.reset();
+        }
         pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
         {
             bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
@@ -1129,9 +1137,14 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
                 nullptr, cache_condition, /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
             if (settings.query_condition_cache_sink)
                 transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
+            if (prefiltered_expression)
+                transform->setPrefilteredExpression(prefiltered_expression, filter_actions.input_positions, prefiltered_conditions->token);
             return transform;
         });
     };
+
+    /// The inputs of the rest of the chain that read the filter column of a filter split before, for the prefiltered chunks.
+    VectorWithMemoryTracking<bool> passed_inputs;
 
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
@@ -1142,21 +1155,49 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
         const auto mode = getAndChainSplitMode(
             actions_settings.short_circuit_function_evaluation, actions_settings.short_circuit_function_evaluation_reorder_arguments);
 
+        if (!skipped_prefiltered_conditions.empty())
+            passed_inputs.assign(remaining_actions.dag.getInputs().size(), false);
+
         /// The filter of an atom and the rest of the chain exist only here, so they need no binding that names find.
         AndChainSplitState state;
         while (auto atom = trySplitNextAndFilter(remaining_actions.dag, filter_output, mode, state))
         {
             const auto * atom_filter = atom->filter;
+
+            /// An input of the rest reads the filter column, or a column that the filter passes through.
+            VectorWithMemoryTracking<bool> filter_passed_inputs;
+            VectorWithMemoryTracking<bool> rest_passed_inputs;
+            if (!passed_inputs.empty())
+            {
+                const auto & split = atom->split;
+                for (size_t origin : split.first_input_origins)
+                    filter_passed_inputs.push_back(passed_inputs.at(origin));
+                for (const auto & origin : split.second_input_origins)
+                {
+                    if (!origin.is_first_output)
+                    {
+                        rest_passed_inputs.push_back(passed_inputs.at(origin.index));
+                        continue;
+                    }
+                    const auto * output = split.first.getOutputs().at(origin.index);
+                    const auto & inputs = split.first.getInputs();
+                    const auto input = std::ranges::find(inputs, output);
+                    rest_passed_inputs.push_back(
+                        output == atom_filter || (input != inputs.end() && filter_passed_inputs.at(input - inputs.begin())));
+                }
+            }
+
             auto bound = bindSplit(remaining_actions, pipeline.getHeader().columns(), std::move(atom->split));
             auto & atom_outputs = bound.first.dag.getOutputs();
             atom_outputs.insert(atom_outputs.begin(), atom_filter);
 
-            add_filter(std::move(bound.first), 0, true);
+            add_filter(std::move(bound.first), 0, true, filter_passed_inputs);
             remaining_actions = std::move(bound.second);
+            passed_inputs = std::move(rest_passed_inputs);
         }
     }
 
-    add_filter(std::move(remaining_actions), filter_output, remove_filter_column);
+    add_filter(std::move(remaining_actions), filter_output, remove_filter_column, passed_inputs);
 
     /// So a conversion below changes only the representation of a column, and it can match the columns by position.
     checkHeaderLayout(pipeline.getHeader(), *output_header, "the pipeline after FilterStep");

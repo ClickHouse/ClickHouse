@@ -104,7 +104,9 @@ public:
 
     /// Evaluate `prefiltered_expression_` instead of the expression for the chunks with `PrefilteredChunkInfo` with
     /// `token`. It must give the same result for them: it treats the conditions they already passed as true.
-    void setPrefilteredExpression(ExpressionActionsPtr prefiltered_expression_, UInt64 token);
+    /// Its inputs read the columns at `input_positions_` of the input header.
+    void setPrefilteredExpression(
+        ExpressionActionsPtr prefiltered_expression_, const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_, UInt64 token);
 
 private:
     /// What the expression reads and where the filter column is in the header after the expression.
