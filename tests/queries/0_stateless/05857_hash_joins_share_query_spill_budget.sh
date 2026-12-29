@@ -28,6 +28,7 @@ SETTINGS="
     max_bytes_in_join = 0,
     enable_robin_hood_hash_under_memory_pressure = 0,
     enable_parallel_replicas = 0,
+    join_use_nulls = 0,
     query_plan_join_swap_table = 0,
     query_plan_optimize_join_order_limit = 0,
     grace_hash_join_initial_buckets = 1"
@@ -53,10 +54,11 @@ run "$SIX_JOINS" grace_hash six_grace
 run "$SIX_JOINS" grace_hash six_one_block_grace "max_threads = 1, max_block_size = 2000000, preferred_block_size_bytes = 0"
 
 # Mostly NULL keys, which a FULL JOIN keeps and no split divides: the bucket with them must not be split at every load.
+# The bucket stays below half of the join's own threshold, which splits it at every load as well.
 SIX_NULL_KEY_JOINS="SELECT count(), sum(length(r1.s) + length(r2.s) + length(r3.s) + length(r4.s) + length(r5.s) + length(r6.s))
     FROM (SELECT toNullable(k) AS k FROM t0 WHERE k < 1000) AS l"
 for i in 1 2 3 4 5 6; do
-    SIX_NULL_KEY_JOINS+=" FULL JOIN (SELECT if(k < 2000, k, NULL) AS k, repeat('x', 100) AS s FROM t${i}) AS r${i} ON l.k = r${i}.k"
+    SIX_NULL_KEY_JOINS+=" FULL JOIN (SELECT if(k < 2000, k, NULL) AS k, repeat('x', 50) AS s FROM t${i}) AS r${i} ON l.k = r${i}.k"
 done
 run "$SIX_NULL_KEY_JOINS" grace_hash six_null_keys_grace
 
