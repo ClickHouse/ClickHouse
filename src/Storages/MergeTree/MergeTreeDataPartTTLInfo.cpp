@@ -418,6 +418,14 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
     return min_of_max_ttl;
 }
 
+time_t MergeTreeDataPartTTLInfos::getDropTTL(bool table_has_rows_ttl) const
+{
+    if (!table_has_rows_ttl || !table_ttl.min)
+        return 0;
+
+    return std::max(part_max_ttl, table_ttl.max);
+}
+
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedTTLs() const
 {
     if (table_ttl.initialized() && !table_ttl.finished())

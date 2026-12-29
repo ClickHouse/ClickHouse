@@ -27,7 +27,12 @@ PRIMARY KEY toDecimal32(n, toUInt8(modulo(toInt32(-1), toUInt32(10))))
 SETTINGS use_pre_26_9_modulo_for_sorting_key = 1
 AS SELECT n FROM modulo_compat_ddl;
 INSERT INTO modulo_compat_ddl VALUES (2);
-SELECT n FROM modulo_compat_mv;
+-- A comment change rebuilds the view's primary key, which must keep the pinned mode on reload.
+ALTER TABLE modulo_compat_mv MODIFY COMMENT 'updated';
+DETACH TABLE modulo_compat_mv SYNC;
+ATTACH TABLE modulo_compat_mv;
+INSERT INTO modulo_compat_ddl VALUES (3);
+SELECT n FROM modulo_compat_mv ORDER BY n;
 SELECT n FROM modulo_compat_ddl ORDER BY n;
 
 DROP VIEW modulo_compat_mv;

@@ -30,7 +30,7 @@ extern const int LOGICAL_ERROR;
 }
 
 template <bool add_missing, bool need_offset, typename AddedColumns>
-void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & current_offset [[maybe_unused]])
+void addNotFoundRow(AddedColumns & added, IColumn::Offset & current_offset)
 {
     if constexpr (add_missing)
     {
@@ -41,7 +41,7 @@ void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & cur
 }
 
 template <bool need_filter>
-void setUsed(IColumn::Filter & filter [[maybe_unused]], size_t pos [[maybe_unused]], IColumn::Offsets & matched_rows [[maybe_unused]])
+void setUsed(IColumn::Filter & filter, size_t pos, IColumn::Offsets & matched_rows)
 {
     if constexpr (need_filter)
     {
@@ -181,7 +181,7 @@ public:
     /// A row whose key was found. `word_of_key` gives its match word. The word is read only when the row needs it, after the
     /// claim of an ANY join.
     template <typename WordOfKey>
-    ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
+    ALWAYS_INLINE void addFound(size_t i, size_t key_offset, WordOfKey && word_of_key)
     {
         /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
         if constexpr (Handling::mark_only)
@@ -214,18 +214,20 @@ public:
         }
     }
 
-    ALWAYS_INLINE void addMiss(size_t i [[maybe_unused]])
+    ALWAYS_INLINE void addMiss(size_t i)
     {
         if (Handling::keeps_rows_without_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
         if constexpr (Handling::add_missing)
         {
             if (record_row_refs)
             {
-                kept_words[kept++] = 0;
+                kept_words[kept] = 0;
+                ++kept;
                 ++row_count;
             }
             if constexpr (Handling::need_replication)
@@ -268,6 +270,15 @@ public:
         AddedColumns & added_columns = data.added_columns;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                kept = matched_count;
+                row_count = matched_count;
+                matches = matched_count;
+            }
+        }
 
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
@@ -301,6 +312,12 @@ private:
     /// one disjunct to `LeftBlockState::probe_hit_rate_sink`, which decides from them whether to build the join Bloom filter.
     /// `addMatchesOfDisjuncts` does not, because only a join with one `ON` disjunct leaves a Bloom filter to the join.
 
+    /// Without default rows or replication, a join that always filters keeps one row ref per match,
+    /// so `kept`, `row_count`, and `matches` all equal `matched_count` and can be derived in `finish()`.
+    static constexpr bool kept_rows_are_matched_rows = Handling::filters_always && Handling::adds_row_ref
+        && Handling::on_match != OnMatch::AllRowsOfKey && !Handling::add_missing && !Handling::keeps_rows_without_match
+        && !Handling::need_replication;
+
     /// A default row advances the replication offset just like a match.
     static constexpr bool output_shows_found_keys
         = (Handling::filters_always && Handling::sets_filter_on_match)
@@ -319,12 +336,27 @@ private:
             return need_filter_at_run_time;
     }
 
-    ALWAYS_INLINE void addMatch(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void addMatch(size_t i, MatchWord word)
     {
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
+                    word = RowRefList::fromWord(word).firstWord();
+                kept_words[matched_count] = word;
+            }
+            filter[i] = 1;
+            matched[matched_count] = i;
+            ++matched_count;
+            return;
+        }
+
         if (Handling::sets_filter_on_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
         size_t hit_rows = 0;
         if constexpr (Handling::adds_row_ref)
@@ -334,7 +366,8 @@ private:
             {
                 if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
                     word = RowRefList::fromWord(word).firstWord();
-                kept_words[kept++] = word;
+                kept_words[kept] = word;
+                ++kept;
                 row_count += hit_rows;
                 matches += hit_rows;
             }
@@ -412,7 +445,7 @@ public:
     }
 
     template <typename Result>
-    ALWAYS_INLINE void addFound(size_t i, size_t source_row [[maybe_unused]], const Result & result)
+    ALWAYS_INLINE void addFound(size_t i, size_t source_row, const Result & result)
     {
         ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
@@ -491,7 +524,7 @@ public:
 
 private:
     template <bool hit>
-    ALWAYS_INLINE void write(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void write(size_t i, MatchWord word)
     {
         constexpr bool keep = hit ? Handling::on_match != OnMatch::NoOutput : Handling::add_missing || Handling::keeps_rows_without_match;
         if constexpr (layout == MatchLayout::MarkOnly)
@@ -519,7 +552,8 @@ private:
         {
             if (record_row_refs)
                 words[matched_count] = word;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
     }
 
@@ -987,7 +1021,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
 
-    if (added.additional_filter_expression)
+    if (added.mixed_condition)
     {
         if constexpr (Features::is_maps_all)
         {
