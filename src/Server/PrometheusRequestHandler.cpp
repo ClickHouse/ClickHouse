@@ -344,7 +344,6 @@ protected:
         return StorageID{full_name};
     }
 
-    /// A name that the user cannot see is refused with the denial of `access_if_hidden` before the lookup.
     StoragePtr getTimeSeriesTable(AccessType access_if_hidden)
     {
         const auto table_id = getTimeSeriesTableID();

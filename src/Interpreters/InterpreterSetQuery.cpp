@@ -213,7 +213,6 @@ std::optional<String> getTableStorageName(const ASTCreateQuery & create, Context
     if (auto inherited_engine = getInheritedEngineName(create, context))
         return inherited_engine;
 
-    /// `InterpreterCreateQuery` denies a database that the user has no right on, whether or not it exists.
     if (create.as_table.empty() && context->getAccess()->isDatabaseVisible(context->resolveDatabase(create.getDatabase())))
         if (auto engine_name = InterpreterCreateQuery::getDatabaseDefaultTableEngineName(create, context); !engine_name.empty())
             return engine_name;

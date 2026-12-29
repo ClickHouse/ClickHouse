@@ -114,9 +114,7 @@ BlockIO InterpreterUpdateQuery::execute()
     /// mask - stays a real update requiring ALTER UPDATE. The shortcut applies only when `_row_exists`
     /// is the hidden virtual marker; on an engine where it is an ordinary physical column it is a normal
     /// update. Resolve the table best-effort (null for a non-local ON CLUSTER target) and fail closed.
-    ///
-    /// `metadata` is null when the table is not known. The hosts of `ON CLUSTER` may have other columns than this host, so it
-    /// is not consulted then.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so `metadata` is not consulted then.
     auto get_required_access = [&](InterpreterAlterQuery::RowExistsColumnKind row_exists_column_kind, const StorageMetadataHandle & metadata)
     {
         bool deletes_via_row_exists = false;
@@ -152,7 +150,6 @@ BlockIO InterpreterUpdateQuery::execute()
         return required_access;
     };
 
-    /// These rights depend on the table found, so a name that the user has no right on is refused before the lookup.
     if (update_query.uuid == UUIDHelpers::Nil && (update_query.database || !getContext()->getCurrentDatabase().empty()))
     {
         const auto name = getContext()->resolveStorageName(update_query, Context::ResolveOrdinary);

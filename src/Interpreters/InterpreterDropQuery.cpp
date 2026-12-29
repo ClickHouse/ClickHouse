@@ -245,7 +245,7 @@ static AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
-/// The right that the statement asks for as it is written. Unlike `getDropAccessType`, it does not depend on what the name refers to.
+/// Unlike `getDropAccessType`, does not depend on what the name refers to.
 static AccessType getWrittenDropAccessType(const ASTDropQuery & query)
 {
     if (query.kind == ASTDropQuery::Kind::Truncate)
@@ -257,7 +257,6 @@ static AccessType getWrittenDropAccessType(const ASTDropQuery & query)
     return AccessType::DROP_TABLE;
 }
 
-/// Whether the name is known to refer to a dictionary. Any failure to tell (e.g. a table that failed to load) means no.
 static bool isKnownDictionary(const StorageID & table_id)
 {
     try
@@ -354,7 +353,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Temporary table {} doesn't exist", backQuoteIfNeed(table_id.table_name));
     }
 
-    /// Before the lookup, so that a user without any right on the name is not told whether it exists.
     /// A right on a dictionary implies `SHOW DICTIONARIES` but not `SHOW TABLES`.
     bool can_see_only_dictionary = false;
     if (!query.no_access_check)
@@ -371,7 +369,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
     auto ddl_guard = (!query.no_ddl_lock ? DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, nullptr) : nullptr);
 
-    /// Such a user gets the answer for a missing name unless the name refers to a dictionary.
+    /// The same answer as for a missing name.
     if (can_see_only_dictionary && !isKnownDictionary(table_id))
     {
         if (query.if_exists)
@@ -924,7 +922,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         return {};
 
     const auto & database_name = query.getDatabase();
-    /// Before the lookup, so that a user without any right on the database is not told whether it exists.
     getContext()->getAccess()->checkAnyAccessToDatabase(database_name, AccessType::DROP_DATABASE);
 
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);

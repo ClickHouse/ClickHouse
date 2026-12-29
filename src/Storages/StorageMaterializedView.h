@@ -191,7 +191,7 @@ private:
 
     void checkStatementCanBeForwarded() const;
 
-    /// The context to plan a read of the target in: the one `read` uses, when the target reads other tables.
+    /// The context that `read` uses for the target, when the target reads other tables.
     ContextPtr getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const;
 
     ContextMutablePtr createRefreshContext(const String & log_comment) const;

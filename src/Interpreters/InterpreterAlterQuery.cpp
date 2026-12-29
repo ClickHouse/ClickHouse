@@ -898,7 +898,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         && !getContext()->getClientInfo().is_shared_catalog_internal)
         applyDataTypeDefaultNullableToColumnDeclarations(query_ptr->as<ASTAlterQuery &>());
 
-    /// The required rights depend on the table found, so a name that the user has no right on is refused before the lookup.
+    /// The required rights depend on the table found, so a name that the user cannot see is refused before the lookup.
     if (!skip_access_check && alter.uuid == UUIDHelpers::Nil && (alter.database || !getContext()->getCurrentDatabase().empty()))
     {
         const auto name = getContext()->resolveStorageName(alter);

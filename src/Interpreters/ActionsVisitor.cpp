@@ -1532,7 +1532,6 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
             }
             else if (identifier && (functionIsJoinGet(node.name) || functionIsDictGet(node.name)) && arg == 0)
             {
-                /// The rights that the functions check.
                 const AccessType access_if_hidden = functionIsDictGet(node.name) ? AccessType::dictGet : AccessType::SHOW_TABLES;
                 auto table_id = data.getContext()->resolveStorageIDCheckingAccess(
                     identifier->getTableId(), Context::ResolveOrdinary, access_if_hidden);

@@ -55,8 +55,7 @@ BlockIO InterpreterSystemQuery::execute()
             table_id = getContext()->tryResolveStorageID(id_in_query, Context::ResolveOrdinary);
         else
         {
-            /// Every command checks its right before it looks up the table. `resolveStorageID` already looks up the database,
-            /// so a name that the user cannot see is refused here.
+            /// `resolveStorageID` looks up the database, so a name that the user cannot see is refused before it.
             const auto name = getContext()->resolveStorageName(id_in_query, Context::ResolveOrdinary);
             if (!getContext()->getAccess()->isTableVisible(name.database_name, name.table_name))
             {

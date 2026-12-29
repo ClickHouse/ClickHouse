@@ -83,9 +83,8 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
         /// this check denies it first and no hint is produced (covered by
         /// `04611_show_create_hint_object_level_grant`).
         ///
-        /// `SHOW CREATE` must not behave as an existence oracle: checking access on the requested name
-        /// first means an existing but hidden object, a missing name and a missing database are all
-        /// reported as `ACCESS_DENIED` and stay indistinguishable to a user who is not granted on that name.
+        /// `SHOW CREATE` must not behave as an existence oracle: a hidden object, a missing name and a missing
+        /// database are all reported as `ACCESS_DENIED` to a user who is not granted on that name.
         if (is_dictionary)
             getContext()->checkAccess(AccessType::SHOW_DICTIONARIES, table_id);
         else

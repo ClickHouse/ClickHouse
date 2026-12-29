@@ -474,8 +474,7 @@ void StorageBuffer::read(
     const auto & metadata_snapshot = storage_snapshot->metadata;
 
     /// Any grant on the destination implies `SHOW_TABLES` on it, so this denies a user with no access to the
-    /// destination before the lookup, which would otherwise tell them whether it exists, and before the refresh below,
-    /// which could cost them remote I/O or show them its errors.
+    /// destination before the refresh below, which could otherwise cost them remote I/O or show them its errors.
     /// The column-level check needs the destination's metadata, so it is done once the snapshot is taken.
     if (destination_id)
         local_context->checkAccess(AccessType::SHOW_TABLES, destination_id);
@@ -1042,7 +1041,6 @@ public:
 
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
 
-        /// Before the lookup, so that a user with no access to the destination is not told whether it exists.
         if (storage.destination_id)
             getContext()->getAccess()->checkAnyAccessToTable(
                 storage.destination_id.database_name, storage.destination_id.table_name, AccessType::INSERT);

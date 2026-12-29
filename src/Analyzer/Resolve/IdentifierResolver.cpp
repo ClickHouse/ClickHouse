@@ -309,7 +309,6 @@ static bool canBeTablePathInCurrentDatabase(const Identifier & table_identifier,
 namespace
 {
 
-/// The rights and the names that access to a table is checked against.
 struct TableAccessTarget
 {
     std::shared_ptr<const AccessRights> rights;
@@ -343,7 +342,6 @@ TableAccessTarget getTableAccessTarget(const StorageID & storage_id, const Conte
     return target;
 }
 
-/// Whether the user has any right on the name (see `ContextAccessWrapper::isTableVisible`). Does not tell whether the table exists.
 bool isTableNameVisible(const StorageID & storage_name, const ContextPtr & context)
 {
     if (storage_name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
@@ -412,13 +410,12 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                     "Ambiguous table identifier '{}'", table_identifier.getFullName());
 
-            /// Neither is visible: the check below denies the table the identifier means without table namespaces.
+            /// If neither is visible, the table the identifier means without table namespaces is denied.
             result = current_visible ? std::move(current_database_result) : std::move(specified_database_result);
         }
         else
             result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
 
-        /// A name that the user cannot see is denied the same way whichever of its readings exist.
         if (!result && !hidden_as_absent && !isTableNameVisible(specified_name, context))
             context->checkAccess(AccessType::SELECT, specified_name);
     }
@@ -452,7 +449,6 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         && !DatabaseCatalog::instance().isDatabaseExist(database_name))
         return std::make_shared<TableNode>(view_source, context);
 
-    /// Before the database is looked up, so that the answer for a name the user has no right on does not depend on whether it exists.
     storage_id = context->resolveStorageName(storage_id);
     if (!isTableNameVisible(storage_id, context))
     {

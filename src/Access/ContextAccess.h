@@ -329,17 +329,15 @@ public:
     ALWAYS_INLINE void checkAccess(const AccessRightsElement & element) const { access->checkAccess(context, element); }
     ALWAYS_INLINE void checkAccess(const AccessRightsElements & elements) const { access->checkAccess(context, elements); }
 
-    /// Whether the user has any right on the name: every grant on a table or on one of its columns implies `SHOW TABLES`,
-    /// and `SHOW TABLES` implies `SHOW DATABASES`. The answer does not depend on whether the object exists, so these can run
-    /// before the name is looked up. They add nothing to `used_privileges`.
+    /// Whether the user has any right on the name, whether or not the object exists: a grant on a table or on its column implies
+    /// `SHOW TABLES`, which implies `SHOW DATABASES`. Adds nothing to `used_privileges`.
     bool isTableVisible(std::string_view database, std::string_view table) const;
     bool isDatabaseVisible(std::string_view database) const;
 
-    /// The same with all roles granted to the user and without the limit of the authentication method: what the user can see at most,
-    /// for example on a shard that does not get the current roles.
+    /// The same with all roles granted to the user and without the limit of the authentication method.
     bool isTableVisibleWithAllRoles(std::string_view database, std::string_view table) const;
 
-    /// Throws the denial of `access_if_hidden` on the name unless the user has any right on it.
+    /// Throws the denial of `access_if_hidden` unless the user has any right on the name.
     void checkAnyAccessToTable(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden = AccessType::SELECT) const;
     void checkAnyAccessToDatabase(std::string_view database, const AccessFlags & access_if_hidden = AccessType::SHOW_DATABASES) const;
 

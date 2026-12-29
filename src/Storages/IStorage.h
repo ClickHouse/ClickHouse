@@ -631,12 +631,8 @@ public:
       */
     virtual void checkInsertIsAllowed(ContextPtr /*context*/) const {}
 
-    /** Checks that the user has any right on the names in this table's definition that a read resolves (the database of `Merge`,
-      * the destination of `Buffer`), in addition to the check of the table itself.
-      *
-      * Called when a query binds the table: methods without a context, such as `supportsPrewhere` or `isRemote`, answer from
-      * the objects behind those names, so without it they would tell whether an object that the user cannot see exists.
-      */
+    /// Checks that the user has any right on the names in this table's definition that a read resolves. Runs when a query binds
+    /// the table, because methods without a context (`supportsPrewhere`, `isRemote`) answer from the objects behind those names.
     virtual void checkAccessToReadSources(const ContextPtr & /*context*/) const {}
 
     /** Writes the data to a table in distributed manner.
@@ -1077,8 +1073,7 @@ private:
 protected:
     [[nodiscard]] const PartitionedWriteAccessCheck & getPartitionedWriteAccessCheck() const { return partitioned_write_access_check; }
 
-    /// `checkAccessToReadSources` for a table that this table reads. A user who cannot read that table is denied on it, as in
-    /// a direct read of it: its sources are not told.
+    /// For a table that this table reads. A user who cannot read that table is denied on it, so its sources are not told.
     static void checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context);
 };
 

@@ -905,14 +905,13 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
         const bool has_local_replica = cluster->getShardsInfo()[i].isLocal();
         if (has_local_replica && prefer_localhost_replica && !(can_use_parallel_replicas && replicas.size() > 1))
         {
-            /// A shard that this server reads with the rights of the user refuses a name that the user has no right on
-            /// (`SelectStreamFactory::createForShard`), so there are no rows to protect. The lookup below is skipped, because it can fail
-            /// or reach an external catalog. The name is not refused here: this function also runs for a table that is not read.
+            /// `SelectStreamFactory::createForShard` refuses a name that the user has no right on, so there are no rows to protect.
+            /// It is not refused here, because this function also runs for a table that is not read.
             const auto name = local_context->resolveStorageName(remote_storage);
             if (!local_context->getAccess()->isTableVisible(name.database_name, name.table_name))
                 return;
 
-            /// Such a shard can read a session temporary table instead of a table of the current database, and then no other replica.
+            /// A session temporary table is read instead of a table of the current database, and then no other replica is.
             if (name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             {
                 temporary_table_id = name;
@@ -933,7 +932,7 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     for (const auto & remote_database_name : remote_database_names)
         remote_table_ids.emplace_back(remote_database_name, remote_table);
 
-    /// With a secret the shards read as the initial user of the query and refuse a name that this user cannot see with any role.
+    /// With a secret the shards read as the initial user and refuse a name that this user cannot see with any role.
     const bool is_read_as_this_user = !cluster->getSecret().empty() && local_context->getClientInfo().initial_user == local_context->getUserName();
 
     /// `ALIAS` columns cross the same cast, so they are compared too.

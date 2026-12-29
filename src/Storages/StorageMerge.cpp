@@ -1024,7 +1024,6 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
 
-    /// The read refuses such a database. It is not refused here: the stage is chosen also for a table that is not read.
     if (database_name_or_regexp.isDatabaseHidden(local_context))
         return QueryProcessingStage::FetchColumns;
 
@@ -1116,7 +1115,6 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
         return base_metadata;
 
     auto virtuals = createVirtuals();
-    /// There is no table to take the virtual columns from. The walk could load the tables of the database and show their errors.
     if (database_name_or_regexp.isDatabaseHidden(query_context))
         return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals)));
 
@@ -3236,12 +3234,10 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
             is_readable = std::ranges::any_of(metadata->getColumns(), [&](const auto & column)
                 { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
         }
-        /// The read is denied on such a table itself, and its sources are not told.
         if (!is_readable)
             return false;
 
         table->checkAccessToReadSources(query_context);
-        /// Always continue to the next table.
         return false;
     });
 }
@@ -4121,7 +4117,6 @@ std::optional<UInt64> StorageMerge::totalBytes(ContextPtr query_context) const
 template <typename F>
 std::optional<UInt64> StorageMerge::totalRowsOrBytes(const ContextPtr & query_context, F && func) const
 {
-    /// The user sees no table of such a database, so the answer is the same when it does not exist.
     if (database_name_or_regexp.isDatabaseHidden(query_context))
         return 0;
 

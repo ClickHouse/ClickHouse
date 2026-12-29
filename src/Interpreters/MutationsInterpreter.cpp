@@ -148,8 +148,8 @@ void checkNoRowPolicyForSetOperands(
             const auto & right_operand = function->arguments->children[1];
             const auto * table_identifier = right_operand->as<ASTTableIdentifier>();
 
-            /// `x IN (arr)` with an array column `arr` looks the same as `x IN (table)`. Skip a name that the user cannot see:
-            /// if it is a table, the analysis of the mutation runs as the same user and denies it.
+            /// `x IN (arr)` with an array column `arr` looks the same as `x IN (table)`.
+            /// If a skipped name is a table, the analysis of the mutation runs as the same user and denies it.
             if (table_identifier && !throw_if_unresolved)
             {
                 const auto name = context->resolveStorageName({table_identifier->getDatabaseName(), table_identifier->getTableName()});

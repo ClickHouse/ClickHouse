@@ -240,7 +240,6 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
         return storage;
     }
 
-    /// The caller of an internal `INSERT` with `skip_target_insert_access_check` has authorized it.
     const AccessFlags access_if_hidden = skip_target_insert_access_check ? AccessType::NONE : AccessType::INSERT;
     if (query.table_id)
     {

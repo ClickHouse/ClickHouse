@@ -452,8 +452,7 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
         return false;
     }
 
-    /// `executeDDLQueryOnCluster` refuses a name that the user has no right on. The lookup below would make the error depend on
-    /// the engine of the database and on the tables in it.
+    /// `executeDDLQueryOnCluster` refuses such a name.
     if (!is_visible)
         return false;
 

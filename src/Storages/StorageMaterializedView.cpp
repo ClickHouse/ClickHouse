@@ -1447,7 +1447,6 @@ StoragePtr StorageMaterializedView::tryGetTargetTable() const
 
 ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const
 {
-    /// Most targets have no sources, then the context of the view's definer is not needed.
     if (!target.readsFromOtherTables() && !target.as<StorageMaterializedView>())
         return local_context;
     const auto metadata = getInMemoryMetadataPtr(local_context, false);

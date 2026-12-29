@@ -783,7 +783,7 @@ void HTTPHandler::processQuery(
             {
                 if (!path_info.database.empty())
                 {
-                    /// The same answer as for a table that the user cannot see in an existing database, see the check of the table below.
+                    /// The same answer as for a hidden table in an existing database.
                     if (!path_info.table.empty())
                         context->getAccess()->checkAnyAccessToTable(
                             path_info.database, path_info.table, is_path_table_upload ? AccessType::INSERT : AccessType::SELECT);
@@ -1192,7 +1192,6 @@ void HTTPHandler::processQuery(
             && !is_path_table_upload && !request_body_is_framed)
         {
             StorageID table_id(table_db, path_info.table);
-            /// A name that the user cannot see is refused before the lookup, as the generated `SELECT` would be.
             context->getAccess()->checkAnyAccessToTable(table_id.database_name, table_id.table_name);
             if (!DatabaseCatalog::instance().isTableExist(table_id, context))
             {

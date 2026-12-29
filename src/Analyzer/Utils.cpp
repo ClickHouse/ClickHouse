@@ -1488,7 +1488,6 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
     if (is_compound_name || table_name == table_function_name)
         return {database_name, table_name};
 
-    /// A view that the user cannot see counts as absent.
     auto is_parameterized_view = [&](const String & database, const String & table)
     {
         StoragePtr storage = table.empty() || !context->getAccess()->isTableVisible(database, table)

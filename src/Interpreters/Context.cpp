@@ -3819,7 +3819,6 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
     /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
     if (!table_name.empty() && !TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
-        /// Before the lookup, so that the answer does not depend on whether the view exists.
         getAccess()->checkAnyAccessToTable(database_name, table_name);
         table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
     }
@@ -4117,7 +4116,6 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (table_name.empty())
         return nullptr;
 
-    /// Before the lookup, so that the answer does not depend on whether the view exists.
     getAccess()->checkAnyAccessToTable(database_name, table_name);
 
     StoragePtr original_view = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
