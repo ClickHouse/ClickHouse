@@ -240,11 +240,7 @@ def resolve_pr(pr_url):
         raise RuntimeError("No sha parameter in CI URL")
 
     if sha == "latest":
-        commits_url = f"{base_url}/PRs/{pr_number}/commits.json"
-        commits = json.loads(fetch_url(commits_url))
-        if not commits:
-            raise RuntimeError("No commits found in commits.json")
-        sha = commits[-1]["sha"]
+        sha = _latest_commit_sha(base_url, pr_number)
 
     return {"base_url": base_url, "pr_number": pr_number, "sha": sha}
 
@@ -270,11 +266,7 @@ def resolve_html_url(html_url):
         raise RuntimeError("sha parameter is required in URL")
 
     if sha == "latest":
-        commits_url = f"{base_url}/PRs/{pr}/commits.json"
-        commits = json.loads(fetch_url(commits_url))
-        if not commits:
-            raise RuntimeError("No commits found")
-        sha = commits[-1]["sha"]
+        sha = _latest_commit_sha(base_url, pr)
 
     return {"base_url": base_url, "pr_number": pr, "sha": sha}
 
@@ -287,6 +279,25 @@ def resolve_html_url(html_url):
 # path segment inserted between <sha> and result_<job>.json in the S3 layout
 # (Utils.normalize_string("PR") == "pr").
 WORKFLOW_SEGMENT = "pr"
+
+
+def _latest_commit_sha(base_url, pr):
+    """Resolve `sha=latest` to the newest commit of this PR's workflow run.
+
+    The CI writer now scopes the commit list under the workflow segment
+    (PRs/<pr>/<workflow>/commits.json); fall back to the legacy unscoped
+    PRs/<pr>/commits.json for reports written before that change."""
+    for commits_url in (
+        f"{base_url}/PRs/{pr}/{WORKFLOW_SEGMENT}/commits.json",
+        f"{base_url}/PRs/{pr}/commits.json",
+    ):
+        try:
+            commits = json.loads(fetch_url(commits_url))
+        except Exception:
+            continue
+        if commits:
+            return commits[-1]["sha"]
+    raise RuntimeError("No commits found in commits.json")
 
 
 def normalize_job_name(name):

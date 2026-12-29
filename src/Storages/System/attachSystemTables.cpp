@@ -2421,7 +2421,7 @@ Contains one row per file of each [FileLog](/reference/engines/table-engines/spe
 
 The rows of a table are shown only to users with the `SHOW TABLES` privilege on it. `last_exception` can contain values of the records and of other tables that the materialized views read. It is shown only to users with the `SELECT` privilege on the table and on [system.errors](/reference/system-tables/errors), and it is empty when a row policy restricts either of them for the user.
 
-A table of a database with `lazy_load_tables` is shown once it is loaded.
+A table of a database with `lazy_load_tables` is shown once it is loaded. A table whose file or directory was missing when the server started has no rows until the path appears.
 
 .examples
 ```sql
