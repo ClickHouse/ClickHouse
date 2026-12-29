@@ -19,7 +19,9 @@
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 
+#include <algorithm>
 #include <cstring>
+#include <ranges>
 #include <stdexcept>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -66,6 +68,18 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
         res.emplace_back(name, it->second);
     }
     return res;
+}
+
+/// Whether an `INSERT` lists the physical columns of the table in the order of the table. The list can have only a part of them.
+static bool isListedInStorageOrder(const Names & insert_columns, const Names & names_in_storage)
+{
+    UnorderedMapWithMemoryTracking<String, size_t> positions;
+    for (const auto & name : names_in_storage)
+        positions.emplace(name, positions.size());
+
+    /// The list can also have `EPHEMERAL` columns, which are not physical.
+    auto physical_columns = insert_columns | std::views::filter([&](const String & name) { return positions.contains(name); });
+    return std::ranges::is_sorted(physical_columns, {}, [&](const String & name) { return positions.at(name); });
 }
 
 /// Some formats like CSVWithNames can contain empty column names. We don't support empty column names and further processing can fail with an exception. Let's just remove columns with empty names from the structure.
@@ -697,7 +711,9 @@ try
             auto metadata = storage->getInMemoryMetadataPtr(context, false);
             auto names_in_storage = metadata->getColumns().getNamesOfPhysical();
             auto ordered_list = getOrderedColumnsList(names_and_types, names_in_storage);
-            if (ordered_list)
+            /// The `INSERT` matches the columns by position with its list, so the order of the table is wrong for a list in another order.
+            const auto & insert_columns = context->getInsertionTableColumnNames();
+            if (ordered_list && (!insert_columns || isListedInStorageOrder(*insert_columns, names_in_storage)))
                 names_and_types = *ordered_list;
         }
 
