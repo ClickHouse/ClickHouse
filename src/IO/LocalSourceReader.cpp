@@ -22,7 +22,6 @@ namespace ErrorCodes
 LocalSourceReader::File LocalSourceReader::createFile(const StoredObject & object, bool use_descriptors_cache) const
 {
     const String & path = object.remote_path;
-    const auto & local_settings = read_settings.local_fs_settings;
 
     auto open_file = [&](int flags)
     {
@@ -34,6 +33,7 @@ LocalSourceReader::File LocalSourceReader::createFile(const StoredObject & objec
     File file{.opened_file = nullptr, .flags = O_RDONLY | O_CLOEXEC, .version = {}};
 
 #if defined(OS_LINUX) || defined(OS_FREEBSD)
+    const auto & local_settings = read_settings.local_fs_settings;
     if (local_settings.direct_io_threshold && object.bytes_size != StoredObject::UnknownSize
         && object.bytes_size >= local_settings.direct_io_threshold)
     {
