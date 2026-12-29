@@ -801,7 +801,6 @@ void SummingSortedAlgorithm::SummingMergedData::initialize(const DB::Block & hea
 
     initAggregateDescription();
 
-    /// Just to make startGroup() simpler.
     if (def.allocates_memory_in_arena)
         def.arena = std::make_unique<Arena>();
 }
@@ -823,7 +822,6 @@ void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_c
     if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
         def.arena->clear();
 
-    /// Reset aggregation states for next row
     for (auto & desc : def.columns_to_aggregate)
         desc.createState();
 

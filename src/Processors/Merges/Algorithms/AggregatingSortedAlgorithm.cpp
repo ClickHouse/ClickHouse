@@ -172,7 +172,6 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::initialize(const DB::Blo
 
     initAggregateDescription();
 
-    /// Just to make startGroup() simpler.
     if (def.allocates_memory_in_arena)
         def.arena = std::make_unique<Arena>();
 }
@@ -187,11 +186,9 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::startGroup(const ColumnR
     for (auto & column_to_aggregate : def.columns_to_aggregate)
         column_to_aggregate.column->insertDefault();
 
-    /// Previous group states were finalized and destroyed in `finishGroup`.
     if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
         def.arena->clear();
 
-    /// Reset simple aggregation states for next row
     for (auto & desc : def.columns_to_simple_aggregate)
         desc.createState();
 
