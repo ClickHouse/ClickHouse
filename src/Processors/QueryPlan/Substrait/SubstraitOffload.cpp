@@ -40,6 +40,9 @@ bool readsInsertTarget(const ReadFromFile & read)
     return read.getStorageSnapshot()->storage.getStorageID() == read.getContext()->getInsertionTable();
 }
 
+/// Are we reading inside a `DEFINER` or `NONE` view? Its body does not run with the grants of the user who chose the backend.
+bool readsWithOverriddenSQLSecurity(const ReadFromFile & read) { return read.getContext()->isSQLSecurityOverriddenBody(); }
+
 Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNodes & blocking_nodes)
 {
     Subtree whole{.root = &node, .step_count = 1};
@@ -57,7 +60,7 @@ Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNode
     /// Of all reads, only `ReadFromFile` can go to the backend, and the serializer accepts it only for a Parquet file.
     const bool is_read = node.children.empty();
     const auto * file_read = typeid_cast<const ReadFromFile *>(node.step.get());
-    const bool read_is_offloadable = file_read && !readsInsertTarget(*file_read);
+    const bool read_is_offloadable = file_read && !readsInsertTarget(*file_read) && !readsWithOverriddenSQLSecurity(*file_read);
     const bool node_is_offloadable = (!is_read || read_is_offloadable) && !blocking_nodes.contains(&node);
     return node_is_offloadable && children_are_offloadable ? whole : largest_below;
 }
