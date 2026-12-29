@@ -177,7 +177,7 @@ public:
             DB::VectorWithMemoryTracking<DB::PaddedPODArray<Key>> region_keys(num_regions);
             const size_t expected_region_keys = bucket_keys / num_regions;
             for (auto & keys : region_keys)
-                keys.reserve_exact(expected_region_keys + expected_region_keys / 8 + 16);
+                keys.resize_exact(expected_region_keys + expected_region_keys / 8 + 16);
             scatterToRegions(region_keys, first_region, for_each_chunk);
             release();
 
@@ -605,11 +605,9 @@ private:
             look_up);
     }
 
-    /// Appends each key that `for_each_chunk(consume)` passes to the array of its region in `region_keys`,
-    /// the arrays of the regions from `first_region` on. The loop keeps the end and the capacity of every
-    /// array in local arrays and sets the sizes once at the end, because `push_back` would store the end of
-    /// the array for every key and load it back with the capacity, and its opaque call of the growth would
-    /// make the loop reload the fields of the table.
+    /// Scatters keys into the arrays of the regions starting at `first_region`. Each array starts at its
+    /// full writable size. The loop keeps the write positions and limits in local arrays to avoid updating
+    /// the size with `push_back` for every key. After the last chunk, trim each array to the keys written.
     template <typename ForEachChunk>
     void scatterToRegions(
         DB::VectorWithMemoryTracking<DB::PaddedPODArray<Key>> & region_keys, size_t first_region, ForEachChunk && for_each_chunk) const
@@ -620,7 +618,7 @@ private:
         for (size_t i = 0; i < num_regions; ++i)
         {
             ends[i] = region_keys[i].data();
-            limits[i] = region_keys[i].data() + region_keys[i].capacity();
+            limits[i] = region_keys[i].end();
         }
         const size_t num_regions_of_set = layout.num_regions;
         for_each_chunk([&](const char * keys, size_t num_keys)
@@ -644,15 +642,13 @@ private:
             region_keys[i].resize_assume_reserved(ends[i] - region_keys[i].data());
     }
 
-    /// Doubles the capacity of the array of a region whose keys reached it, and moves `end` and `limit` with
-    /// it. The array holds the keys up to `end`.
+    /// Doubles a full region array and updates the write position and limit after reallocation.
     static NO_INLINE void growRegionKeys(DB::PaddedPODArray<Key> & keys, Key *& end, Key *& limit)
     {
-        const size_t size = end - keys.data();
-        keys.resize_assume_reserved(size);
-        keys.reserve_exact(2 * keys.capacity());
+        const size_t size = keys.size();
+        keys.resize_exact(2 * size);
         end = keys.data() + size;
-        limit = keys.data() + keys.capacity();
+        limit = keys.end();
     }
 
     /// Clears the cells of `target` before `end` that `fill` has not cleared yet. The thread is the first to
