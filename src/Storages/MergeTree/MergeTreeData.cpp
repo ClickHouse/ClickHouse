@@ -16307,7 +16307,6 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
 }
 
 /// The columns by which the streams are written: the members of a flattened Nested that share array sizes are one column.
-/// `columns_with_own_sizes` are never members, see `StorageInMemoryMetadata::projection_expression_columns`.
 NamesAndTypesList getColumnsWithCollectedNested(
     const NamesAndTypesList & physical_columns, const NameSet & columns_with_own_sizes, const MergeTreeSettings & settings)
 {
@@ -16325,7 +16324,6 @@ NamesAndTypesList getColumnsWithCollectedNested(
     return columns_list;
 }
 
-/// Describes a collision of the stream file names of the columns, if there is one.
 std::optional<String> findColumnFilenamesCollision(
     const NamesAndTypesList & columns_list, const NameSet & columns_with_own_sizes, const MergeTreeSettings & settings)
 {

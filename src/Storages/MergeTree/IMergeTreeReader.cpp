@@ -97,7 +97,6 @@ namespace
         return ColumnsDescription(std::move(columns));
     }
 
-    /// See `IMergeTreeReader::columns_with_own_sizes`.
     NameSet getColumnsWithOwnSizes(const IMergeTreeDataPartInfoForReader & part, const MergeTreeSettings & settings)
     {
         if (!part.isProjectionPart() || !part.isWidePart() || !settings[MergeTreeSetting::share_nested_offsets])

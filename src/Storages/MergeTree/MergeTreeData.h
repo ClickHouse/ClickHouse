@@ -2869,7 +2869,7 @@ private:
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
 
-    /// The projections that two streams of their columns collide in, with a description of the collision.
+    /// Returns the name of each projection with a collision and the description of the collision.
     static std::map<String, String> findProjectionColumnFilenamesCollisions(
         const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, const ContextPtr & context_);
 

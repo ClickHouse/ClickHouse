@@ -4503,7 +4503,6 @@ std::optional<String> IMergeTreeDataPart::getStreamNameOrHashResolved(const Stri
 namespace
 {
 
-/// `column` is the name of a column or its name with the type, `files` are the checksums or the storage of the part.
 template <typename Column, typename Files>
 std::optional<String> findStreamNameForColumn(
     const Column & column,

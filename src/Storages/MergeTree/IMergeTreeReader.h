@@ -222,10 +222,8 @@ protected:
     std::optional<ColumnsDescription> stored_columns_without_dropped;
     std::optional<ColumnsDescription> part_columns_without_dropped;
 
-    /// The expression columns of a projection part that have an array sizes stream of their own, so they are not collected
-    /// into a `Nested`. In older parts they share it, that is why it is found by the files of the part.
+    /// Expression columns of a projection part with their own array sizes stream: not members of a `Nested`. Older parts share it.
     NameSet columns_with_own_sizes;
-    /// Set only if `columns_with_own_sizes` is not empty.
     std::optional<ColumnsDescription> part_columns_with_own_sizes;
 
     /// The columns of the part as they are stored (not collected into `Nested`).
