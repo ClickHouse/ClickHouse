@@ -183,7 +183,9 @@ VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> ArrayJoinStep::get
 }
 
 IQueryPlanStep::ReplacedColumns ArrayJoinStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & /*needed*/, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+    const ColumnsToSubcolumns & /*needed*/,
+    const VectorWithMemoryTracking<ReplacedColumns> & replaced,
+    const SharedHeaders & /*new_input_headers*/)
 {
     const auto input_positions = getInputPositionsOfOutputs();
     ReplacedColumns result;
