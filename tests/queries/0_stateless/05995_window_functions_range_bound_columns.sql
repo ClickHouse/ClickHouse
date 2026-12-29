@@ -36,6 +36,12 @@ SELECT 'An Int64 offset on a DateTime column and an INTERVAL offset on a DateTim
 SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY toDateTime(number, 'UTC') RANGE BETWEEN toInt64(2) PRECEDING AND CURRENT ROW) AS c FROM numbers(4));
 SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY toDateTime64(number / 4, 3, 'UTC') RANGE BETWEEN INTERVAL 500 MILLISECOND PRECEDING AND CURRENT ROW) AS c FROM numbers(4));
 
+SELECT 'INTERVAL offsets longer than 400 years on a Date32 column';
+SELECT groupArray(d), groupArray(y) FROM (SELECT
+    count() OVER (ORDER BY toDate32(number) RANGE BETWEEN INTERVAL 200000 DAY PRECEDING AND CURRENT ROW) AS d,
+    count() OVER (ORDER BY toDate32(number) RANGE BETWEEN INTERVAL 1000000 YEAR PRECEDING AND CURRENT ROW) AS y
+FROM numbers(4));
+
 SELECT 'An offset that a Decimal column cannot hold is rejected';
 SELECT count() OVER (ORDER BY toDecimal32(number, 8) RANGE BETWEEN 30 PRECEDING AND CURRENT ROW) FROM numbers(3); -- { serverError ARGUMENT_OUT_OF_BOUND }
 

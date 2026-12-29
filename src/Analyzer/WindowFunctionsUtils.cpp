@@ -7,6 +7,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TimezoneMixin.h>
@@ -21,6 +22,8 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/IntervalKind.h>
 #include <Common/typeid_cast.h>
+
+#include <base/arithmeticOverflow.h>
 
 #include <limits>
 
@@ -143,15 +146,18 @@ void checkNumberOffsetOfRangeFrame(const ConstantNode & offset, const DataTypePt
             "The RANGE OFFSET frame for '{}' ORDER BY column is not implemented", key_type->getName());
 }
 
-Int64 getRangeOfKeyTypeInSeconds(const WhichDataType & key_type)
+Int64 getRangeOfKeyTypeInSeconds(const IDataType & key_type)
 {
+    const WhichDataType which_key_type(key_type);
     const Int64 seconds_in_day = IntervalKind(IntervalKind::Kind::Day).toAvgSeconds();
-    if (key_type.isDate())
+    if (which_key_type.isDate())
         return std::numeric_limits<UInt16>::max() * seconds_in_day;
-    else if (key_type.isDateTime())
+    else if (which_key_type.isDate32())
+        return std::numeric_limits<Int32>::max() * seconds_in_day;
+    else if (which_key_type.isDateTime())
         return std::numeric_limits<UInt32>::max();
     else
-        return DATE_LUT_YEARS * static_cast<Int64>(IntervalKind(IntervalKind::Kind::Year).toAvgSeconds());
+        return std::numeric_limits<Int64>::max() / typeid_cast<const DataTypeDateTime64 &>(key_type).getScaleMultiplier().value;
 }
 
 void checkIntervalOffsetOfRangeFrame(const ConstantNode & offset, const DataTypePtr & key_type, const ContextPtr & context)
@@ -184,7 +190,10 @@ void checkIntervalOffsetOfRangeFrame(const ConstantNode & offset, const DataType
                 count, kind.toKeyword(), key_type->getName(), time_zone.getTimeZone());
     }
 
-    if (count * kind.toAvgSeconds() > getRangeOfKeyTypeInSeconds(which_key_type))
+    Int64 offset_in_seconds = 0;
+    const bool is_out_of_range = common::mulOverflow(count, static_cast<Int64>(kind.toAvgSeconds()), offset_in_seconds) || offset_in_seconds > getRangeOfKeyTypeInSeconds(*key_type);
+    const bool bound_saturates = which_key_type.isDate32() && !kind.isFixedLength();
+    if (is_out_of_range && !bound_saturates)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "The window frame offset INTERVAL {} {} is longer than the range of the {} ORDER BY column",
             count, kind.toKeyword(), key_type->getName());
