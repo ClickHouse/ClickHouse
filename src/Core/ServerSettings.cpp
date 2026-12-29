@@ -2806,6 +2806,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "asynchronous_metric_log",
         "opentelemetry_span_log",
         "query_views_log",
+        "lineage_log",
         "zookeeper_log",
         "session_log",
         "transactions_info_log",
