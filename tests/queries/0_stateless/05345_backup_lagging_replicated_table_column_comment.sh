@@ -56,39 +56,50 @@ wait_for()
 
 # A restart between the ZooKeeper write and the local apply of an ALTER_METADATA sets the replica's metadata version
 # before the entry is applied. Forge that state; the entry stays queued behind a mutation that cannot finish.
-echo "restart before the queued ALTER_METADATA is applied"
+# The second time the backup is taken while the replica reloads its queue, when the entry is not in memory. Unparsable
+# nodes keep the replica there: the startup fails after it has set the metadata version, then every queue reload fails.
 zk="/clickhouse/tables/${CLICKHOUSE_DATABASE}/t"
-backup="Disk('backups', '${CLICKHOUSE_DATABASE}_lagging_column_comment_restart')"
-$CLICKHOUSE_CLIENT --query "
-    CREATE TABLE t (k UInt64, c UInt64 COMMENT 'old', x String)
-        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k;
-    INSERT INTO t VALUES (1, 1, 'abc');
-    ALTER TABLE t MODIFY COLUMN x UInt8 SETTINGS alter_sync = 0;
-"
-wait_for "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'x'" "UInt8"
-$CLICKHOUSE_CLIENT --query "ALTER TABLE t MODIFY COLUMN c REMOVE COMMENT SETTINGS alter_sync = 0"
-wait_for "$queued" "1"
-$CLICKHOUSE_CLIENT --query "
-    DETACH TABLE t;
-    INSERT INTO system.zookeeper (name, path, value)
-        SELECT name, '$zk/replicas/r1', value FROM system.zookeeper WHERE path = '$zk' AND name IN ('columns', 'metadata')
-        UNION ALL SELECT 'metadata_version', '$zk/replicas/r1', '2';
-    ATTACH TABLE t;
-"
-wait_for "SELECT is_readonly FROM system.replicas WHERE database = currentDatabase() AND table = 't'" "0"
-$CLICKHOUSE_CLIENT --query "
-    SELECT 'before backup', comment, ($queued) FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'c';
-    BACKUP TABLE t TO $backup SETTINGS structure_only = 1 FORMAT Null;
-    KILL MUTATION WHERE database = currentDatabase() AND table = 't' FORMAT Null;
-"
-wait_for "$queued" "0"
-$CLICKHOUSE_CLIENT --query "
-    SELECT 'source', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
-    DROP TABLE t SYNC;
-    RESTORE TABLE t FROM $backup FORMAT Null;
-    SELECT 'restored', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
-    DROP TABLE t SYNC;
-"
+for reload in 0 1
+do
+    echo "restart before the queued ALTER_METADATA is applied, queue reload: $reload"
+    backup="Disk('backups', '${CLICKHOUSE_DATABASE}_lagging_column_comment_restart_$reload')"
+    $CLICKHOUSE_CLIENT --query "
+        CREATE TABLE t (k UInt64, c UInt64 COMMENT 'old', x String)
+            ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k;
+        INSERT INTO t VALUES (1, 1, 'abc');
+        ALTER TABLE t MODIFY COLUMN x UInt8 SETTINGS alter_sync = 0;
+    "
+    wait_for "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'x'" "UInt8"
+    $CLICKHOUSE_CLIENT --query "ALTER TABLE t MODIFY COLUMN c REMOVE COMMENT SETTINGS alter_sync = 0"
+    wait_for "$queued" "1"
+    $CLICKHOUSE_CLIENT --query "
+        DETACH TABLE t;
+        INSERT INTO system.zookeeper (name, path, value)
+            SELECT name, '$zk/replicas/r1', value FROM system.zookeeper WHERE path = '$zk' AND name IN ('columns', 'metadata')
+            UNION ALL SELECT 'metadata_version', '$zk/replicas/r1', '2'
+            UNION ALL SELECT 'broken', '$zk/quorum/parallel', 'broken' WHERE $reload;
+        SET send_logs_level = 'fatal';
+        ATTACH TABLE t;
+        INSERT INTO system.zookeeper (name, path, value) SELECT 'broken', '$zk/replicas/r1/queue', 'broken' WHERE $reload;
+    "
+    wait_for "SELECT is_readonly = $reload AND ($queued) = 1 - $reload FROM system.replicas WHERE database = currentDatabase() AND table = 't'" "1"
+    $CLICKHOUSE_CLIENT --query "
+        SELECT 'before backup', comment, ($queued) FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'c';
+        BACKUP TABLE t TO $backup SETTINGS structure_only = 1 FORMAT Null;
+    "
+    if [ "$reload" = 0 ]; then
+        $CLICKHOUSE_CLIENT --query "KILL MUTATION WHERE database = currentDatabase() AND table = 't' FORMAT Null"
+        wait_for "$queued" "0"
+        $CLICKHOUSE_CLIENT --query "
+            SELECT 'source', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position"
+    fi
+    $CLICKHOUSE_CLIENT --query "
+        DROP TABLE t SYNC;
+        RESTORE TABLE t FROM $backup FORMAT Null;
+        SELECT 'restored', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
+        DROP TABLE t SYNC;
+    "
+done
 
 # A queued ALTER_METADATA older than the replica's metadata is skipped when executed, so it changes no comment.
 echo "queued ALTER_METADATA older than the applied metadata"

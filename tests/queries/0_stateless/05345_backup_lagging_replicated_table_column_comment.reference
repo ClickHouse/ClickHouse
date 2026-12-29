@@ -28,11 +28,16 @@ source	z	local
 restored	k	
 restored	c	y
 restored	z	local
-restart before the queued ALTER_METADATA is applied
+restart before the queued ALTER_METADATA is applied, queue reload: 0
 before backup	old	1
 source	k	
 source	c	
 source	x	
+restored	k	
+restored	c	
+restored	x	
+restart before the queued ALTER_METADATA is applied, queue reload: 1
+before backup	old	0
 restored	k	
 restored	c	
 restored	x	

@@ -104,6 +104,7 @@ void ReplicatedMergeTreeQueue::clear()
     chassert(future_parts.empty());
     current_parts.clear();
     virtual_parts.clear();
+    max_unloaded_metadata_alter_version = getMaxMetadataAlterVersionUnlocked();
     queue.clear();
     inserts_by_time.clear();
     mutations_by_znode.clear();
@@ -261,6 +262,7 @@ bool ReplicatedMergeTreeQueue::load(zkutil::ZooKeeperPtr zookeeper)
 
         {  /// Mutation pointer is a part of "state" and must be updated with state mutex
             std::lock_guard lock(state_mutex);
+            max_unloaded_metadata_alter_version = -1;
             Coordination::Stat mutation_pointer_stat;
             if (zookeeper->tryGet(zkutil::joinZooKeeperPath(replica_path, "mutation_pointer"), mutation_pointer, &mutation_pointer_stat))
                 mutation_pointer_mtime = mutation_pointer_stat.mtime / 1000;
@@ -3010,15 +3012,20 @@ ReplicatedMergeTreeQueue::Status ReplicatedMergeTreeQueue::getStatus() const
 }
 
 
-int ReplicatedMergeTreeQueue::getMaxMetadataAlterVersion() const
+int ReplicatedMergeTreeQueue::getMaxMetadataAlterVersionUnlocked() const
 {
-    std::shared_lock lock(state_mutex);
-
-    int res = -1;
+    int res = max_unloaded_metadata_alter_version;
     for (const LogEntryPtr & entry : queue)
         if (entry->type == LogEntry::ALTER_METADATA)
             res = std::max(res, entry->alter_version);
     return res;
+}
+
+
+int ReplicatedMergeTreeQueue::getMaxMetadataAlterVersion() const
+{
+    std::shared_lock lock(state_mutex);
+    return getMaxMetadataAlterVersionUnlocked();
 }
 
 
