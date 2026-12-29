@@ -58,6 +58,11 @@ public:
     /// The hash tables check the mode only if the grower has this method, see `GrowerWithRobinHood`.
     [[nodiscard]] bool isRobinHood() const requires robin_hood { return true; }
 
+    /// The hash table calls it after an insert in the Robin Hood mode has moved `num_cells` cells, see
+    /// `HashTableGrowerWithPrecalculationAndRobinHood::onCellsShifted`. A dictionary keeps the max load factor that is set
+    /// in its layout, which is what the user chose to save memory, so this grower never lowers it.
+    bool onCellsShifted(size_t /*num_cells*/, size_t /*num_elems*/) requires robin_hood { return false; }
+
     void increaseSizeDegree(UInt8 delta)
     {
         size_degree += delta;
