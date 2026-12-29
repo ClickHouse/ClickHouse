@@ -7389,9 +7389,15 @@ bool isSortedWithoutStoredColumn(
         || (column_default->kind != ColumnDefaultKind::Default && column_default->kind != ColumnDefaultKind::Materialized))
         return true;
 
+    /// Readers evaluate EPHEMERAL columns like ALIAS columns.
+    ColumnsDescription columns_for_reading = columns;
+    for (const auto & column : columns.getEphemeral())
+        columns_for_reading.modify(
+            column.name, [](ColumnDescription & description) { description.default_desc.kind = ColumnDefaultKind::Alias; });
+
     const auto expression = makeASTFunction(
         "_CAST", column_default->expression->clone(), make_intrusive<ASTLiteral>(columns.get(column_name).type->getName()));
-    const auto resolved = resolveExpressionOverColumns(expression, columns, context);
+    const auto resolved = resolveExpressionOverColumns(expression, columns_for_reading, context);
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     const auto [actions, _] = buildActionsDAGFromExpressionNode(
         resolved.expression, {}, resolved.planner_context, empty_correlated_columns_set);
@@ -7447,6 +7453,27 @@ bool isSortedWithoutStoredColumn(
     return true;
 }
 
+/// Adds the ALIAS and EPHEMERAL columns that `expression` reads, also through each other.
+/// No part stores them, so readers evaluate their expressions as a part of it.
+void collectInlinedColumns(const ASTPtr & expression, const ColumnsDescription & columns, NameSet & result)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(expression);
+    const NameSet required_names = data.requiredColumns();
+
+    for (const auto & column : columns)
+    {
+        const auto & column_default = column.default_desc;
+        if (column_default.kind != ColumnDefaultKind::Alias && column_default.kind != ColumnDefaultKind::Ephemeral)
+            continue;
+
+        const bool is_required = std::ranges::any_of(
+            required_names, [&](const String & name) { return name == column.name || name.starts_with(column.name + "."); });
+        if (is_required && result.insert(column.name).second)
+            collectInlinedColumns(column_default.expression, columns, result);
+    }
+}
+
 /// Forbids an ALTER that gives a sorting key column an expression that can leave the parts that do not store it unsorted.
 void checkDefaultsOfSortingKeyColumns(
     const AlterCommands & commands,
@@ -7492,8 +7519,15 @@ void checkDefaultsOfSortingKeyColumns(
 
         const auto column_default = new_columns.getDefault(column_name);
 
-        /// An expression that this ALTER does not change can still be affected by a new type or ALIAS of a column.
-        const bool is_expression_changed = !old_column || (changed.contains(column_name) && old_column->default_desc != *column_default);
+        NameSet inlined_columns;
+        for (const auto * columns : {&old_columns, &new_columns})
+            collectInlinedColumns(column_default->expression, *columns, inlined_columns);
+
+        const bool is_expression_changed = !old_column
+            || (changed.contains(column_name) && old_column->default_desc != *column_default)
+            || std::ranges::any_of(inlined_columns, [&](const String & name) { return changed.contains(name); });
+
+        /// An expression that this ALTER does not change can still be affected by a new type of a stored column.
         if (!is_expression_changed && !isSortedWithoutStoredColumn(column_name, old_columns, new_metadata.sorting_key, context))
             continue;
 

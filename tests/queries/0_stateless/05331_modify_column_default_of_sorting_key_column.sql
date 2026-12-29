@@ -16,6 +16,7 @@ DROP TABLE IF EXISTS t_v;
 DROP TABLE IF EXISTS t_r;
 DROP TABLE IF EXISTS t_r_src;
 DROP TABLE IF EXISTS t_c;
+DROP TABLE IF EXISTS t_al;
 DROP TABLE IF EXISTS t_sub;
 DROP TABLE IF EXISTS t_sub_dst;
 DROP TABLE IF EXISTS t_s;
@@ -51,14 +52,15 @@ SYSTEM START MERGES t;
 OPTIMIZE TABLE t FINAL;
 SELECT groupArray((a, k)) FROM (SELECT a, k FROM t ORDER BY a, k);
 
--- Reading the primary key through an ALIAS is allowed, changing that ALIAS afterwards is not.
+-- Reading the primary key through an ALIAS or EPHEMERAL column is allowed, changing that column afterwards is not.
 ALTER TABLE t ADD COLUMN p UInt32 ALIAS a;
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT p;
 ALTER TABLE t MODIFY COLUMN p UInt32 ALIAS x + y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t ADD COLUMN pr UInt32 ALIAS rand();
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT pr; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t ADD COLUMN e UInt32 EPHEMERAL a;
-ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT e; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT e;
+ALTER TABLE t MODIFY COLUMN e UInt32 EPHEMERAL x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 -- The final state of the ALTER decides.
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT x + y, MODIFY COLUMN k REMOVE DEFAULT;
@@ -150,6 +152,24 @@ SELECT groupArray((a, k)) FROM (SELECT a, k FROM t_s ORDER BY a, k);
 CREATE TABLE t_s_dst (a UInt32, x UInt32, v UInt32 DEFAULT x - x, d UInt8) ENGINE = MergeTree ORDER BY (a, v, d) PRIMARY KEY a;
 ALTER TABLE t_s_dst ATTACH PARTITION tuple() FROM t_r_src;
 ALTER TABLE t_s_dst MODIFY COLUMN v UInt32 DEFAULT x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- No part stores ALIAS and EPHEMERAL columns, so changing one of them changes the expression that reads it.
+CREATE TABLE t_al (a UInt32, x UInt32, q UInt32 ALIAS x - x, p UInt32 ALIAS q, e UInt32 EPHEMERAL x - x, i UInt32 EPHEMERAL, u UInt32 ALIAS x,
+    v UInt32 DEFAULT p + arraySum(u -> u, [e]) + length(toString(i)) - 1, d UInt8) ENGINE = MergeTree ORDER BY (a, v, d) PRIMARY KEY a;
+ALTER TABLE t_al ATTACH PARTITION tuple() FROM t_r_src;
+ALTER TABLE t_al MODIFY COLUMN p UInt32 ALIAS x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN q UInt32 ALIAS x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN q UInt32 DEFAULT x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN e UInt32 EPHEMERAL x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN u UInt32 ALIAS x + 1;
+SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
+-- For the parts that do not store `v`, this default is a function of `a`.
+ALTER TABLE t_al MODIFY COLUMN e UInt32 EPHEMERAL a * 10, MODIFY COLUMN v UInt32 DEFAULT e + length(toString(i));
+SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
+ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL;
+ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL toString(x); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
 
 -- Key elements that are not the bare column.
 CREATE TABLE t_sub (a UInt32, x UInt32) ENGINE = MergeTree ORDER BY a;
@@ -250,6 +270,7 @@ DROP TABLE t_v;
 DROP TABLE t_r;
 DROP TABLE t_r_src;
 DROP TABLE t_c;
+DROP TABLE t_al;
 DROP TABLE t_sub;
 DROP TABLE t_sub_dst;
 DROP TABLE t_s;

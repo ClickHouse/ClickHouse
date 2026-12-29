@@ -2519,7 +2519,7 @@ For example, for a table with `ORDER BY (user_id, time) PRIMARY KEY user_id`:
 ALTER TABLE visits ADD COLUMN day Date DEFAULT toDate(time), MODIFY ORDER BY (user_id, day, time);
 ```
 
-The same rule applies to a later `MODIFY COLUMN` that changes the expression of a column that is in the sorting key but not in the primary key.
+The same rule applies to a later `MODIFY COLUMN` that changes the expression of a column that is in the sorting key but not in the primary key. An `ALIAS` or `EPHEMERAL` column that the expression reads is a part of it, so changing such a column is checked too.
 
 For the same reason you cannot change the sort direction (`ASC` or `DESC`) of a sorting key column that `new_expression` keeps: the existing parts stay physically sorted in the direction the column had when they were written, and no regular data part records that direction. To use a different direction, create a new table with the desired `ORDER BY` and copy the data into it with `INSERT ... SELECT`.
 
