@@ -63,14 +63,6 @@ void MaterializingCTEStep::transformPipeline(QueryPipelineBuilder & pipeline, co
     pipeline.addMaterializingCTETransform(getOutputHeader(), std::move(cte));
 }
 
-void MaterializingCTEStep::describeActions([[maybe_unused]] JSONBuilder::JSONMap & map) const
-{
-}
-
-void MaterializingCTEStep::describeActions([[maybe_unused]] FormatSettings & settings) const
-{
-}
-
 MaterializingCTEsStep::MaterializingCTEsStep(SharedHeaders input_headers_, VectorWithMemoryTracking<MaterializedCTEPtr> ctes_)
     : ctes(std::move(ctes_))
 {

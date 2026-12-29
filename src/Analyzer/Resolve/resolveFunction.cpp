@@ -3384,7 +3384,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             argument_types = window_function_factory.bindArgumentTypes(function_name, std::move(argument_types), scope.context->getSettingsRef());
             for (size_t i = 0; i < function_arguments.size(); ++i)
                 if (!function_arguments[i]->getResultType()->equals(*argument_types[i]))
-                    function_arguments[i] = castNodeToType(function_arguments[i], argument_types[i], scope);
+                    function_arguments[i] = createCastFunction(function_arguments[i], argument_types[i], scope.context);
 
             function_node.resolveAsWindowFunction(window_function_factory.get(function_name, action, argument_types, parameters));
         }
