@@ -317,6 +317,16 @@ def wait_log_time(table, message):
     return datetime.strptime(line[:26], "%Y.%m.%d %H:%M:%S.%f")
 
 
+def part_loads(table):
+    uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = 'default' AND name = '{table}'"
+    ).strip()
+    return re.findall(
+        r"(Loading|Finished loading) Outdated part",
+        node.grep_in_log(f"{uuid}).*oading Outdated part"),
+    )
+
+
 def test_outdated_parts_are_loaded_later(started_cluster):
     delays = {
         "o_control": 0,
@@ -337,7 +347,8 @@ def test_outdated_parts_are_loaded_later(started_cluster):
             f"delay_outdated_parts_loading_after_startup_seconds = {delay}",
             settings={"enable_unique_key": 1},
         )
-        insert_parts(table)
+        # With many parts, a load on several threads always overlaps.
+        insert_parts(table, 60 if table == "o_wait" else 3)
         node.query(f"OPTIMIZE TABLE {table} FINAL")
         outdated[table] = outdated_parts(table)
         assert int(outdated[table]) >= 3
@@ -368,16 +379,9 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     assert (loaded - postponed).total_seconds() >= 5
 
     # The parts are loaded one at a time: each load ends before the next one starts.
-    uuid = node.query(
-        "SELECT uuid FROM system.tables WHERE database = 'default' AND name = 'o_expire'"
-    ).strip()
-    loads = re.findall(
-        r"(Loading|Finished loading) Outdated part (\S+)",
-        node.grep_in_log(f"{uuid}).*oading Outdated part"),
+    assert part_loads("o_expire") == ["Loading", "Finished loading"] * int(
+        outdated["o_expire"]
     )
-    assert len(loads) == 2 * int(outdated["o_expire"])
-    for started, finished in zip(loads[::2], loads[1::2]):
-        assert started == ("Loading", finished[1]) and finished[0] == "Finished loading"
 
     # The parts are removed right after the load, not by the next periodic run of the cleanup thread.
     wait_log_time("o_cleanup", "Loaded .* outdated data parts")
@@ -396,6 +400,10 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     # A query that waits for the parts starts the load at once.
     node.query("SYSTEM WAIT LOADING PARTS o_wait", timeout=120)
     assert outdated_parts("o_wait") == outdated["o_wait"]
+    # It does not load them one at a time.
+    assert part_loads("o_wait") != ["Loading", "Finished loading"] * int(
+        outdated["o_wait"]
+    )
 
     # CHECK of an active part does not need the outdated ones, CHECK of an outdated part loads them.
     active_part = node.query(
