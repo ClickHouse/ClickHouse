@@ -12,6 +12,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/HashUtils.h>
+#include <Analyzer/traverseQueryTree.h>
 
 #include <Core/Settings.h>
 
@@ -597,18 +598,28 @@ void bruteForce(
     }
 }
 
-/// The columns of the expressions that have a value in the rows added by `WITH FILL`: the sort keys and the `INTERPOLATE` targets.
-std::unordered_set<std::string> getFilledColumnNames(const QueryNode & query_node)
+/// The columns of `table_expression` in the expressions that have a value in the rows added by `WITH FILL`:
+/// the sort keys and the `INTERPOLATE` targets.
+std::unordered_set<std::string> getFilledColumnNames(const QueryNode & query_node, const TableExpressionNodePtr & table_expression)
 {
     std::unordered_set<std::string> column_names;
-    ColumnNameCollectorVisitor column_name_collector{column_names, nullptr};
+    const auto collect = [&](const QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        const auto column_source = column_node->getColumnSourceOrNull();
+        if (column_source && column_source->isEqual(*table_expression))
+            column_names.insert(column_node->getColumnName());
+    };
 
     for (const auto & node : query_node.getOrderBy().getNodes())
-        column_name_collector.visit(node->as<const SortNode &>().getExpression());
+        traverseQueryTree(node->as<const SortNode &>().getExpression(), Everything{}, collect);
 
     if (query_node.hasInterpolate())
         for (const auto & node : query_node.getInterpolate()->as<const ListNode &>().getNodes())
-            column_name_collector.visit(node->as<const InterpolateNode &>().getExpression());
+            traverseQueryTree(node->as<const InterpolateNode &>().getExpression(), Everything{}, collect);
 
     return column_names;
 }
@@ -713,7 +724,7 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
         auto projection_node_to_component = query_node_to_component;
         if (std::ranges::any_of(query_node.getOrderBy().getNodes(), [](const auto & node) { return node->template as<const SortNode &>().withFill(); }))
         {
-            const auto filled_column_names = getFilledColumnNames(query_node);
+            const auto filled_column_names = getFilledColumnNames(query_node, table_expression);
             const auto can_be_filled = [&](const QueryTreeNodePtr & node)
             {
                 std::unordered_set<std::string> names;

@@ -83,6 +83,8 @@ SET convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 
 SELECT 'constraint substitution, sort key';
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL) WHERE explain LIKE '%column_name: b,%';
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT t2.a AS x FROM t_with_fill_substitute AS t1, t_with_fill_substitute AS t2 WHERE t2.k < 100 ORDER BY t1.a WITH FILL)
+WHERE explain LIKE '%column_name: b,%';
 SELECT a AS x, a AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9;
 SELECT c AS x, c + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY 1 WITH FILL FROM 5 TO 9, y;
 SELECT a + 1 AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 6 TO 10;
@@ -96,7 +98,8 @@ SELECT t1.a AS x, t2.a AS y FROM t_with_fill_substitute AS t1, t_with_fill_subst
 SELECT 'constraint substitution, the selected column and the sort key become equal later';
 SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY if(1, a, a) WITH FILL FROM 5 TO 9;
 SELECT if(1, a, a) AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WITH FILL FROM 5 TO 9;
-SELECT sum(if(a > 5, 1, 0)) AS x FROM t_with_fill_substitute WHERE k < 100 GROUP BY k ORDER BY countIf(a > 5) WITH FILL FROM 0 TO 3;
+SELECT sum(if(a > 5, 1, 0)) AS x FROM t_with_fill_substitute WHERE k < 100 GROUP BY k ORDER BY countIf(a > 5) WITH FILL FROM 0 TO 3
+SETTINGS optimize_rewrite_sum_if_to_count_if = 1;
 
 SELECT 'constraint substitution, GROUP BY key that is not selected';
 SELECT max(k) AS m, max(a) AS x FROM t_with_fill_substitute WHERE a < 100 GROUP BY a ORDER BY a WITH FILL FROM 5 TO 9;
