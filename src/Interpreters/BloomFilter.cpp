@@ -246,22 +246,17 @@ bool BloomFilter::findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed
 
 bool BloomFilter::findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, std::span<const UInt64> hash_seeds) const
 {
-    static constexpr size_t block_size = 64;
-    static constexpr size_t min_hashes_for_blocks = 32;
+    /// Chosen by a benchmark of 8, 16, 32, 64 and 128. Smaller blocks are slower for many hashes. Larger blocks are not much faster,
+    /// but leave a longer tail and do more unnecessary work if one of the first hashes is found.
+    static constexpr size_t block_size = 32;
 
-    /// Stops at the first bit that is not set. The first hashes are always checked like this, because often one of them is found.
-    const size_t num_checked_one_by_one = hashes_to_find.size() < min_hashes_for_blocks ? hashes_to_find.size() : 4;
-    for (const UInt64 hash : hashes_to_find.first(num_checked_one_by_one))
-        if (std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); }))
-            return true;
-
-    /// Whether a bit is set is unpredictable, so there is no branch on it for many hashes: one seed is checked for all hashes of
-    /// a block, then the next seed for the remaining ones.
+    /// Whether a bit is set is unpredictable, so there is no branch on it: one seed is checked for all hashes of a block, then
+    /// the next seed for the hashes that are still possible.
     std::array<UInt64, block_size> remaining; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    for (size_t offset = num_checked_one_by_one; offset < hashes_to_find.size(); offset += block_size)
+    while (hashes_to_find.size() >= block_size)
     {
-        size_t num_remaining = std::min(block_size, hashes_to_find.size() - offset);
-        const UInt64 * candidates = hashes_to_find.data() + offset;
+        size_t num_remaining = block_size;
+        const UInt64 * candidates = hashes_to_find.data();
         for (const UInt64 hash_seed : hash_seeds)
         {
             size_t num_found = 0;
@@ -278,8 +273,14 @@ bool BloomFilter::findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, s
         }
         if (num_remaining != 0)
             return true;
+        hashes_to_find = hashes_to_find.subspan(block_size);
     }
-    return false;
+
+    /// The tail is checked one by one.
+    return std::ranges::any_of(hashes_to_find, [&](UInt64 hash)
+    {
+        return std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); });
+    });
 }
 
 DataTypePtr BloomFilter::getPrimitiveType(const DataTypePtr & data_type)
