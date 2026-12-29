@@ -54,6 +54,7 @@ protected:
     void resetParser() override;
     bool isGarbageAfterField(size_t index, ReadBuffer::Position pos) override;
     void setReadBuffer(ReadBuffer & in_) override;
+    void switchReadBuffer(ReadBuffer & in_) override;
     void readPrefix() override;
     bool supportsCustomSerializations() const override { return true; }
     void setSerializationHints(const SerializationInfoByName & hints) override;

@@ -76,6 +76,7 @@ void TabSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
     buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
+    format_reader->resetState();
 }
 
 void TabSeparatedRowInputFormat::resetReadBuffer()
@@ -394,7 +395,6 @@ void TabSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
-    first_row = true;
 }
 
 bool TabSeparatedFormatReader::checkForSuffix()

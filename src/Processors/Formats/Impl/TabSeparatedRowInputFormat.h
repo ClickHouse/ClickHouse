@@ -94,6 +94,7 @@ public:
     }
 
     void setReadBuffer(ReadBuffer & in_) override;
+    void resetState() { first_row = true; }
 
     bool checkForSuffix() override;
     bool checkForEndOfRow() override;

@@ -50,8 +50,10 @@ private:
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
     bool isGarbageAfterField(size_t after_col_idx, ReadBuffer::Position pos) override;
+    void switchReadBuffer(ReadBuffer & in_) override;
 
-    std::unique_ptr<PeekableReadBuffer> buf;
+    std::unique_ptr<PeekableReadBuffer> owned_buf;
+    PeekableReadBuffer * buf;
     const DataTypes data_types;
 
     FormatSettings settings;
@@ -91,7 +93,8 @@ public:
     ReturnType tryReadPrefixOrSuffix(size_t & input_part_beg, size_t input_part_end);
     bool checkForSuffix();
 
-    void setReadBuffer(PeekableReadBuffer & buf_) { buf = &buf_; row_num = 0; }
+    void setReadBuffer(PeekableReadBuffer & buf_) { switchReadBuffer(buf_); row_num = 0; }
+    void switchReadBuffer(PeekableReadBuffer & buf_) { buf = &buf_; }
 
     void skipDelimiter(size_t index);
     void skipRowEndDelimiter();

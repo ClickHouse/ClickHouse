@@ -88,6 +88,7 @@ public:
     [[nodiscard]] EscapingRule getEscapingRule() const override { return format_settings.custom.escaping_rule; }
 
     void setReadBuffer(ReadBuffer & in_) override;
+    void resetState();
 
 private:
     enum class ReadFieldMode : uint8_t

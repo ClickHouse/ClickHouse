@@ -554,6 +554,13 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMW
     format_reader->setReadBuffer(*in);
 }
 
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::switchReadBuffer(ReadBuffer & in_)
+{
+    in = &in_;
+    format_reader->setReadBuffer(in_);
+}
+
 std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "The format has no reader of batches of rows");
