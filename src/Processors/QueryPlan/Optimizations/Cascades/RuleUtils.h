@@ -19,6 +19,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+class JoinStepLogical;
 class Memo;
 class ReadFromMergeTree;
 struct DistributionDescription;
@@ -88,6 +89,7 @@ const StorageLayouts & getDeliveredStorageLayouts(Memo & memo, GroupId group_id)
 
 /// Pairs (column of the left input, column of the right input) that a join compares for equality with no cast.
 using JoinEqualities = VectorWithMemoryTracking<std::pair<String, String>>;
+JoinEqualities getJoinEqualities(const JoinStepLogical & join_step);
 
 /// The layout by key ranges of a join whose two inputs are divided at the same borders. Its arguments are the
 /// first key columns that `equalities` connect, column by column, under their names from the preserved sides
@@ -125,7 +127,7 @@ GroupExpressionPtr tryMakePartitionedReadVariant(
 /// Clones a read with its marks put into `distribution.node_count` buckets at the borders of the key range
 /// function of `distribution`, and wraps it into a physical expression that delivers `distribution`.
 /// Returns nullptr when the required columns are not the first key columns of the table, or when the read
-/// cannot be split this way (nothing to read, an unsupported feature).
+/// cannot be split this way (`FINAL`, a masking policy, an unsupported feature).
 GroupExpressionPtr tryMakeKeyRangeReadVariant(const GroupExpressionPtr & expression, const DistributionDescription & distribution);
 
 /// Clones a plan step and returns it as its concrete type; throws if the clone has another type.

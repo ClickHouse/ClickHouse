@@ -109,9 +109,6 @@ struct StorageLayout
 
     [[nodiscard]] const KeyRangeReads * tryGetKeyRangeReads() const { return std::get_if<KeyRangeReads>(&source); }
 
-    /// Keeps only the first `count` arguments. Returns false when the layout cannot be used with only these.
-    [[nodiscard]] bool keepFirstArguments(size_t count);
-
     /// Replaces the names of each argument by `rename(names)`. The arguments from the first one that gets no
     /// names are lost. Returns false when the layout cannot be used without them.
     template <typename Rename>
@@ -127,6 +124,10 @@ struct StorageLayout
         }
         return keepFirstArguments(count);
     }
+
+private:
+    /// Keeps only the first `count` arguments. Returns false when the layout cannot be used with only these.
+    [[nodiscard]] bool keepFirstArguments(size_t count);
 };
 
 using StorageLayouts = VectorWithMemoryTracking<StorageLayout>;

@@ -1,0 +1,59 @@
+-- 1. the filter selects no parts of the left table
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by keyRanges(#0; 3 borders)) )
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              Filter ((WHERE + Change column names to column identifiers))
+                ReadFromMergeTree (RangePartitionedRead default.t_range_other_a)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (RangePartitionedRead default.t_range_other_b)
+10000	495000	10000
+10000	495000	10000
+-- 2. the filter selects no parts of the right table
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by keyRanges(#0; 3 borders)) )
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (RangePartitionedRead default.t_range_other_a)
+            Expression (((Change column names to column identifiers + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
+              ReadFromMergeTree (RangePartitionedRead default.t_range_other_b)
+8000	31996000	0
+8000	31996000	0
+-- 3. a read with FINAL refuses the borders of the other table
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression (Before GROUP BY)
+                  JoinLogical (Broadcast HashJoin )
+                    Expression (Change column names to column identifiers)
+                      ReadFromMergeTree (ParallelRead default.t_range_other_final)
+                    Expression (Change column names to column identifiers)
+                      ReadFromMergeTree (ReplicatedRead default.t_range_other_b)
+7000	10000	38496500	44995000
+7000	10000	38496500	44995000
+-- 4. a table with a descending key and a table with an ascending key refuse the borders of each other
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression (Before GROUP BY)
+              JoinLogical (Broadcast HashJoin )
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (RangePartitionedRead default.t_range_other_desc)
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (ReplicatedRead default.t_range_other_b)
+6000	9000	29997000	46495500
+6000	9000	29997000	46495500

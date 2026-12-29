@@ -87,8 +87,7 @@ bool joinPreservesRightSide(JoinKind kind)
     return kind == JoinKind::Inner || kind == JoinKind::Right || kind == JoinKind::Cross || kind == JoinKind::Comma;
 }
 
-/// The pairs (left column, right column) that the join compares for equality with no cast.
-static JoinEqualities getJoinEqualities(const JoinStepLogical & join_step)
+JoinEqualities getJoinEqualities(const JoinStepLogical & join_step)
 {
     JoinEqualities equalities;
     for (const auto & predicate : join_step.getJoinOperator().expression)
@@ -222,6 +221,15 @@ static StorageLayouts getJoinStorageLayouts(
     return result;
 }
 
+/// Whether the read can return only the rows of given ranges of its key.
+static bool canBeDividedByKeyRanges(const ReadFromMergeTree & read_step)
+{
+    /// The borders divide the stored key values, but the query sees and compares the masked ones. A `FINAL` read
+    /// has its own key ranges (see `ReadFromMergeTree::setupDistributedReadBuckets`).
+    return !read_step.isQueryWithFinal() && read_step.supportsBucketedRead()
+        && !read_step.getMergeTreeData().hasEnabledMaskingPolicies(read_step.getContext());
+}
+
 static StorageLayouts getReadStorageLayouts(const ReadFromMergeTree & read_step, GroupId group_id, const OptimizerContext & context)
 {
     const auto & metadata = read_step.getStorageMetadata();
@@ -229,10 +237,7 @@ static StorageLayouts getReadStorageLayouts(const ReadFromMergeTree & read_step,
     if (context.distributed_plan_use_partition_key_layout)
         layouts = getPartitionLayouts(metadata->getPartitionKey());
 
-    /// The borders divide the stored key values, but the query sees and compares the masked ones. A `FINAL` read
-    /// has its own key ranges (see `ReadFromMergeTree::setupDistributedReadBuckets`).
-    if (context.distributed_plan_use_primary_key_range_layout && !read_step.isQueryWithFinal() && read_step.supportsBucketedRead()
-        && !read_step.getMergeTreeData().hasEnabledMaskingPolicies(read_step.getContext()))
+    if (context.distributed_plan_use_primary_key_range_layout && canBeDividedByKeyRanges(read_step))
     {
         auto layout = tryGetKeyRangeLayout(metadata->getPrimaryKey(), metadata->getSortingKey(), *read_step.getOutputHeader(), group_id);
         if (layout)
@@ -448,6 +453,10 @@ GroupExpressionPtr tryMakePartitionedReadVariant(
 GroupExpressionPtr tryMakeKeyRangeReadVariant(const GroupExpressionPtr & expression, const DistributionDescription & distribution)
 {
     const auto * read_step = typeid_cast<const ReadFromMergeTree *>(expression->getQueryPlanStep());
+
+    /// The borders can come from the reads of other tables only, so this read may offer no layout by key ranges itself.
+    if (!canBeDividedByKeyRanges(*read_step))
+        return nullptr;
 
     /// The required columns must be the first key columns of this table, with the types and the direction of the function.
     const auto & metadata = read_step->getStorageMetadata();

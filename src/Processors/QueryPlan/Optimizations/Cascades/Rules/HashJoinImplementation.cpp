@@ -533,14 +533,7 @@ void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsFromInput(size
 /// inputs and requires it from both.
 void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsByKeyRanges(size_t node_count)
 {
-    /// A key that is cast before the comparison has another value than the one the table is sorted by.
-    JoinEqualities equalities;
-    for (const auto & key : equi_keys)
-    {
-        if (key.hash_type_name.empty())
-            equalities.emplace_back(key.left, key.right);
-    }
-
+    const auto equalities = getJoinEqualities(join_step);
     for (const auto & left_layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
     {
         for (const auto & right_layout : getDeliveredStorageLayouts(memo, expression->inputs[1].group_id))

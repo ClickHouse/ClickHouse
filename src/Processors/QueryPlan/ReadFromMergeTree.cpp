@@ -8839,14 +8839,19 @@ size_t ReadFromMergeTree::setupDistributedReadBucketsByKeyRanges(
     }
 
     auto analysis = getOrCreateAnalyzedResult();
-    if (!analysis || analysis->parts_with_ranges.empty())
+    if (!analysis)
         return 0;
 
-    auto layers = splitPartsRangesByBorders(analysis->parts_with_ranges, borders, in_reverse_order);
-    if (layers.empty())
-        return 0;
+    VectorWithMemoryTracking<RangesInDataParts> layers;
+    if (!analysis->parts_with_ranges.empty())
+    {
+        layers = splitPartsRangesByBorders(analysis->parts_with_ranges, borders, in_reverse_order);
+        if (layers.empty())
+            return 0;
+    }
 
-    /// A bucket above the last border stays empty: the count must be `target_buckets` in every table of the join.
+    /// A bucket above the last border stays empty, and all buckets do when no parts are selected: the count must be
+    /// `target_buckets` in every table of the join.
     VectorWithMemoryTracking<DistributedReadBucket> buckets(target_buckets);
     for (size_t i = 0; i < layers.size(); ++i)
         buckets[i] = {layers[i].getDescriptions(), /*has_borders=*/ true, borders, i};
