@@ -14,11 +14,9 @@ k	3	150000
 149999	[0,1]
 149998	[0]
 149996	[0,1]
-k	3	150000
 --- a query without the filter writes the columns, and the TopN query reads them
 150000	449994	150000
 arr	3	150000
-k	3	150000
 v	3	150000
 149999	[0,1]
 149998	[0]
