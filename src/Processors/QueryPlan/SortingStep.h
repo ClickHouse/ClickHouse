@@ -4,6 +4,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -209,7 +210,7 @@ public:
     void setInputStreamsAreConsecutiveRanges(bool value) { input_streams_are_consecutive_ranges = value; }
 
     void updateLimitByHint(
-        Names limit_by_columns_,
+        const Names & limit_by_columns_,
         UInt64 limit_by_length_,
         UInt64 limit_by_offset_,
         UInt64 limit_by_outer_limit_,
@@ -319,7 +320,8 @@ private:
     Settings sort_settings;
 
     /// See `pushLimitByIntoSort`. Empty means no hint.
-    Names limit_by_columns;
+    /// Positions in the input header.
+    ColumnNumbers limit_by_columns;
     UInt64 limit_by_group_length = 0;
     UInt64 limit_by_group_offset = 0;
     UInt64 limit_by_outer_limit = 0;

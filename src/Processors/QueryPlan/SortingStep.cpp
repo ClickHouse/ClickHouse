@@ -314,6 +314,7 @@ void SortingStep::updateOutputHeader()
     /// The output header is still the previous input header here.
     for (auto * description : {&prefix_description, &result_description, &partition_by_description})
         *description = Description(description->getNamed(*output_header), getHeader());
+    limit_by_columns = rebindColumnPositions(limit_by_columns, *output_header, getHeader());
 
     output_header = input_headers.front();
 }
@@ -344,8 +345,7 @@ VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNe
 UnorderedSetWithMemoryTracking<size_t> SortingStep::getReadPositions() const
 {
     UnorderedSetWithMemoryTracking<size_t> read_positions;
-    for (const auto & name : limit_by_columns)
-        read_positions.insert(getHeader().getPositionByName(name));
+    read_positions.insert(limit_by_columns.begin(), limit_by_columns.end());
     for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
         for (const auto & column : description->columns)
             read_positions.insert(column.column_number);
@@ -376,13 +376,13 @@ SortingStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unne
 }
 
 void SortingStep::updateLimitByHint(
-    Names limit_by_columns_,
+    const Names & limit_by_columns_,
     UInt64 limit_by_length_,
     UInt64 limit_by_offset_,
     UInt64 limit_by_outer_limit_,
     bool limit_by_always_read_till_end_)
 {
-    limit_by_columns = std::move(limit_by_columns_);
+    limit_by_columns = bindColumnNames(limit_by_columns_, getHeader());
     limit_by_group_length = limit_by_length_ + limit_by_offset_;
     limit_by_group_offset = limit_by_offset_;
     limit_by_outer_limit = limit_by_outer_limit_;
@@ -394,12 +394,13 @@ void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline)
     if (limit_by_columns.empty() || pipeline.getNumStreams() <= 1)
         return;
 
-    const size_t prefix_size = getCollationAwareSortPrefixInColumns(getSortDescription(), limit_by_columns, getHeader()).size();
-    if (prefix_size != limit_by_columns.size())
+    /// A repeated column is once in the prefix, so the prefix can differ from the first columns of the description.
+    const auto sort_prefix = bindSortDescription(
+        getCollationAwareSortPrefixInColumns(
+            getSortDescription(), getNamesByPositions(limit_by_columns, getHeader()), getHeader()),
+        getHeader());
+    if (sort_prefix.size() != limit_by_columns.size())
         return;
-
-    auto sort_prefix = result_description.columns;
-    sort_prefix.resize(prefix_size);
 
     pipeline.addSimpleTransform(
         [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -937,7 +938,7 @@ void SortingStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Per-stream LIMIT BY columns: ";
 
         bool first = true;
-        for (const auto & column : limit_by_columns)
+        for (const auto & column : getNamesByPositions(limit_by_columns, getHeader()))
         {
             if (!first)
                 settings.out << ", ";
@@ -975,7 +976,7 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
     if (!limit_by_columns.empty() && !(type == Type::FinishSorting && prefix_description.columns.size() < result_description.columns.size()))
     {
         auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & column : limit_by_columns)
+        for (const auto & column : getNamesByPositions(limit_by_columns, getHeader()))
             columns_array->add(column);
 
         map.add("Per-stream LIMIT BY Columns", std::move(columns_array));

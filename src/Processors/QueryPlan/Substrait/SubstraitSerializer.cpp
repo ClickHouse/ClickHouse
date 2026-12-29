@@ -787,10 +787,8 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
     VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
-    const auto & input_header = *distinct.getInputHeaders().front();
-    for (const auto & name : distinct.getColumnNames())
-        if (const auto position = input_header.findPositionByName(name))
-            is_covered[*position] = true;
+    for (const auto position : distinct.getColumnPositions())
+        is_covered.at(position) = true;
     for (size_t i = 0; i < child.schema.size(); ++i)
         if (!is_covered[i])
             return blocked(fmt::format("DISTINCT does not cover column {}", child.schema[i].name));
