@@ -2475,33 +2475,6 @@ static NameToNameVector collectFilesForRenames(
             });
         }
     };
-
-    /// Streams can vanish after MODIFY COLUMN LowCardinality -> String or a CLEAR recomputing a dynamic MATERIALIZED dependent.
-    auto remove_streams_not_in_new_part = [&](const Names & column_names)
-    {
-        auto old_streams = getStreamCounts(source_part, source_part->checksums, column_names);
-        auto new_streams = getStreamCounts(new_part, source_part->checksums, column_names);
-
-        for (const auto & [old_stream, _] : old_streams)
-        {
-            if (new_streams.contains(old_stream))
-                continue;
-
-            /// Every such command walks all streams of the source part, so with several of them
-            /// the count of a stream can already have reached zero (and the stream been removed)
-            /// on behalf of an earlier command. Do not decrement it below zero.
-            auto stream_it = stream_counts.find(old_stream);
-            if (stream_it == stream_counts.end() || stream_it->second == 0)
-                continue;
-
-            --stream_it->second;
-            if (stream_it->second == 0)
-            {
-                add_rename(old_stream + ".bin", "");
-                add_rename(old_stream + mrk_extension, "");
-            }
-        }
-    };
     NameSet columns_renamed_to_not_stored;
 
     /// Files owned by the indices that survive this mutation. `metadata_snapshot` is already the
@@ -2544,17 +2517,6 @@ static NameToNameVector collectFilesForRenames(
             }
         }
     }
-
-    /// The streams of a renamed column are moved or removed by its RENAME_COLUMN entry.
-    UnorderedSetWithMemoryTracking<String> renamed_columns;
-    for (const auto & command : commands_for_renames)
-        if (command.type == MutationCommand::Type::RENAME_COLUMN)
-            renamed_columns.insert(command.column_name);
-
-    Names updated_columns_not_renamed;
-    for (const auto & name : updated_header.getNames())
-        if (!renamed_columns.contains(name))
-            updated_columns_not_renamed.push_back(name);
 
     const auto new_part_column_names = new_part->getColumns().getNameSet();
 
@@ -2602,8 +2564,6 @@ static NameToNameVector collectFilesForRenames(
             if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 remove_column_streams(command.column_name);
-                if (command.clear)
-                    remove_streams_not_in_new_part(updated_columns_not_renamed);
             }
             else if (command.type == MutationCommand::Type::RENAME_COLUMN)
             {
@@ -2691,7 +2651,31 @@ static NameToNameVector collectFilesForRenames(
             }
             else if (command.type == MutationCommand::Type::UPDATE || command.type == MutationCommand::Type::READ_COLUMN || command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
-                remove_streams_not_in_new_part(source_part->getColumns().getNames());
+                /// Remove files for streams that exist in source_part,
+                /// but were removed in new_part by MODIFY COLUMN or MATERIALIZE COLUMN from
+                /// type with higher number of streams (e.g. LowCardinality -> String).
+                auto old_streams = getStreamCounts(source_part, source_part->checksums, source_part->getColumns().getNames());
+                auto new_streams = getStreamCounts(new_part, source_part->checksums, source_part->getColumns().getNames());
+
+                for (const auto & [old_stream, _] : old_streams)
+                {
+                    if (new_streams.contains(old_stream))
+                        continue;
+
+                    /// Every such command walks all streams of the source part, so with several of them
+                    /// the count of a stream can already have reached zero (and the stream been removed)
+                    /// on behalf of an earlier command. Do not decrement it below zero.
+                    auto stream_it = stream_counts.find(old_stream);
+                    if (stream_it == stream_counts.end() || stream_it->second == 0)
+                        continue;
+
+                    --stream_it->second;
+                    if (stream_it->second == 0)
+                    {
+                        add_rename(old_stream + ".bin", "");
+                        add_rename(old_stream + mrk_extension, "");
+                    }
+                }
             }
         }
     }
