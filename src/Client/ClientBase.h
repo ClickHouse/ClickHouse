@@ -123,7 +123,7 @@ protected:
     /// So the output is what `std::cout` gave on a terminal and `std::cerr` gave everywhere.
     ///
     /// So a complete message is never left in these buffers: not when something is written to the same descriptor
-    /// or to the same terminal through another buffer (`std_out` for the results, `tty_buf` for the progress,
+    /// or to the same terminal through another buffer (`result_buf` for the results, `tty_buf` for the progress,
     /// `out_logs_buf` for the server logs), not when the client waits for input, and not when the process exits
     /// in a way that does not destroy the client (`exit`, `_exit`, a signal). The output appears in the order
     /// in which it was written, whether the descriptors are a terminal, a pipe or a file.
@@ -134,6 +134,7 @@ protected:
     ///
     /// They are the first members, so that they are destroyed last: destructors of other members write to them.
     /// Mutable: writing a message does not change the state of the client, and `const` methods report errors too.
+    QueryInterruptHandler query_interrupt_handler; /// Before the buffers, which use it.
     mutable MessageWriteBuffer output_stream;
     mutable MessageWriteBuffer error_stream;
 
@@ -194,6 +195,9 @@ protected:
     /// been delivered yet.
     void resynchronizeConnectionAfterError();
 
+    /// The current exception as `client_exception`: its message and code, still remote if it came from the server.
+    std::unique_ptr<Exception> getCurrentExceptionForClient() const;
+
     /// Start a query exchange: arm `connection_needs_resynchronization` for its duration and run
     /// `send_query` (a `sendQuery` call on the shared connection). If the call fails before the
     /// first byte of the query packet has been written, the flag is disarmed again: the protocol
@@ -226,7 +230,7 @@ protected:
         // to handle INSERT w/o async_insert
         size_t insert_query_without_data_length = 0);
 
-    static void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
+    void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
     virtual void setupSignalHandler() = 0;
 
     ASTPtr parseQuery(const char *& pos, const char * end, bool allow_multi_statements) const;
@@ -543,7 +547,9 @@ private:
     bool receiveSampleBlock(Block & out, ColumnsDescription & columns_description, ASTPtr parsed_query, bool wait_for_timezone_update);
     bool receiveEndOfQueryForInsert(ASTPtr parsed_query);
     void cancelQuery();
-    bool sendCancel(std::exception_ptr exception_ptr = nullptr);
+    bool discardInterruptedOutput();
+    void finalizeOutput(auto & output);
+    bool sendCancel(const std::exception_ptr & exception_ptr = nullptr);
 
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
@@ -595,30 +601,6 @@ private:
     bool processHelpCommand(const String & word);
 
 protected:
-
-    class QueryInterruptHandler : private boost::noncopyable
-    {
-    public:
-        /// Store how much interrupt signals can be before stopping the query
-        /// by default stop after the first interrupt signal.
-        void start(Int32 signals_before_stop = 1) { exit_after_signals.store(signals_before_stop); }
-
-        /// Set value not greater then 0 to mark the query as stopped.
-        void stop() { exit_after_signals.store(0); }
-
-        /// Return true if the query was stopped.
-        /// Query was stopped if it received at least "signals_before_stop" interrupt signals.
-        bool tryStop() { return exit_after_signals.fetch_sub(1) <= 0; }
-        bool cancelled() { return exit_after_signals.load() <= 0; }
-
-        /// Return how much interrupt signals remain before stop.
-        Int32 cancelled_status() { return exit_after_signals.load(); }
-
-    private:
-        std::atomic<Int32> exit_after_signals = 0;
-    };
-
-    QueryInterruptHandler query_interrupt_handler;
 
     static bool isSyncInsertWithData(const ASTInsertQuery & insert_query, const ContextPtr & context);
     bool processMultiQueryFromFile(const String & file_name);
@@ -725,14 +707,16 @@ protected:
     /// The reader of the console output went away (a write to it failed with `EPIPE`), as in
     /// `clickhouse-client -q '...' | head -1`. Then the client stops quietly, without an error
     /// message and with a zero exit code. Set from the thread that writes the output.
-    /// Declared before `std_out`, which references it.
+    /// Declared before `std_out` and `result_buf`, which reference it.
     std::atomic<bool> stdout_is_broken = false;
-    /// Console output.
+    /// Console output, except for the result.
     std::unique_ptr<WriteBuffer> std_out;
     std::unique_ptr<ShellCommand> pager_cmd;
 
     /// Set when a buffer the query output ends in (`std_out_wrapper`, the `INTO OUTFILE` file) is canceled.
     std::atomic<bool> output_buffer_canceled = false;
+    /// The result, to the console or to the pager. It is created for each query, because Ctrl+C cancels it.
+    std::unique_ptr<WriteBuffer> result_buf;
     /// Wrapper for hooking into the flush event.
     std::unique_ptr<WriteBuffer> std_out_wrapper;
 
@@ -745,6 +729,8 @@ protected:
     String server_logs_file;
     std::unique_ptr<InternalTextLogs> logs_out_stream;
 
+    /// `/dev/tty`, if `tty_buf` writes to it and not to a standard stream.
+    std::unique_ptr<WriteBufferFromFile> tty_file;
     /// /dev/tty if accessible or the standard error stream - for progress bar.
     /// But running embedded into server, we write the progress to given tty file dexcriptor.
     /// We prefer to output progress bar directly to tty to allow user to redirect stdout and stderr and still get the progress indication.
