@@ -35,3 +35,5 @@ SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$5,6,7$$) SETTIN
 
 SELECT 'tuple in one field';
 SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$"(5,6)",7$$) SETTINGS input_format_csv_deserialize_separate_columns_into_tuple = 0;
+SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$"(5,6)",7$$); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$foo,7$$); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
