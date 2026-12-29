@@ -61,10 +61,10 @@ $MY_CLICKHOUSE_CLIENT --query "SELECT * FROM file('$filename', LineAsString) FOR
 
 $MY_CLICKHOUSE_CLIENT --query "
     SELECT count() FROM t_insert_mem;
-    -- sipHash64(*) reads all 250 columns of the sparse wide table. With the default max_threads this
-    -- borrows many distributed cache connections at once and can exhaust a single cache service's pool,
-    -- which starves parallel distributed cache tests. One thread keeps the concurrent demand bounded.
-    SELECT (SELECT sum(sipHash64(*)) FROM t_insert_mem) = (SELECT sum(sipHash64(*)) FROM t_reference) SETTINGS max_threads = 1;
+    -- sipHash64(*) reads all 250 columns of the sparse wide table, each column stream borrowing a
+    -- distributed cache connection; together they can exhaust a single cache service's pool and starve
+    -- parallel distributed cache tests. This integrity check does not need the cache, so bypass it.
+    SELECT (SELECT sum(sipHash64(*)) FROM t_insert_mem) = (SELECT sum(sipHash64(*)) FROM t_reference) SETTINGS force_read_through_distributed_cache = 0;
 
     SELECT serialization_kind, count() FROM system.parts_columns
     WHERE table = 't_insert_mem' AND database = '$CLICKHOUSE_DATABASE'
