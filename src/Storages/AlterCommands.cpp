@@ -1209,6 +1209,10 @@ void AlterCommand::apply(
                 bool was_expression_alias = was_alias
                     && column.default_desc.expression && !column.default_desc.expression->as<ASTIdentifier>();
 
+                /// Captured before the default is replaced below: restating the current type and default
+                /// (e.g. `MODIFY COLUMN b UInt64 COMMENT '...'`) does not redefine the column.
+                const ColumnDefault old_default = column.default_desc;
+
                 /// Restating the type is not a default decision, so the column keeps the default it
                 /// currently has. Removals are handled by the `to_remove` branches above.
                 if (default_expression)
@@ -1222,7 +1226,11 @@ void AlterCommand::apply(
                 /// This must run after the default is replaced above: a column turning
                 /// EPHEMERAL or ALIAS must not keep (or re-create) an implicit index,
                 /// and a column turning physical may gain one.
-                if (data_type || default_expression)
+                /// A command that only restates the current type and default changes neither what the
+                /// column reads nor what its implicit index (or the ones of the aliases over it) contains,
+                /// so the indices stay as they are.
+                const bool definition_unchanged = old_type->equals(*column.type) && old_default == column.default_desc;
+                if ((data_type || default_expression) && !definition_unchanged)
                 {
                     bool is_expression_alias = column.default_desc.kind == ColumnDefaultKind::Alias
                         && column.default_desc.expression && !column.default_desc.expression->as<ASTIdentifier>();
