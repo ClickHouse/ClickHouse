@@ -9,6 +9,9 @@ INSERT INTO fa SELECT number % 7, number FROM numbers(20);
 INSERT INTO fb SELECT number % 5 * 2, number FROM numbers(20);
 INSERT INTO fc SELECT number % 3 * 3, number FROM numbers(9);
 
+SELECT 'only count', count()
+FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOIN fc AS c ON a.id = c.id;
+
 SELECT 'left, inner', count(), sum(a.v), sum(b.v), sum(c.v)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOIN fc AS c ON a.id = c.id;
 
@@ -18,23 +21,23 @@ FROM fa AS a ASOF JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOI
 SELECT 'left, left', count(), sum(a.v), sum(b.v), sum(c.v)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 LEFT JOIN fc AS c ON a.id = c.id;
 
-SELECT 'parentheses', count()
+SELECT 'parentheses', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND (a.v >= b.v AND 1 = 2) INNER JOIN fc AS c ON a.id = c.id;
 
-SELECT 'comma join', count()
+SELECT 'comma join', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2, fc AS c;
 
-SELECT 'array join', count()
+SELECT 'array join', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 ARRAY JOIN [1, 2] AS x;
 
-SELECT 'two asof joins', count()
+SELECT 'two asof joins', count(), countIf(b.v > 0), countIf(c.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 ASOF LEFT JOIN fc AS c ON a.id = c.id AND a.v >= c.v AND 1 = 2;
 
-SELECT 'middle of four tables', count()
+SELECT 'middle of four tables', count(), countIf(b.v > 0)
 FROM fa AS a INNER JOIN fc AS c ON a.id = c.id ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2 INNER JOIN fc AS d ON a.id = d.id;
 
 WITH (x, y) -> (x >= y AND 1 = 2) AS f
-SELECT 'lambda', count()
+SELECT 'lambda', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND f(a.v, b.v) INNER JOIN fc AS c ON a.id = c.id;
 
 -- These conditions read columns and are still replaced by constants: the `OR` is always true, and `CAST` needs a constant type name.
