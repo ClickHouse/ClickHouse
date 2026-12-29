@@ -4595,7 +4595,7 @@ keys are dense numbers, and otherwise a hash table, which a large set splits int
 does not fit within `max_bytes_before_external_set`, it is written to disk, and the threads share that work too: each
 thread sorts its own keys before they are written. If the setting is turned off, every set is built on one thread.
 )", 0, \
-        {"26.12", false, true, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
+        {"27.1", false, true, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
     \
     DECLARE(UInt64, max_result_rows, 0, R"(
 Limits the number of rows in the result. Also checked for subqueries, and on remote servers when running parts of a distributed query.
