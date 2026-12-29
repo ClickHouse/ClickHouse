@@ -1019,62 +1019,88 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
     return db;
 }
 
+/// Moves the dependencies of the tables of the renamed databases to their new names.
+/// The tables they depend on keep their names.
+static void renameDatabasesInGraph(TablesDependencyGraph & graph, const DatabaseCatalog::DatabaseRenames & renames)
+{
+    std::vector<std::pair<StorageID, std::vector<StorageID>>> moved;
+    for (const auto & rename : renames)
+        for (const auto & table_name : rename.tables)
+            if (auto dependencies = graph.removeDependencies(StorageID{rename.old_name, table_name}, /* remove_isolated_tables= */ true); !dependencies.empty())
+                moved.emplace_back(StorageID{rename.new_name, table_name}, std::move(dependencies));
+
+    for (const auto & [table_id, dependencies] : moved)
+        graph.addDependencies(table_id, dependencies);
+}
+
 void DatabaseCatalog::updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database)
 {
+    renameDatabases({{old_name, new_name, tables_in_database}}, /* keep_source_view_dependencies= */ false);
+}
+
+void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies)
+{
+    chassert(!renames.empty());
+
+    /// The new database name of every renamed table by its old name.
+    std::unordered_map<QualifiedTableName, String> new_database_names;
+    for (const auto & rename : renames)
+        for (const auto & table_name : rename.tables)
+            new_database_names.emplace(QualifiedTableName{rename.old_name, table_name}, rename.new_name);
+
+    auto renamed = [&](const StorageID & table_id)
+    {
+        auto it = new_database_names.find(table_id.getQualifiedName());
+        return it == new_database_names.end() ? table_id : StorageID{it->second, table_id.table_name};
+    };
+
     std::lock_guard lock{databases_mutex};
 
     /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
     /// have added an edge to a table under the new name since the preflight check of the caller.
     /// Nothing is modified yet, so the exception leaves the catalog intact.
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_name, new_name, tables_in_database);
+    checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
 
-    chassert(!databases.contains(new_name));
-    auto it = databases.find(old_name);
-    chassert(it != databases.end());
-    auto db = it->second;
-    databases.erase(it);
-    databases.emplace(new_name, db);
-
-    auto datalake_it = databases_without_datalake_catalogs.find(old_name);
-    if (datalake_it != databases_without_datalake_catalogs.end())
+    /// All the old names are released before any new name is taken, so that the databases can swap names.
+    auto rename_in = [&](Databases & map)
     {
-        databases_without_datalake_catalogs.erase(datalake_it);
-        databases_without_datalake_catalogs.emplace(new_name, db);
-    }
+        std::vector<std::pair<String, DatabasePtr>> renamed_databases;
+        for (const auto & rename : renames)
+            if (auto node = map.extract(rename.old_name))
+                renamed_databases.emplace_back(rename.new_name, std::move(node.mapped()));
 
-    auto local_it = databases_without_remote.find(old_name);
-    if (local_it != databases_without_remote.end())
-    {
-        databases_without_remote.erase(local_it);
-        databases_without_remote.emplace(new_name, db);
-    }
-
-    for (const auto & table_name : tables_in_database)
-    {
-        auto removed_ref_deps = referential_dependencies.removeDependencies(StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-        auto removed_loading_deps = loading_dependencies.removeDependencies(StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-        referential_dependencies.addDependencies(StorageID{new_name, table_name}, removed_ref_deps);
-        loading_dependencies.addDependencies(StorageID{new_name, table_name}, removed_loading_deps);
-
-        /// `view_dependencies` is rewired in both directions: the table being renamed
-        /// may be a materialized view (incoming edges from its source) and/or a source
-        /// of materialized views (outgoing edges to its dependent MVs). Both sides must
-        /// be re-keyed under `new_name`, otherwise lookups by the new name fail and
-        /// inserts into the renamed source no longer reach its MVs.
-        auto tables_from = view_dependencies.getDependents(StorageID{old_name, table_name});
-        for (const auto & the_table_from : tables_from)
+        for (auto & [new_name, database] : renamed_databases)
         {
-            view_dependencies.removeDependency(the_table_from, StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(the_table_from, StorageID{new_name, table_name});
+            [[maybe_unused]] bool inserted = map.emplace(new_name, std::move(database)).second;
+            chassert(inserted);
         }
+    };
 
-        auto views_from = view_dependencies.getDependencies(StorageID{old_name, table_name});
-        for (const auto & view : views_from)
-        {
-            view_dependencies.removeDependency(StorageID{old_name, table_name}, view, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(StorageID{new_name, table_name}, view);
-        }
+    for (const auto & rename : renames)
+        chassert(databases.contains(rename.old_name));
+    rename_in(databases);
+    rename_in(databases_without_datalake_catalogs);
+    rename_in(databases_without_remote);
+
+    renameDatabasesInGraph(referential_dependencies, renames);
+    renameDatabasesInGraph(loading_dependencies, renames);
+
+    /// All the edges of the renamed tables are removed before any is added back, as the old and the new names overlap.
+    std::vector<std::pair<StorageID, StorageID>> view_edges;
+    for (const auto & [old_name, _] : new_database_names)
+    {
+        StorageID table_id{old_name};
+        for (const auto & source : view_dependencies.getDependents(table_id))
+            view_edges.emplace_back(source, table_id);
+        for (const auto & view : view_dependencies.getDependencies(table_id))
+            view_edges.emplace_back(table_id, view);
     }
+
+    for (const auto & [source, view] : view_edges)
+        view_dependencies.removeDependency(source, view, /* remove_isolated_tables= */ true);
+    /// The definition of a materialized view is not rewritten, so its source keeps the name it has in the definition.
+    for (const auto & [source, view] : view_edges)
+        addViewDependencyUnlocked(keep_source_view_dependencies ? source : renamed(source), renamed(view));
 }
 
 void DatabaseCatalog::updateMetadataFile(const String & database_name, const ASTPtr & create_query)
@@ -1565,6 +1591,15 @@ std::unique_lock<SharedMutex> DatabaseCatalog::getExclusiveDDLGuardForDatabase(c
     return std::unique_lock{getDatabaseGuard(database).database_ddl_mutex};
 }
 
+std::pair<std::unique_lock<SharedMutex>, std::unique_lock<SharedMutex>> DatabaseCatalog::getExclusiveDDLGuardsForDatabases(
+    const String & first_database, const String & second_database)
+{
+    std::unique_lock first_lock{getDatabaseGuard(first_database).database_ddl_mutex, std::defer_lock};
+    std::unique_lock second_lock{getDatabaseGuard(second_database).database_ddl_mutex, std::defer_lock};
+    std::lock(first_lock, second_lock);
+    return {std::move(first_lock), std::move(second_lock)};
+}
+
 std::unique_lock<SharedMutex> DatabaseCatalog::getLockForDropDatabase(const String & database)
 {
     return std::unique_lock{getDatabaseGuard(database).restart_replica_mutex};
@@ -1720,7 +1755,11 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
         auto full_path = elem.first;
         auto storage_id = elem.second.first;
         auto db_disk = elem.second.second;
-        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]() { this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path); });
+        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]()
+        {
+            this->addUUIDMapping(storage_id.uuid);
+            this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path);
+        });
     }
     runner.waitForAllToFinishAndRethrowFirstError();
 }
@@ -1751,18 +1790,18 @@ String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
 }
 
 void DatabaseCatalog::enqueueDroppedTableCleanup(
-    StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
+    const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
 {
     chassert(table_id.hasUUID());
     chassert(!table || table->getStorageID().uuid == table_id.uuid);
     chassert(dropped_metadata_path == getPathForDroppedMetadata(table_id));
+    chassert(hasUUIDMapping(table_id.uuid));
 
     /// Table was removed from database. Enqueue removal of its data from disk.
     time_t drop_time = 0;
     bool skip_disk_cleanup = false;
     if (table)
     {
-        chassert(hasUUIDMapping(table_id.uuid));
         drop_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         /// Do not postpone removal of in-memory tables
         ignore_delay = ignore_delay || !table->storesDataOnDisk();
@@ -1832,7 +1871,6 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
             LOG_WARNING(log, "Cannot parse metadata of partially dropped table {} from {}. Will remove metadata file and data directory. Garbage may be left in /store directory and ZooKeeper.", table_id.getNameForLogs(), dropped_metadata_path);
         }
 
-        addUUIDMapping(table_id.uuid);
         drop_time = db_disk->getLastModified(dropped_metadata_path).epochTime();
     }
 
@@ -1867,7 +1905,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         (*drop_task)->schedule();
 }
 
-void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> throw_if_cancelled)
+void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled)
 {
     auto database = getDatabase(table_id.database_name);
     auto db_disk = database->getDisk();
@@ -1910,6 +1948,10 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
+        if (!dropped_table.table)
+            throw Exception(ErrorCodes::UNKNOWN_TABLE,
+                "Table {} cannot be undropped because it could not be loaded",
+                dropped_table.table_id.getNameForLogs());
         /// Check the limit before moving the metadata file: a table that cannot be attached must
         /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
@@ -2005,7 +2047,10 @@ DatabaseCatalog::TablesMarkedAsDropped DatabaseCatalog::getTablesToDrop()
         {
             if (first_async_drop_in_queue == it)
                 ++first_async_drop_in_queue;
-            result.splice(result.end(), tables_marked_dropped, it++);
+            /// Advance before `splice`: after it, the iterator of the moved element belongs to `result`.
+            auto to_move = it;
+            ++it;
+            result.splice(result.end(), tables_marked_dropped, to_move);
         }
         else
             ++it;
@@ -2531,28 +2576,28 @@ void DatabaseCatalog::checkTablesCanBeExchangedWithNoCyclicDependencies(const St
 void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependencies(
     const String & old_database_name, const String & new_database_name, const Strings & tables_in_database)
 {
-    std::lock_guard lock{databases_mutex};
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_database_name, new_database_name, tables_in_database);
+    checkDatabasesCanBeRenamedWithNoCyclicDependencies({{old_database_name, new_database_name, tables_in_database}});
 }
 
-void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const
+void DatabaseCatalog::checkDatabasesCanBeRenamedWithNoCyclicDependencies(const DatabaseRenames & renames)
+{
+    std::lock_guard lock{databases_mutex};
+    checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
+}
+
+void DatabaseCatalog::checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(const DatabaseRenames & renames) const
 {
     auto check = [&](const TablesDependencyGraph & dependencies)
     {
         TablesDependencyGraph after_rename = dependencies;
-        for (const auto & table_name : tables_in_database)
-        {
-            auto old_dependencies = after_rename.removeDependencies(StorageID{old_database_name, table_name}, /* remove_isolated_tables= */ true);
-            after_rename.addDependencies(StorageID{new_database_name, table_name}, old_dependencies);
-        }
+        renameDatabasesInGraph(after_rename, renames);
 
         if (after_rename.hasCyclicDependencies())
             throw Exception(
                 ErrorCodes::INFINITE_LOOP,
                 "Cannot rename database {} to {}, because it will lead to cyclic dependencies: {}",
-                backQuoteIfNeed(old_database_name),
-                backQuoteIfNeed(new_database_name),
+                backQuoteIfNeed(renames.front().old_name),
+                backQuoteIfNeed(renames.front().new_name),
                 after_rename.describeCyclicDependencies());
     };
 
@@ -2731,7 +2776,8 @@ void DDLGuard::releaseTableLock() noexcept
 
     table_lock_removed = true;
     guards_lock.lock();
-    UInt32 counter = --it->second.counter;
+    --it->second.counter;
+    UInt32 counter = it->second.counter;
     if (table_lock.owns_lock())
         table_lock.unlock();
     if (counter == 0)
