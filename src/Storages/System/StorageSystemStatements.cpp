@@ -16,11 +16,11 @@ ColumnsDescription StorageSystemStatements::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the SQL statement."},
-        {"syntax", std::make_shared<DataTypeString>(), "The syntax of the statement."},
-        {"description", std::make_shared<DataTypeString>(), "A description of what the statement does, with usage examples."},
-        {"parent_name", std::make_shared<DataTypeString>(), "The name of the enclosing statement, e.g. SELECT for the WHERE clause. Empty for a top-level statement."},
-        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related statements."},
+        {"name", make_intrusive<DataTypeString>(), "The name of the SQL statement."},
+        {"syntax", make_intrusive<DataTypeString>(), "The syntax of the statement."},
+        {"description", make_intrusive<DataTypeString>(), "A description of what the statement does, with usage examples."},
+        {"parent_name", make_intrusive<DataTypeString>(), "The name of the enclosing statement, e.g. SELECT for the WHERE clause. Empty for a top-level statement."},
+        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related statements."},
     };
 }
 
@@ -32,15 +32,20 @@ void StorageSystemStatements::fillData(MutableColumns & res_columns, ContextPtr,
         for (const auto & [statement_name, documentation] : creator()->getDocumentation())
         {
             size_t i = 0;
-            res_columns[i++]->insert(statement_name);
-            res_columns[i++]->insert(documentation.syntaxAsString());
-            res_columns[i++]->insert(boost::algorithm::trim_copy(documentation.description));
-            res_columns[i++]->insert(documentation.parent);
+            res_columns[i]->insert(statement_name);
+            ++i;
+            res_columns[i]->insert(documentation.syntaxAsString());
+            ++i;
+            res_columns[i]->insert(boost::algorithm::trim_copy(documentation.description));
+            ++i;
+            res_columns[i]->insert(documentation.parent);
+            ++i;
 
             Array related;
             for (const auto & related_name : documentation.related)
                 related.push_back(related_name);
-            res_columns[i++]->insert(related);
+            res_columns[i]->insert(related);
+            ++i;
         }
     }
 }

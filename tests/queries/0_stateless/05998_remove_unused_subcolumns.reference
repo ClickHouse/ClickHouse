@@ -48,6 +48,10 @@ sorting and limit
 ['id','t.a']
 4
 3
+offset
+['id','t.a']
+1
+0
 two levels
 ['id','t.a']
 2

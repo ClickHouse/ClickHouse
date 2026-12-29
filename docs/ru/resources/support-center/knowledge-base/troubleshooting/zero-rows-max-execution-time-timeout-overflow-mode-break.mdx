@@ -1,0 +1,136 @@
+---
+title: 'Почему запрос возвращает ноль строк без ошибки, если задан max_execution_time?'
+sidebarTitle: 'Ноль строк при max_execution_time и break'
+slug: /resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break
+description: 'Запрос, остановленный по max_execution_time при timeout_overflow_mode = break, завершается без ошибки и может вернуть пустой результат. Как убедиться в этом с помощью system.query_log и устранить проблему.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings', 'System Tables']
+keywords: ['max_execution_time', 'timeout_overflow_mode', 'break', 'zero rows', 'empty result', 'OverflowBreak', 'query_log']
+---
+
+Если запрос выполняется дольше, чем позволяет [`max_execution_time`](/ru/reference/settings/session-settings/max-execution#max_execution_time), а для [`timeout_overflow_mode`](/ru/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode) задано значение `break`, ClickHouse останавливает запрос без ошибки и возвращает то, что успел получить к этому моменту. Запрос с агрегацией или сортировкой к этому моменту ещё ничего не выдал, поэтому результат оказывается пустым. Тот же запрос возвращает строки, если укладывается в лимит или выполняется в сеансе с более высоким лимитом либо с режимом по умолчанию `throw`, — поэтому поведение и выглядит непоследовательным.
+
+## Воспроизведение поведения {#reproduce-the-behaviour}
+
+В приведённом ниже запросе `sleepEachRow(0.3)` добавляет к обработке каждой строки 0.3 секунды, а `max_block_size = 1` помещает каждую строку в отдельный блок, поэтому выполнение запроса занимает около трёх секунд:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1;
+```
+
+```text
+10
+```
+
+При ограничении в одну секунду и режиме `break` запрос прерывается примерно через секунду. Он не возвращает ни одной строки и не сообщает об ошибке, хотя `count` без `GROUP BY` обычно всегда возвращает ровно одну строку:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+Агрегации нужны все входные данные, прежде чем она сможет вернуть первую строку, поэтому при остановке запроса возвращать нечего. Запросы с `ORDER BY` ведут себя так же. Запрос, который передаёт строки клиенту потоком по мере их чтения, возвращает строки, готовые до достижения лимита:
+
+```sql
+SELECT number
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+```text
+0
+1
+2
+```
+
+В обоих случаях результат оказывается неполным, но в ответе нет ничего, что сообщило бы об этом клиенту.
+
+## Проверка в журнале запросов {#confirm-it-in-the-query-log}
+
+[`system.query_log`](/ru/reference/system-tables/query_log) фиксирует настройки, изменённые для запроса, а также счётчик остановленных выполнений. Записи сохраняются с задержкой в несколько секунд; команда `SYSTEM FLUSH LOGS` записывает их немедленно.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query_duration_ms,
+    result_rows,
+    exception_code,
+    Settings['max_execution_time'] AS max_execution_time,
+    Settings['timeout_overflow_mode'] AS timeout_overflow_mode,
+    ProfileEvents['OverflowBreak'] AS overflow_break
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND Settings['timeout_overflow_mode'] = 'break'
+    AND ProfileEvents['OverflowBreak'] > 0
+ORDER BY event_time;
+```
+
+Для двух приведённых выше запросов результат будет следующим (длительность и точное значение счётчика могут немного отличаться от запуска к запуску):
+
+```text
+   ┌─query_duration_ms─┬─result_rows─┬─exception_code─┬─max_execution_time─┬─timeout_overflow_mode─┬─overflow_break─┐
+1. │              1212 │           0 │              0 │ 1                  │ break                 │              8 │
+2. │              1204 │           3 │              0 │ 1                  │ break                 │              8 │
+   └───────────────────┴─────────────┴────────────────┴────────────────────┴───────────────────────┴────────────────┘
+```
+
+Запрос, остановленный по ограничению времени в режиме `break`, можно распознать по следующим признакам:
+
+* `type` равен `QueryFinish`, а `exception_code` равен `0`: запрос записан как успешный.
+* `query_duration_ms` равен `max_execution_time` или немного превышает его. Ограничение проверяется только в определённых точках обработки данных, поэтому запрос слегка выходит за его пределы.
+* `Settings['timeout_overflow_mode']` равен `break`. Map `Settings` содержит только настройки, изменённые для данного запроса, поэтому пустое значение означает значение по умолчанию — `throw`.
+* `ProfileEvents['OverflowBreak']` равен `1` или больше. Этот счётчик увеличивается каждый раз, когда обработка данных прерывается ограничением с режимом переполнения `break`. Его используют и другие ограничения, например `max_rows_to_read` с `read_overflow_mode = 'break'`, поэтому запрос дополнительно фильтрует по `timeout_overflow_mode`.
+
+Чтобы найти выполнения конкретного запроса, добавьте `event_time`, `query_id`, `user` и `query` в список выборки и отфильтруйте результаты по `normalized_query_hash` или по фрагменту текста запроса.
+
+У каждой реплики свой журнал запросов. В ClickHouse Cloud или в самоуправляемом кластере читайте журналы всех реплик с помощью `clusterAllReplicas`, как описано в разделе [Выполнение запросов на разных узлах и версиях](/ru/products/cloud/features/monitoring/system-tables#querying-across-nodes).
+
+## Как это исправить {#how-to-fix-it}
+
+Сначала выясните, откуда берутся эти две настройки. Выполните следующий запрос в соединении того же типа, которое использует затронутое приложение или инструмент:
+
+```sql
+SELECT name, value, changed
+FROM system.settings
+WHERE name IN ('max_execution_time', 'timeout_overflow_mode');
+```
+
+По умолчанию ограничение по времени не задано, а используется режим `throw`:
+
+```text
+   ┌─name──────────────────┬─value─┬─changed─┐
+1. │ max_execution_time    │ 0     │       0 │
+2. │ timeout_overflow_mode │ throw │       0 │
+   └───────────────────────┴───────┴─────────┘
+```
+
+Изменённое значение может быть задано в настройках пользователя или профиля настроек, оператором `SET` в сеансе, в предложении `SETTINGS` запроса либо в параметрах подключения клиента, драйвера или BI-инструмента. Порядок приоритета описан в разделе [Настройки сеанса на уровне запроса](/ru/concepts/features/configuration/settings/settings-query-level).
+
+Затем выберите один из следующих вариантов:
+
+* **Завершать запрос с ошибкой вместо возврата неполного результата.** Установите `timeout_overflow_mode = 'throw'` для тех запросов, пользователей или инструментов, для которых пустой или частичный результат может ввести в заблуждение. В этом случае запрос завершится с ошибкой `TIMEOUT_EXCEEDED` (код 159), а клиент сможет сообщить об ошибке или выполнить повторную попытку. Для пользователя:
+
+  ```sql
+  ALTER USER report_user SETTINGS timeout_overflow_mode = 'throw';
+  ```
+
+* **Дать запросу больше времени.** Увеличьте `max_execution_time` для этой рабочей нагрузки там же, где задано текущее значение.
+
+* **Уложить выполнение запроса в лимит.** Сузьте временной диапазон, добавьте фильтр по столбцам первичного ключа или читайте данные из предварительно агрегированной таблицы.
+
+* **Оставлять `break` только там, где неполный результат допустим**, например для запросов, которые передают строки потоком в инструмент, отображающий всё, что успело поступить.
+
+## Связанные настройки {#related-settings}
+
+* [`max_execution_time_leaf`](/ru/reference/settings/session-settings/max-execution#max_execution_time_leaf) и [`timeout_overflow_mode_leaf`](/ru/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode_leaf) — аналогичная пара настроек для листовых узлов распределённых запросов.
+* В разделе [Ограничения на сложность запросов](/ru/concepts/features/configuration/settings/query-complexity) описаны остальные ограничения и режимы переполнения.
+* В статье [Ограничение времени выполнения запроса](/ru/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time) показано поведение по умолчанию, при котором запрос завершается с ошибкой `TIMEOUT_EXCEEDED`.

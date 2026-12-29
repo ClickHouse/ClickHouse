@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <base/arithmeticOverflow.h>
 #include <limits>
 
 
@@ -19,6 +20,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -44,7 +46,15 @@ struct AggregateFunctionSimpleLinearRegressionData final
 
     void merge(const AggregateFunctionSimpleLinearRegressionData & other)
     {
-        count += other.count;
+        size_t merged_count = 0;
+        if (common::addOverflow(count, other.count, merged_count))
+            throw Exception(
+                ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                "Cannot merge states of aggregate function simpleLinearRegression: the number of rows ({} + {}) does not fit into UInt64",
+                count,
+                other.count);
+
+        count = merged_count;
         sum_x += other.sum_x;
         sum_y += other.sum_y;
         sum_xx += other.sum_xx;
@@ -53,20 +63,20 @@ struct AggregateFunctionSimpleLinearRegressionData final
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinary(count, buf);
-        writeBinary(sum_x, buf);
-        writeBinary(sum_y, buf);
-        writeBinary(sum_xx, buf);
-        writeBinary(sum_xy, buf);
+        writeBinaryLittleEndian(count, buf);
+        writeBinaryLittleEndian(sum_x, buf);
+        writeBinaryLittleEndian(sum_y, buf);
+        writeBinaryLittleEndian(sum_xx, buf);
+        writeBinaryLittleEndian(sum_xy, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinary(count, buf);
-        readBinary(sum_x, buf);
-        readBinary(sum_y, buf);
-        readBinary(sum_xx, buf);
-        readBinary(sum_xy, buf);
+        readBinaryLittleEndian(count, buf);
+        readBinaryLittleEndian(sum_x, buf);
+        readBinaryLittleEndian(sum_y, buf);
+        readBinaryLittleEndian(sum_xx, buf);
+        readBinaryLittleEndian(sum_xy, buf);
     }
 
     [[nodiscard]] Float64 getK() const
@@ -144,8 +154,8 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -154,7 +164,7 @@ public:
             "b",
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
