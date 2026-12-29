@@ -5,12 +5,17 @@
 
 DROP TABLE IF EXISTS t_autopr_hint_inner;
 DROP TABLE IF EXISTS t_autopr_hint_outer;
+DROP TABLE IF EXISTS t_autopr_hint_named;
 
 CREATE TABLE t_autopr_hint_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
 CREATE TABLE t_autopr_hint_outer (k String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
+CREATE TABLE t_autopr_hint_named (`__table1.k` String, `__table2.k` String, j String)
+ENGINE = MergeTree ORDER BY `__table1.k` SETTINGS index_granularity = 128;
 
 INSERT INTO t_autopr_hint_inner SELECT leftPad(toString(number), 4, '0') FROM numbers(10000);
 INSERT INTO t_autopr_hint_outer SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0') FROM numbers(10000);
+INSERT INTO t_autopr_hint_named SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0'), leftPad(toString(9999 - number), 4, '0')
+FROM numbers(10000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -68,7 +73,8 @@ WHERE (hint_a AND o.k < '00') OR (if(to_b, hint_b, hint_a) AND o.k < '08') OR (h
 SETTINGS log_comment = 'shared_{{ i }}';
 {% endfor %}
 
--- The arguments of a hint in `PREWHERE` are named after the table, `__tableN`, which the second analysis numbers on its
+-- The plans are matched by the hashes of their steps, and that of a read includes the hint in its `PREWHERE`. The
+-- arguments of the hint are named by the columns of the table, not `__tableN`, which the second analysis numbers on its
 -- own when it sends the subquery to the replicas as a query (`parallel_replicas_plan_based = 0`). The plan is adopted.
 -- The subquery reads the granules with `k < '50'`, so the groups `10` to `49` and at most two more.
 {% for i in range(3) -%}
@@ -76,6 +82,19 @@ SELECT count() BETWEEN 4000 AND 4200
 FROM (SELECT left(k, 2) AS p, count() AS c FROM t_autopr_hint_outer PREWHERE indexHint(k < '50') AND j < '90' GROUP BY p) AS a
 JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
 SETTINGS parallel_replicas_plan_based = 0, log_comment = 'prewhere_{{ i }}';
+{% endfor %}
+
+-- Columns named like the identifiers of the planner, `__table1.k` and `__table2.k`, are other columns: the hint of one
+-- selects other granules than the hint of the other. Only the first is the sorting key: over it, the query reads the 500
+-- rows below `0500` and at most 128 rows more; over the second, it reads every row.
+{% for i in range(18) -%}
+{%- set choice = 'cityHash64(generateRandomStructure()) % 2 = 1' if i < 16 else '1' %}
+WITH {{ choice }} AS second
+SELECT if(second, count() = 10000, countIf(o.`__table1.k` < '05') = 500 AND max(toUInt16(o.`__table1.k`)) < 628)
+FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
+JOIN t_autopr_hint_named AS o ON a.p = left(o.j, 2)
+WHERE indexHint(if(second, o.`__table2.k`, o.`__table1.k`) < '05')
+SETTINGS log_comment = 'named_{{ i }}';
 {% endfor %}
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
@@ -87,10 +106,12 @@ SELECT splitByChar('_', log_comment)[1] AS group, sum(ProfileEvents['AutoParalle
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%' OR log_comment LIKE 'prewhere\\_%')
+  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%' OR log_comment LIKE 'prewhere\\_%'
+       OR log_comment LIKE 'named\\_%')
   AND query_id = initial_query_id
 GROUP BY group
 ORDER BY group;
 
 DROP TABLE t_autopr_hint_inner;
 DROP TABLE t_autopr_hint_outer;
+DROP TABLE t_autopr_hint_named;
