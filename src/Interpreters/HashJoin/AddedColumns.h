@@ -52,7 +52,6 @@ struct JoinOnKeyColumns
         bool keep_lowcardinality,
         std::span<ColumnPtr> prepared = {});
 
-    /// Replaces the key columns with the one column that a table of packed integer keys holds.
     void packIntegerKeys(const PackedIntegerJoinKeys & packing);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same

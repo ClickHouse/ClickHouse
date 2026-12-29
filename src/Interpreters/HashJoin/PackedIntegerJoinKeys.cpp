@@ -36,7 +36,7 @@ size_t bitsOfOffsets(const JoinKeyValueRange & range)
     return range.empty() ? 0 : std::bit_width(range.max - range.min);
 }
 
-/// No branch in the loop, so that it is vectorized. A value below the minimum wraps around to an offset above `span`.
+/// A value below the minimum wraps around to an offset above `span`.
 template <typename T>
 NO_SANITIZE_UNSIGNED_OVERFLOW void
 packColumn(const T * __restrict values, size_t rows, UInt64 min_value, UInt64 span, size_t shift, bool first, UInt64 * __restrict packed)

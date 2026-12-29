@@ -241,8 +241,7 @@ public:
     /// The sizes of the equality columns. For a table of packed integer keys, the size of the packed column.
     const Sizes & keySizes() const { return key_sizes; }
 
-    /// Replaces the map of an empty table with a `key64` one, whose keys are the key columns packed by `packing`. From then on
-    /// the key columns of an insert or a lookup are the one column that `packing` makes of them.
+    /// The table must be empty. From then on, inserts and lookups must pass key columns packed by `packing`.
     void usePackedIntegerKeys(PackedIntegerJoinKeys packing);
     const std::optional<PackedIntegerJoinKeys> & packedIntegerKeys() const { return packed_integer_keys; }
 

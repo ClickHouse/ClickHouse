@@ -482,12 +482,12 @@ struct HashJoin::DelayedBuild
     VectorWithMemoryTracking<WaitingBlock> waiting;
     /// Each stream prepares its own next sketch. A refresh snapshots the pointers and counts together.
     VectorWithMemoryTracking<std::shared_ptr<const JoinKeySketch>> sketches;
-    /// The ranges of the key columns that each stream has seen, for `tryPackIntegerKeys`. Only the stream writes its own.
     struct KeyRanges
     {
         VectorWithMemoryTracking<JoinKeyValueRange> columns;
         bool do_not_fit = false;
     };
+    /// Each stream writes only its own element.
     VectorWithMemoryTracking<KeyRanges> key_ranges;
     bool tracks_key_ranges = false;
     /// A `break` stops the streams whose blocks the round took.
@@ -800,7 +800,7 @@ HashJoin::HashJoin(
     {
         return join_map_copies_key<JoinMapOf<type, MapsSet>>;
     });
-    /// The other methods for several keys gain nothing or hold hashes: the cells of up to 64 bits are as small already.
+    /// The other methods for several keys hold at most 64 bits or a hash.
     delayed->tracks_key_ranges = parameters->settings.enable_packed_integer_keys_in_hash_join && join_spec.hasOneClause()
         && strictness != JoinStrictness::Asof && (*selected_join_method == Type::keys128 || *selected_join_method == Type::keys256);
 
@@ -3142,7 +3142,7 @@ void HashJoin::tryPackIntegerKeys()
     LOG_DEBUG(log, "{}Packing {} integer join keys into {} bits", instance_log_id, packing->numKeys(), packing->bits());
     const size_t bytes_before = table.bufferBytes();
     table.usePackedIntegerKeys(std::move(*packing));
-    /// A cell of the packed table is smaller, and an empty table has the same number of cells for each key type.
+    /// An empty table has the same number of cells for each key type.
     chassert(table.bufferBytes() <= bytes_before);
     data->releaseBytes(bytes_before - table.bufferBytes());
     /// The cached plan has the cell size of the replaced table.

@@ -1129,8 +1129,7 @@ private:
     /// Call under the exclusive lock. Plans and charges a round of the waiting blocks. Returns false if no block waits or there is
     /// no room, see `roundRefused`.
     bool openRound(bool last, SpillCheck spill_check, size_t workers);
-    /// Lets the still empty table hold each combination of integer keys as one `UInt64`, if the value ranges of the stored right
-    /// keys allow it. Only for the last round: a later block could hold a key outside of the ranges.
+    /// Only for the last round: a later block could hold a key outside of the ranges.
     void tryPackIntegerKeys();
     void insertRoundBlocks();
     void shrinkKeptBlocks();
