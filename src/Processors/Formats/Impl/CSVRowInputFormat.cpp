@@ -118,8 +118,8 @@ void CSVRowInputFormat::syncAfterError()
 
 void CSVRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithNamesAndTypes::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void CSVRowInputFormat::resetReadBuffer()
@@ -180,14 +180,12 @@ void CSVFormatReader::skipRow()
             if (*pos == '\r')
             {
                 ++istr.position();
-                /// `\r\n` is a single line ending even if a bare `\r` is allowed, as in `skipEndOfLine`.
-                if (!istr.eof() && *istr.position() == '\n')
+                if (format_settings.csv.allow_cr_end_of_line)
                 {
-                    ++istr.position();
+                    if (!istr.eof() && *istr.position() == '\n')
+                        ++istr.position();
                     return;
                 }
-                if (format_settings.csv.allow_cr_end_of_line)
-                    return;
             }
         }
     }
@@ -695,6 +693,7 @@ void registerInputFormatCSV(FormatFactory & factory)
         {
             return std::make_shared<CSVRowInputFormat>(std::make_shared<const Block>(sample), buf, std::move(params), with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(format_name);
     };
 
     registerWithNamesAndTypes("CSV", register_func);
