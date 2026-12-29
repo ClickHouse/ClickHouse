@@ -1,0 +1,8 @@
+scalar	Limit 1, Limit 1, ARRAY JOIN __array_join_exp_1, Limit 1, WITH TIES, Limit 1 with ties
+2	10
+setting off	Limit 1, Limit 1, ARRAY JOIN __array_join_exp_1
+chain	Limit 2, Limit 3, LEFT ARRAY JOIN __array_join_exp_2, Limit 3, WITH TIES, Limit 3 with ties, LEFT ARRAY JOIN __array_join_exp_1
+5	4
+10	3
+14524173303075738310
+14524173303075738310
