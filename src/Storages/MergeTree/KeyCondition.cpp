@@ -106,6 +106,7 @@ namespace Setting
     extern const SettingsTimezone session_timezone;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool use_concurrency_control_for_indexes;
+    extern const SettingsBool use_constant_folding_in_index_analysis;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -127,12 +128,14 @@ namespace
 
 size_t getMaxThreadsForIndexAnalysis(const Context & context)
 {
-    /// Only the thread that runs the query sorts on several threads: its other threads (part analysis, readers) build conditions concurrently.
+    const auto & settings = context.getSettingsRef();
+
+    /// Only the thread that runs the query sorts on several threads: its other threads (readers) build conditions concurrently.
+    /// With constant folding, the query thread is itself one of the threads that build a condition for each partition.
     const auto thread_group = CurrentThread::getGroup();
-    if (!thread_group || thread_group->master_thread_id != getThreadId())
+    if (settings[Setting::use_constant_folding_in_index_analysis] || !thread_group || thread_group->master_thread_id != getThreadId())
         return 1;
 
-    const auto & settings = context.getSettingsRef();
     size_t max_threads = getEffectiveMaxThreads(context);
     if (settings[Setting::max_threads_for_indexes])
         max_threads = std::min<size_t>(max_threads, settings[Setting::max_threads_for_indexes]);
