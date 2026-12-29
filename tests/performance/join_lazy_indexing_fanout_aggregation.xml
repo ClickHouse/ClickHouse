@@ -1,0 +1,66 @@
+<test>
+    <!-- A filtering join followed by fan-out joins over lazily indexed columns, and many functions above the joins. -->
+    <substitutions>
+        <substitution>
+            <name>lazy_indexing</name>
+            <values>
+                <value>0</value>
+                <value>3</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE lazy_fanout_t1 (id Int64, c1 Int64, c2 Int64, f1 UInt8, f2 UInt8, f3 UInt8, f4 UInt8) ENGINE = MergeTree ORDER BY (c1, c2)</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t2 (id Int64, c3 DateTime64(9), c4 Nullable(Int64), c5 Nullable(Int64), c6 Nullable(Int64), c7 Nullable(Int64), c8 Int32, c9 DateTime64(9), c10 Nullable(Int64)) ENGINE = MergeTree ORDER BY (c9, id)</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t3 (id Int64, c11 String) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t4 (id Int64, c12 DateTime64(9), c13 Nullable(Int64), c14 Nullable(Int64)) ENGINE = MergeTree ORDER BY (c12, id)</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t5 (id Int64, c15 LowCardinality(String)) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t6 (id Int64, c16 Int64, c17 Int64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t7 (id Int64, c18 Int32, c19 Int64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t8 (id Int64, c20 Int64, c21 Int64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t9 (id Int64, c22 Int32, c23 Int64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE lazy_fanout_t10 (id Int64, c24 String) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO lazy_fanout_t2 SELECT number, toDateTime64('2026-10-02 00:00:00', 9) + (number % 50) * 86400 + number % 86400, (number * 7) % 1000, (number * 11) % 1000, number % 36, number % 7, if(number % 5 = 0, 1, 0), toDateTime64('2026-10-02 00:00:00', 9) + (number % 50) * 86400 + number % 86400, NULL FROM numbers(1500000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t1 SELECT number, number, (number * 7919) % 300000, number % 2, number % 3 = 0, number % 5 = 0, number % 7 = 0 FROM numbers(1500000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t3 SELECT number, concat('s', toString(number)) FROM numbers(1000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t4 SELECT number, toDateTime64('2026-10-01 00:00:00', 9) + (number % 120) * 86400, (number * 13) % 1000, 1 FROM numbers(300000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t5 SELECT number, ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'][number + 1] FROM numbers(7)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t6 SELECT number, number % 5, number FROM numbers(1000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t7 SELECT number, 2, 1 FROM numbers(5)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t8 SELECT number, number, intDiv(number, 4) FROM numbers(4000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t9 SELECT number, number % 4, 1 FROM numbers(4000)</fill_query>
+    <fill_query>INSERT INTO lazy_fanout_t10 SELECT number, concat('m', toString(number)) FROM numbers(36)</fill_query>
+
+    <query>
+        SELECT countDistinct(x1.c1) AS a1, sum(multiIf(x1.f1 = 1, 1, 0)) AS a2, sum(multiIf(x1.f2 = 1, 1, 0)) AS a3, sum(multiIf(x1.f3 = 1, 1, 0)) AS a4, sum(multiIf(x1.f4 = 1, 1, 0)) AS a5, countDistinct(x1.c2) AS a6, countDistinct(multiIf(x4.c13 = x2.c4, x1.c2, NULL)) AS a7, avgOrNull(multiIf(nullIf(x4.c12, toDateTime(0)) IS NOT NULL, intDiv(dateDiff('minute', x2.c3, x4.c12), 1440), NULL)) AS a8, avgOrNull(multiIf((x2.c4 = x4.c13) AND (nullIf(x4.c12, toDateTime(0)) IS NOT NULL), intDiv(dateDiff('minute', x2.c3, x4.c12), 1440), NULL)) AS a9, avgOrNull(multiIf((x2.c4 != x4.c13) AND (x4.c13 IS NOT NULL) AND (nullIf(x4.c12, toDateTime(0)) IS NOT NULL), intDiv(dateDiff('minute', x2.c3, x4.c12), 1440), NULL)) AS a10, countDistinct(multiIf(x4.c13 = x8.c17, x1.c2, NULL)) AS a11, x7.id AS k1, x10.id AS k2, x11.id AS k3, multiIf((x2.c9 >= toDateTime64('2026-10-01 05:00:00.000', 3, 'UTC')) AND (x2.c9 &lt;= toDateTime64('2026-11-03 05:59:59.999', 3, 'UTC')), 'p1', (x2.c9 >= toDateTime64('2026-11-03 06:00:00.000', 3, 'UTC')) AND (x2.c9 &lt;= toDateTime64('2026-12-01 05:59:59.999', 3, 'UTC')), 'p2', NULL) AS k4, toDate(toTimeZone(x2.c3, 'America/Chicago')) AS k5,
+        sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30) AND (x1.f2 = 1), 1, 0)) AS b1, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30) AND (x1.f1 = 1), 1, 0)) AS b2, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30) AND (x1.f4 = 1), 1, 0)) AS b3, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30) AND (x1.f3 = 1), 1, 0)) AS b4, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30), x1.c2, NULL)) AS b5, countDistinct(multiIf((x4.c13 = x2.c4) AND (nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30), x1.c2, NULL)) AS b6, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (x4.c13 = x8.c17) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 30), x1.c2, NULL)) AS b7,
+        sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60) AND (x1.f2 = 1), 1, 0)) AS e1, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60) AND (x1.f1 = 1), 1, 0)) AS e2, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60) AND (x1.f4 = 1), 1, 0)) AS e3, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60) AND (x1.f3 = 1), 1, 0)) AS e4, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60), x1.c2, NULL)) AS e5, countDistinct(multiIf((x4.c13 = x2.c4) AND (nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60), x1.c2, NULL)) AS e6, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (x4.c13 = x8.c17) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 60), x1.c2, NULL)) AS e7,
+        sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90) AND (x1.f2 = 1), 1, 0)) AS d1, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90) AND (x1.f1 = 1), 1, 0)) AS d2, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90) AND (x1.f4 = 1), 1, 0)) AS d3, sum(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90) AND (x1.f3 = 1), 1, 0)) AS d4, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90), x1.c2, NULL)) AS d5, countDistinct(multiIf((x4.c13 = x2.c4) AND (nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90), x1.c2, NULL)) AS d6, countDistinct(multiIf((nullIf(x4.c12, toDateTime(0)) IS NOT NULL) AND (x4.c13 = x8.c17) AND (dateDiff('day', x2.c3, x4.c12) &lt;= 90), x1.c2, NULL)) AS d7
+        FROM lazy_fanout_t1 AS x1 INNER JOIN lazy_fanout_t2 AS x2 ON x1.c1 = x2.id LEFT JOIN lazy_fanout_t3 AS x3 ON x3.id = x2.c5 LEFT JOIN lazy_fanout_t4 AS x4 ON x1.c2 = x4.id LEFT JOIN lazy_fanout_t5 AS x5 ON x5.id = x2.c7 INNER JOIN lazy_fanout_t6 AS x6 ON x2.c4 = x6.c17 INNER JOIN lazy_fanout_t7 AS x7 ON (x7.id = x6.c16) AND (x7.c18 = 2) AND (x7.c19 = 1) INNER JOIN lazy_fanout_t6 AS x8 ON x8.c16 = x7.id LEFT JOIN lazy_fanout_t8 AS x9 ON x2.c5 = x9.c21 LEFT JOIN lazy_fanout_t9 AS x10 ON x10.id = x9.c20 LEFT JOIN lazy_fanout_t10 AS x11 ON x2.c6 = x11.id WHERE (x2.c9 >= toDateTime64('2026-10-01 00:00:00', 9)) AND (x2.c9 &lt;= toDateTime64('2026-12-01 00:00:00', 9)) AND (x2.c8 = 1) AND (((x10.c22 = 0) AND (x10.c23 = 1)) OR (x2.c5 IS NULL)) AND (x5.c15 IN ('v1', 'v3')) AND (x2.c10 IS NULL) AND (x4.c14 IN (1)) GROUP BY k1, k2, k3, k4, k5
+        SETTINGS enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 1, query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}
+        FORMAT Null
+    </query>
+
+    <!-- With an OR in ON the probe stops at the row limit, so one left block is probed in many calls. -->
+    <query>
+        SELECT sum(p.a + f.v), max(p.s)
+        FROM (SELECT number AS k1, number % 100 AS k2, leftPad(toString(number), 50, 'x') AS s, toInt64(number) AS a FROM numbers(4000000)) AS p
+        INNER JOIN (SELECT number * 2 AS id FROM numbers(2000000)) AS r ON p.k1 = r.id
+        INNER JOIN (SELECT number % 100 AS id, toInt64(number) AS v, number + 1000000000 AS id2 FROM numbers(800)) AS f ON p.k2 = f.id OR p.k1 = f.id2
+        SETTINGS query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}, max_joined_block_size_rows = 1024,
+            enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 0, query_plan_join_swap_table = 'false'
+        FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t10</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t9</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t8</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t7</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t6</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t5</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t4</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t3</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t2</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_fanout_t1</drop_query>
+</test>
