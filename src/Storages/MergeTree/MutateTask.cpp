@@ -4226,6 +4226,11 @@ private:
 
         PreparedSets::Subqueries subqueries;
 
+        /// The blocker may have been cancelled between `prepare()` and here; TTL removal is a merge
+        /// with TTL, so fall back to recalculation instead of the forceful TTL step below.
+        if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL && ctx->mutator && ctx->mutator->ttl_merges_blocker.isCancelled())
+            ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
+
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
             auto transform = std::make_shared<TTLTransform>(
@@ -4694,6 +4699,11 @@ private:
         {
             auto builder = std::make_unique<QueryPipelineBuilder>(std::move(ctx->mutating_pipeline_builder));
             PreparedSets::Subqueries subqueries;
+
+            /// The blocker may have been cancelled between `prepare()` and here; TTL removal is a merge
+            /// with TTL, so fall back to recalculation instead of the forceful TTL step below.
+            if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL && ctx->mutator && ctx->mutator->ttl_merges_blocker.isCancelled())
+                ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 
             if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
             {
@@ -6007,6 +6017,11 @@ bool MutateTask::prepare()
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    /// A mutation must apply, but TTL removal is a merge with TTL: while TTL merges are blocked,
+    /// recalculate the infos under the new expression instead of dropping expired rows.
+    if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL && ctx->mutator->ttl_merges_blocker.isCancelled())
+        ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 
     if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         MutationHelpers::dropTTLInfosOfChangedInputs(

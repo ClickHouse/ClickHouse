@@ -12,8 +12,13 @@ namespace CompactionStatistics
 /** Estimate approximate amount of disk space needed for merge. With a surplus.
   * `current_time` is the moment expired parts are recognized at; 0 means the local clock.
   */
+/// `has_patch_parts` keeps fully expired source parts in the estimate: a patch can move their rows
+/// back into the future, and a patched merge writes them out instead of dropping them.
 UInt64 estimateNeededDiskSpaceForMerge(
-    const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted = false, time_t current_time = 0);
+    const MergeTreeDataPartsVector & source_parts,
+    const bool & account_for_deleted = false,
+    time_t current_time = 0,
+    bool has_patch_parts = false);
 
 /** Estimate approximate amount of disk space needed to mutate a part. With a surplus.
   * A mutation may write back the rows of a part whose TTL has expired, so such a part counts like any other.

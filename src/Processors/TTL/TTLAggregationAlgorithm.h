@@ -23,10 +23,12 @@ public:
         const Block & header_,
         const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
-        const StorageMetadataPtr & metadata_snapshot_);
+        const StorageMetadataPtr & metadata_snapshot_,
+        bool already_aggregated_ = false);
 
     void execute(Block & block) override;
     void finalize(const MutableDataPartPtr & data_part) const override;
+    void updateTTLInfoFromBlock(const Block & block) override;
 
 private:
     // Calculate aggregates of aggregate_columns into aggregation_result
@@ -83,6 +85,8 @@ private:
     ColumnRawPtrs key_columns;
     Aggregator::AggregateColumns columns_for_aggregator;
     bool no_more_keys = false;
+    /// The source part's rows for this rule are already aggregated; see the constructor.
+    const bool already_aggregated = false;
 };
 
 }
