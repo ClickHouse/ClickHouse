@@ -599,7 +599,7 @@ private:
         place = {};
     }
 
-    /// Heap memory of a `Nullable(String)` value. Short strings are stored inside the `Field`.
+    /// Short strings are stored inside the `Field`.
     static size_t getStringHeapBytes(const Field & value)
     {
         if (value.getType() != Field::Types::String)
@@ -816,7 +816,6 @@ private:
 
     ArenaWithFreeLists arena;
 
-    /// Heap memory of the strings in the containers of nullable attributes.
     size_t nullable_strings_bytes = 0;
 
     VectorWithMemoryTracking<Attribute> attributes;
