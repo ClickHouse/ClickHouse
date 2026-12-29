@@ -6,10 +6,6 @@ keywords: ['AI', 'ClickHouse Cloud', 'agents', 'Langfuse', 'tracing', 'observabi
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge/>
-
 Connect ClickHouse Agents to [Langfuse Cloud](https://langfuse.com) to export agent traces, uploaded media, and user feedback scores to your own Langfuse project. Use the exported data to debug conversations, monitor token usage and latency, and run evaluations.
 
 ## Prerequisites {#prerequisites}
@@ -77,7 +73,7 @@ When enabled, ClickHouse Agents exports telemetry for all agents in your organiz
 
 ## View a conversation in Langfuse {#view-session}
 
-Organization admins can jump directly from a ClickHouse Agents conversation to its Langfuse session view:
+To be able to debug traces easily, Organization admins can jump directly from a ClickHouse Agents conversation to its Langfuse session view:
 
 - **From an active chat**: Hover over or click the context window gauge in the chat composer, then click **View session in Langfuse**.
 - **From a shared chat**: Open the shared chat link and click **View session in Langfuse** in the top-right header.
