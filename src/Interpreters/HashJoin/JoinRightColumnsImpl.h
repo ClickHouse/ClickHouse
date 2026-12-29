@@ -96,6 +96,8 @@ struct MatchHandling
         = on_match == OnMatch::AllRowsOfKey || on_match == OnMatch::FirstRowOfKey || on_match == OnMatch::AsofRow;
     static constexpr bool sets_filter_on_match = adds_row_ref || on_match == OnMatch::LeftRowOnly;
     static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
+    /// RIGHT and FULL `RightAny`. The join marks right rows instead of keys if it was promoted from ALL.
+    static constexpr bool can_mark_rows = used_flag_action == UsedFlagAction::SetUsed && on_match == OnMatch::FirstRowOfKey;
 };
 
 /// What a join kind does with a match and with a row that has none, derived from `JoinFeatures`.
@@ -142,19 +144,6 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
-/// Marks every right row of a key: what marking the key means for the pass after the probe.
-template <bool maps_all>
-ALWAYS_INLINE void setUsedRowsOf(JoinStuff::JoinUsedFlags & used_flags, MatchWord word)
-{
-    if constexpr (maps_all)
-    {
-        for (const UInt64 ref_word : refsOf(word))
-            used_flags.template setUsed<true>(refWordBlockNo(ref_word), refWordRowNo(ref_word));
-    }
-    else
-        used_flags.template setUsed<true>(refWordBlockNo(word), refWordRowNo(word));
-}
-
 /// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys.
 template <typename Handling>
 class MatchAdder
@@ -187,8 +176,8 @@ public:
         }
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
-        if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            marks_rows = data.used_flags.marks_rows_of_keys;
+        if constexpr (Handling::can_mark_rows)
+            row_flags = data.used_flags.rowFlagsOfKeys();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added_columns.leftAsofKey();
     }
@@ -212,8 +201,8 @@ public:
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
         {
-            if (marks_rows)
-                setUsedRowsOf<maps_all>(data.used_flags, word_of_key());
+            if (Handling::can_mark_rows && row_flags)
+                JoinStuff::JoinUsedFlags::setUsedRow(row_flags, word_of_key());
             else
                 JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
         }
@@ -405,7 +394,7 @@ private:
     const bool record_row_refs;
     const bool need_filter_at_run_time;
     UInt8 * offset_flags = nullptr;
-    bool marks_rows = false;
+    JoinStuff::JoinUsedFlags::UsedFlagsForColumns * row_flags = nullptr;
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
@@ -461,8 +450,8 @@ public:
         }
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
-        if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            marks_rows = data.used_flags.marks_rows_of_keys;
+        if constexpr (Handling::can_mark_rows)
+            row_flags = data.used_flags.rowFlagsOfKeys();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added.leftAsofKey();
     }
@@ -478,8 +467,8 @@ public:
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
         {
-            if (marks_rows)
-                setUsedRowsOf<maps_all>(data.used_flags, matchWordOf<typename Handling::Maps>(result));
+            if (Handling::can_mark_rows && row_flags)
+                JoinStuff::JoinUsedFlags::setUsedRow(row_flags, matchWordOf<typename Handling::Maps>(result));
             else
                 JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
         }
@@ -551,8 +540,6 @@ public:
     }
 
 private:
-    static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
-
     template <bool hit>
     ALWAYS_INLINE void write(size_t i, MatchWord word)
     {
@@ -591,7 +578,7 @@ private:
     const bool record_row_refs;
     const bool need_filter;
     UInt8 * offset_flags = nullptr;
-    bool marks_rows = false;
+    JoinStuff::JoinUsedFlags::UsedFlagsForColumns * row_flags = nullptr;
     const IColumn * asof_key = nullptr;
     MatchWord * words = nullptr;
     UInt8 * filter = nullptr;

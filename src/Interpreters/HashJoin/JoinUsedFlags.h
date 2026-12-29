@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include <Core/Joins.h>
+#include <Interpreters/RowRefs.h>
 #include <Interpreters/joinDispatch.h>
 #include <Common/Exception.h>
 
@@ -44,12 +45,24 @@ public:
 
     UInt8 * offsetFlags() { return per_offset_flags.data(); }
 
+    /// The flags indexed by block and row for a join that marks the right row of a key, else null.
+    UsedFlagsForColumns * rowFlagsOfKeys() { return marks_rows_of_keys ? per_row_flags.data() : nullptr; }
+
     /// Could be set simultaneously from different threads.
     static void setUsedAt(UInt8 * flags, size_t offset)
     {
         std::atomic_ref<UInt8> flag(flags[offset]);
         if (!flag.load(std::memory_order_relaxed))
             flag.store(1, std::memory_order_relaxed);
+    }
+
+    /// `word` is the match word of a unique key: the ref of its only row.
+    static void setUsedRow(UsedFlagsForColumns * flags, UInt64 word)
+    {
+        chassert(refWordIsInline(word));
+        auto & flag = flags[refWordBlockNo(word)][refWordRowNo(word)];
+        if (!flag.load(std::memory_order_relaxed))
+            flag.store(true, std::memory_order_relaxed);
     }
 
     static bool setUsedOnceAt(UInt8 * flags, size_t offset)
