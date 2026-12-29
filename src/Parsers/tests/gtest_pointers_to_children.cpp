@@ -198,7 +198,9 @@ TEST(PointersToChildren, MembersFollowCopiedChildren)
             size_t position = 0;
             forEachChild(*tree, [&](IAST & parent, size_t index)
             {
-                if (position++ != target)
+                const size_t current = position;
+                ++position;
+                if (current != target)
                     return;
 
                 shared = parent.children[index];
