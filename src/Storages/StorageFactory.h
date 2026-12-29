@@ -168,7 +168,7 @@ public:
     /// Throw if a stored column has a codec and the engine refuses column codecs.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
 
-    /// The same for a fresh definition: a replayed one is not checked.
+    /// The same for a fresh definition: a replayed one is not checked, a restored one is refused only for an encryption codec.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
         const ASTCreateQuery & query, const ContextPtr & local_context) const;
 
