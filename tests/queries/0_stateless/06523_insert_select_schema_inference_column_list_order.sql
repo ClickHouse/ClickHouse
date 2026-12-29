@@ -14,8 +14,8 @@ INSERT INTO t (a, c) SELECT * EXCEPT b FROM (SELECT * FROM file(currentDatabase(
 SELECT a, b, c FROM t;
 TRUNCATE TABLE t;
 
--- The same with an `EPHEMERAL` column.
-INSERT INTO t (e, a, b, c) SELECT 0, * FROM (SELECT * FROM file(currentDatabase() || '_column_list_order.jsonl'));
+-- The table's order is right for `b` and `c`, because the query replaces `a`. `e` is `EPHEMERAL`.
+INSERT INTO t (e, b, c, a) SELECT 0, * EXCEPT a, 10 FROM (SELECT * FROM file(currentDatabase() || '_column_list_order.jsonl'));
 SELECT a, b, c FROM t;
 
 DROP TABLE t;
