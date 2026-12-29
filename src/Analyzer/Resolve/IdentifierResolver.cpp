@@ -653,7 +653,7 @@ void IdentifierResolver::checkAccessToTableMetadata(
 {
     if (storage && storage->as<StorageAlias>())
     {
-        StorageAlias::checkAnalysisWithoutInitiatorUser(storage_id, context);
+        StorageAlias::checkHostWithoutInitiatorUser(storage_id, context);
     }
 
     switch (getTableMetadataVisibility(storage, storage_id, storage_snapshot, context))

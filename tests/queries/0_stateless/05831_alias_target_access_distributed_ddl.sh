@@ -145,3 +145,16 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CLIENT} --query "GRANT TRUNCATE ON ${db_a}.mv TO ${user}"
 error_as_user "TRUNCATE TABLE ${db_a}.mv ON CLUSTER test_shard_localhost"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db_p}.secret"
+
+echo "-- an action lock through an alias"
+# `SYSTEM STOP MERGES` and `SYSTEM START MERGES` through an alias act on the merges of its target. A host without the
+# initiating user refuses the alias.
+${CLICKHOUSE_CLIENT} --query "GRANT SYSTEM MERGES ON ${db_a}.alias TO ${user}"
+error_as_user "SYSTEM STOP MERGES ON CLUSTER test_shard_localhost ${db_a}.alias"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO ${db_p}.secret VALUES (6, 0)"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db_p}.secret FINAL" && echo "OK"
+${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES ${db_p}.secret"
+error_as_user "SYSTEM START MERGES ON CLUSTER test_shard_localhost ${db_a}.alias"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO ${db_p}.secret VALUES (7, 0)"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db_p}.secret FINAL" 2>&1 | grep -o -m1 "ABORTED"
+${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES ${db_p}.secret"

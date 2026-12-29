@@ -32,3 +32,8 @@ OK
 -- a materialized view whose inner table is an alias
 NOT_IMPLEMENTED
 1
+-- an action lock through an alias
+NOT_IMPLEMENTED
+OK
+NOT_IMPLEMENTED
+ABORTED

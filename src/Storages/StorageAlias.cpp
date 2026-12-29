@@ -245,7 +245,7 @@ void StorageAlias::checkTargetChainAccessIfAlias(const StoragePtr & storage, con
     }
 }
 
-void StorageAlias::checkAnalysisWithoutInitiatorUser(const StorageID & alias_id, const ContextPtr & query_context)
+void StorageAlias::checkHostWithoutInitiatorUser(const StorageID & alias_id, const ContextPtr & query_context)
 {
     if (isDistributedDDLWithoutUser(query_context))
     {
