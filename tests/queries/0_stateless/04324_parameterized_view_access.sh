@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS base;
 CREATE TABLE base (x UInt32, s String) ENGINE = MergeTree ORDER BY x;
 INSERT INTO base VALUES (1, 'a'), (2, 'b'), (3, 'c');
 
+DROP TABLE IF EXISTS pv_alias;
 DROP VIEW IF EXISTS pv_invoker;
 CREATE VIEW pv_invoker SQL SECURITY INVOKER AS SELECT x, s FROM base WHERE x < {n:UInt32};
 
@@ -46,7 +47,18 @@ ${CLICKHOUSE_CLIENT} --query "REVOKE SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer
 ${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${user}"
 ${CLICKHOUSE_CLIENT} --user "${user}" --query "DESCRIBE pv_definer(n = 3)" | cut -f1,2
 
+echo "-- DESCRIBE through an Alias needs SHOW COLUMNS on the alias and on the view --"
 ${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE pv_alias ENGINE = Alias('pv_definer');
+REVOKE SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${user};
+GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.pv_alias TO ${user};
+"
+${CLICKHOUSE_CLIENT} --user "${user}" --query "DESCRIBE pv_alias(n = 3)" 2>&1 | grep -o "UNKNOWN_FUNCTION" | head -n 1
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${user}"
+${CLICKHOUSE_CLIENT} --user "${user}" --query "DESCRIBE pv_alias(n = 3)" | cut -f1,2
+
+${CLICKHOUSE_CLIENT} --query "
+DROP TABLE IF EXISTS pv_alias;
 DROP VIEW IF EXISTS pv_invoker;
 DROP VIEW IF EXISTS pv_definer;
 DROP TABLE IF EXISTS base;

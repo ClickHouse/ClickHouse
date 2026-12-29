@@ -8,3 +8,7 @@ UNKNOWN_FUNCTION
 -- DESCRIBE of a SQL SECURITY DEFINER view needs only SHOW COLUMNS, not grants on inner tables --
 x	UInt32
 s	String
+-- DESCRIBE through an Alias needs SHOW COLUMNS on the alias and on the view --
+UNKNOWN_FUNCTION
+x	UInt32
+s	String
