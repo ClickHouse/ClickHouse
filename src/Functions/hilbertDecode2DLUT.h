@@ -1,5 +1,6 @@
 #pragma once
 #include <Functions/FunctionSpaceFillingCurve.h>
+#include <limits>
 
 
 namespace DB
@@ -93,7 +94,7 @@ public:
         UInt64 x = 0;
         UInt64 y = 0;
         const auto leading_zeros_count = getLeadingZeroBitsOfCurveValue(hilbert_code);
-        const auto used_bits = sizeof(Code) * 8 - leading_zeros_count;
+        const auto used_bits = std::numeric_limits<Code>::digits - leading_zeros_count;
 
         auto [current_shift, state] = getInitialShiftAndState(static_cast<UInt8>(used_bits));
 

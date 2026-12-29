@@ -6,6 +6,7 @@
 #include <Functions/hilbertDecode2DLUT.h>
 #include <base/defines.h>
 #include <array>
+#include <limits>
 #include <set>
 #include <type_traits>
 
@@ -61,26 +62,24 @@ void segmentBinaryPartition(T start, T finish, UInt8 current_bits, F && callback
         return;
 
     const auto next_bits = current_bits - 2;
-    const T history = current_bits == sizeof(T) * 8 ? T{0} : (start >> current_bits) << current_bits;
+    const T history = current_bits == std::numeric_limits<T>::digits ? T{0} : (start >> current_bits) << current_bits;
 
     const T chunk_mask = 0b11;
     const auto start_chunk = static_cast<UInt64>((start >> next_bits) & chunk_mask);
     const auto finish_chunk = static_cast<UInt64>((finish >> next_bits) & chunk_mask);
 
-    auto construct_range = [next_bits, history](UInt64 chunk)
+    /// The shift can reach 126 bits for a 128-bit curve.
+    const T chunk_size = T{1} << next_bits;
+    auto construct_range = [&](UInt64 chunk)
     {
-        return HilbertDetails::Segment<T>{
-            .begin = history + (T{chunk} << next_bits),
-            /// Not `(chunk + 1) << next_bits`: it wraps to 0 for the last chunk of the whole curve.
-            .end = history + (T{chunk} << next_bits) + ((T{1} << next_bits) - 1)
-        };
+        const T begin = history + (T{chunk} << next_bits);
+        /// The start of the next chunk would wrap around at the end of the curve.
+        return HilbertDetails::Segment<T>{.begin = begin, .end = begin + (chunk_size - 1)};
     };
 
     if (start_chunk == finish_chunk)
     {
-        /// Use `T{1}`: `next_bits` can be up to 126, and shifting
-        /// a 32-bit `int` by more than 31 bits is undefined behaviour.
-        if ((finish - start + 1) == (T{1} << next_bits)) // it means that [begin, end] is a range
+        if (finish - start + 1 == chunk_size)
         {
             callback(HilbertDetails::Segment<T>{.begin = start, .end = finish});
             return;
@@ -115,17 +114,16 @@ void segmentBinaryPartition(T start, T finish, UInt8 current_bits, F && callback
     }
 }
 
-// Given 2 points representing ends of the range of Hilbert Curve that lies in a whole domain.
-// The are neighbour corners of some square - and the function returns ranges of both sides of this square
+/// The endpoints of a complete Hilbert segment are adjacent corners of its square.
+/// Recover the coordinate ranges of the square from these corners.
 inline std::array<std::pair<UInt64, UInt64>, 2> createRangeFromCorners(UInt64 x1, UInt64 y1, UInt64 x2, UInt64 y2)
 {
     UInt64 dist_x = x1 > x2 ? x1 - x2 : x2 - x1;
     UInt64 dist_y = y1 > y2 ? y1 - y2 : y2 - y1;
     UInt64 range_size = std::max(dist_x, dist_y);
-    /// The square is aligned to its side `range_size + 1`, a power of two, so this checks `x1 % (range_size + 1) == 0`.
-    /// `range_size + 1` wraps to 0 for the whole 128-bit curve.
-    bool contains_minimum_vertice = (x1 & range_size) == 0;
-    if (contains_minimum_vertice)
+    /// The side length is a power of two. Use its mask to test alignment because the length
+    /// itself overflows `UInt64` for the full 128-bit curve.
+    if ((x1 & range_size) == 0)
     {
         UInt64 x_min = std::min(x1, x2);
         UInt64 y_min = std::min(y1, y2);
@@ -142,7 +140,7 @@ inline std::array<std::pair<UInt64, UInt64>, 2> createRangeFromCorners(UInt64 x1
     return {std::pair<UInt64, UInt64>{x_max - range_size, x_max}, std::pair<UInt64, UInt64>{y_max - range_size, y_max}};
 }
 
-/** Unpack an interval of Hilbert curve to hyperrectangles covered by it across N dimensions.
+/** Cover a two-dimensional Hilbert interval with squares.
   * The curve value `T` is `UInt64` or, for the 128-bit curve, `UInt128`. `T` isn't deduced, so integer literal
   * arguments are `UInt64`.
   */
@@ -169,7 +167,8 @@ void hilbertIntervalToHyperrectangles2D(std::type_identity_t<T> first, std::type
         return;
     }
 
-    const auto equal_bits_count = DB::getLeadingZeroBitsOfCurveValue(last | first);
-    const auto even_equal_bits_count = equal_bits_count - equal_bits_count % 2;
-    segmentBinaryPartition(first, last, static_cast<UInt8>(sizeof(T) * 8 - even_equal_bits_count), unpack_segment);
+    /// Each level of the two-dimensional curve uses two bits.
+    const auto leading_zeros = DB::getLeadingZeroBitsOfCurveValue(last | first);
+    const auto unused_bits = leading_zeros - leading_zeros % 2;
+    segmentBinaryPartition(first, last, static_cast<UInt8>(std::numeric_limits<T>::digits - unused_bits), unpack_segment);
 }
