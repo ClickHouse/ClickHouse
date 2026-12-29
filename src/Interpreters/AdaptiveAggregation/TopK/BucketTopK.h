@@ -54,6 +54,8 @@ public:
 
     [[nodiscard]] size_t getLimit() const { return limit; }
     [[nodiscard]] size_t getAggregateIndex() const { return aggregate_index; }
+    /// For a caller that moves the same aggregate to another position.
+    void setAggregateIndex(size_t index) { aggregate_index = index; }
     [[nodiscard]] int getDirection() const { return direction; }
     [[nodiscard]] int getNullsDirection() const { return nulls_direction; }
 

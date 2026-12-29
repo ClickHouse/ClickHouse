@@ -99,6 +99,7 @@ namespace Setting
     extern const SettingsBool query_plan_optimize_lazy_materialization_for_file;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool query_plan_lazy_materialization_for_join;
+    extern const SettingsBool query_plan_lazy_materialization_through_aggregation;
     extern const SettingsBool query_plan_lazy_materialization_with_ties;
     extern const SettingsBool query_plan_push_down_volume_reducing_functions;
     extern const SettingsBool query_plan_push_down_expressions_below_window;
@@ -445,6 +446,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     optimize_lazy_materialization_for_object_storage = from[Setting::query_plan_optimize_lazy_materialization_for_object_storage];
     optimize_lazy_materialization_for_file = from[Setting::query_plan_optimize_lazy_materialization_for_file];
     lazy_materialization_for_join = from[Setting::query_plan_lazy_materialization_for_join];
+    lazy_materialization_through_aggregation = from[Setting::query_plan_lazy_materialization_through_aggregation];
     lazy_materialization_with_ties = from[Setting::query_plan_lazy_materialization_with_ties];
     max_limit_for_lazy_materialization = from[Setting::query_plan_max_limit_for_lazy_materialization];
 

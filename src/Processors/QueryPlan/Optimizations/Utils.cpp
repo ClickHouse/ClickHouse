@@ -34,6 +34,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
+#include <base/unit.h>
 
 #include <algorithm>
 #include <optional>
@@ -823,6 +824,43 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
         return false;
 
     return true;
+}
+
+double estimateBytesSavedByLazyRead(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows)
+{
+    const auto & parts = reading.getParts();
+    double lazy_bytes = 0;
+    double compressed_lazy_bytes = 0;
+    for (const auto & part : parts)
+    {
+        const auto column_sizes = part.data_part->getColumnSizes();
+        ColumnSize part_size;
+        for (const auto & column : lazy_columns)
+            if (const auto it = column_sizes->find(column); it != column_sizes->end())
+                part_size.add(it->second);
+        if (!part_size.data_uncompressed)
+            continue;
+
+        const double selected = static_cast<double>(part.getMarksCount()) / static_cast<double>(part.data_part->getMarksCount());
+        lazy_bytes += static_cast<double>(part_size.data_uncompressed) * selected;
+        compressed_lazy_bytes += static_cast<double>(part_size.data_compressed) * selected;
+    }
+
+    /// The row index takes the place of the columns in the first read.
+    const double saved_read_bytes = lazy_bytes - static_cast<double>(parts.getRowsCountAllParts() * sizeof(UInt64));
+    if (saved_read_bytes <= 0)
+        return 0;
+
+    /// The rows can all be in different granules. Measured with 2 to 32 threads: reading a granule on its own costs up to as much
+    /// as reading 1 MiB more, and the additional steps of the plan cost up to as much as reading 64 MiB. The copies of the values
+    /// that the aggregation makes cost at least as much as reading them, if the read is not cheap because they compress very well.
+    static constexpr double granule_overhead_bytes = 1_MiB;
+    static constexpr double plan_overhead_bytes = 64_MiB;
+    static constexpr double compression_ratio_of_cheap_read = 4;
+    const size_t marks = parts.getMarksCountAllParts();
+    const double granule_bytes = lazy_bytes / static_cast<double>(marks) + granule_overhead_bytes;
+    const double saved_copy_bytes = std::min(saved_read_bytes, compressed_lazy_bytes * compression_ratio_of_cheap_read);
+    return saved_read_bytes + saved_copy_bytes - plan_overhead_bytes - static_cast<double>(std::min(max_rows, marks)) * granule_bytes;
 }
 
 }

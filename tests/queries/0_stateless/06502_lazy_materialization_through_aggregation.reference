@@ -1,0 +1,35 @@
+-- columns read lazily
+argMax	Lazily read columns: s
+argMin of expressions	Lazily read columns: s, n
+any	Lazily read columns: s
+no ORDER BY	Lazily read columns: s
+two comparison keys, the larger column	Lazily read columns: s
+-- not used
+disabled	0
+Nullable value	0
+Nullable comparison key	0
+combinator	0
+HAVING	0
+sort key	0
+column of another aggregate	0
+no GROUP BY	0
+totals	0
+ties	0
+part of the value is not computed from columns	0
+narrow column	0
+filter	0
+large limit with GROUP BY top-K	0
+PREWHERE	0
+-- results
+756	2756xxxx	2756XXXX756	100	2756	17385730176980386590
+187	80187xxx	80187XXX187	100	80187	17414094690313386008
+672	78672xxx	78672XXX672	100	78672	17452552789018671973
+36993	36993xxx	40968522402325
+36152	36152xxx	842232584114465
+69158	69158xxx	864765638959567
+756	2756xxxx
+187	80187xxx
+672	78672xxx
+0	34369xxx
+1	18349xxx
+2	80365xxx

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <ranges>
 #include <unordered_set>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnConst.h>
@@ -1964,6 +1965,26 @@ void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFuncti
     params.aggregates[aggregate].function = std::move(function);
     params.aggregates[aggregate].argument_names = std::move(argument_names);
     updateOutputHeader();
+}
+
+void AggregatingStep::replaceAggregatesWithOne(const NameSet & replaced, AggregateDescription replacement)
+{
+    auto is_replaced = [&](const auto & aggregate) { return replaced.contains(aggregate.column_name); };
+    auto new_index = [&](size_t index)
+    {
+        chassert(!is_replaced(params.aggregates[index]));
+        return index - std::ranges::count_if(params.aggregates | std::views::take(index), is_replaced);
+    };
+    if (params.bucket_top_k.getLimit())
+        params.bucket_top_k.setAggregateIndex(new_index(params.bucket_top_k.getAggregateIndex()));
+    if (params.threshold_top_k)
+        params.threshold_top_k->aggregate_index = new_index(params.threshold_top_k->aggregate_index);
+    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+        params.having_prefilter_count_index = new_index(params.having_prefilter_count_index);
+
+    std::erase_if(params.aggregates, is_replaced);
+    params.aggregates.push_back(std::move(replacement));
+    params.aggregates_size = params.aggregates.size();
 }
 
 void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
