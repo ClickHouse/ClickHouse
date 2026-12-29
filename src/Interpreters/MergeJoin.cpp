@@ -66,7 +66,9 @@ ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t
     auto data_col = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
     auto null_map = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
 
-    const auto join_mask = JoinCommon::getColumnAsMask(block, condition);
+    const auto join_mask = condition
+        ? JoinCommon::getColumnAsMask(block.getByPosition(*condition).column, block.getByPosition(*condition).type)
+        : JoinCommon::JoinMask(true, res_size);
     for (size_t i = 0; i < res_size; ++i)
         null_map->getData()[i] = join_mask.isRowFiltered(i);
 
@@ -884,9 +886,19 @@ Block MergeJoin::modifyRightBlock(const Block & src_block) const
     return materializeBlock(src_block);
 }
 
+static Block makeBlock(const Block & header, Chunk chunk)
+{
+    const size_t num_rows = chunk.getNumRows();
+    Block block = header.cloneWithColumns(chunk.detachColumns());
+    /// A block takes its number of rows from its columns, so without them it has to be told.
+    if (block.columns() == 0)
+        block.setRowsWithoutColumns(num_rows);
+    return block;
+}
+
 bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
 {
-    Block block = modifyRightBlock(makeRightBlock(std::move(chunk)));
+    Block block = modifyRightBlock(makeBlock(*getJoinSpec().right_header, std::move(chunk)));
 
     if (hasConditionKey())
         addConditionKey(block, JoinTableSide::Right);
@@ -929,7 +941,7 @@ public:
 
 JoinResultPtr MergeJoin::joinChunk(Chunk chunk)
 {
-    return std::make_unique<MergeJoinResult>(makeLeftBlock(std::move(chunk)), *this);
+    return std::make_unique<MergeJoinResult>(makeBlock(*getJoinSpec().left_header, std::move(chunk)), *this);
 }
 
 bool MergeJoin::alwaysReturnsEmptySet() const

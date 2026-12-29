@@ -145,9 +145,9 @@ private:
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
-    /// Add right table block to the @join. Calls @rehash on overflow.
-    /// `block` has the layout of the saved sample of the in-memory join (`HashJoin::prepareRightColumns`).
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
+    /// Add right table chunk to the @join. Calls @rehash on overflow.
+    /// `chunk` has the layout of the saved sample of the in-memory join (`HashJoin::prepareRightColumns`).
+    void addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -163,7 +163,7 @@ private:
     bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
+    void repartitionCurrentBucket(size_t prev_keys_num, Chunk leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
     /// Check that join satisfies limits on rows/bytes in parameters.
@@ -189,10 +189,8 @@ private:
 
     GraceHashJoinStats collectStats() const;
 
-    /// Structure block to store in the HashJoin according to sample_block.
-
-    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
-    bool hasRightRowsWithoutKeys(const Block & block) const;
+    /// Whether some row of a right chunk does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
+    bool hasRightRowsWithoutKeys(const Chunk & chunk) const;
 
     LoggerPtr log;
     JoinParametersPtr parameters;

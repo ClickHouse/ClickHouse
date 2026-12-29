@@ -464,9 +464,10 @@ HashJoin::HashJoin(
             selected_join_method = mergeJoinMethods(*selected_join_method, current_join_method);
     };
 
+    const Columns right_key_columns = right_table_keys.getColumns();
     for (const auto & clause_keys : keys_in_right_table_keys)
     {
-        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_table_keys, clause_keys);
+        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_key_columns, clause_keys);
 
         if (strictness == JoinStrictness::Asof)
         {

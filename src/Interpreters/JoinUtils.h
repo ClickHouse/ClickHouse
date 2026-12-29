@@ -131,7 +131,8 @@ Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracki
 Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
 ColumnRawPtrs getRawPointers(const Columns & columns);
 
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
+/// The key columns without their `Nullable` and sparse wrappers. The pointers are valid while `columns` hold the columns.
+ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
 /// Gives the columns of a right chunk the representation that a join stores for the columns of `sample_block`.
@@ -177,8 +178,6 @@ bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & r
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
 JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type);
-/// Without a position, every row passes.
-JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
 /// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the positions in `sample_block`
 /// of its columns.
@@ -198,7 +197,8 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
     return selector;
 }
 
-Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards);
+/// Splits the rows of `chunk` by the hash of the keys. The result has `num_shards` chunks.
+Chunks scatterChunkByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {
@@ -230,7 +230,7 @@ public:
     class RightColumnsFiller
     {
     public:
-        /// Create empty block for right part
+        /// The header of the columns that `fillColumns` fills.
         virtual Block getEmptyBlock() = 0;
         /// Fill columns from right part of join with not joined rows
         virtual size_t fillColumns(MutableColumns & columns_right) = 0;
@@ -248,10 +248,10 @@ public:
 
 private:
     void extractColumnChanges(size_t right_pos, size_t result_pos);
-    void correctLowcardAndNullability(Block & block);
-    void addLeftColumns(Block & block, size_t rows_added) const;
-    void addRightColumns(Block & block, MutableColumns & columns_right) const;
-    void copySameKeys(Block & block) const;
+    void correctLowcardAndNullability(Columns & columns) const;
+    void addLeftColumns(Columns & columns, size_t rows_added) const;
+    void addRightColumns(Columns & columns, MutableColumns & columns_right) const;
+    void copySameKeys(Columns & columns) const;
 
     std::unique_ptr<RightColumnsFiller> filler;
 
