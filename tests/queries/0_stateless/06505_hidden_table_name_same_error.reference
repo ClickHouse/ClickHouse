@@ -119,6 +119,8 @@ ACCESS_DENIED: Received from 127: replicas_String
 ACCESS_DENIED: Received from 127: replicas_String
 INCOMPATIBLE_COLUMNS: a user with a right on the table
 ACCESS_DENIED: the shards read as the user, but this server reads as the definer, who has no right
+ACCESS_DENIED: the shards do not know the limit of the login
+ACCESS_DENIED: the shards do not know the current role
 -- A temporary table is read instead of a table of the current database
 ok: CREATE TEMPORARY TABLE
 7: SELECT x FROM default.dist_current

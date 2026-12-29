@@ -335,6 +335,10 @@ public:
     bool isTableVisible(std::string_view database, std::string_view table) const;
     bool isDatabaseVisible(std::string_view database) const;
 
+    /// The same with all roles granted to the user and without the limit of the authentication method: what the user can see at most,
+    /// for example on a shard that does not get the current roles.
+    bool isTableVisibleWithAllRoles(std::string_view database, std::string_view table) const;
+
     /// Throws the denial of `access_if_hidden` on the name unless the user has any right on it.
     void checkAnyAccessToTable(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden = AccessType::SELECT) const;
     void checkAnyAccessToDatabase(std::string_view database, const AccessFlags & access_if_hidden = AccessType::SHOW_DATABASES) const;

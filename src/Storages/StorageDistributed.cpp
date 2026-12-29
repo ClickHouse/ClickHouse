@@ -892,41 +892,38 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
-    /// A shard on this server can read a session temporary table instead of a table of the current database.
-    bool reads_temporary_table = false;
-
-    /// A shard that this server reads with the rights of the user refuses a name that the user has no right on
-    /// (`SelectStreamFactory::createForShard`), so there are no rows to protect. The lookup below is skipped, because it can fail
-    /// or reach an external catalog. The name is not refused here: this function also runs for a table that is not read.
-    if (local_context->getSettingsRef()[Setting::prefer_localhost_replica])
-    {
-        const bool can_use_parallel_replicas = local_context->canUseTaskBasedParallelReplicas();
-        for (size_t i = 0; i < cluster->getShardCount(); ++i)
-        {
-            const bool read_with_parallel_replicas = can_use_parallel_replicas && cluster->getShardsAddresses()[i].size() > 1;
-            if (cluster->getShardsInfo()[i].isLocal() && !read_with_parallel_replicas)
-            {
-                const auto name = local_context->resolveStorageName(remote_storage);
-                if (!local_context->getAccess()->isTableVisible(name.database_name, name.table_name))
-                    return;
-                reads_temporary_table = name.database_name == DatabaseCatalog::TEMPORARY_DATABASE;
-                break;
-            }
-        }
-    }
-
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
     NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0 && !reads_temporary_table)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
+    const bool prefer_localhost_replica = local_context->getSettingsRef()[Setting::prefer_localhost_replica];
+    const bool can_use_parallel_replicas = local_context->canUseTaskBasedParallelReplicas();
+    for (size_t i = 0; i < cluster->getShardCount(); ++i)
+    {
+        const auto & replicas = cluster->getShardsAddresses()[i];
+        const bool has_local_replica = cluster->getShardsInfo()[i].isLocal();
+        if (has_local_replica && prefer_localhost_replica && !(can_use_parallel_replicas && replicas.size() > 1))
+        {
+            /// A shard that this server reads with the rights of the user refuses a name that the user has no right on
+            /// (`SelectStreamFactory::createForShard`), so there are no rows to protect. The lookup below is skipped, because it can fail
+            /// or reach an external catalog. The name is not refused here: this function also runs for a table that is not read.
+            const auto name = local_context->resolveStorageName(remote_storage);
+            if (!local_context->getAccess()->isTableVisible(name.database_name, name.table_name))
+                return;
+
+            /// Such a shard can read a session temporary table instead of a table of the current database, and then no other replica.
+            if (name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+                continue;
+        }
+
+        if (has_local_replica)
+            remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
         for (const auto & replica : replicas)
             if (replica.is_this_server && !replica.default_database.empty())
                 remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+    }
 
-    /// With a secret the shards read as the initial user of the query and refuse a hidden name themselves.
+    /// With a secret the shards read as the initial user of the query and refuse a name that this user cannot see with any role.
     const bool is_read_as_this_user = !cluster->getSecret().empty() && local_context->getClientInfo().initial_user == local_context->getUserName();
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
@@ -935,7 +932,7 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     for (const auto & remote_database_name : remote_database_names)
     {
         StorageID remote_table_id{remote_database_name, remote_table};
-        if (is_read_as_this_user && !local_context->getAccess()->isTableVisible(remote_table_id.database_name, remote_table_id.table_name))
+        if (is_read_as_this_user && !local_context->getAccess()->isTableVisibleWithAllRoles(remote_table_id.database_name, remote_table_id.table_name))
             continue;
 
         auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);

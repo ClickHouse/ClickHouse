@@ -1388,6 +1388,22 @@ bool ContextAccessWrapper::isTableVisible(std::string_view database, std::string
     return rights->isGranted(AccessType::SHOW_TABLES, database, table) || rights->isGranted(AccessType::SELECT, database, table);
 }
 
+bool ContextAccessWrapper::isTableVisibleWithAllRoles(std::string_view database, std::string_view table) const
+{
+    if (isTableVisible(database, table))
+        return true;
+
+    const auto user = tryGetUser();
+    if (!user)
+        return false;
+
+    const auto & access_control = context->getAccessControl();
+    const auto & granted = user->granted_roles.getGranted();
+    const auto roles_info = access_control.getEnabledRolesInfo({granted.begin(), granted.end()}, {});
+    const auto rights = ContextAccess::addImplicitAccessRights(mixAccessRightsFromUserAndRoles(*user, *roles_info), access_control);
+    return rights.isGranted(AccessType::SHOW_TABLES, database, table) || rights.isGranted(AccessType::SELECT, database, table);
+}
+
 bool ContextAccessWrapper::isDatabaseVisible(std::string_view database) const
 {
     return getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_DATABASES, database);

@@ -26,6 +26,10 @@ u_show_dictionaries="u_show_dictionaries_$u"
 u_alter_delete="u_alter_delete_$u"
 u_alter_update="u_alter_update_$u"
 u_no_cluster="u_no_cluster_$u"
+u_limited="u_limited_$u"
+u_roles="u_roles_$u"
+r_hid="r_hid_$u"
+r_none="r_none_$u"
 all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_dictionaries, $u_alter_delete, $u_alter_update, $u_no_cluster"
 
 function cleanup()
@@ -37,7 +41,8 @@ function cleanup()
         DROP DATABASE IF EXISTS $remote_db;
         DROP DATABASE IF EXISTS $lake_db;
         DROP DATABASE IF EXISTS $replicated_db;
-        DROP USER IF EXISTS $all_users;
+        DROP USER IF EXISTS $all_users, $u_limited, $u_roles;
+        DROP ROLE IF EXISTS $r_hid, $r_none;
     "
 }
 cleanup
@@ -75,6 +80,8 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     SET send_logs_level = 'error';
     CREATE TABLE $own.dist_current (x UInt8) ENGINE = Distributed('test_shard_localhost', '', 'shadowed');
     CREATE TABLE $hid.shadowed (x String) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO $hid.shadowed VALUES ('10'), ('2');
+    CREATE TABLE $own.shards_rows (x UInt8) ENGINE = Distributed('test_cluster_interserver_secret', '$hid', 'shadowed');
 
     CREATE USER $all_users IDENTIFIED WITH no_password;
     GRANT ALL ON $own.* TO $all_users;
@@ -91,6 +98,15 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     GRANT SHOW DICTIONARIES ON $hid.* TO $u_show_dictionaries;
     GRANT ALTER DELETE ON $hid.* TO $u_alter_delete;
     GRANT ALTER UPDATE ON $hid.* TO $u_alter_update;
+
+    CREATE USER $u_limited IDENTIFIED WITH plaintext_password BY 'full', plaintext_password BY 'limited' GRANTS (SELECT ON $own.*);
+    GRANT SELECT ON $own.*, SELECT ON $hid.* TO $u_limited;
+    CREATE ROLE $r_hid, $r_none;
+    GRANT SELECT ON $hid.* TO $r_hid;
+    CREATE USER $u_roles IDENTIFIED WITH no_password;
+    GRANT SELECT ON $own.* TO $u_roles;
+    GRANT $r_hid, $r_none TO $u_roles;
+    SET DEFAULT ROLE $r_hid TO $u_roles;
 "
 
 # Distributed tables over clusters with a secret: the shards read as the user who runs the query.
@@ -377,6 +393,12 @@ done
 settings="&serialize_query_plan=0&prefer_localhost_replica=0"
 echo "$(code "$(answers "$u_full" "SELECT x FROM $own.shards_String_%D_%T ORDER BY x" "$hid hid_mt")"): a user with a right on the table"
 echo "$(code "$(answers "$u_full" "SELECT x FROM $own.definer_secret" "$hid hid_mt")"): the shards read as the user, but this server reads as the definer, who has no right"
+
+# The shards sort the strings '10', '2' and can read them, because they use more rights of the user than this server does.
+settings="&serialize_query_plan=0&prefer_localhost_replica=0&password=limited"
+echo "$(code "$(answers "$u_limited" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed")"): the shards do not know the limit of the login"
+settings="&serialize_query_plan=0&prefer_localhost_replica=0&role=$r_none&push_external_roles_in_interserver_queries=0"
+echo "$(code "$(answers "$u_roles" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed")"): the shards do not know the current role"
 settings=""
 
 echo "-- A temporary table is read instead of a table of the current database"
