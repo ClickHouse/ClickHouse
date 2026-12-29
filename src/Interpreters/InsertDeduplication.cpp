@@ -122,7 +122,7 @@ std::vector<std::string> getDeduplicationBlockIds(const std::vector<Deduplicatio
 }
 
 
-std::vector<std::string> getDeduplicationPaths(std::string storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
+std::vector<std::string> getDeduplicationPaths(const std::string & storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
 {
     std::vector<std::string> result;
     result.reserve(deduplication_hashes.size());
@@ -788,7 +788,8 @@ void DeduplicationInfo::truncateTokensForRetry()
                 original_block_view_id,
                 debug());
 
-        auto next = ++it;
+        ++it;
+        auto next = it;
         if (next == token.extra_tokens.end() || (next->type != TokenDefinition::Extra::Type::SOURCE_NUMBER && next->type != TokenDefinition::Extra::Type::VIEW_NUMBER))
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,

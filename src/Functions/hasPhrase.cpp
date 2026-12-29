@@ -242,7 +242,7 @@ FunctionHasPhraseOverloadResolver::buildImpl(const ColumnsWithTypeAndName & argu
 
     DataTypes argument_types{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })};
 
-    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column
+    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column || arguments[arg_tokenizer].column->onlyNull()
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);
     auto tokenizer = TokenizerFactory::instance().get(tokenizer_name);
