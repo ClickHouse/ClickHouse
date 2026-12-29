@@ -48,7 +48,7 @@ SELECT count() FROM file(currentDatabase() || '/05332/key=9/data.parquet', Parqu
 SELECT count(), any(t.a) FROM file(currentDatabase() || '/05332/t=(1,2)/data.parquet', Parquet, 't Tuple(a Int64, b Int64), v Int64') PREWHERE v >= 0;
 SELECT count(), any(key.null) FROM s3(s3_conn, filename = currentDatabase() || '/05332/key=9/data.parquet', format = Parquet, structure = 'key Nullable(Int64), v Int64') PREWHERE v >= 500 SETTINGS parallel_replicas_for_cluster_engines = 0;
 
-CREATE ROW POLICY p_05332 ON t_05332_file USING key.null = 0 TO ALL;
+CREATE ROW POLICY p_05332 ON t_05332_file USING key.null = 1 TO ALL;
 SELECT count() FROM t_05332_file SETTINGS optimize_count_from_files = 0;
 DROP ROW POLICY p_05332 ON t_05332_file;
 CREATE ROW POLICY p_05332 ON t_05332_file USING v >= 500 TO ALL;
