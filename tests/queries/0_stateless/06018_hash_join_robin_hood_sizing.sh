@@ -34,7 +34,7 @@ events()
 
 # Runs a query once with each of the settings after its first three arguments, at a spill threshold of `PERCENT` of the bytes
 # that the join ends with when it fits, and prints whether each run returns the result of the join that fits.
-# `SpillingHashJoin` logs the bytes of the join when they fit in memory.
+# The server logs the bytes of a join that fits in memory.
 PERCENT=80
 check()
 {
@@ -59,6 +59,8 @@ check inner "SELECT count(), sum(r.v) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON 
     "enable_robin_hood_hash_for_joins = 1, enable_robin_hood_hash_under_memory_pressure = 1" \
     "enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 0"
 $CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"
+# Several build threads insert into the buckets that the round sized.
+check build_threads "SELECT count(), sum(r.v) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.k = r.k" "max_threads = 8" "$DEFAULT"
 # `RIGHT` keeps a used flag per cell.
 check right "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.s = r.s"

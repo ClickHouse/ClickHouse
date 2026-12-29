@@ -1,0 +1,18 @@
+first	1024	0
+last	1024	1024
+null_map	1000984
+third	1500000	1124999250000
+conversion	3
+growth	150000	11249925000
+resize	200000	19999900000
+smaller_tables	1000	499500
+strings	1001	500500
+empty_block	0
+round_first	1	1	1	1
+round_growth	0	0	1	0
+round_last	1	1	1	1
+round_null_map	0	0	1	1
+round_resize	1	0	1	1
+round_smaller_tables	0	0	1	1
+round_strings	1	1	1	1
+round_third	0	0	1	1

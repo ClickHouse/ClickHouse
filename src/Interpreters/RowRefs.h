@@ -208,7 +208,9 @@ struct RowRefList
             return;
         }
 
-        auto * b = pool.alloc<Batch>();
+        /// Sorting consumes the list. Reuse its head without growing the arena after admission.
+        /// This invalidates any views of the old list from `fromWord`.
+        auto * b = word && !isInline() ? asBatch() : pool.alloc<Batch>();
         b->is_range = 1;
         b->size = 0;
         b->total_rows = rows_;
@@ -219,26 +221,35 @@ struct RowRefList
     /// Insert one more row for this key. O(1). See the Batch comment for the representation.
     void insert(UInt64 ref_word, Arena & pool)
     {
+        (void)tryInsert(ref_word, [&] { return pool.alloc<Batch>(); });
+    }
+
+    /// A refused allocation leaves the list unchanged.
+    template <typename Allocate>
+    [[nodiscard]] bool tryInsert(UInt64 ref_word, Allocate && allocate)
+    {
         chassert(refWordIsInline(ref_word));
 
         /// First row: store it inline (no allocation).
         if (word == 0)
         {
             word = ref_word;
-            return;
+            return true;
         }
 
         /// Second row: allocate the cell node and move the inline ref into its head.
         if (isInline())
         {
-            auto * b = pool.alloc<Batch>();
+            auto * b = allocate();
+            if (unlikely(!b))
+                return false;
             b->is_range = 0;
             b->size = 2;
             b->total_rows = 2;
             b->refs[0] = word;
             b->refs[1] = ref_word;
             setListWord(b, 2);
-            return;
+            return true;
         }
 
         Batch * b = asBatch();
@@ -254,7 +265,9 @@ struct RowRefList
             }
             else /// full: evict the last local ref into a new overflow node, chaining the key
             {
-                auto * n = pool.alloc<Batch>();
+                auto * n = allocate();
+                if (unlikely(!n))
+                    return false;
                 n->is_range = 0;
                 n->size = 2;
                 n->total_rows = 0;
@@ -275,7 +288,9 @@ struct RowRefList
             }
             else
             {
-                auto * n = pool.alloc<Batch>();
+                auto * n = allocate();
+                if (unlikely(!n))
+                    return false;
                 n->is_range = 0;
                 n->size = 1;
                 n->total_rows = 0;
@@ -287,6 +302,7 @@ struct RowRefList
 
         b->total_rows = new_total;
         setListWord(b, new_total);
+        return true;
     }
 
     /// Iterates encoded ref words: refs[0] first, then the cell node's local refs, then the overflow

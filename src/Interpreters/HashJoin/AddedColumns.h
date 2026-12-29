@@ -24,6 +24,8 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class MatchedRowsStats;
 
+class PackedIntegerJoinKeys;
+
 struct JoinOnKeyColumns
 {
     Columns materialized_keys_holder;
@@ -38,10 +40,20 @@ struct JoinOnKeyColumns
     /// The positions are positions in `block`.
     JoinOnKeyColumns(
         const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
-        std::optional<size_t> condition_position, bool keep_lowcardinality = false);
-    /// Borrows key columns prepared as the build prepares those of a right block, and the `NULL` map taken out of them. The
-    /// caller keeps both alive.
-    JoinOnKeyColumns(const ColumnRawPtrs & key_columns_, std::optional<NullMapView> null_map_, JoinCommon::JoinMask join_mask_column_);
+        std::optional<size_t> condition_position, bool keep_lowcardinality = false)
+        : JoinOnKeyColumns(block.getSourceBlock(), key_positions, condition_position, keep_lowcardinality)
+    {
+    }
+    /// `prepared` is empty, or caches the prepared key of each column of `block` by position. Filtering `block` invalidates it.
+    JoinOnKeyColumns(
+        const Block & block,
+        const VectorWithMemoryTracking<size_t> & key_positions,
+        std::optional<size_t> condition_position,
+        bool keep_lowcardinality,
+        std::span<ColumnPtr> prepared = {});
+
+    /// Replaces the key columns with the one column that a table of packed integer keys holds.
+    void packIntegerKeys(const PackedIntegerJoinKeys & packing);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -52,9 +64,6 @@ struct JoinOnKeyColumns
     /// row of the block.
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
-
-/// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {

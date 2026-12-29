@@ -426,7 +426,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
 {
     auto & output = outputs.front();
 
-    if (completed_the_build)
+    if (phase == Phase::Finish)
     {
         /// `work` has finished the build: the join is ready to be probed.
         finishSealPort(/*emit=*/ true);
@@ -478,31 +478,26 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
                 return Status::NeedData;
 
             chunk = totals_input->pull(true);
-            for_totals = true;
+            phase = Phase::Totals;
             return Status::Ready;
         }
     }
-    else if (!set_totals)
+    else if (build_context.getStream() == 0 && phase == Phase::Input)
     {
         chunk.setColumns(inputs.front().getHeader().cloneEmpty().getColumns(), 0);
-        for_totals = true;
+        phase = Phase::Totals;
         return Status::Ready;
     }
 
     if (build_step_input)
     {
-        if (!build_stream_finished)
-        {
-            build_stream_finished = true;
-            notify_build_stream_finished = true;
-            return Status::Ready;
-        }
+        phase = Phase::Step;
         return prepareBuildStep();
     }
 
     if (finish_counter->isLast())
     {
-        completed_the_build = true;
+        phase = Phase::Finish;
         return Status::Ready;
     }
 
@@ -535,21 +530,13 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildStep()
 
 void FillingRightJoinSideTransform::work()
 {
-    if (notify_build_stream_finished)
-    {
-        notify_build_stream_finished = false;
-        join->onBuildStreamInputFinished(build_context.getStream());
-        return;
-    }
-
-    /// After the notification, `prepare` returns `Ready` only for a build step.
-    if (build_stream_finished)
+    if (phase == Phase::Step)
     {
         join->runBuildStep(build_context.getStream());
         return;
     }
 
-    if (completed_the_build)
+    if (phase == Phase::Finish)
     {
         /// Not in `prepare`: `onBuildPhaseFinish` can insert every stored right block.
         finishBuildPhase(*join);
@@ -559,15 +546,13 @@ void FillingRightJoinSideTransform::work()
     const size_t num_rows = chunk.getNumRows();
     Chunk right_chunk(chunk.detachColumns(), num_rows);
 
-    if (for_totals)
+    if (phase == Phase::Totals)
         join->setTotals(std::move(right_chunk));
     else
     {
         ProfileEvents::increment(ProfileEvents::JoinBuildTableRowCount, num_rows);
         stop_reading = !join->addChunk(std::move(right_chunk), build_context);
     }
-
-    set_totals = for_totals;
 }
 
 JoinBuildCoordinatorTransform::JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams)

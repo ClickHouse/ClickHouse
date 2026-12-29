@@ -251,6 +251,16 @@ public:
         } while (true);
     }
 
+    /// How much `allocatedBytes` would grow on the next `alloc` or `alignedAlloc`.
+    [[nodiscard]] size_t allocationGrowth(size_t size, size_t alignment = 0) const
+    {
+        void * pos = head.pos;
+        size_t space = head.remaining();
+        if (!head.empty() && size <= space && (!alignment || std::align(alignment, size, pos, space)))
+            return 0;
+        return nextSize(size + alignment + pad_right);
+    }
+
     template <typename T>
     T * alloc()
     {

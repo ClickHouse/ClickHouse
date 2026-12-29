@@ -4939,12 +4939,8 @@ and
 The exception is `legacy_join_size_limits_trigger_spilling`: with it on, the part of a
 join that already runs on disk treats this limit as a further spill trigger instead of a cap.
 
-An in-memory hash join stores the right blocks as they come and inserts them into
-its hash tables in rounds. It checks this limit and `max_bytes_in_join` when a round
-has inserted its stored blocks, so the query fails or, with
-`join_overflow_mode = 'break'`, each build stream stops reading the right side once
-a round has reached the limit. A stream that had no block in that round processes
-its next input block before stopping.
+An in-memory hash join does not check the limit for each block, see
+[`max_bytes_in_join`](/reference/settings/session-settings/max-bytes#max_bytes_in_join).
 
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the
@@ -4989,8 +4985,7 @@ limit when a round has inserted its stored blocks, so the query fails or, with
 a round has reached the limit. A stream that had no block in that round processes
 its next input block before stopping. With `ANY`, `SEMI` or `ANTI`
 strictness, except in a `RIGHT` or `FULL` join, the join may drop the rows whose keys
-its hash tables already hold.
-It drops them from a block before it stores the block, so this limit does not count them.
+its hash tables already hold before it stores them, so this limit does not count them.
 
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the

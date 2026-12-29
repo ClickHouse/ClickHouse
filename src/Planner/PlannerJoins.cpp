@@ -370,7 +370,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(JoinAlgorithm algorithm, const JoinP
                 spec.right_header,
                 parameters->getTempDataOnDisk(),
                 params.join_any_take_last_row,
-                parameters->settings.legacy_join_size_limits_trigger_spilling ? 0 : parameters->max_bytes_before_external_join,
+                std::make_shared<JoinSpillBudget>(
+                    parameters->settings.legacy_join_size_limits_trigger_spilling ? 0 : parameters->max_bytes_before_external_join),
                 params.max_threads);
         }
     }

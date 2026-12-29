@@ -88,8 +88,11 @@ NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool pr
         else
             rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(block_rows), prefetches);
     }
-    return std::make_shared<KeyGetter>(
+    auto getter = std::make_shared<KeyGetter>(
         createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, args.table.keySizes(), args.table.keyRange(), rows));
+    if constexpr (requires { getter->initLookupCache(); })
+        getter->initLookupCache();
+    return getter;
 }
 
 template <typename T>

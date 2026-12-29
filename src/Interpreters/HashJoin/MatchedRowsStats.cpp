@@ -31,22 +31,11 @@ void MatchedRowsStats::collectProbeBlock(UInt64 probed_block_size, std::optional
         left_matched_available.store(false, std::memory_order_relaxed);
 }
 
-static size_t rowsAddressableBySelector(const ScatteredBlock::Selector & selector)
-{
-    if (selector.isContinuousRange())
-        return selector.getRange().second;
-
-    size_t rows = 0;
-    for (const size_t row : selector.getIndexes().getData())
-        rows = std::max(rows, row + 1);
-    return rows;
-}
-
 void MatchedRowsStats::prepareRightFlags(const HashJoin::StoredBlocksList & stored_blocks)
 {
     right_rows_flags = std::make_unique<MatchedRightFlags>();
     for (const auto & block : stored_blocks)
-        right_rows_flags->allocate(block.block_no, rowsAddressableBySelector(block.selector));
+        right_rows_flags->allocate(block.block_no, block.rows);
 }
 
 void MatchedRowsStats::collectNonJoined(UInt64 non_joined_rows)

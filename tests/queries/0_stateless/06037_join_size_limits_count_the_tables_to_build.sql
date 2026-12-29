@@ -3,9 +3,8 @@
 -- to a `partial_merge` join or splits its bucket once the built tables and those of the waiting keys are over the
 -- limits together.
 
-SET log_queries = 1;
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0;
--- With a spill threshold `auto` builds a `SpillingHashJoin` instead.
+-- With a spill threshold `auto` spills like `hash` instead of switching.
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SET max_threads = 1;
 
@@ -16,15 +15,8 @@ FROM numbers(0, 1000000, 1000) AS l
 INNER JOIN (SELECT number, number AS v FROM numbers(1000000)) AS r USING (number)
 SETTINGS log_comment = '06037_auto_estimate', join_algorithm = 'auto', max_block_size = 65536, max_bytes_in_join = 20000000;
 
--- The last block comes after the last estimate of the keys, which still fit tables of half the size, so only the tables
--- that the round built show that the join is over the limit.
-SELECT 'auto, switched after the tables are built';
-SELECT count(), sum(r.v)
-FROM numbers(0, 289799, 290) AS l
-INNER JOIN (SELECT number, number AS v FROM numbers(289799)) AS r USING (number)
-SETTINGS log_comment = '06037_auto_built', join_algorithm = 'auto', max_block_size = 17047, max_bytes_in_join = 16000000;
-
--- The totals of the right side come before the end of the build, and a switch after it must keep them.
+-- Only the tables that the round built show that the join is over the limit. The totals of the right side come before that, and the
+-- switch must keep them.
 SELECT 'auto, switched after the tables are built, with the totals of the right side';
 SELECT l.number, r.v
 FROM numbers(3) AS l
@@ -56,5 +48,5 @@ FROM system.query_log
 WHERE current_database = currentDatabase()
   AND type = 'QueryFinish'
   AND event_date >= yesterday()
-  AND log_comment IN ('06037_auto_estimate', '06037_auto_built', '06037_auto_totals', '06037_grace_estimate', '06037_grace_built')
+  AND log_comment IN ('06037_auto_estimate', '06037_auto_totals', '06037_grace_estimate', '06037_grace_built')
 ORDER BY log_comment;

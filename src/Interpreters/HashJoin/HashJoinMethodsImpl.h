@@ -38,11 +38,7 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
                                      block, clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())))
                                  .columns;
             if (const auto & packing = join.data->tables[i]->packedIntegerKeys())
-            {
-                auto packed_keys = packing->pack(columns.key_columns);
-                columns.key_columns = {packed_keys.get()};
-                columns.materialized_keys_holder = {std::move(packed_keys)};
-            }
+                columns.packIntegerKeys(*packing);
         }
         left_block_state.key_type = join.keyType();
     }

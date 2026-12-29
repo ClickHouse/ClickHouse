@@ -26,7 +26,8 @@ struct JoinParameters;
 struct JoinBloomFilterCandidate
 {
     SharedRuntimeFilterDescriptor descriptor;
-    /// The key that the filter checks: its position in the keys of the `ON` clause.
+    /// The key that the filter checks: its position in the right header, and in the keys of the `ON` clause.
+    size_t right_key = 0;
     size_t key_position = 0;
 };
 
@@ -224,8 +225,8 @@ public:
     GraceJoinBloomFilter(
         RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates_, size_t max_bytes);
 
-    /// `block` has the keys of the `ON` clause at `key_positions`. Build threads may call `insert` concurrently.
-    void insert(const Block & block, const VectorWithMemoryTracking<size_t> & key_positions);
+    /// Build threads may call `insert` concurrently.
+    void insert(const Block & block);
 
     /// Call once, after the last `insert`.
     void publish();

@@ -236,7 +236,7 @@ leaveBloomFiltersToJoin(const JoinParameters & parameters, bool decides_from_pro
             continue;
         }
 
-        candidates.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key - keys.begin())});
+        candidates.push_back({.descriptor = descriptor, .right_key = right_key, .key_position = static_cast<size_t>(key - keys.begin())});
     }
 
     if (!decides_from_probed_rows && !candidates.empty())
@@ -647,10 +647,10 @@ GraceJoinBloomFilter::GraceJoinBloomFilter(
     filter_bytes = roundUpToFilterGranularity(bytes);
 }
 
-void GraceJoinBloomFilter::insert(const Block & block, const VectorWithMemoryTracking<size_t> & key_positions)
+void GraceJoinBloomFilter::insert(const Block & block)
 {
     Stopwatch watch;
-    const auto hashes = JoinBloomFilter::hashKeys(*block.getByPosition(key_positions[candidates.front().key_position]).column);
+    const auto hashes = JoinBloomFilter::hashKeys(*block.getByPosition(candidates.front().right_key).column);
     PaddedPODArray<UInt64> grouped;
     std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
 
