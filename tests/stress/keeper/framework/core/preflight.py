@@ -9,6 +9,13 @@ _TOOL_TO_PACKAGE = {
     "ip6tables": "iptables",
     "dmsetup": "dmsetup",
     "losetup": "mount",
+    "mkfs.ext4": "e2fsprogs",
+    "pgrep": "procps",
+    "lsblk": "util-linux",
+    "blockdev": "util-linux",
+    "findmnt": "util-linux",
+    "fallocate": "util-linux",
+    "umount": "mount",
     "curl": "curl",
     "bash": "bash",
 }
@@ -40,7 +47,10 @@ def _tools_for_faults(faults):
     if "netem" in kinds:
         req.update({"tc", "ip", "iptables"})
     if "dm_delay" in kinds:
-        req.update({"dmsetup", "losetup"})
+        req.update(
+            {"dmsetup", "losetup", "mkfs.ext4", "pgrep", "lsblk", "blockdev",
+             "findmnt", "fallocate", "python3", "mount", "umount"}
+        )
     req.update({"curl", "bash"})
     return req
 

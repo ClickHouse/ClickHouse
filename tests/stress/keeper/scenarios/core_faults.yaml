@@ -613,14 +613,11 @@ scenarios:
 
 # ─── Disk latency ─────────────────────────────────────────────────────────────
 # dm_delay redirects the coordination directory onto a devicemapper delay table.
-# IMPORTANT: setup and teardown each require a SIGKILL + restart of the target
-# node (~60-120 s each), so the total disruption window is 120-240 s.  A 300 s
-# scenario duration leaves ~60-180 s with the fault genuinely active.
-# Bench errors during the restart windows are expected; max_ratio is relaxed.
-# Target: leader only to preserve quorum throughout.
+# Reserve the volume and recover leadership before the bench starts.
+# Switch from linear to delayed I/O once, then restore and verify cleanup.
 - id: write-disk-latency-fault
   name: 'Write [fault: dm_delay leader]'
-  description: Write workload with 3 ms disk I/O delay on the leader via devicemapper. Every committed write requires an fsync on the coordination log; this directly taxes the disk path. Expect errors during the ~120-240 s restart windows. Compare with write-no-fault.
+  description: Require 3 ms disk delay on the elected leader during writes. Compare with write-no-fault.
   topology: 3
   duration: 300
   workload:

@@ -3,6 +3,7 @@ import time
 
 import pytest
 from keeper.framework.core.cluster import ClusterBuilder
+from keeper.framework.core.quarantine import worker_quarantined
 from keeper.framework.core.settings import DEFAULT_READY_TIMEOUT
 from keeper.framework.core.util import env_int, env_bool, parse_bool, wait_until
 from keeper.framework.io.probes import count_leaders, four, mntr
@@ -149,6 +150,8 @@ def _print_ready_failure_diagnostics(nodes):
 @pytest.fixture(scope="function")
 def cluster_factory(request):
     def _make(cname, topology, backend, opts):
+        if getattr(request.session, "keeper_quarantine", None) or worker_quarantined():
+            pytest.fail("Keeper worker quarantined, refusing to start another cluster")
         builder = ClusterBuilder(cname, __file__)
         opts = _merge_env_opts(opts)
         try:
@@ -163,7 +166,8 @@ def cluster_factory(request):
         except Exception:
             _print_ready_failure_diagnostics(nodes)
             try:
-                cluster.shutdown()
+                if not getattr(cluster, "keeper_quarantine", None):
+                    cluster.shutdown()
             except Exception:
                 pass
             raise

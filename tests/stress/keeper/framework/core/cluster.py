@@ -574,7 +574,7 @@ class ClusterBuilder:
         Args:
             clean_artifacts: If True, also remove instance directories and config directories
         """
-        if not self.cluster:
+        if not self.cluster or getattr(self.cluster, "keeper_quarantine", None):
             return
 
         try:
