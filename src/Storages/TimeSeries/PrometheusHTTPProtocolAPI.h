@@ -24,6 +24,8 @@ public:
     PrometheusHTTPProtocolAPI(ConstStoragePtr time_series_storage_, const ContextMutablePtr & context_);
     ~PrometheusHTTPProtocolAPI();
 
+    static void writeError(WriteBuffer & out, std::string_view error_type, std::string_view message);
+
     enum class Type
     {
         Instant,
