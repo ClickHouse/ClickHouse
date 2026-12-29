@@ -46,3 +46,10 @@ SYSTEM WAIT VIEW mv;
 SELECT 'idle', count(), uniqExact(x) FROM tgt;
 
 SELECT 'dependent', count() FROM dep;
+
+DROP TABLE mv;
+DROP TABLE dep_mv;
+DROP TABLE dep;
+DROP TABLE tgt;
+DROP TABLE lookup;
+DROP TABLE src;

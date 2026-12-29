@@ -34,6 +34,8 @@ ${CLICKHOUSE_CLIENT} --query "
         AS SELECT k FROM src;
     SELECT name FROM system.tables WHERE database = currentDatabase() AND name = 'mv';
     DROP TABLE mv;
+    DROP TABLE tgt;
+    DROP TABLE src;
     DROP USER ${USER_NAME};
     DROP SETTINGS PROFILE ${PROFILE};
 "
