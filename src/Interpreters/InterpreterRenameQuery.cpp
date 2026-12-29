@@ -436,7 +436,15 @@ BlockIO InterpreterRenameQuery::execute()
             description.from_database_name = database_catalog.resolveDatabaseNameSpelling(
                 description.from_database_name, identifierPartQuoteFromAST(elem.from.database), getContext());
             writeCanonicalNameBack(elem.from.database, description.from_database_name);
-            throwIfCaseSiblingDestination(description, elem.to.database, /*is_database=*/ true, getContext());
+            if (rename.exchange)
+            {
+                /// `EXCHANGE DATABASES` names two existing databases.
+                description.to_database_name = database_catalog.resolveDatabaseNameSpelling(
+                    description.to_database_name, identifierPartQuoteFromAST(elem.to.database), getContext());
+                writeCanonicalNameBack(elem.to.database, description.to_database_name);
+            }
+            else
+                throwIfCaseSiblingDestination(description, elem.to.database, /*is_database=*/ true, getContext());
         }
         else
         {
@@ -779,6 +787,11 @@ AccessRightsElements InterpreterRenameQuery::getRequiredAccess(InterpreterRename
         {
             required_access.emplace_back(AccessType::SELECT | AccessType::DROP_DATABASE, elem.from_database_name);
             required_access.emplace_back(AccessType::CREATE_DATABASE | AccessType::INSERT, elem.to_database_name);
+            if (rename.exchange)
+            {
+                required_access.emplace_back(AccessType::CREATE_DATABASE | AccessType::INSERT, elem.from_database_name);
+                required_access.emplace_back(AccessType::SELECT | AccessType::DROP_DATABASE, elem.to_database_name);
+            }
         }
         else
         {
