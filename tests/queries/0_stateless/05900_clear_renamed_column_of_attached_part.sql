@@ -182,3 +182,26 @@ ALTER TABLE t_merged MODIFY SETTING max_replicated_mutations_in_queue = 8;
 ALTER TABLE t_merged DELETE WHERE k = 3;
 SELECT 'merged', k, x, a FROM t_merged ORDER BY k;
 DROP TABLE t_merged SYNC;
+
+-- The same for parts that store the column only as a missing-column marker.
+DROP TABLE IF EXISTS t_merged_marker SYNC;
+CREATE TABLE t_merged_marker (k UInt32, b UInt32, a UInt32 MATERIALIZED if(isNull(b), 1, 42))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged_marker', 'r1') ORDER BY k
+SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+SYSTEM STOP MERGES t_merged_marker;
+INSERT INTO t_merged_marker (k, b) VALUES (1, 0);
+INSERT INTO t_merged_marker (k, b) VALUES (2, 0);
+SELECT 'merged-marker-stored', count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_merged_marker' AND active AND column = 'b';
+ALTER TABLE t_merged_marker DETACH PARTITION tuple();
+ALTER TABLE t_merged_marker RENAME COLUMN b TO x;
+ALTER TABLE t_merged_marker MODIFY COLUMN x Nullable(UInt32);
+ALTER TABLE t_merged_marker ATTACH PARTITION tuple();
+ALTER TABLE t_merged_marker MODIFY SETTING max_replicated_mutations_in_queue = 0;
+ALTER TABLE t_merged_marker CLEAR COLUMN x SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t_merged_marker;
+OPTIMIZE TABLE t_merged_marker FINAL SETTINGS optimize_throw_if_noop = 1;
+SELECT 'merged-marker-pending', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_merged_marker' AND command LIKE '%CLEAR COLUMN%' AND NOT is_done;
+ALTER TABLE t_merged_marker MODIFY SETTING max_replicated_mutations_in_queue = 8;
+ALTER TABLE t_merged_marker DELETE WHERE k = 3;
+SELECT 'merged-marker', k, x, a FROM t_merged_marker ORDER BY k;
+DROP TABLE t_merged_marker SYNC;

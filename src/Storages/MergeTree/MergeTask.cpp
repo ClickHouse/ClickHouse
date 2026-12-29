@@ -999,7 +999,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             /// The pending CLEAR recomputes the columns that depend on `new_name` only in a part that has `new_name`.
             for (const auto & [new_name, old_name] : conversions->getClearedRenamedColumns())
             {
-                if (columns_present_in_parts.contains(old_name) && !storage_column_names.contains(old_name))
+                if ((part->tryGetColumn(old_name) || part->getSerializationInfos().isMissingColumn(old_name))
+                    && !storage_column_names.contains(old_name))
                     renamed_column_targets.emplace(new_name);
             }
 
