@@ -125,7 +125,10 @@ FlattenedDynamicColumn flattenDynamicColumn(const ColumnDynamic & dynamic_column
     for (ColumnVariant::Discriminator i = 0; i != num_variants; ++i)
     {
         if (i != dynamic_column.getSharedVariantDiscriminator())
-            discriminator_to_index[i] = index++;
+        {
+            discriminator_to_index[i] = index;
+            ++index;
+        }
     }
 
     /// Mapping from the type name from shared variant to an index of this type in flattened list.
