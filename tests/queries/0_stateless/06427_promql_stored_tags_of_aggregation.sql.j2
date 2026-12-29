@@ -1,0 +1,82 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- For an aggregation operator applied to a selector, or to a function over its range, the selector stores only the tags of the result
+-- of the aggregation. The results must equal those of the same selector written as a regular expression, which stores all the tags.
+-- The columns: the query, the tags of its result, whether the results are equal, whether the query has selectors which store only some
+-- of the tags (with the identifier `(scope, id)`), whether it has selectors which store all the tags, and whether the plans of the two
+-- forms remove tags from the groups of the time series.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'a': 'a_column'}, recent_samples_ttl_seconds = 0;
+
+-- The increments are multiples of 5, so rates over 20 seconds are calculated exactly and their sums don't depend on the order.
+-- The fourth time series ends with a stale marker, one time series has no tag `a` and another one has no tag `b`.
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1', 'c': '1'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 5.)]),
+    ('m', {'a': '1', 'b': '2', 'c': '1'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 10.)]),
+    ('m', {'a': '2', 'b': '1', 'c': '1'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 20.)]),
+    ('m', {'a': '2', 'b': '2', 'c': '1'}, [(toDateTime64(100, 3), 10.), (toDateTime64(110, 3), 40.)]),
+    ('m', {'b': '1', 'c': '2'}, [(toDateTime64(100, 3), 20.), (toDateTime64(110, 3), 100.)]),
+    ('m', {'a': '1', 'c': '2'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 200.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1', 'c': '1'}, [(toDateTime64(120, 3), 15.), (toDateTime64(130, 3), 35.)]),
+    ('m', {'a': '1', 'b': '2', 'c': '1'}, [(toDateTime64(120, 3), 30.), (toDateTime64(130, 3), 70.)]),
+    ('m', {'a': '2', 'b': '1', 'c': '1'}, [(toDateTime64(120, 3), 40.), (toDateTime64(130, 3), 60.)]),
+    ('m', {'a': '2', 'b': '2', 'c': '1'}, [(toDateTime64(120, 3), 80.), (toDateTime64(130, 3), reinterpretAsFloat64(9218868437227405314))]),
+    ('m', {'b': '1', 'c': '2'}, [(toDateTime64(120, 3), 140.), (toDateTime64(130, 3), 300.)]),
+    ('m', {'a': '1', 'c': '2'}, [(toDateTime64(120, 3), 210.), (toDateTime64(130, 3), 400.)]);
+-- A time series with native histograms only: it isn't in the results.
+INSERT INTO ts (metric_name, tags, histograms)
+SELECT 'm', map('a', '3', 'b', '3'),
+    CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
+
+{% for query in [
+    'sum by (a) (<m>)',
+    'sum by (a) (rate(<m>[20s]))',
+    'sum by (b) (rate(<m>[20s]))',
+    'sum without (a) (rate(<m>[20s]))',
+    'sum without (b, c) (<m>)',
+    'max without () (<m>)',
+    'sum(<m>)',
+    'sum by () (rate(<m>[20s]))',
+    'avg by (__name__, a) (<m>)',
+    'avg by (__name__, a) (rate(<m>[20s]))',
+    'count by (__name__) (last_over_time(<m>[20s]))',
+    'max by (b, no_such_tag, b) (max_over_time(<m>[20s]))',
+    'min without (b) (<m> offset 10s)',
+    'sum by (a) (rate(<m>[20s] @ 130))',
+    'group by (c) (<m> @ 130)',
+    'quantile by (a) (0.5, <m>)',
+    'quantile without (c) (0.5, rate(<m>[20s]))',
+    'quantile by (b) (scalar(count(<m>)) / 8, <m> @ 120)',
+    'sum by (a) (predict_linear(<m>[20s], 10))',
+    'sum without (a) (quantile_over_time(0.5, <m>[20s]))',
+    'sum by (b) (double_exponential_smoothing(<m>[20s], 0.5, 0.5))',
+    'sum by (c) (integral(<m>[20s]))',
+    'sum by (a) (rate(<m>[20s])) / count by (a) (rate(<m>[20s]))',
+    'sum by (a, b) (<m>) - on (a) group_left () sum by (a) (<m>)',
+    'topk(1, sum by (a) (<m>))'
+] -%}
+{% set stores_some = query | replace('<m>', 'm') -%}
+{% set stores_all = query | replace('<m>', '{__name__=~"m|no_such_metric"}') -%}
+WITH
+    (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts, '{{ stores_some }}', 100, 130, 10) ORDER BY ALL)) AS result,
+    (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts, '{{ stores_all }}', 100, 130, 10) ORDER BY ALL)) AS expected,
+    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQueryRange(ts, '{{ stores_some }}', 100, 130, 10))) AS plan,
+    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQueryRange(ts, '{{ stores_all }}', 100, 130, 10))) AS expected_plan
+SELECT '{{ stores_some }}', result.1, result = expected,
+    arrayExists(line -> line ILIKE '%timeSeriesIdToGroup(tuple(%', plan),
+    arrayExists(line -> replaceAll(line, 'timeSeriesIdToGroup(tuple(', '') ILIKE '%timeSeriesIdToGroup(%', plan),
+    arrayExists(line -> line ILIKE '%timeSeriesRemove%', plan),
+    arrayExists(line -> line ILIKE '%timeSeriesRemove%', expected_plan);
+{% endfor %}
+
+SELECT '-- the values';
+SELECT * FROM prometheusQueryRange(ts, 'sum by (a) (rate(m[20s]))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'sum without (a) (m)', 100, 130, 10) ORDER BY ALL;
+
+DROP TABLE ts;

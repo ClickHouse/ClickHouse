@@ -40,7 +40,8 @@ enum class StoreMethod
     /// Data are stored in two columns:
     /// - `group` (UInt64),
     /// - `values` (Array(Nullable(Float64))).
-    /// Values of each row are aligned to the time grid. Each value of `group` can appear only once in the output.
+    /// Values of each row are aligned to the time grid. Each value of `group` can appear only once in the output,
+    /// except in the argument of an aggregation operator (see `SQLQueryPiece::is_aggregation_group`).
     /// VECTOR_GRID is produced by functions like last_over_time() or rate() in a prometheus query.
     /// Can be used with types ResultType::INSTANT_VECTOR, ResultType::RANGE_VECTOR.
     VECTOR_GRID,
@@ -53,7 +54,7 @@ enum class StoreMethod
     /// Both can be used only with type ResultType::RANGE_VECTOR.
 
     /// Data are stored in two columns:
-    /// - `group` (UInt64),
+    /// - `group` (UInt64), or `id` if `SQLQueryPiece::group_from_id` is set,
     /// - `samples` (Array(Tuple(timestamp, value)): the samples of a time series sorted by timestamp, where `timestamp` has
     ///   the type of the timestamps in the TimeSeries table and `value` has the type of the values in the table (Float64 or Float32)).
     /// A row usually holds one time bucket of the samples table.
@@ -135,11 +136,18 @@ struct SQLQueryPiece
     /// If `store_method` is SINGLE_SCALAR then the SELECT query outputs one column `value` (Float64) with a single row.
     /// If `store_method` is SCALAR_GRID then the SELECT query outputs one column `values` (Array(Float64)) with a single row.
     /// If `store_method` is VECTOR_GRID then the SELECT query outputs two columns `group` (UInt64), `values` (Array(Nullable(Float64))).
-    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `group` (UInt64), `samples`.
+    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `group` (UInt64) or `id`, and `samples`.
     /// If `store_method` is TIMESTAMP_AND_VALUE then the SELECT query outputs three columns `group` (UInt64), `timestamp`, `value`
     /// (see the comments for these store methods for the types of `samples`, `timestamp` and `value`).
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
+
+    /// Only for SAMPLES: if it's set then `select_query` outputs `id` instead of `group`, and this expression calculates `group` from `id`.
+    /// Multiple time series can have the same `group` in this case, so their samples must be grouped by `id`.
+    ASTPtr group_from_id;
+
+    /// Whether `group` is already the group of the result of the aggregation operator applied to this piece.
+    bool is_aggregation_group = false;
 };
 
 String getPromQLText(const SQLQueryPiece & query_piece, const ConverterContext & context);

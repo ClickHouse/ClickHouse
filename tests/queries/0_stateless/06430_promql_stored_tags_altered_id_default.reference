@@ -1,0 +1,33 @@
+-- the DEFAULT was altered between two inserts
+before ALTER
+groups by id:	1
+{'a':'1'}	0
+after ALTER	2
+groups by id:	0
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+-- the DEFAULT was not altered
+before DETACH	generated DEFAULT
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+after ATTACH
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+before DETACH	TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+after ATTACH
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+before DETACH	TAGS INNER COLUMNS (id LowCardinality(UUID))
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5
+after ATTACH
+groups by id:	1
+{'a':'1'}	0.5
+{'a':'1'}	0.5

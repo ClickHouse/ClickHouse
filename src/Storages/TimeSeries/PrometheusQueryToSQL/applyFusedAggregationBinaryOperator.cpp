@@ -127,10 +127,7 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        ASTPtr new_group = transformGroupASTForAggregationOperator(
-            left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
-
-        builder.select_list.push_back(std::move(new_group));
+        builder.select_list.push_back(makeGroupASTForAggregationOperator(left_aggregation, res));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
         builder.select_list.push_back(makeASTFunction(

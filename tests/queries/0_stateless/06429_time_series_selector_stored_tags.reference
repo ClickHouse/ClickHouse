@@ -1,0 +1,60 @@
+-- the registered tags
+keep_tags = [\'a\', \'c\']	[{},{'a':'1','c':'3'}]
+keep_tags = [\'b\', \'__name__\', \'no_such_tag\', \'b\']	[{'__name__':'m','b':'2'},{'__name__':'m','b':'4'}]
+keep_tags = []	[{},{}]
+remove_tags = [\'a\', \'c\']	[{'__name__':'m','b':'2'},{'__name__':'m','b':'4'}]
+remove_tags = [\'__name__\']	[{'a':'1','b':'2','c':'3'},{'b':'4'}]
+remove_tags = []	[{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'4'}]
+-- all the tags are registered for `id`, some of them are registered for `(scope, id)`
+[{},{'__name__':'m','a':'1','b':'2','c':'3'},{'__name__':'m','b':'2','c':'3'},{'__name__':'m','b':'4'},{'__name__':'m','b':'4'},{'a':'1'}]
+-- wrong arguments
+-- the tags chosen by PromQL queries for every type of identifiers and for versions before and after bucketed samples
+SETTINGS version = 9, recent_samples_ttl_seconds = 0	stores some of the tags:	0
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS version = 11, recent_samples_ttl_seconds = 0	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS version = 14, recent_samples_ttl_seconds = 0	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64)	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt128)	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID)	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id FixedString(16))	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())	stores some of the tags:	0
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+-- a scalar made from an aggregation without labels needs no tags, so it can be calculated with parallel replicas
+1
+{}	[('1970-01-01 00:01:50.000',0.75),('1970-01-01 00:02:00.000',nan)]	[]
+1
+{}	[('1970-01-01 00:01:50.000',0.75),('1970-01-01 00:02:00.000',nan)]	[]

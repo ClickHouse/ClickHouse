@@ -10,6 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/groupSamplesBySeries.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -51,22 +52,8 @@ SQLQueryPiece applyFunctionQuantileOverTime(
 
     const auto aggregation_range = getRangeAggregationRange(range_argument, node_range, context);
 
-    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
-    /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
-    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
-        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
-
     SelectQueryBuilder builder;
-
-    if (from_scalar)
-    {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
-    }
-    else
-    {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-    }
+    groupSamplesBySeries(builder, range_argument);
 
     /// timeSeriesQuantileToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <phi>) AS values
     /// For each grid point it returns the phi-quantile of the values inside that window (NULL if the window is empty),
@@ -83,9 +70,6 @@ SQLQueryPiece applyFunctionQuantileOverTime(
 
     builder.select_list.push_back(std::move(result_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
     if (range_argument.select_query)
     {

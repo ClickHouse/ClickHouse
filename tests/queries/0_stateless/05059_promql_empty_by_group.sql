@@ -35,6 +35,7 @@ SELECT tags, value FROM prometheusQuery('prometheus', 'topk(1, m) by ()', 100) O
 
 -- The `by (host)` query is a control: it must still transform the group, so the assertions above cannot
 -- pass just because the plan text stops mentioning the function for an unrelated reason.
+-- Its selector is a regular expression, because a selector of one metric stores only the tag `host`, so the group isn't transformed.
 SELECT 'the group expression is the constant empty group, not timeSeriesRemoveAllTagsExcept';
 SELECT 'sum by()', countIf(explain LIKE '%timeSeriesRemoveAllTagsExcept%') = 0
 FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by() (m)', 100));
@@ -43,6 +44,6 @@ FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'quantile by () (0.5, 
 SELECT 'topk by()', countIf(explain LIKE '%timeSeriesRemoveAllTagsExcept%') = 0
 FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'topk(1, m) by ()', 100));
 SELECT 'by (host), control', countIf(explain LIKE '%timeSeriesRemoveAllTagsExcept%') > 0
-FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (host) (m)', 100));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (host) ({__name__=~"m|no_such_metric"})', 100));
 
 DROP TABLE prometheus;
