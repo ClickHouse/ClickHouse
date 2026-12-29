@@ -856,6 +856,9 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         column.name};
     const DataTypePtr & key_type = data_types[key];
 
+    /// Whether the conversion returned the values of the probe themselves, e.g. of a `UInt8` for a `Bool` key.
+    bool probe_is_unchanged = false;
+
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
     {
@@ -905,6 +908,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         else
         {
             values = castColumnAccurateSkipNulls(probe, key_type_without_nullable, cast_cache.get());
+            probe_is_unchanged = values.get() == removeNullable(probe.column).get();
         }
 
         if (!transform_null_in)
@@ -932,7 +936,10 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         }
     }
 
-    non_member_rows = mergeNullMaps(std::move(non_member_rows), getDateTime64CastLossMap(probe, key_type, cast_cache.get()));
+    /// Unchanged values lose nothing, but with `transform_null_in = 0` `normalizeBool` turned a number in place of a `Bool` into `true`.
+    if (!probe_is_unchanged || !transform_null_in)
+        non_member_rows = mergeNullMaps(
+            std::move(non_member_rows), getDateTime64CastLossMap(probe, key_type, cast_cache.get(), probe_is_unchanged));
     return result;
 }
 

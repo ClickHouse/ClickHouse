@@ -101,7 +101,8 @@ struct SetMember
 using SetMembers = std::vector<SetMember>;
 
 /// Whether `converted`, a value of `from_type` converted to `to_type`, holds a number other than 0 and 1 in a `Bool`: the conversion keeps
-/// its byte, which the set would take for `true`. The elements of tuples are paired by position, as in the conversion.
+/// its byte, which a set with `transform_null_in = 0` would take for `true`. The elements of tuples are paired by position, as in the
+/// conversion.
 bool holdsNumberInBool(const ColumnPtr & converted, const DataTypePtr & from_type, const DataTypePtr & to_type)
 {
     if (!hasBoolThroughTuples(to_type) || converted->isNullAt(0))
@@ -129,22 +130,22 @@ bool holdsNumberInBool(const ColumnPtr & converted, const DataTypePtr & from_typ
 /// `member` column of type `from_type` into `to_type` with `strict=true` (so values not exactly
 /// representable in `to_type` are excluded from the set - e.g. `33.33 :: Decimal(9,2)` for a
 /// `Decimal(9,1)` column). Returns:
-///   - `std::nullopt` to SKIP the member: not representable (`convertColumnToTypeOrNull` returned {}, or a
-///     number other than 0 and 1 for a `Bool`), or an unknown enum literal when `forbid_unknown_enum_values` is false;
+///   - `std::nullopt` to SKIP the member: not representable (`convertColumnToTypeOrNull` returned {}, or a number other than 0 and 1
+///     for a `Bool` with `transform_null_in = 0`), or an unknown enum literal when `forbid_unknown_enum_values` is false;
 ///   - otherwise a size-1 column of `to_type` (which may hold NULL for a genuine NULL member).
 std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
-    const IColumn & member, const DataTypePtr & from_type, const DataTypePtr & to_type, bool forbid_unknown_enum_values)
+    const IColumn & member, const DataTypePtr & from_type, const DataTypePtr & to_type, GetSetElementParams params)
 {
     try
     {
         ColumnPtr result = convertColumnToTypeOrNull(member, from_type, to_type, {}, /*strict=*/true);
-        if (!result || holdsNumberInBool(result, from_type, to_type))
+        if (!result || (!params.transform_null_in && holdsNumberInBool(result, from_type, to_type)))
             return std::nullopt;
         return result;
     }
     catch (const Exception & e)
     {
-        if (!forbid_unknown_enum_values && isEnum(to_type) && e.code() == ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM)
+        if (!params.forbid_unknown_enum_values && isEnum(to_type) && e.code() == ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM)
             return std::nullopt;
         throw;
     }
@@ -326,7 +327,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
                         *member_tuple.getColumnPtr(i),
                         rhs_tuple_element_types[i],
                         lhs_tuple_element_types[i],
-                        params.forbid_unknown_enum_values);
+                        params);
 
                     /// `convertColumnToTypeCheckEnum` reports a value that the field cannot hold,
                     /// including a NULL in a non-nullable field, as not representable.
@@ -374,7 +375,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         column->reserve(members.size());
         for (const auto & member : members)
         {
-            auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
+            auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params);
 
             bool need_insert_null = params.transform_null_in ? canContainNull(*lhs_type) : inKeyKeepsNullAsValue(lhs_type);
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
@@ -420,7 +421,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         for (; i < num_elements; ++i)
         {
             auto converted = convertColumnToTypeCheckEnum(
-                *member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i], lhs_unpacked_types[i], params.forbid_unknown_enum_values);
+                *member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i], lhs_unpacked_types[i], params);
             if (!converted)
                 break;
 

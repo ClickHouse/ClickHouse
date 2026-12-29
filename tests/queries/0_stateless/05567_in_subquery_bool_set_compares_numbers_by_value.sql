@@ -115,6 +115,15 @@ WITH tuple(CAST((true, 1), 'Tuple(a Bool, b UInt8)')) AS key, tuple(CAST((2, tru
 SELECT key IN (literal), key NOT IN (literal);
 SELECT ((true, [reinterpret(toUInt8(2), 'Bool')]), 1) IN (((true, [2]), 1));
 
+-- The bytes are compared with `transform_null_in = 1`, and always in arrays and maps, also with a `UInt8`.
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE b IN (2) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE (b, 1) NOT IN ((2, 1)) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE toUInt8(number) IN (SELECT b FROM t_bool_bytes WHERE toUInt8(b) = 2) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (toUInt8(number), 1) IN (SELECT (b, 1) FROM t_bool_bytes WHERE toUInt8(b) = 2) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE toNullable(toUInt8(number)) IN (SELECT true) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE [toUInt8(number)] IN (SELECT [b] FROM t_bool_bytes WHERE toUInt8(b) = 2);
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE map('k', toUInt8(number)) IN (SELECT map('k', b) FROM t_bool_bytes WHERE toUInt8(b) = 2);
+
 -- A JOIN compares the bytes of a `Bool` in a tuple too, also through the `Set` of its exact runtime filter.
 SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS l LEFT ANTI JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) < 2) AS r ON l.t = r.t
 SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,

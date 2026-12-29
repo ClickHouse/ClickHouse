@@ -155,7 +155,7 @@ static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & co
 }
 
 ColumnPtr getDateTime64CastLossMap(
-    const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache)
+    const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache, bool source_is_unchanged)
 {
     /// `equals` does not tell a `Bool` from a `UInt8`.
     const auto is_bool = [](const IDataType & type) { return isBool(type.getPtr()) || isSimpleAggregateFunctionOfBool(type); };
@@ -164,6 +164,9 @@ ColumnPtr getDateTime64CastLossMap(
 
     const auto from_type = removeLowCardinality(source.type);
     const auto to_type = removeLowCardinalityAndNullable(target_type);
+    if (source_is_unchanged && (isArray(to_type) || isMap(to_type)))
+        return {};
+
     const auto column = source.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
 
     if (from_type->isNullable())
@@ -175,7 +178,7 @@ ColumnPtr getDateTime64CastLossMap(
             return {};
 
         auto loss_map = getDateTime64CastLossMap(
-            {nullable.getNestedColumnPtr(), removeNullable(from_type), source.name}, to_type, cache);
+            {nullable.getNestedColumnPtr(), removeNullable(from_type), source.name}, to_type, cache, source_is_unchanged);
         if (!loss_map)
             return {};
 
@@ -265,7 +268,8 @@ ColumnPtr getDateTime64CastLossMap(
                 {
                     const size_t from_index = *positions[i];
                     result = mergeNullMaps(std::move(result), getDateTime64CastLossMap(
-                        {elements[from_index], from_tuple->getElements()[from_index], source.name}, to_tuple->getElements()[i], cache));
+                        {elements[from_index], from_tuple->getElements()[from_index], source.name}, to_tuple->getElements()[i], cache,
+                        source_is_unchanged));
                 }
             }
             return result;
