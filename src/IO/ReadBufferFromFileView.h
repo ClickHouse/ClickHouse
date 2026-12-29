@@ -14,7 +14,15 @@ namespace DB
 class ReadBufferFromFileView : public ReadBufferFromFileBase
 {
 public:
-    ReadBufferFromFileView(std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_);
+    /// With `bound_cache_reads`, a cache below keeps its file segments within the view (`setReadBounds`): for a narrow
+    /// slice of a big file shared with other readers. Without it the cache aligns them as for any read, so that a small
+    /// file of a packed part also caches its neighbours for their reads.
+    ReadBufferFromFileView(
+        std::unique_ptr<ReadBufferFromFileBase> impl_,
+        const String & file_name_,
+        off_t left_bound_,
+        off_t right_bound_,
+        bool bound_cache_reads = false);
 
     bool supportsRightBoundedReads() const override { return true; }
 
@@ -26,6 +34,7 @@ public:
     void setReadUntilPosition(size_t position) override;
     void setReadUntilEnd() override;
     void setRequestMap(ByteRangeSet ranges) override;
+    void setReadBounds(size_t left, size_t right) override;
 
     bool nextImpl() override;
     off_t seek(off_t off, int whence) override;

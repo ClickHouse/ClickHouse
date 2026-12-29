@@ -316,7 +316,8 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is, or when it names an aggregate registered as order-dependent.
+/// alias of is, when it names an aggregate registered as order-dependent,
+/// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
@@ -327,6 +328,10 @@ bool isOracleUnsafeFunctionName(String name)
     while (true)
     {
         if (nonDeterministicFunctionsLower().contains(Poco::toLower(name)))
+            return true;
+        /// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on
+        /// the order of the rows: equal states can differ as text. `-SimpleState` returns a plain value.
+        if (name.ends_with("State") && !name.ends_with("SimpleState"))
             return true;
         /// The raw spelling is tested first and separately, never replaced by
         /// the canonical one: the set is free to name a function by whichever
@@ -394,7 +399,8 @@ std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToName
             continue;
         if (param == ast->children.end())
             return std::nullopt;
-        const auto it = query_parameters.find((*param++)->as<ASTQueryParameter &>().name);
+        const auto it = query_parameters.find((*param)->as<ASTQueryParameter &>().name);
+        ++param;
         if (it == query_parameters.end() || it->second.empty())
             return std::nullopt;
         part = it->second;
@@ -2473,7 +2479,8 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
             /// grouped queries (caught by 04658_ast_fuzzer_oracle_tlp_aggregate_counter).
             if (!dynamic_cast<const ASTWithAlias *>(group_expr.get()))
                 return false;
-            String g_alias = fmt::format("_g_{}", g_idx++);
+            String g_alias = fmt::format("_g_{}", g_idx);
+            ++g_idx;
             group_key_alias[group_expr->getTreeHash(/*ignore_aliases=*/true).low64] = g_alias;
             auto g_clone = group_expr->clone();
             g_clone->setAlias(g_alias);
