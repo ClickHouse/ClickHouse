@@ -428,6 +428,7 @@ TEST(GroupingAggregatedTransform, DoesNotReadWhileACompleteBucketIsWaiting)
     Driver d(num_inputs);
     std::vector<Int32> next_bucket(num_inputs, 0);
     size_t max_buffered_chunks = 0;
+    size_t num_steps = 0;
 
     auto send_next = [&](size_t input)
     {
@@ -436,6 +437,7 @@ TEST(GroupingAggregatedTransform, DoesNotReadWhileACompleteBucketIsWaiting)
         else
             d.finishInput(input);
         next_bucket[input] += input == small_input ? 2 : 1;
+        ++num_steps;
         d.stepUntilNothingIsPushed();
         max_buffered_chunks = std::max(max_buffered_chunks, d.numBufferedChunks());
     };
@@ -447,7 +449,7 @@ TEST(GroupingAggregatedTransform, DoesNotReadWhileACompleteBucketIsWaiting)
 
     while (!std::ranges::all_of(d.feeders, [](const auto & feeder) { return feeder->isFinished(); }))
     {
-        const auto next_bucket_before = next_bucket;
+        const size_t num_steps_before = num_steps;
 
         /// The big inputs are fast, they always have the next bucket ready.
         for (size_t input = 0; input < num_inputs; ++input)
@@ -457,7 +459,7 @@ TEST(GroupingAggregatedTransform, DoesNotReadWhileACompleteBucketIsWaiting)
         if (can_send(small_input))
             send_next(small_input);
 
-        ASSERT_NE(next_bucket, next_bucket_before) << "the transform stopped reading the inputs";
+        ASSERT_NE(num_steps, num_steps_before) << "the transform stopped reading the inputs";
     }
 
     d.stepUntilNothingIsPushed();
@@ -495,7 +497,10 @@ TEST(GroupingAggregatedTransform, NothingIsLostWhenInputsAreAlwaysReadyFuzz)
             {
                 std::vector<UInt64> keys;
                 for (size_t i = 0, size = 1 + rng() % 20; i < size; ++i)
-                    keys.push_back(next_key++);
+                {
+                    keys.push_back(next_key);
+                    ++next_key;
+                }
                 single_level_keys.insert(single_level_keys.end(), keys.begin(), keys.end());
                 stream.push_back(makeChunk(keys, /*bucket=*/ -1, /*is_overflows=*/ false, {}));
             }
@@ -507,7 +512,8 @@ TEST(GroupingAggregatedTransform, NothingIsLostWhenInputsAreAlwaysReadyFuzz)
                     if (rng() % 100 < skip_percent)
                         continue;
                     bucket_of_key[next_key] = bucket;
-                    stream.push_back(makeChunk({next_key++}, bucket, /*is_overflows=*/ false, reported));
+                    stream.push_back(makeChunk({next_key}, bucket, /*is_overflows=*/ false, reported));
+                    ++next_key;
                 }
             }
 
@@ -515,7 +521,8 @@ TEST(GroupingAggregatedTransform, NothingIsLostWhenInputsAreAlwaysReadyFuzz)
             {
                 overflow_keys.push_back(next_key);
                 const size_t position = rng() % (stream.size() + 1);
-                stream.insert(stream.begin() + position, makeChunk({next_key++}, /*bucket=*/ -1, /*is_overflows=*/ true, {}));
+                stream.insert(stream.begin() + position, makeChunk({next_key}, /*bucket=*/ -1, /*is_overflows=*/ true, {}));
+                ++next_key;
             }
         }
 
@@ -532,9 +539,14 @@ TEST(GroupingAggregatedTransform, NothingIsLostWhenInputsAreAlwaysReadyFuzz)
                 {
                     sent = true;
                     if (positions[input] < streams[input].size())
-                        d.sendChunk(input, std::move(streams[input][positions[input]++]));
+                    {
+                        d.sendChunk(input, std::move(streams[input][positions[input]]));
+                        ++positions[input];
+                    }
                     else
+                    {
                         d.finishInput(input);
+                    }
                     if (input == slow_input)
                         break;
                 }
