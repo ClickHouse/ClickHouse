@@ -1,0 +1,28 @@
+4
+4
+union count
+200
+200
+is materialized
+1
+two consumers
+40000
+40000
+two consumers, no set operation
+10000
+10000
+dead branch
+1
+1
+nested same name
+(1,0)
+(1,0)
+(0,1)
+nested same name in FROM
+1
+3	3
+3	3
+(1,1)
+dead branch in FROM
+1
+1

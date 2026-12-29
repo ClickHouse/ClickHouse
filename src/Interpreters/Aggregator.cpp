@@ -4658,6 +4658,9 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         {
             if (top_k_threshold || !params.bucket_top_k.usesResult())
             {
+                /// The adaptive threshold already includes the `HAVING` bound.
+                if (!top_k_threshold)
+                    top_k_threshold = params.bucket_top_k.getHavingRank();
                 chunks.push_back(convertOneBucketToChunkTopK(
                     method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
                 return chunks;
@@ -4808,8 +4811,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     top.reserve(std::min(params.bucket_top_k.getLimit(), data.size()));
     const auto offer = [&](UInt64 value, const TableKey & key, AggregateDataPtr * mapped)
     {
-        /// A cell ranked worse than the threshold has K groups ahead of it in the output of the
-        /// other conversions (see `convertOneBucketToChunk`), so it loses like a cell the full heap rejects.
+        /// A worse cell either fails `HAVING` or already has `bucket_top_k` groups ahead of it.
         if (top_k_threshold && better(*top_k_threshold, value))
         {
             if constexpr (finalized_rank)
@@ -5125,16 +5127,24 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         if (!rows)
             return;
         rank_function.insertResultIntoBatchWithoutDestroying(0, rows, batch_places.data(), rank_offset, *batch_ranks, arena);
-        /// A compaction inside the batch only tightens the threshold, so the one of the batch start admits a superset.
-        const bool filter = has_threshold;
+
+        /// Until the first compaction, compare against the `HAVING` bound. After that the worst
+        /// kept result is at least as good and a tie cannot enter the top. A compaction inside
+        /// the batch can only tighten the threshold, so the batch can use its initial cutoff.
+        const auto & having = params.bucket_top_k.getHavingBound();
+        const bool filter = has_threshold || having;
+        const bool reject_ties = has_threshold || (having && having->strict);
         if (filter)
         {
             compare_results.clear();
-            batch_ranks->compareColumn(*kept_ranks, limit - 1, nullptr, compare_results, direction, nulls_direction);
+            batch_ranks->compareColumn(
+                has_threshold ? *kept_ranks : *having->value,
+                has_threshold ? limit - 1 : 0,
+                nullptr, compare_results, direction, nulls_direction);
         }
         for (size_t i = 0; i < rows; ++i)
         {
-            if (filter && compare_results[i] >= 0)
+            if (filter && (reject_ties ? compare_results[i] >= 0 : compare_results[i] > 0))
             {
                 discard(batch[i].mapped);
                 continue;
