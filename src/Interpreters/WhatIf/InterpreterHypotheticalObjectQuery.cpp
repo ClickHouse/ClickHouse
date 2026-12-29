@@ -3,6 +3,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -82,8 +83,6 @@ void checkHypotheticalObjectIsAddable(
     merge_tree.checkAlterEligibility(commands, context);
 }
 
-/// Mirrors `ALTER TABLE ... ADD PROJECTION`: the descriptor is built and validated the same way,
-/// so EXPLAIN WHATIF can never report a benefit for a projection the user could not materialize
 BlockIO createHypotheticalProjection(
     const ASTHypotheticalObjectQuery & query,
     const MergeTreeData & merge_tree,
@@ -105,17 +104,13 @@ BlockIO createHypotheticalProjection(
             return {};
     }
 
-    /// SQL UDFs are expanded first, as for `ALTER TABLE ... ADD PROJECTION`, so the binding sees the columns they read
+    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`,
+    /// so the stored declaration does not depend on the current database of the `EXPLAIN WHATIF` that validates it again
     ASTPtr expanded_projection_decl = expandUserDefinedSQLFunctions(query.projection_decl, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_projection_decl);
 
-    /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
-    /// definition is rejected here rather than silently accepted and skipped later
-    auto projection_desc = ProjectionDescription::getProjectionFromAST(
-        expanded_projection_decl, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE);
-
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_projection_decl, context);
-
-    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
+    store.addProjection(
+        table_id, buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -142,19 +137,69 @@ BlockIO createHypotheticalIndex(
             return {};
     }
 
-    /// SQL UDFs are expanded first, as for `ALTER TABLE ... ADD INDEX`, so the binding sees the columns they read
+    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
     ASTPtr expanded_index_decl = expandUserDefinedSQLFunctions(query.index_decl, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_index_decl);
 
-    auto index_desc = IndexDescription::getIndexFromAST(
-        expanded_index_decl,
+    auto index_desc = describeHypotheticalIndex(expanded_index_decl, metadata, context);
+    checkHypotheticalIndexColumnsAccess(index_desc, expanded_index_decl, table_id, metadata, context);
+    validateHypotheticalIndex(index_desc, expanded_index_decl, merge_tree, metadata, context);
+    store.add(table_id, index_desc, query.if_not_exists);
+    return {};
+}
+
+}
+
+void checkHypotheticalObjectTableAccess(bool is_projection, const String & database, const String & table, const ContextPtr & context)
+{
+    /// same privilege as the real ADD PROJECTION
+    if (is_projection)
+    {
+        context->checkAccess(AccessType::ALTER_ADD_PROJECTION, database, table);
+        return;
+    }
+    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
+    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, so
+    /// require the table to be visible first (any grant on it implies this).
+    context->checkAccess(AccessType::SHOW_TABLES, database, table);
+    /// the `ADD INDEX` checks validate the whole table, so their errors can name any column
+    context->checkAccess(AccessType::SHOW_COLUMNS, database, table);
+}
+
+/// Mirrors `ALTER TABLE ... ADD PROJECTION`: the descriptor is built and validated the same way,
+/// so EXPLAIN WHATIF can never report a benefit for a projection the user could not materialize
+ProjectionDescription buildHypotheticalProjection(
+    const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context)
+{
+    /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
+    /// definition is rejected here rather than silently accepted and skipped later
+    auto projection_desc = ProjectionDescription::getProjectionFromAST(
+        declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE);
+
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
+    return projection_desc;
+}
+
+IndexDescription describeHypotheticalIndex(const ASTPtr & declaration, const StorageMetadataPtr & metadata, const ContextPtr & context)
+{
+    return IndexDescription::getIndexFromAST(
+        declaration,
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
         context,
         /* validate_expressions = */ true);
+}
 
+void checkHypotheticalIndexColumnsAccess(
+    const IndexDescription & index_desc,
+    const ASTPtr & declaration,
+    const StorageID & table_id,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context)
+{
     /// Empirical estimation reads the index's columns, so require column-level
-    /// SELECT — otherwise a user with table-level access could infer a restricted
+    /// SELECT, otherwise a user with table-level access could infer a restricted
     /// column's distribution from the reported skip ratio.
     if (index_desc.expression)
         context->checkAccess(
@@ -185,10 +230,18 @@ BlockIO createHypotheticalIndex(
                     self(column_default->expression);
         }
     };
-    collect_columns(expanded_index_decl->as<ASTIndexDeclaration &>().getExpression());
+    collect_columns(declaration->as<ASTIndexDeclaration &>().getExpression());
     context->checkAccess(
         AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(referenced_columns, context, table_id));
+}
 
+void validateHypotheticalIndex(
+    const IndexDescription & index_desc,
+    const ASTPtr & declaration,
+    const MergeTreeData & merge_tree,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context)
+{
     /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
@@ -200,16 +253,11 @@ BlockIO createHypotheticalIndex(
             fmt::join(supported_types, ", "));
 
     /// validates the arguments, which get() below reads unguarded
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_index_decl, context);
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
     (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
-
-    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
-    return {};
-}
-
 }
 
 BlockIO InterpreterHypotheticalObjectQuery::execute()
@@ -236,20 +284,14 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     if (!is_temporary)
         table_id = StorageID(context->resolveDatabase(query.getDatabase()), query.getTable());
 
-    /// same privilege as the real ADD PROJECTION, before the table is looked up so nothing about it leaks;
-    /// dropping needs it too, otherwise the drop alone would answer what the caller may not ask
-    if (is_projection)
+    /// before the table is looked up, so nothing about it leaks; dropping needs the privilege of creating too (only
+    /// `SHOW TABLES` for an index), otherwise the drop alone would answer what the caller may not ask
+    if (query.kind == ASTHypotheticalObjectQuery::Create)
+        checkHypotheticalObjectTableAccess(is_projection, table_id.getDatabaseName(), table_id.getTableName(), context);
+    else if (is_projection)
         context->checkAccess(AccessType::ALTER_ADD_PROJECTION, table_id);
-    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
-    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
-    /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
     else
-    {
         context->checkAccess(AccessType::SHOW_TABLES, table_id);
-        /// the `ADD INDEX` checks validate the whole table, so their errors can name any column
-        if (query.kind == ASTHypotheticalObjectQuery::Create)
-            context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
-    }
 
     if (!is_temporary)
         table_id = context->resolveStorageID(table_id);
