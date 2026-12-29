@@ -58,11 +58,6 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyIfNodes(const QueryNode & 
     return result;
 }
 
-bool hasDateTime(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & node) { return isDateTime(node) || isDateTime64(node); });
-}
-
 /// `isSameType` compares names, and the name does not show an implicit time zone. Implicit time zones can differ:
 /// a table column keeps the one it was created with, and an expression takes the current `session_timezone`.
 bool isSameTypeAndTimeZone(const IDataType & lhs, const IDataType & rhs)
@@ -118,7 +113,6 @@ public:
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
 
         const auto result_type = function_node->getFunctionOrThrow()->getResultType();
-        const bool has_date_time = hasDateTime(*result_type);
 
         while (true)
         {
@@ -131,9 +125,9 @@ public:
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
                 break;
 
-            /// The inner `if` converts its branches to its own type first, and with another time zone this gives other values.
-            const auto if_chain_result_type = if_chain_function_node->getResultType();
-            if ((has_date_time || hasDateTime(*if_chain_result_type)) && !isSameTypeAndTimeZone(*if_chain_result_type, *result_type))
+            /// The inner `if` converts its branches to its own type first. Without this step the values can differ,
+            /// so the inner `if` is flattened only when its type is the result type.
+            if (!isSameTypeAndTimeZone(*if_chain_function_node->getResultType(), *result_type))
                 break;
 
             /// Replace last `multiIf` argument with `if` function arguments
