@@ -53,9 +53,10 @@ UInt64 estimateNeededDiskSpaceForMerge(
 
     for (const MergeTreeData::DataPartPtr & part : source_parts)
     {
-        /// Exclude expired parts
-        time_t part_max_ttl = part->ttl_infos.part_max_ttl;
-        if (part_max_ttl && part_max_ttl <= current_time)
+        /// Exclude the parts that a merge drops entirely.
+        const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
+        const time_t drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL());
+        if (drop_ttl && drop_ttl <= current_time)
             continue;
 
         if (account_for_deleted)
