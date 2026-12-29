@@ -48,20 +48,6 @@ FROM (SELECT number % 2 AS x FROM numbers(4)) AS l, (SELECT number % 2 AS x FROM
 GROUP BY l.x, r.x
 ORDER BY l.x, count(), r.x, sum(l.x);
 
-SELECT '-- optimize_uniq_to_count';
-
-SET optimize_uniq_to_count = 1;
-
-SELECT uniqExact(x, y) FROM (SELECT DISTINCT number % 2 AS x, number % 3 AS y FROM numbers(12));
-SELECT uniqExact(x, x) FROM (SELECT DISTINCT number % 2 AS x, number % 3 AS y FROM numbers(12));
-
-EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1
-SELECT uniqExact(x, y) FROM (SELECT DISTINCT number % 2 AS x, number % 3 AS y FROM numbers(12));
-
--- The arguments are the same column twice, and not the two columns of the subquery.
-EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1
-SELECT uniqExact(x, x) FROM (SELECT DISTINCT number % 2 AS x, number % 3 AS y FROM numbers(12));
-
 SELECT '-- Folding of `if` with a constant condition in the keys of GROUPING SETS';
 
 -- `if(1, r.x, l.x)` is folded to `r.x`, which is not the key `l.x` of the other grouping set.

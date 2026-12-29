@@ -211,6 +211,13 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
+    /// Written under `file_infos_mutex`. The background task, its only writer after the constructor, reads it without the mutex.
+    bool path_loaded = false;
+
+    /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
+    void loadPath();
+    bool tryLoadPath();
+
     void loadFiles();
 
     void loadMetaFiles(bool attach);
@@ -219,6 +226,7 @@ private:
     bool isTrackedByDirectoryEvents(const String & file_name) const;
 
     void threadFunc();
+    void increaseWaitTime();
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;

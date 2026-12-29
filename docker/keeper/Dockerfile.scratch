@@ -47,7 +47,7 @@ RUN apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb ${REPO_CHANNEL} main"
 # The latest release, updated on every release; see "Usage" above for a release whose binary is not static.
-ARG VERSION="26.12.3.7"
+ARG VERSION="26.12.10.4"
 ARG PACKAGES="clickhouse-common-static clickhouse-keeper"
 
 ARG deb_location_url=""
@@ -226,5 +226,5 @@ VOLUME ["/var/lib/clickhouse", "/var/log/clickhouse-keeper"]
 WORKDIR /var/lib/clickhouse
 
 # The entrypoint starts as root to prepare the directories (including mounted volumes), and then runs
-# Keeper as the `clickhouse` user, the same as `entrypoint.sh` in the default image.
+# Keeper as the `clickhouse` user, the same as in the default image.
 ENTRYPOINT ["/usr/bin/clickhouse", "docker-init", "--keeper"]
