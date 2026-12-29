@@ -3667,7 +3667,9 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
     if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage))
     {
         const auto settings = merge_tree->getSettings();
-        return (*settings)[MergeTreeSetting::table_disk] || (*settings)[MergeTreeSetting::table_readonly];
+        /// A CREATE is refused over the parts of another table, but not over its detached ones.
+        return (*settings)[MergeTreeSetting::table_disk] || (*settings)[MergeTreeSetting::table_readonly]
+            || !merge_tree->getDetachedParts().empty();
     }
 
     const auto is_protected = [&](const StoragePtr & inner_table)
@@ -3685,7 +3687,12 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
             return time_series->isInnerTable(kind) && is_protected(time_series->tryGetTargetTable(kind, context));
         });
 
-    return false;
+    /// `doCreateTable` refuses an existing directory only on the default disk.
+    return storage.storesDataOnDisk() && std::ranges::any_of(storage.getDataPaths(), [](const String & data_path)
+    {
+        const auto path = pathFromString(data_path);
+        return fs::exists(path) && !holdsNoTableData(path);
+    });
 }
 
 /// Drops what the constructor of `storage` has created, like `DROP TABLE` does.

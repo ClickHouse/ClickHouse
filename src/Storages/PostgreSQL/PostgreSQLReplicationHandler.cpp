@@ -884,10 +884,14 @@ void PostgreSQLReplicationHandler::consumerFunc()
 
 bool PostgreSQLReplicationHandler::isPublicationExist(pqxx::nontransaction & tx)
 {
-    std::string query_str = fmt::format("SELECT exists (SELECT 1 FROM pg_publication WHERE pubname = {})", quoteStringPostgreSQL(publication_name));
-    pqxx::result result{tx.exec(query_str)};
-    chassert(!result.empty());
-    return result[0][0].as<std::string>() == "t";
+    return !getPublicationOid(tx).empty();
+}
+
+
+String PostgreSQLReplicationHandler::getPublicationOid(pqxx::nontransaction & tx)
+{
+    pqxx::result result{tx.exec(fmt::format("SELECT oid FROM pg_publication WHERE pubname = {}", quoteStringPostgreSQL(publication_name)))};
+    return result.empty() ? "" : result[0][0].as<std::string>();
 }
 
 
@@ -902,7 +906,6 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
                     "Publication {} already exists, but it is a CREATE query, not ATTACH. Publication will be dropped",
                     doubleQuoteString(publication_name));
 
-        replaced_publication = true;
         dropPublication(tx);
     }
 
@@ -940,6 +943,8 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
         try
         {
             tx.exec(query_str);
+            if (!publication_exists)
+                created_publication_oid = getPublicationOid(tx);
             LOG_DEBUG(log, "Created publication {} with tables list: {}", doubleQuoteString(publication_name), tables_list);
         }
         catch (Exception & e)
@@ -1225,7 +1230,7 @@ Strings PostgreSQLReplicationHandler::getTableAllowedColumns(const std::string &
 }
 
 
-void PostgreSQLReplicationHandler::shutdownFinal(bool keep_replaced_publication)
+void PostgreSQLReplicationHandler::shutdownFinal(bool is_failed_create)
 {
     try
     {
@@ -1235,8 +1240,11 @@ void PostgreSQLReplicationHandler::shutdownFinal(bool keep_replaced_publication)
         /// can exhaust PostgreSQL's max_replication_slots and break subsequent
         /// MaterializedPostgreSQL databases.
         postgres::Connection connection(connection_info);
-        if (!keep_replaced_publication || !replaced_publication)
-            connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
+        connection.execWithRetry([&](pqxx::nontransaction & tx)
+        {
+            if (!is_failed_create || (!created_publication_oid.empty() && getPublicationOid(tx) == created_publication_oid))
+                dropPublication(tx);
+        });
         String last_committed_lsn;
 
         if (is_materialized_postgresql_database)

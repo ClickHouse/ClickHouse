@@ -47,13 +47,17 @@ def create_database(engine="Atomic"):
     return db
 
 
-@contextmanager
-def directory_instead_of_metadata_file(db, file_name):
-    """With `<table>.sql.tmp` the metadata cannot be written, with `<table>.sql` it cannot be renamed to its final name."""
+def get_metadata_path(db):
     metadata_path = node.query(
         f"SELECT metadata_path FROM system.databases WHERE name = '{db}'"
     ).strip()
-    path = os.path.join("/var/lib/clickhouse", metadata_path, file_name)
+    return os.path.join("/var/lib/clickhouse", metadata_path)
+
+
+@contextmanager
+def directory_instead_of_metadata_file(db, file_name):
+    """With `<table>.sql.tmp` the metadata cannot be written, with `<table>.sql` it cannot be renamed to its final name."""
+    path = os.path.join(get_metadata_path(db), file_name)
     node.exec_in_container(["mkdir", "-p", path], user="root")
     try:
         yield
@@ -205,31 +209,43 @@ def test_existing_table_disk_data_is_kept(started_cluster, is_view):
     node.query(f"DROP DATABASE {db} SYNC")
 
 
-def test_existing_detached_parts_are_kept(started_cluster):
-    db = create_database()
-    engine = f"{table_disk_engine(db)}, old_parts_lifetime = 0"
-    node.query(f"CREATE TABLE {db}.a (x Int32) {engine}")
-    node.query(f"INSERT INTO {db}.a VALUES (1), (2), (3)")
-    # A writable CREATE is refused over the parts of a table, but not over detached ones.
-    node.query(f"ALTER TABLE {db}.a DETACH PARTITION ALL")
-    assert_eq_with_retry(
-        node,
-        f"SELECT count() FROM system.parts WHERE database = '{db}' AND table = 'a'",
-        "0",
-        retry_count=120,
-        sleep_time=0.5,
-    )
-    node.query(f"DETACH TABLE {db}.a SYNC")
-
-    check_create_fails(db, "b", f"CREATE TABLE {db}.b (x Int32) {engine}")
-
-    node.query(f"ATTACH TABLE {db}.a")
-    assert (
-        node.query(
-            f"SELECT count() FROM system.detached_parts WHERE database = '{db}' AND table = 'a'"
+@pytest.mark.parametrize("case", ["log", "detached_parts", "table_disk"])
+def test_existing_files_are_kept(started_cluster, case):
+    # The table gets the same directory again, because its path in an Ordinary database has no UUID.
+    db = create_database("Ordinary")
+    engine = {
+        "log": "ENGINE = Log SETTINGS disk = 'other'",
+        "detached_parts": "ENGINE = MergeTree ORDER BY x SETTINGS disk = 'other', old_parts_lifetime = 0",
+        "table_disk": table_disk_engine(db),
+    }[case]
+    create_query = f"CREATE TABLE {db}.t (x Int32) {engine}"
+    node.query(create_query)
+    if case != "table_disk":
+        node.query(f"INSERT INTO {db}.t VALUES (1), (2), (3)")
+    if case == "detached_parts":
+        # A CREATE is refused over the parts of a table, but not over detached ones.
+        node.query(f"ALTER TABLE {db}.t DETACH PARTITION ALL")
+        assert_eq_with_retry(
+            node,
+            f"SELECT count() FROM system.parts WHERE database = '{db}' AND table = 't'",
+            "0",
+            retry_count=120,
+            sleep_time=0.5,
         )
-        == "1\n"
-    )
+
+    # The metadata of the table is lost, but not its files.
+    node.query(f"DETACH TABLE {db}.t SYNC")
+    node.exec_in_container(["rm", os.path.join(get_metadata_path(db), "t.sql")])
+
+    def get_files():
+        # A plain_rewritable disk writes `snapshot.bin` in the background.
+        find = f"find /var/lib/clickhouse/custom_disks -type f -path '*{db}*' ! -name '*snapshot.bin*' | sort"
+        return node.exec_in_container(["bash", "-c", find])
+
+    files = get_files()
+    assert files
+    check_create_fails(db, "t", create_query)
+    assert get_files() == files
     node.query(f"DROP DATABASE {db} SYNC")
 
 

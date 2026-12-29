@@ -309,7 +309,7 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         if (replication_handler)
         {
             const bool is_failed_create = !is_attach && !is_started;
-            replication_handler->shutdownFinal(/* keep_replaced_publication= */ is_failed_create);
+            replication_handler->shutdownFinal(is_failed_create);
             auto nested = is_failed_create && !created_nested_table ? nullptr : tryGetNested();
             nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
             replication_handler.reset();
