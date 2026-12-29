@@ -23,16 +23,16 @@ TEST(UnityCatalogManagedCommits, SortsCommitsAscending)
         "metadata": {},
         "latest-table-version": 7,
         "commits": [
-            {"version": 7, "timestamp": 3, "file-name": "00000000000000000007.c.json", "file-size": 30, "file-modification-timestamp": 1700000000003},
-            {"version": 6, "timestamp": 2, "file-name": "00000000000000000006.b.json", "file-size": 20, "file-modification-timestamp": 1700000000002},
-            {"version": 5, "timestamp": 1, "file-name": "00000000000000000005.a.json", "file-size": 10, "file-modification-timestamp": 1700000000001}
+            {"version": 7, "timestamp": 3, "file-name": "00000000000000000007.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 30, "file-modification-timestamp": 1700000000003},
+            {"version": 6, "timestamp": 2, "file-name": "00000000000000000006.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 20, "file-modification-timestamp": 1700000000002},
+            {"version": 5, "timestamp": 1, "file-name": "00000000000000000005.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 10, "file-modification-timestamp": 1700000000001}
         ]
     })"), "c.s.t");
 
     EXPECT_EQ(result.max_catalog_version, 7u);
     ASSERT_EQ(result.commits.size(), 3u);
     EXPECT_EQ(result.commits[0].version, 5u);
-    EXPECT_EQ(result.commits[0].file_name, "00000000000000000005.a.json");
+    EXPECT_EQ(result.commits[0].file_name, "00000000000000000005.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json");
     EXPECT_EQ(result.commits[0].file_size, 10u);
     EXPECT_EQ(result.commits[0].file_modification_timestamp, 1700000000001);
     EXPECT_EQ(result.commits[2].version, 7u);
@@ -55,8 +55,8 @@ TEST(UnityCatalogManagedCommits, RejectsNonContiguousCommits)
     EXPECT_THROW(parseDeltaCatalogCommits(parseJSON(R"({
         "latest-table-version": 7,
         "commits": [
-            {"version": 7, "timestamp": 0, "file-name": "7.json", "file-size": 1, "file-modification-timestamp": 0},
-            {"version": 5, "timestamp": 0, "file-name": "5.json", "file-size": 1, "file-modification-timestamp": 0}
+            {"version": 7, "timestamp": 0, "file-name": "00000000000000000007.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 1, "file-modification-timestamp": 0},
+            {"version": 5, "timestamp": 0, "file-name": "00000000000000000005.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 1, "file-modification-timestamp": 0}
         ]
     })"), "c.s.t"), DB::Exception);
 }
@@ -65,8 +65,26 @@ TEST(UnityCatalogManagedCommits, RejectsCommitNewerThanCatalogVersion)
 {
     EXPECT_THROW(parseDeltaCatalogCommits(parseJSON(R"({
         "latest-table-version": 4,
-        "commits": [{"version": 5, "timestamp": 0, "file-name": "5.json", "file-size": 1, "file-modification-timestamp": 0}]
+        "commits": [{"version": 5, "timestamp": 0, "file-name": "00000000000000000005.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json", "file-size": 1, "file-modification-timestamp": 0}]
     })"), "c.s.t"), DB::Exception);
+}
+
+TEST(UnityCatalogManagedCommits, RejectsInvalidFileNames)
+{
+    /// A file name becomes a path under `_delta_log/_staged_commits`, so it must not leave that directory.
+    for (const std::string file_name : {
+             "../../../../private/_delta_log/00000000000000000001.json",
+             "00000000000000000001.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json/../../x",
+             "00000000000000000001.3a0d65cd/4056/49b8/937b/95f9e3ee90e5.json",
+             "00000000000000000001.3a0d65cd-4056-49b8-937b-95f9e3ee90e..json",
+             "00000000000000000002.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json",
+             "1.json",
+             ""})
+    {
+        const std::string json = R"({"latest-table-version": 1, "commits": [{"version": 1, "timestamp": 0, "file-name": ")"
+            + file_name + R"(", "file-size": 1, "file-modification-timestamp": 0}]})";
+        EXPECT_THROW(parseDeltaCatalogCommits(parseJSON(json), "c.s.t"), DB::Exception) << file_name;
+    }
 }
 
 TEST(UnityCatalogManagedCommits, RequiresLatestTableVersion)
