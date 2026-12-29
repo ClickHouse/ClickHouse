@@ -1,0 +1,81 @@
+-- Tags: no-fasttest, no-replicated-database
+-- no-fasttest: needs the `MySQL` and `PostgreSQL` engines
+-- no-replicated-database: a refresh can run on another replica
+
+-- `materialized_views_ignore_errors` also applies to a view whose target fails to create the sink.
+
+SET send_logs_level = 'fatal'; -- An ignored error is logged as a warning
+SET log_queries = 1, log_query_views = 1;
+
+-- A regular file, so the directory for `target_file` cannot be created. It is the only error here that is not a `DB::Exception`.
+INSERT INTO FUNCTION file(currentDatabase() || '_file', 'CSV', 'k UInt64') SETTINGS engine_file_truncate_on_insert = 1 VALUES (0);
+
+CREATE TABLE target_mysql (k UInt64) ENGINE = MySQL('127.0.0.1:1', 'db', 'table', 'user', 'password');
+CREATE TABLE target_postgresql (k UInt64) ENGINE = PostgreSQL('127.0.0.1:1', 'db', 'table', 'user', 'password');
+CREATE TABLE target_file AS file(currentDatabase() || '_file/t.csv', 'CSV', 'k UInt64');
+
+{% for target, error in [('mysql', 'ALL_CONNECTION_TRIES_FAILED'), ('postgresql', 'POSTGRESQL_CONNECTION_FAILURE'), ('file', 'STD_EXCEPTION')] -%}
+CREATE TABLE src_{{ target }} (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE healthy_{{ target }} (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE MATERIALIZED VIEW mv_{{ target }} TO target_{{ target }} AS SELECT k FROM src_{{ target }};
+CREATE MATERIALIZED VIEW mv_healthy_{{ target }} TO healthy_{{ target }} AS SELECT k FROM src_{{ target }};
+
+INSERT INTO src_{{ target }} SETTINGS materialized_views_ignore_errors = 0 VALUES (1); -- { serverError {{ error }} }
+INSERT INTO src_{{ target }} SETTINGS materialized_views_ignore_errors = 1 VALUES (2);
+-- A direct INSERT into the view or into its target still fails.
+INSERT INTO mv_{{ target }} SETTINGS materialized_views_ignore_errors = 1 VALUES (3); -- { serverError {{ error }} }
+INSERT INTO target_{{ target }} SETTINGS materialized_views_ignore_errors = 1 VALUES (4); -- { serverError {{ error }} }
+
+SELECT '{{ target }}', (SELECT groupArray(k) FROM src_{{ target }}), (SELECT groupArray(k) FROM healthy_{{ target }});
+
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_views_log;
+
+-- `lower` passes the "exception" check of clickhouse-test.
+SELECT splitByChar('.', view_name)[2] AS view, lower(status::String), errorCodeToName(exception_code), count()
+FROM system.query_views_log
+WHERE startsWith(view_name, currentDatabase() || '.') AND event_date >= yesterday() AND event_time >= now() - 600
+GROUP BY ALL
+ORDER BY ALL;
+
+-- A view whose sink cannot be created does not keep another view from writing into the same single-writer table.
+-- A `DEFINER` view drops `engine_file_truncate_on_insert` of the INSERT, and `JSON` files cannot be appended to.
+CREATE TABLE target_shared AS file(currentDatabase() || '_shared.json', 'JSON', 'k UInt64');
+INSERT INTO target_shared SETTINGS engine_file_truncate_on_insert = 1 VALUES (0);
+CREATE TABLE src_shared (k UInt64) ENGINE = MergeTree ORDER BY k;
+-- The order in which the views are built is not defined, usually the newest one is the first. So the view that can write is the oldest one.
+CREATE MATERIALIZED VIEW mv_shared TO target_shared AS SELECT k FROM src_shared;
+{% for i in range(3) -%}
+CREATE MATERIALIZED VIEW mv_shared_definer_{{ i }} TO target_shared DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT k FROM src_shared;
+{% endfor -%}
+INSERT INTO src_shared SETTINGS materialized_views_ignore_errors = 1, engine_file_truncate_on_insert = 1 VALUES (7);
+SELECT 'shared', (SELECT groupArray(k) FROM src_shared), (SELECT groupArray(k) FROM target_shared);
+
+-- A refresh that appends into the source of the views.
+CREATE MATERIALIZED VIEW refresh_mysql REFRESH EVERY 1 YEAR APPEND TO src_mysql AS SELECT 5::UInt64 AS k SETTINGS materialized_views_ignore_errors = 1;
+SYSTEM WAIT VIEW refresh_mysql;
+SELECT 'refresh', (SELECT arraySort(groupArray(k)) FROM src_mysql), (SELECT arraySort(groupArray(k)) FROM healthy_mysql);
+
+-- A refresh that reads the target of a healthy view.
+CREATE MATERIALIZED VIEW refresh_read REFRESH EVERY 1 YEAR ENGINE = Memory AS SELECT count() AS c FROM healthy_mysql;
+SYSTEM WAIT VIEW refresh_read;
+SELECT 'refresh_read', c FROM refresh_read;
+DROP TABLE refresh_mysql, refresh_read;
+
+-- The `system.*_log` tables are always written with this setting.
+CREATE TABLE async_target (k UInt64) ENGINE = MergeTree ORDER BY k;
+SYSTEM FLUSH LOGS asynchronous_insert_log;
+CREATE MATERIALIZED VIEW mv_log TO target_mysql AS SELECT rows AS k FROM system.asynchronous_insert_log;
+INSERT INTO async_target SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (6);
+SYSTEM FLUSH LOGS asynchronous_insert_log;
+DROP TABLE mv_log;
+SELECT 'asynchronous_insert_log', count()
+FROM system.asynchronous_insert_log
+WHERE database = currentDatabase() AND table = 'async_target' AND event_date >= yesterday() AND event_time >= now() - 600;
+
+DROP TABLE async_target;
+DROP TABLE mv_shared{% for i in range(3) %}, mv_shared_definer_{{ i }}{% endfor %}, src_shared, target_shared;
+{% for target in ['mysql', 'postgresql', 'file'] -%}
+DROP TABLE mv_{{ target }}, mv_healthy_{{ target }}, src_{{ target }}, healthy_{{ target }}, target_{{ target }};
+{% endfor -%}

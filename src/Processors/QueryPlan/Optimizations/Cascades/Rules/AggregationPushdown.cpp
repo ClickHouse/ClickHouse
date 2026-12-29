@@ -735,7 +735,6 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
     /// above the join (variant A) still feeds the `ORDER BY ... LIMIT` directly and keeps them;
     /// when the plan is later split into partial aggregation and `MergingAggregatedStep`, that
     /// step drops the threshold merge itself.
-    partial_step->disableThresholdTopK();
     partial_step->disableBucketTopK();
     if (!full_pushdown)
         partial_step->setFinal(false);
