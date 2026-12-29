@@ -1,3 +1,7 @@
+-- Tags: long
+-- long: a flaky check runs copies of the test against each other, which makes its 75 queries take up to 114s
+-- (`amd_asan_ubsan`) against about 2s elsewhere, and more than the 180s of its verdict with s3 storage under ASan.
+
 -- The plan with parallel replicas comes from a second analysis of the query, and it takes over the index analysis
 -- of the single-node plan for every read, here also for the other input of the `JOIN`, read by the initiator.
 -- `generateRandomStructure` is not deterministic even within a query, so each analysis chooses the bound of the
