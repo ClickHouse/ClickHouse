@@ -5528,7 +5528,9 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     const auto & sample_block = info.key_expr->getSampleBlock();
 
-    String name = findKeyColumnName(node, info);
+    /// In name-based analysis a curve argument can be an intermediate node such as `intDiv(x, 2)`.
+    /// Resolve its index name to the DAG name, which can include the type of the constant.
+    const String name = info.key_structure ? findKeyColumnName(node, info) : findKeyName(info, node.getColumnName());
 
     auto it = name.empty() ? key_columns.end() : key_columns.find(name);
     if (key_columns.end() != it)
@@ -5550,11 +5552,10 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
-        /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
         auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
         {
             if (!info.key_structure)
-                return argument.name == node.getColumnName();
+                return !name.empty() && argument.name == name;
             return argument.structural_class
                 && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
         };

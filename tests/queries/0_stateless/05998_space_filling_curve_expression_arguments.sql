@@ -34,8 +34,11 @@ SETTINGS index_granularity = 1;
 INSERT INTO t_curve_two_expression_arguments SELECT number DIV 32, toDateTime(number % 32, 'UTC') FROM numbers(1024);
 
 SET force_primary_key = 1;
-SELECT count() FROM t_curve_two_expression_arguments WHERE intDiv(x, 2) = 3 AND toUnixTimestamp(t) >= 20 SETTINGS max_rows_to_read = 40;
-SELECT count() FROM t_curve_two_expression_arguments WHERE intDiv(x, 2) >= 8 AND toUnixTimestamp(t) < 4 SETTINGS max_rows_to_read = 100;
+-- Both matching modes must recognize an argument with a typed constant in the key expression.
+SELECT count() FROM t_curve_two_expression_arguments WHERE intDiv(x, 2) = 3 AND toUnixTimestamp(t) >= 20
+SETTINGS analyze_index_match_key_by_structure = 0, max_rows_to_read = 40;
+SELECT count() FROM t_curve_two_expression_arguments WHERE intDiv(x, 2) >= 8 AND toUnixTimestamp(t) < 4
+SETTINGS analyze_index_match_key_by_structure = 1, max_rows_to_read = 100;
 
 DROP TABLE t_curve_two_expression_arguments;
 
