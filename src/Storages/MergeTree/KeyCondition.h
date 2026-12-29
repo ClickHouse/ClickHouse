@@ -630,7 +630,7 @@ private:
         /// The key nodes of each class.
         std::unordered_map<size_t, std::vector<const ActionsDAG::Node *>> key_nodes_by_class;
         /// The key column of each class of a key output.
-        std::unordered_map<size_t, String> key_column_by_class;
+        std::unordered_map<size_t, const ActionsDAG::Node *> key_column_by_class;
     };
 
     /// A subexpression of the key that a node of the filter computes.
@@ -652,7 +652,8 @@ private:
         /// Expression which is used for key condition.
         const ExpressionActionsPtr key_expr;
         const KeyStructure key_structure;
-        /// Legacy matching also requires equal names. A name alone cannot distinguish a column from a function.
+        /// Without `analyze_index_match_key_by_structure`, a filter node must also have the name of the key node for index analysis
+        /// (see `getKeyNodeNameForIndexAnalysis`). A name alone cannot distinguish a column from a function.
         const bool require_matching_names;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
@@ -753,6 +754,7 @@ private:
     /// A bare numeric column used directly as a boolean condition (`WHERE flag`) is analyzed as
     /// the comparison `flag != 0`, which may produce several atoms, including for derived keys.
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
+
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a
     /// predicate whose constant is not one of the function arguments as written (`LIKE

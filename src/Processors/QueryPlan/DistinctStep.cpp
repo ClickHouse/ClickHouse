@@ -257,7 +257,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     return nullptr;
 
                 return std::make_shared<DistinctSortedStreamTransform>(
-                    header, settings.set_size_limits, limit_hint, distinct_sort_desc, columns);
+                    header, settings.set_size_limits, limit_hint, bindSortDescription(distinct_sort_desc, *header), columns);
             });
         return;
     }
@@ -417,9 +417,9 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
 
     size_t columns_size = 0;
     readVarUInt(columns_size, ctx.in);
-    Names column_names(columns_size);
+    Names column_names;
     for (size_t i = 0; i < columns_size; ++i)
-        readStringBinary(column_names[i], ctx.in);
+        readStringBinary(column_names.emplace_back(), ctx.in);
 
     bool preserve_input_order = false;
     readBinary(preserve_input_order, ctx.in);
