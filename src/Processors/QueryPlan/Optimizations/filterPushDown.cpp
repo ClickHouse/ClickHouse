@@ -1895,6 +1895,22 @@ static const QueryPlan::Node * findAggregationInput(const QueryPlan::Node * node
     return typeid_cast<const AggregatingStep *>(node->step.get()) ? node->children.front() : nullptr;
 }
 
+/// a copy goes down through these steps, where e.g. blockSize then sees fewer rows
+static bool hasStepSensitiveToEvaluationCount(const QueryPlan::Node * node)
+{
+    for (; node; node = node->children.size() == 1 ? node->children.front() : nullptr)
+    {
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get());
+            expression && isSensitiveToEvaluationCount(expression->getExpression()))
+            return true;
+
+        if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get());
+            filter && isSensitiveToEvaluationCount(filter->getExpression()))
+            return true;
+    }
+    return false;
+}
+
 /// a row that passes the filter has these keys, so their conditions hold below the step
 template <RollupOrCubeStep Step>
 static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
@@ -1909,6 +1925,9 @@ static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan
     const auto & filter = assert_cast<const FilterStep &>(*filter_node->step);
     /// the filter stays above the step, on fewer rows and on other subtotals
     if (isSensitiveToEvaluationCount(filter.getExpression()) || hasOutputUnsafeOnChangedAggregates(filter.getExpression(), step->getParams().aggregates))
+        return 0;
+
+    if (hasStepSensitiveToEvaluationCount(aggregation_input))
         return 0;
 
     /// a copy can merge with the expression of a key and go below a step that removes rows
