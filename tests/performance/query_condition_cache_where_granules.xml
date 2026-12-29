@@ -1,7 +1,7 @@
 <test>
     <!-- One match per 8 granules, so every block of granules the reader returns has one, and only the query condition
          cache entries of single granules let the next runs skip the granules without a match. One part, merges stopped,
-         so the entries stay valid. -->
+         so the entries stay valid. The perf harness disables the cache, so the query enables it. -->
 
     <create_query>
         CREATE TABLE qcc_where_granules (x UInt32) ENGINE = MergeTree ORDER BY tuple()
@@ -16,7 +16,7 @@
     <fill_query>OPTIMIZE TABLE qcc_where_granules FINAL</fill_query>
     <fill_query>SYSTEM STOP MERGES qcc_where_granules</fill_query>
 
-    <query>SELECT count() FROM qcc_where_granules WHERE x = 1</query>
+    <query>SELECT count() FROM qcc_where_granules WHERE x = 1 SETTINGS use_query_condition_cache = 1</query>
 
     <drop_query>DROP TABLE IF EXISTS qcc_where_granules</drop_query>
 </test>
