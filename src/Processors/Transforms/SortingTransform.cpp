@@ -138,7 +138,44 @@ MergeSorter::MergeSorter(
     for (const auto & chunk : chunks)
     {
         input_rows += chunk.getNumRows();
-        input_bytes += chunk.allocatedBytes();
+        size_t chunk_bytes = chunk.allocatedBytes();
+        if (has_replicated_sort_column)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            /// Replicated sort columns are materialized on output in `read()`, so include their expanded
+            /// size here to keep byte-sized output and external-merge blocks within `prefer_external_sort_block_bytes`.
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (!replicated_sort_columns[i])
+                    continue;
+                const size_t pos = sort_column_positions[i];
+                bool already_counted = false;
+                for (size_t j = 0; j < i; ++j)
+                {
+                    if (replicated_sort_columns[j] && sort_column_positions[j] == pos)
+                    {
+                        already_counted = true;
+                        break;
+                    }
+                }
+                if (already_counted)
+                    continue;
+
+                const IColumn & col = *chunk_columns[pos];
+                if (!col.isReplicated())
+                    continue;
+
+                size_t expanded_bytes = 0;
+                const size_t num_rows = col.size();
+                for (size_t row = 0; row < num_rows; ++row)
+                    expanded_bytes += col.byteSizeAt(row);
+
+                const size_t current_bytes = col.allocatedBytes();
+                if (expanded_bytes > current_bytes)
+                    chunk_bytes += expanded_bytes - current_bytes;
+            }
+        }
+        input_bytes += chunk_bytes;
     }
 
     if (preferred_block_bytes && input_rows)

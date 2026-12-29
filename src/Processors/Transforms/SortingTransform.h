@@ -47,7 +47,7 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
-    /// Totals of the inputs after sparse columns and replicated sort columns are materialized.
+    /// Totals of the inputs after sparse columns are materialized (accounting for expanded replicated sort columns).
     [[nodiscard]] size_t getInputRows() const { return input_rows; }
     [[nodiscard]] size_t getInputBytes() const { return input_bytes; }
 
