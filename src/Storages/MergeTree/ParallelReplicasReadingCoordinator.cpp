@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
@@ -351,7 +352,7 @@ private:
 
     /// Read overlay hashes of the snapshot parts; a missing entry means 0.
     bool snapshot_read_overlay_known{false};
-    std::unordered_map<std::string, UInt64> snapshot_read_overlay_hashes;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> snapshot_read_overlay_hashes;
 
     /// We order parts from biggest (= oldest) to newest and steal from newest. Because we assume
     /// that they're gonna be merged soon anyway and for them we should already expect worse cache hit.

@@ -13,6 +13,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -158,7 +159,7 @@ AlterConversions::AlterConversions(
             hash.update(command.ast_text);
         }
 
-        std::vector<const PatchPartInfoForReader *> sorted_patches;
+        VectorWithMemoryTracking<const PatchPartInfoForReader *> sorted_patches;
         sorted_patches.reserve(patch_parts.size());
         for (const auto & patch : patch_parts)
             sorted_patches.push_back(&patch);
