@@ -638,12 +638,6 @@ protected:
 
     static String appendSmileyIfNeeded(const String & prompt);
 
-    /// Look up the server's current database for the prompt on connect and after a `database` reset.
-    void syncDefaultDatabase();
-
-    /// Ask the server for the `database` setting a `SET profile` left in effect, for the prompt.
-    void syncDatabaseSettingAfterProfile();
-
     /// Should be one of the first, to be destroyed the last,
     /// since other members can use them.
     /// This holder may not be initialized in case if we run the client in the embedded mode (SSH).
@@ -657,15 +651,12 @@ protected:
     String client_local_timezone;
 
     String default_database;
-    /// The effective `database` setting of the session after the last `SET profile`, which the
-    /// server applies without telling the client. Unset when the client's own `database` setting
-    /// is authoritative, that is when no profile was applied after the last `SET database` or `USE`.
-    std::optional<String> database_setting_from_profile;
     String query_id;
     Int32 suggestion_limit{};
     bool enable_highlight = true;
     bool multiline = false;
     bool rainbow_parentheses = true;
+    bool has_database_override = false; /// Only an explicit `SET database` overrides the prompt, never an inherited setting.
 
     std::unique_ptr<TerminalKeystrokeInterceptor> keystroke_interceptor;
 

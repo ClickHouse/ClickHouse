@@ -3859,21 +3859,8 @@ void ClientBase::processParsedSingleQuery(
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
 
-            /// The settings of a profile are not applied to the client context, so the `database`
-            /// setting it may set is asked of the server. A `database` in the same statement is
-            /// applied after the profile, so it takes precedence and is handled below.
             if (changes_setting("database"))
-                database_setting_from_profile.reset();
-            else if (changes_setting("profile"))
-                syncDatabaseSettingAfterProfile();
-
-            if (changes_setting("database") && client_context->getSettingsRef()[Setting::database].value.empty())
-            {
-                /// A reset can reveal a different server default. Discard the profile value from the
-                /// handshake so `applySettingsFromServerIfNeeded` cannot reapply it to the client.
-                settings_from_server.removeSetting("database");
-                syncDefaultDatabase();
-            }
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -3889,8 +3876,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
-            /// `USE` sets the `database` setting of the session too, replacing the one of a profile.
-            database_setting_from_profile.reset();
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4790,22 +4776,14 @@ bool ClientBase::processQueryText(const String & text)
 String ClientBase::getPrompt() const
 {
     String pattern = prompt;
-    std::string_view database = default_database;
 
     /// A non-default dialect is shown in parentheses, after the server display name if the prompt
     /// contains it, e.g. `clickhouse-cloud (polyglot) :) `.
     String dialect_indicator;
     if (client_context)
     {
-        const auto & settings = client_context->getSettingsRef();
-        if (const Dialect dialect = settings[Setting::dialect]; dialect != Dialect::clickhouse)
-            dialect_indicator = "(" + settings[Setting::dialect].toString() + ")";
-
-        /// As in `executeQuery`, a non-empty `database` setting overrides the database selected at connection time or by `USE`.
-        /// After `SET profile` the effective value is the one the server reported, see `syncDatabaseSettingAfterProfile`.
-        const String & database_setting = database_setting_from_profile ? *database_setting_from_profile : settings[Setting::database].value;
-        if (!database_setting.empty())
-            database = database_setting;
+        if (const Dialect dialect = client_context->getSettingsRef()[Setting::dialect]; dialect != Dialect::clickhouse)
+            dialect_indicator = "(" + client_context->getSettingsRef()[Setting::dialect].toString() + ")";
     }
 
     const bool has_display_name = pattern.contains("{display_name}");
@@ -4818,8 +4796,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
-    boost::replace_all(pattern, "{database}", database.empty() ? "default" : database);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -6790,8 +6769,6 @@ void ClientBase::resetServerSessionCaches()
     ++server_session_generation;
     connections_established_in_session = connection ? connection->getNumberOfEstablishedConnections() : 0;
     server_effective_setting_values.clear();
-    /// A new session does not carry a profile applied by `SET profile` in the previous one.
-    database_setting_from_profile.reset();
 #if USE_CLIENT_AI
     ai_query_log_marker_writable.reset();
     /// Neither the conversation nor the recent queries of the previous session may reach the model
@@ -7455,44 +7432,6 @@ bool ClientBase::processHelpCommand(const String & word_arg)
     }
 
     return true;
-}
-
-void ClientBase::syncDefaultDatabase()
-{
-    /// Only a prompt with `{database}` needs the round trip, and an explicit connection database is already known.
-    if (!is_interactive || !connection_parameters.default_database.empty() || !prompt.contains("{database}"))
-        return;
-
-    /// Only the prompt depends on the result, so a failure to ask must not prevent the client from starting.
-    try
-    {
-        const Block result = materializeBlock(fetchInternalQueryResult("SELECT currentDatabase()", {}));
-        if (result.rows() != 0 && result.columns() != 0)
-            default_database = String(result.getByPosition(0).column->getDataAt(0));
-    }
-    catch (...)
-    {
-        LOG_WARNING(getLogger("ClientBase"), "Failed to query the current database from the server: {}", getCurrentExceptionMessage(false));
-    }
-}
-
-void ClientBase::syncDatabaseSettingAfterProfile()
-{
-    database_setting_from_profile.reset();
-    if (!is_interactive || !prompt.contains("{database}"))
-        return;
-
-    /// Only the prompt depends on the result, so a failure to ask must not fail the `SET` that already succeeded.
-    try
-    {
-        const Block result = materializeBlock(fetchInternalQueryResult("SELECT getSetting('database')", {}));
-        if (result.rows() != 0 && result.columns() != 0)
-            database_setting_from_profile = String(result.getByPosition(0).column->getDataAt(0));
-    }
-    catch (...)
-    {
-        LOG_WARNING(getLogger("ClientBase"), "Failed to query the `database` setting from the server: {}", getCurrentExceptionMessage(false));
-    }
 }
 
 #if USE_CLIENT_AI

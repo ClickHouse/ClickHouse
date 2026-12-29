@@ -1105,8 +1105,8 @@ void Client::connect()
     }
 
     /// Substitute placeholders in the form of {name}.
-    /// The {display_name} placeholder is kept: it is substituted in getPrompt on every
-    /// call, because the current dialect is rendered next to the display name.
+    /// `getPrompt` substitutes `{display_name}` and `{database}` on each call because the
+    /// dialect shown next to the display name and the selected database can change.
     const std::map<String, String> prompt_substitutions{
         {"host", connection_parameters.host},
         {"port", toString(connection_parameters.port)},
@@ -1115,8 +1115,6 @@ void Client::connect()
 
     for (const auto & [key, value] : prompt_substitutions)
         boost::replace_all(prompt, "{" + key + "}", value);
-
-    syncDefaultDatabase();
 }
 
 // Prints changed settings to stderr. Useful for debugging fuzzing failures.
