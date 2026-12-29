@@ -1770,6 +1770,8 @@ IProcessor::Status AggregatingTransform::prepare()
 
     if (is_consume_finished)
     {
+        if (!params->resultNeedsAggregatedChunkInfo())
+            current_chunk.getChunkInfos().extract<AggregatedChunkInfo>();
         output.push(std::move(current_chunk));
         read_current_chunk = false;
         return Status::PortFull;
