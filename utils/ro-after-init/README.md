@@ -38,3 +38,12 @@ and the stack trace of the writer, and lets the write proceed. Then remove the v
 
 A snapshot does not show a variable that is written with the value that it already has, or that is written
 and restored between two snapshots. The report of the server shows these too.
+
+## The placement is checked after the link
+
+The linker places sections, not variables: a listed variable brings every other variable of its section with it,
+and those become read-only too. The build gives each variable a section of its own (`-fdata-sections`, and
+`-mno-global-merge` for AArch64, where the compiler otherwise merges the global variables of a translation unit).
+
+`check_placement.py <nm> <binary> <list>` runs after the link of `clickhouse` and fails the build if a variable
+that is not in the list is placed between the markers.

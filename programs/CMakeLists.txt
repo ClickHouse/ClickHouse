@@ -167,14 +167,17 @@ target_include_directories (clickhouse PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 # Place the global variables that are written only during startup next to each other, on pages of their own,
 # so that the server can make them read-only when the startup is finished (see `src/Common/ReadOnlyAfterInit.h`).
-# The list of the variables is a symbol ordering file, which relies on `lld`. The sanitizers add their own data
-# to global variables.
-if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
+if (ENABLE_READ_ONLY_AFTER_INIT)
     set (RO_AFTER_INIT_VARIABLES "${CMAKE_CURRENT_SOURCE_DIR}/ro_after_init_variables.txt")
+    set (RO_AFTER_INIT_CHECK "${ClickHouse_SOURCE_DIR}/utils/ro-after-init/check_placement.py")
     set_source_files_properties ("${ClickHouse_SOURCE_DIR}/src/Common/ReadOnlyAfterInit.cpp"
         TARGET_DIRECTORY clickhouse_common_io
         PROPERTIES COMPILE_DEFINITIONS CLICKHOUSE_READ_ONLY_AFTER_INIT=1)
-    set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${RO_AFTER_INIT_VARIABLES}")
+    set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${RO_AFTER_INIT_VARIABLES}" "${RO_AFTER_INIT_CHECK}")
+    # A variable that is not in the list but is placed among the listed ones would become read-only too.
+    add_custom_command (TARGET clickhouse POST_BUILD
+        COMMAND "${RO_AFTER_INIT_CHECK}" "${NM_PATH}" "$<TARGET_FILE:clickhouse>" "${RO_AFTER_INIT_VARIABLES}"
+        VERBATIM)
 endif ()
 
 # Place the functions that run at startup next to each other, in the order of their first execution. With a cold

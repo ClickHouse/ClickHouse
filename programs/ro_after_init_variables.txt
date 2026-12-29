@@ -6,6 +6,9 @@
 # markers of the ranges and have to stay there, the rest is in any order. A name that is not a symbol of the
 # build is ignored.
 #
+# The linker places the section of a variable as a whole, so every variable needs a section of its own. The build
+# checks it after the link (`utils/ro-after-init/check_placement.py`).
+#
 # The list was found by observation (see `utils/ro-after-init/README.md`): these variables hold pointers to
 # functions and did not change after the startup of the server while it ran the stateless tests.
 #
