@@ -60,6 +60,9 @@ public:
             for (size_t row = 0; row < rows; ++row)
                 values.emplace(unalignedLoad<Key>(data + row * sizeof(Key)), it, inserted);
         }
+
+        /// The merged set contains at least the distinct keys of this stream.
+        set->checkSizeLimits(values.size(), 0);
     }
 
     void finishStream(size_t /*stream*/) override {}
