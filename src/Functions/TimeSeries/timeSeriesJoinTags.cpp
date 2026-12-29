@@ -1,10 +1,12 @@
 #include <Functions/FunctionFactory.h>
 
-#include <DataTypes/DataTypeArray.h>
+#include <Core/TimeSeries/TimeSeriesTagsTransforms.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Functions/TimeSeries/TimeSeriesTagsArrayOrGroupOverloadResolver.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
-#include <Functions/TimeSeries/TimeSeriesTagsTransforms.h>
+#include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
 
 namespace DB
@@ -16,34 +18,54 @@ namespace ErrorCodes
 }
 
 /// Function timeSeriesJoinTags(tags, 'dest_tag', 'separator', ['src_tag_1', 'src_tag_2', ...])
-/// joins all the values of all the `src_tags` using `separator` and returns a new set of tags with the tag `dest_tag` set to the joined value.
+/// joins all the values of all the `src_tags` using `separator` and returns the tags with the tag `dest_tag` set to the joined value.
+/// The function also accepts a group of tags instead of the tags, and then it returns a group.
 class FunctionTimeSeriesJoinTags final : public IFunction
 {
 public:
     static constexpr auto name = "timeSeriesJoinTags";
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeSeriesJoinTags>(); }
+    /// The index of the argument containing either the tags or a group.
+    static constexpr size_t tags_argument_index = 0;
+
+    /// `tags_collector_` is required only with a group.
+    explicit FunctionTimeSeriesJoinTags(bool has_group_argument_, std::shared_ptr<ContextTimeSeriesTagsCollector> tags_collector_ = nullptr)
+        : has_group_argument(has_group_argument_)
+        , tags_collector(std::move(tags_collector_))
+    {
+        chassert(!has_group_argument || tags_collector);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 4; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
 
-    /// A NULL set of tags is treated as an empty set of tags.
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// With a group the function uses information stored in the query context, so it's deterministic only in the scope of the current query.
+    [[nodiscard]] bool isDeterministic() const override { return !has_group_argument; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
+
+    /// With a group the result depends on the per-query tags collector populated by timeSeriesStoreTags().
+    [[nodiscard]] bool isStateful() const override { return has_group_argument; }
+
+    /// With a group constant folding is disabled: the per-query tags collector is not populated at analysis time.
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return !has_group_argument; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return !has_group_argument; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(Array(Tuple(String, String)), const String, const String, const Array(String | IsNothing)) -> Array(Tuple(String, String))";
+        return "(UInt64, const String, const String, const Array(String | IsNothing)) -> UInt64"
+               " OR (Map(String, String) | Array(Tuple(String, String)), const String, const String, const Array(String | IsNothing)) -> Map(String, String)";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}));
+        if (!has_group_argument)
+            return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -54,7 +76,7 @@ public:
                             "Function {} must be called with four arguments: {}(tags, dest_tag, separator, src_tags)",
                             name, name);
         }
-        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForTags(name, arguments, 0);
+        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForTagsArrayOrGroup(name, arguments, 0);
         TimeSeriesTagsFunctionHelpers::checkArgumentTypeForConstTagName(name, arguments, 1);
         TimeSeriesTagsFunctionHelpers::checkArgumentTypeForConstString(name, arguments, 2);
         TimeSeriesTagsFunctionHelpers::checkArgumentTypeForConstTagNames(name, arguments, 3);
@@ -62,47 +84,70 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
     {
-        auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagsFromArgument(name, arguments, 0);
         auto dest_tag = TimeSeriesTagsFunctionHelpers::extractConstTagNameFromArgument(name, arguments, 1);
         auto separator = TimeSeriesTagsFunctionHelpers::extractConstStringFromArgument(name, arguments, 2);
         auto src_tags = TimeSeriesTagsFunctionHelpers::extractConstTagNamesFromArgument(name, arguments, 3);
 
-        TimeSeriesTagsTransforms::joinTags(tags_vector, dest_tag, separator, src_tags);
-        chassert(tags_vector.size() == input_rows_count);
+        if (!has_group_argument)
+            return TimeSeriesTagsFunctionHelpers::transformTagsArrayFromArgument(name, arguments, 0, TimeSeriesTagsTransforms::JoinTags{dest_tag, separator, src_tags});
 
-        return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector);
+        auto old_groups = TimeSeriesTagsFunctionHelpers::extractGroupFromArgument(name, arguments, 0);
+        auto new_groups = tags_collector->joinTags(old_groups, dest_tag, separator, src_tags);
+        chassert(new_groups.size() == input_rows_count);
+
+        return TimeSeriesTagsFunctionHelpers::makeColumnForGroup(new_groups);
     }
+
+private:
+    /// Whether the tags are specified as a group.
+    const bool has_group_argument;
+
+    const std::shared_ptr<ContextTimeSeriesTagsCollector> tags_collector;
 };
 
 
 REGISTER_FUNCTION(TimeSeriesJoinTags)
 {
     FunctionDocumentation::Description description = R"(
-Joins the values of specified tags extracted from a set of tags.
-The function inserts a separator between joined values and returns a new set of tags
+Joins the values of specified tags from a set of tags.
+The function inserts a separator between joined values and returns the tags
 with the tag `dest_tag` set to the joined value.
+The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
 This function mimics the logic of the prometheus function
 [label_join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 )";
     FunctionDocumentation::Syntax syntax = "timeSeriesJoinTags(tags, dest_tag, separator, src_tags)";
     FunctionDocumentation::Arguments arguments = {
-        {"tags", "A set of tags.", {"Array(Tuple(String, String))"}},
-        {"dest_tag", "The name of a tag with the joined result which will be added to `tags`.", {"String"}},
+        {"tags", "A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted.", {"Map(String, String)", "Array(Tuple(String, String))", "UInt64"}},
+        {"dest_tag", "The name of a tag which will be set to the joined result.", {"String"}},
         {"separator", "A separator to insert between joined values.", {"String"}},
         {"src_tags", "The names of source tags with values which will be joined.", {"Array(String)"}}};
     FunctionDocumentation::ReturnedValue returned_value = {
-        "Returns a new set of tags with the `dest_tag` tag set to the joined result.", {"Array(Tuple(String, String))"}
+        "The tags with the `dest_tag` tag set to the joined result. If a group was passed then a group is returned.", {"Map(String, String)", "UInt64"}
     };
     FunctionDocumentation::Examples examples = {
     {
         "Example",
         R"(
-SELECT timeSeriesJoinTags([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')], 'foo', ',', ['src1', 'src2', 'src3']) AS result_tags
+SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
         )",
         R"(
-┌─result_tags─────────────────────────────────────────────────────────────────────────────────────┐
-│ [('__name__','up'),('foo','a,b,c'),('job','api-server'),('src1','a'),('src2','b'),('src3','c')] │
-└─────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─tags────────────────────────────────────────────────┐
+│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
+└─────────────────────────────────────────────────────┘
+        )"
+    },
+    {
+        "Tags passed as a group",
+        R"(
+SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
+       timeSeriesJoinTags(group, 'foo', ',', ['src1', 'src2', 'src3']) AS result_group,
+       timeSeriesGroupToTags(result_group)
+        )",
+        R"(
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────────────────────────────────────┐
+│     1 │            2 │ {'__name__':'up','foo':'a,b,c','job':'api-server','src1':'a','src2':'b','src3':'c'} │
+└───────┴──────────────┴─────────────────────────────────────────────────────────────────────────────────────┘
         )"
     }
     };
@@ -110,7 +155,7 @@ SELECT timeSeriesJoinTags([('__name__', 'up'), ('job', 'api-server'), ('src1', '
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTimeSeriesJoinTags>(documentation);
+    factory.registerFunction<TimeSeriesTagsArrayOrGroupOverloadResolver<FunctionTimeSeriesJoinTags>>(documentation);
 }
 
 }

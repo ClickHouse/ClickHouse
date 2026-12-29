@@ -31,6 +31,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CORRUPTED_DATA;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 /// Stores numbers of key-columns and value-columns.
@@ -112,15 +114,6 @@ struct SummingSortedAlgorithm::AggregateDescription
 };
 
 
-static bool isInSortingKey(const SortDescription & description, const std::string & name)
-{
-    for (const auto & desc : description)
-        if (desc.column_name == name)
-            return true;
-
-    return false;
-}
-
 static bool isInNames(const std::string & column_name, const Names & names)
 {
     auto is_in_partition_key = std::find(names.begin(), names.end(), column_name);
@@ -142,7 +135,7 @@ static bool isColumnOrAncestorInNames(
 }
 
 /// Returns true if merge result is not empty
-static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc,
+static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc, const Names & column_names,
                      Row & row, Columns & row_columns, VectorWithMemoryTracking<size_t> & row_column_rows,
                      const ColumnRawPtrs & raw_columns, size_t row_number)
 {
@@ -194,6 +187,23 @@ static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc,
     {
         size_t rows = matrix[desc.key_col_nums[0]].safeGet<Array>().size();
 
+        auto check_size = [&](size_t col_num)
+        {
+            size_t size = matrix[col_num].safeGet<Array>().size();
+            if (size != rows)
+                throw Exception(
+                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                    "Arrays '{}' and '{}' of a nested map summed by SummingMergeTree have different sizes ({} and {}) in one row",
+                    column_names[desc.key_col_nums[0]],
+                    column_names[col_num],
+                    rows,
+                    size);
+        };
+        for (size_t col_num : desc.key_col_nums)
+            check_size(col_num);
+        for (size_t col_num : desc.val_col_nums)
+            check_size(col_num);
+
         for (size_t j = 0; j < rows; ++j)
         {
             Array key = tuple_of_nth_columns_at_jth_row(matrix, desc.key_col_nums, j);
@@ -233,7 +243,7 @@ static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc,
     /// Update values for key and value columns that should be stored as IColumn instead of Field.
     /// We are using IColumn instead of Field to keep values of non-aggregated columns correct
     /// for types that doesn't work well with getting/inserting Fields (like Variant/Dynamic/JSON).
-    auto update_column_value_in_row = [&](size_t col_num, Field value)
+    auto update_column_value_in_row = [&](size_t col_num, const Field & value)
     {
         if (row_columns[col_num])
         {
@@ -255,7 +265,7 @@ static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc,
 
 static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
     const Block & header,
-    const SortDescription & description,
+    const PositionalSortDescription & description,
     const Names & column_names_to_sum,
     const Names & partition_and_sorting_required_columns,
     const String & sum_function_name,
@@ -284,6 +294,7 @@ static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
     chassert(flatten_ancestors.size() == num_columns);
 
     NameSet original_column_names = header.getNameSet();
+    const NameSet sorting_key = getSortColumnNames(description, header);
 
     /// name of nested structure -> the column numbers that refer to it.
     UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<size_t>> discovered_maps;
@@ -303,7 +314,7 @@ static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
         {
             /// A column that is in the sorting key, or required by the sorting/partition key, must
             /// not be aggregated.
-            if (isInSortingKey(description, column.name)
+            if (sorting_key.contains(column.name)
                 || isColumnOrAncestorInNames(i, header_flatten, flatten_ancestors, partition_and_sorting_required_columns))
             {
                 def.column_numbers_not_to_aggregate.push_back(i);
@@ -435,7 +446,7 @@ static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
             }
 
             /// Are they inside the sorting key or partition key? Check both to ignore columns with order expression.
-            if (isInSortingKey(description, column.name)
+            if (sorting_key.contains(column.name)
                 || isColumnOrAncestorInNames(i, header_flatten, flatten_ancestors, partition_and_sorting_required_columns))
             {
                 def.column_numbers_not_to_aggregate.push_back(i);
@@ -494,7 +505,7 @@ static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
         /// no elements of map could be in primary key
         auto column_num_it = map.second.begin();
         for (; column_num_it != map.second.end(); ++column_num_it)
-            if (isInSortingKey(description, header_flatten.safeGetByPosition(*column_num_it).name)
+            if (sorting_key.contains(header_flatten.safeGetByPosition(*column_num_it).name)
                 || isColumnOrAncestorInNames(*column_num_it, header_flatten, flatten_ancestors, partition_and_sorting_required_columns))
                 break;
         if (column_num_it != map.second.end())
@@ -717,7 +728,8 @@ static void setRow(
         }
         catch (const Exception & e)
         {
-            if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+            /// Hitting a limit is not data corruption, so keep the original error.
+            if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::TOO_LARGE_ARRAY_SIZE)
                 throw;
 
             handle_exception(__PRETTY_FUNCTION__, e.what(), i);
@@ -766,9 +778,19 @@ void SummingSortedAlgorithm::SummingMergedData::initialize(const DB::Block & hea
             /// Remove LowCardinality from columns if needed. It's important to use columns initialized in
             /// MergedData::initialize to keep correct dynamic structure of some columns (like JSON/Dynamic).
             if (desc.nested_type)
-                new_columns.emplace_back(recursiveRemoveLowCardinality(std::move(columns[desc.column_numbers[0]]))->assumeMutable());
+            {
+                /// Bind the result to a named local so the temporary `ColumnPtr` produced by the
+                /// implicit `MutableColumnPtr -> ColumnPtr` conversion of the argument is destroyed
+                /// before `assumeMutable` runs its `use_count() == 1` check. Otherwise, when
+                /// `recursiveRemoveLowCardinality` returns the input unchanged (no LC present), the
+                /// argument's temporary and the return value would both reference the same column.
+                ColumnPtr column_without_lc = recursiveRemoveLowCardinality(std::move(columns[desc.column_numbers[0]]));
+                new_columns.emplace_back(column_without_lc->assumeMutable());
+            }
             else
+            {
                 new_columns.emplace_back(std::move(columns[desc.column_numbers[0]]));
+            }
         }
     }
 
@@ -906,7 +928,7 @@ void SummingSortedAlgorithm::SummingMergedData::addRow(ColumnRawPtrs & raw_colum
 {
     // Merge maps only for same rows
     for (const auto & desc : def.maps_to_sum)
-        if (mergeMap(desc, current_row, current_row_columns, current_row_column_rows, raw_columns, row))
+        if (mergeMap(desc, def.column_names, current_row, current_row_columns, current_row_column_rows, raw_columns, row))
             current_row_is_zero = false;
 
     addRowImpl(raw_columns, row);
@@ -974,7 +996,7 @@ Chunk SummingSortedAlgorithm::SummingMergedData::pull()
 SummingSortedAlgorithm::SummingSortedAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    SortDescription description_,
+    PositionalSortDescription description_,
     const Names & column_names_to_sum,
     const Names & partition_and_sorting_required_columns,
     size_t max_block_size_rows,
@@ -991,16 +1013,20 @@ SummingSortedAlgorithm::SummingSortedAlgorithm(
     , merged_data(max_block_size_rows, max_block_size_bytes, max_dynamic_subcolumns_, columns_definition)
 {
     columns_definition.origin_header = header_;
+    columns_definition.origin_description = description;
 }
 
 void SummingSortedAlgorithm::initialize(Inputs inputs)
 {
-    /// Always use origin_header (the un-flattened header) for removeReplicatedFromSortingColumns,
+    /// Always use origin_description (the positions in the un-flattened header) for removeReplicatedFromSortingColumns,
     /// because `header` may be flattened below when allow_tuple_element_aggregation is enabled.
-    removeReplicatedFromSortingColumns(columns_definition.origin_header, inputs, description);
+    removeReplicatedFromSortingColumns(inputs, columns_definition.origin_description);
     removeConstAndSparse(inputs);
     if (columns_definition.allow_tuple_element_aggregation)
+    {
         header = std::make_shared<Block>(Nested::flattenTupleRecursive(*header));
+        description = bindSortDescription(getNamedSortDescription(description, *columns_definition.origin_header), *header);
+    }
 
     /// Preprocess chunks before initializing merged data to ensure
     /// that the flattened header and input columns have matching structure.
@@ -1014,9 +1040,9 @@ void SummingSortedAlgorithm::initialize(Inputs inputs)
 
 void SummingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
-    /// Always use origin_header (the un-flattened header) for column position lookup,
+    /// Always use origin_description (the positions in the un-flattened header),
     /// since `header` may have been flattened in initialize() and column positions would differ.
-    removeReplicatedFromSortingColumns(columns_definition.origin_header, input, description);
+    removeReplicatedFromSortingColumns(input, columns_definition.origin_description);
     removeConstAndSparse(input);
     preprocessChunk(input.chunk, columns_definition);
     updateCursor(input, source_num);

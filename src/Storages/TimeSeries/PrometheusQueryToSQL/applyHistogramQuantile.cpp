@@ -6,6 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 
@@ -16,52 +17,11 @@
 namespace DB::ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
-    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
 }
 
 
 namespace DB::PrometheusQueryToSQL
 {
-
-namespace
-{
-    /// Checks if the types of the specified arguments are valid for the `histogram_quantile` function.
-    void checkArgumentTypes(
-        const PrometheusQueryTree::Function * function_node,
-        const std::vector<SQLQueryPiece> & arguments,
-        const ConverterContext & context)
-    {
-        const auto & function_name = function_node->function_name;
-
-        if (arguments.size() != 2)
-        {
-            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "Function '{}' expects 2 arguments, but was called with {} arguments",
-                            function_name, arguments.size());
-        }
-
-        const auto & phi_arg = arguments[0];
-
-        if (phi_arg.type != ResultType::SCALAR)
-        {
-            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "Function '{}' expects first argument of type {}, but expression {} has type {}",
-                            function_name, ResultType::SCALAR,
-                            getPromQLText(phi_arg, context), phi_arg.type);
-        }
-
-        const auto & vector_arg = arguments[1];
-
-        if (vector_arg.type != ResultType::INSTANT_VECTOR)
-        {
-            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "Function '{}' expects second argument of type {}, but expression {} has type {}",
-                            function_name, ResultType::INSTANT_VECTOR,
-                            getPromQLText(vector_arg, context), vector_arg.type);
-        }
-    }
-}
-
 
 bool isHistogramQuantile(std::string_view function_name)
 {
@@ -73,7 +33,9 @@ SQLQueryPiece applyHistogramQuantile(
     std::vector<SQLQueryPiece> && arguments,
     ConverterContext & context)
 {
-    checkArgumentTypes(function_node, arguments, context);
+    checkNumberOfArguments(function_node, arguments, 2);
+    checkArgumentType(function_node, arguments, 0, ResultType::SCALAR, context);
+    checkArgumentType(function_node, arguments, 1, ResultType::INSTANT_VECTOR, context);
 
     auto & phi_arg = arguments[0];
     auto & expression = arguments[1];
@@ -81,25 +43,26 @@ SQLQueryPiece applyHistogramQuantile(
     if (phi_arg.store_method != StoreMethod::CONST_SCALAR)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Function 'histogram_quantile' currently requires a constant phi parameter");
+            "{} currently requires a constant phi parameter", function_node->getTypeAndName());
     }
 
-    expression = toVectorGrid(std::move(expression), context);
-
+    /// An empty argument has no time grid for the conversion below, and the result is empty for it anyway.
     if (expression.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
+
+    expression = toVectorGrid(std::move(expression), context);
 
     Float64 phi = phi_arg.scalar_value;
 
     /// Step 1: Extract le tags, group by non-le labels (keeping __name__ so that
     /// distinct histograms remain separate), and compute quantile.
-    /// SELECT timeSeriesRemoveTag(tags, 'le') AS new_group,
+    /// SELECT timeSeriesRemoveTag(group, 'le') AS new_group,
     ///        quantilePrometheusHistogramForEach(phi)(
     ///            arrayResize(CAST([] AS Array(Float64)), length(values),
-    ///                ifNull(toFloat64OrNull(timeSeriesExtractTag(tags, 'le')), nan)),
+    ///                ifNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')), nan)),
     ///            values) AS values
     /// FROM <subquery>
-    /// WHERE isNotNull(toFloat64OrNull(timeSeriesExtractTag(tags, 'le')))
+    /// WHERE isNotNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')))
     /// GROUP BY new_group
     ASTPtr aggregation_query;
     {
@@ -114,7 +77,7 @@ SQLQueryPiece applyHistogramQuantile(
         /// enforcing the no-duplicate-labelset rule via timeSeriesThrowDuplicateSeriesIf.
         auto new_group_expr = makeASTFunction(
             "timeSeriesRemoveTag",
-            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
+            make_intrusive<ASTIdentifier>(ColumnNames::Group),
             make_intrusive<ASTLiteral>("le"));
         new_group_expr->setAlias(ColumnNames::NewGroup);
         builder.select_list.push_back(std::move(new_group_expr));
@@ -170,7 +133,7 @@ SQLQueryPiece applyHistogramQuantile(
                 makeASTFunction("ifNull",
                     makeASTFunction("toFloat64OrNull",
                         makeASTFunction("timeSeriesExtractTag",
-                            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
+                            make_intrusive<ASTIdentifier>(ColumnNames::Group),
                             make_intrusive<ASTLiteral>("le"))),
                     make_intrusive<ASTLiteral>(std::numeric_limits<Float64>::quiet_NaN())));
 
@@ -194,7 +157,7 @@ SQLQueryPiece applyHistogramQuantile(
         builder.where = makeASTFunction("isNotNull",
             makeASTFunction("toFloat64OrNull",
                 makeASTFunction("timeSeriesExtractTag",
-                    make_intrusive<ASTIdentifier>(ColumnNames::Tags),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Group),
                     make_intrusive<ASTLiteral>("le"))));
 
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
@@ -208,7 +171,7 @@ SQLQueryPiece applyHistogramQuantile(
         SelectQueryBuilder builder;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Tags);
+        builder.select_list.back()->setAlias(ColumnNames::Group);
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 
@@ -223,7 +186,7 @@ SQLQueryPiece applyHistogramQuantile(
     res.start_time = expression.start_time;
     res.end_time = expression.end_time;
     res.step = expression.step;
-    res.metric_name_dropped = false;
+    res.metric_name_count = expression.metric_name_count;
 
     /// Drop `__name__` from the result (matching PromQL: function outputs have no
     /// metric name). `dropMetricName` also enforces uniqueness via

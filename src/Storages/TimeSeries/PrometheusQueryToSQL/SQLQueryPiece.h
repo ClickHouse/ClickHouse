@@ -38,9 +38,9 @@ enum class StoreMethod
     SCALAR_GRID,
 
     /// Data are stored in two columns:
-    /// - `tags` (Array(Tuple(String, String)), sorted by tag name),
+    /// - `group` (UInt64),
     /// - `values` (Array(Nullable(Float64))).
-    /// Values of each row are aligned to the time grid. Each value of `tags` can appear only once in the output.
+    /// Values of each row are aligned to the time grid. Each value of `group` can appear only once in the output.
     /// VECTOR_GRID is produced by functions like last_over_time() or rate() in a prometheus query.
     /// Can be used with types ResultType::INSTANT_VECTOR, ResultType::RANGE_VECTOR.
     VECTOR_GRID,
@@ -49,12 +49,11 @@ enum class StoreMethod
     /// The layout follows the samples table of the TimeSeries table (see fromRangeSelector()).
     /// The samples keep the types they have in the table because raw data can be big: the aggregate functions accept
     /// any of these types, and the result is converted to `ConverterContext::result_timestamp_type` and Float64 later.
-    /// An `id` can appear in multiple rows: the aggregate functions consuming the samples merge the rows of an `id`.
-    /// The tags of the time series are in a separate subquery, see `SQLQueryPiece::series`.
+    /// A `group` can appear in multiple rows: the aggregate functions consuming the samples merge the rows of a group.
     /// Both can be used only with type ResultType::RANGE_VECTOR.
 
     /// Data are stored in two columns:
-    /// - `id` (the identifier of a time series),
+    /// - `group` (UInt64),
     /// - `samples` (Array(Tuple(timestamp, value)): the samples of a time series sorted by timestamp, where `timestamp` has
     ///   the type of the timestamps in the TimeSeries table and `value` has the type of the values in the table (Float64 or Float32)).
     /// A row usually holds one time bucket of the samples table.
@@ -62,13 +61,27 @@ enum class StoreMethod
     SAMPLES,
 
     /// Data are stored in three columns, one sample per row:
-    /// - `id` (the identifier of a time series),
+    /// - `group` (UInt64),
     /// - `timestamp` and `value` (the same types as the elements of `samples` in SAMPLES).
     /// TIMESTAMP_AND_VALUE is produced by selectors over a table storing one sample per row
     /// (a table of a version before TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES).
     TIMESTAMP_AND_VALUE,
 };
 
+
+/// How many distinct metric names, i.e. values of the tag `__name__`, the series of an `SQLQueryPiece` have.
+enum class MetricNameCount
+{
+    /// The series have no metric name: an operator or a function dropped it, or the piece is a scalar.
+    ZERO,
+
+    /// Every series has the same metric name, so dropping it cannot make two series equal:
+    /// `dropMetricName` then skips the check for duplicate series.
+    ONE,
+
+    /// The series can have different metric names.
+    UNKNOWN,
+};
 
 /// Represents a part of a prometheus query prepared to execute as an SQL query.
 /// To execute a prometheus query we build such SQLQueryPieces for the nodes
@@ -77,14 +90,31 @@ enum class StoreMethod
 struct SQLQueryPiece
 {
     SQLQueryPiece(const Node * node_, ResultType type_, StoreMethod store_method_)
-        : node(node_), type(type_), store_method(store_method_) {}
+        : node(node_), type(type_), store_method(store_method_)
+    {
+        switch (store_method_)
+        {
+            case StoreMethod::EMPTY:
+            case StoreMethod::CONST_SCALAR:
+            case StoreMethod::CONST_STRING:
+            case StoreMethod::SINGLE_SCALAR:
+            case StoreMethod::SCALAR_GRID:
+                metric_name_count = MetricNameCount::ZERO;
+                break;
+            case StoreMethod::SAMPLES:
+            case StoreMethod::TIMESTAMP_AND_VALUE:
+            case StoreMethod::VECTOR_GRID:
+                metric_name_count = MetricNameCount::UNKNOWN;
+                break;
+        }
+    }
 
     const Node * node = nullptr;
     ResultType type = ResultType::SCALAR;
     StoreMethod store_method = StoreMethod::EMPTY;
 
-    /// Operators and functions drop the metric name, i.e. the tag named '__name__.
-    bool metric_name_dropped = false;
+    /// How many distinct metric names `__name__` the series have.
+    MetricNameCount metric_name_count = MetricNameCount::UNKNOWN;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of
     /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID].
@@ -104,17 +134,12 @@ struct SQLQueryPiece
     /// `select_query` is used only if `store_method` is one of [SINGLE_SCALAR, SCALAR_GRID, VECTOR_GRID, SAMPLES, TIMESTAMP_AND_VALUE].
     /// If `store_method` is SINGLE_SCALAR then the SELECT query outputs one column `value` (Float64) with a single row.
     /// If `store_method` is SCALAR_GRID then the SELECT query outputs one column `values` (Array(Float64)) with a single row.
-    /// If `store_method` is VECTOR_GRID then the SELECT query outputs two columns `tags`, `values` (Array(Nullable(Float64))).
-    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `id`, `samples`.
-    /// If `store_method` is TIMESTAMP_AND_VALUE then the SELECT query outputs three columns `id`, `timestamp`, `value`
-    /// (see the comments for these store methods for the types of `tags`, `samples`, `timestamp` and `value`).
+    /// If `store_method` is VECTOR_GRID then the SELECT query outputs two columns `group` (UInt64), `values` (Array(Nullable(Float64))).
+    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `group` (UInt64), `samples`.
+    /// If `store_method` is TIMESTAMP_AND_VALUE then the SELECT query outputs three columns `group` (UInt64), `timestamp`, `value`
+    /// (see the comments for these store methods for the types of `samples`, `timestamp` and `value`).
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
-
-    /// `series` is used only if `store_method` is SAMPLES or TIMESTAMP_AND_VALUE: the name of a subquery outputting two columns
-    /// `id` and `tags` with the tags of the time series of `select_query`; it can also contain time series without samples in the range
-    /// (any time series matching the selector) and an `id` in multiple rows.
-    String series;
 };
 
 String getPromQLText(const SQLQueryPiece & query_piece, const ConverterContext & context);

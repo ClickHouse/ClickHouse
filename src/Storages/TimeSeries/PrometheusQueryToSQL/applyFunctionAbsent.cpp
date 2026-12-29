@@ -3,21 +3,15 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-#include <Common/Exception.h>
 
 #include <map>
 #include <unordered_set>
-
-
-namespace DB::ErrorCodes
-{
-    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
-}
 
 
 namespace DB::PrometheusQueryToSQL
@@ -98,28 +92,12 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     const auto function_name = function_node->function_name;
     const auto expected_argument_type = (function_name == "absent_over_time") ? ResultType::RANGE_VECTOR : ResultType::INSTANT_VECTOR;
 
-    if (arguments.size() != 1)
-    {
-        throw Exception(
-            ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Function '{}' expects 1 argument, but was called with {} arguments",
-            function_name,
-            arguments.size());
-    }
+    checkNumberOfArguments(function_node, arguments, 1);
+    checkArgumentType(function_node, arguments, 0, expected_argument_type, context);
 
     const auto & argument = arguments[0];
-    if (argument.type != expected_argument_type)
-    {
-        throw Exception(
-            ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Function '{}' expects an argument of type {}, but expression {} has type {}",
-            function_name,
-            expected_argument_type,
-            getPromQLText(argument, context),
-            argument.type);
-    }
 
-    const auto & node_range = context.node_range_getter.get(function_node);
+    const auto & node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
 
@@ -177,18 +155,16 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     res.start_time = node_range.start_time;
     res.end_time = node_range.end_time;
     res.step = node_range.step;
-    res.metric_name_dropped = true;
+    res.metric_name_count = MetricNameCount::ZERO;
 
-    /// CAST(timeSeriesTagsToMap(<tags>), 'Array(Tuple(String, String))') AS tags
-    ASTs tags_args;
-    tags_args.push_back(makeTagsForAbsentFunction(function_node));
-    ASTPtr group = timeSeriesNormalizedTagsToAST(std::move(tags_args));
-    group->setAlias(ColumnNames::Tags);
+    /// timeSeriesTagsToGroup(<tags>) AS group
+    ASTPtr group = makeASTFunction("timeSeriesTagsToGroup", makeTagsForAbsentFunction(function_node));
+    group->setAlias(ColumnNames::Group);
 
     if (presence_grid.store_method == StoreMethod::EMPTY)
     {
         /// No series is present at any step, so the synthetic series has the value 1 at every step:
-        /// SELECT <tags>, arrayResize([], <num_steps>, 1) AS values
+        /// SELECT <group>, arrayResize([], <num_steps>, 1) AS values
         SelectQueryBuilder builder;
         builder.select_list.push_back(std::move(group));
         builder.select_list.push_back(makeASTFunction(
@@ -237,7 +213,7 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
 
     /// countForEach(values) is the number of series present at each step. The synthetic series has the value 1 where
     /// that number is zero and no value (NULL) where at least one series is present:
-    /// SELECT <tags>,
+    /// SELECT <group>,
     ///        arrayMap(x -> if(x = 0, 1, NULL), countForEach(values)) AS values
     /// FROM <presence_values>
     SelectQueryBuilder builder;

@@ -4,6 +4,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/TimeSeries/TimeSeriesTagsArrayOrGroupOverloadResolver.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
@@ -22,45 +23,49 @@ namespace ErrorCodes
 /// throws an exception with the following message "Multiple series have the same tags <tags>,
 /// duplicate series in the same result set are not allowed".
 /// If the `condition` is false the function returns 0.
+/// The function also accepts a group of tags instead of the tags.
 class FunctionTimeSeriesThrowDuplicateSeriesIf final : public IFunction
 {
 public:
     static constexpr auto name = "timeSeriesThrowDuplicateSeriesIf";
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeSeriesThrowDuplicateSeriesIf>(); }
+    /// The index of the argument containing either the tags or a group.
+    static constexpr size_t tags_argument_index = 1;
+
+    /// `tags_collector_` is required only with a group.
+    explicit FunctionTimeSeriesThrowDuplicateSeriesIf(bool has_group_argument_, std::shared_ptr<ContextTimeSeriesTagsCollector> tags_collector_ = nullptr)
+        : has_group_argument(has_group_argument_)
+        , tags_collector(std::move(tags_collector_))
+    {
+        chassert(!has_group_argument || tags_collector);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    /// Constant arguments are passed as they are, the result is never constant.
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    /// With a group the function uses information stored in the query context, so it's deterministic only in the scope of the current query.
+    [[nodiscard]] bool isDeterministic() const override { return !has_group_argument; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
 
-    /// Must not throw for the default values of a LowCardinality dictionary or for the rows behind a NULL.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+    /// With a group the result depends on the per-query tags collector populated by timeSeriesStoreTags().
+    [[nodiscard]] bool isStateful() const override { return has_group_argument; }
 
-    /// Evaluating at analysis time could throw for rows skipped by short-circuit evaluation.
+    /// As for `throwIf`, it's unsafe to evaluate this function during analysis because of short circuit evaluation.
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
-
-    /// The check must see all the rows of a result set: a filter moved below it (e.g. a join runtime filter) would hide duplicates.
-    [[nodiscard]] bool isStateful() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(NativeNumber, Array(Tuple(String, String))) -> UInt8";
+        return "(NativeNumber, UInt64 | Map(String, String) | Array(Tuple(String, String))) -> UInt8";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeUInt8>();
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
-    {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -81,7 +86,7 @@ public:
                 name, arguments[0].type->getName());
         }
 
-        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForTags(name, arguments, 1);
+        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForTagsArrayOrGroup(name, arguments, 1);
     }
 
     [[nodiscard]] ColumnPtr
@@ -103,13 +108,22 @@ public:
 
         if (pos != static_cast<size_t>(-1))
         {
-            auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagsFromArgument(name, arguments, 1);
-            chassert(pos < tags_vector.size());
+            TimeSeriesTagsFunctionHelpers::TagNamesAndValuesPtr tags;
+            if (!has_group_argument)
+            {
+                auto arguments_at_pos = arguments;
+                arguments_at_pos[1].column = arguments[1].column->cut(pos, 1);
+                tags = TimeSeriesTagsFunctionHelpers::extractTagsArrayFromArgument(name, arguments_at_pos, 1).front();
+            }
+            else
+            {
+                tags = tags_collector->getTagsByGroup(arguments[1].column->getUInt(pos));
+            }
 
             throw Exception(
                 ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
                 "Multiple series have the same tags {}, duplicate series in the same result set are not allowed",
-                ContextTimeSeriesTagsCollector::toString(tags_vector[pos]));
+                ContextTimeSeriesTagsCollector::toString(tags));
         }
 
         return ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));
@@ -174,6 +188,11 @@ private:
 
         return static_cast<size_t>(-1); /// Not found.
     }
+
+    /// Whether the tags are specified as a group.
+    const bool has_group_argument;
+
+    const std::shared_ptr<const ContextTimeSeriesTagsCollector> tags_collector;
 };
 
 
@@ -185,13 +204,14 @@ Checks the `condition` and if it's true throws an exception with the following m
 If the `condition` is false the function returns `0`.
 This function is similar to [throwIf()](/reference/functions/regular-functions/other-functions#throwIf),
 but uses a different error code and formats the error message differently.
+The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesThrowDuplicateSeriesIf(condition, tags)";
     FunctionDocumentation::Arguments arguments = {
         {"condition",
          "Condition to check, usually contains function [count()](/reference/functions/aggregate-functions/count#count)",
          {"UInt8"}},
-        {"tags", "A set of tags.", {"Array(Tuple(String, String))"}},
+        {"tags", "A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted.", {"Map(String, String)", "Array(Tuple(String, String))", "UInt64"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns `0`.", {"UInt8"}};
     FunctionDocumentation::Examples examples = {
@@ -226,6 +246,6 @@ Code: 768. DB::Exception: Multiple series have the same tags {'__name__': 'up'},
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTimeSeriesThrowDuplicateSeriesIf>(documentation);
+    factory.registerFunction<TimeSeriesTagsArrayOrGroupOverloadResolver<FunctionTimeSeriesThrowDuplicateSeriesIf>>(documentation);
 }
 }

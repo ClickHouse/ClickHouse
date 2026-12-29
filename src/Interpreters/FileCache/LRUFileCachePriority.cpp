@@ -4,9 +4,12 @@
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
+
+#include <ranges>
 
 namespace CurrentMetrics
 {
@@ -20,8 +23,11 @@ namespace ProfileEvents
 {
     extern const Event FilesystemCacheEvictionSkippedFileSegments;
     extern const Event FilesystemCacheEvictionTries;
+    extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event FilesystemCacheEvictionSkippedEvictingFileSegments;
     extern const Event FilesystemCacheEvictionSkippedMovingFileSegments;
+    extern const Event FilesystemCacheEvictionSkippedLockedKeyFileSegments;
+    extern const Event FilesystemCacheEvictionCollectCandidatesMicroseconds;
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheBackgroundRemovedInvalidatedEntries;
 }
@@ -33,6 +39,14 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
+
+#ifndef NDEBUG
+namespace
+{
+/// The search for a duplicate holds the exclusive priority lock, so it covers only the most recent entries of a long queue.
+constexpr size_t max_entries_to_search_for_duplicate = 1000;
+}
+#endif
 
 void LRUFileCachePriority::State::add(uint64_t size_, uint64_t elements_, const CacheStateGuard::Lock &)
 {
@@ -83,6 +97,7 @@ LRUFileCachePriority::LRUFileCachePriority(
     , log(getLogger("LRUFileCachePriority" + (description.empty() ? "" : "(" + description + ")")))
     , reserve_eviction_pos(queue.end())
     , background_eviction_pos(queue.end())
+    , promotion_eviction_pos(queue.end())
     , queue_id(randomSeed())
 {
     if (state_)
@@ -155,7 +170,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
     }
 
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue)
+    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
     {
         if (queue_entry->getState() == Entry::State::Active
             && queue_entry->key == entry->key && queue_entry->offset == entry->offset)
@@ -228,11 +243,11 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
         prev = invalidated_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    /// `invalidate_notifier` is set once on startup and never changed, so it needs no lock.
-    /// Notify outside `invalidated_mutex` to avoid calling into the schedule pool under it.
-    const size_t threshold = invalidated_threshold.load(std::memory_order_relaxed);
-    if (invalidate_notifier && threshold && prev + 1 == threshold)
-        invalidate_notifier();
+    /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
+    /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
+    if (maintenance
+        && prev + 1 == maintenance->settings.invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
+        maintenance->invalidated_entries_cleanup_job.wake();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(
@@ -283,7 +298,7 @@ void LRUFileCachePriority::iterate(IterateFunc func, FileCacheReserveStat & stat
 {
     assertNotSealed("iterate");
     auto lock = getPriorityGuard().readLock();
-    iterateImpl(queue.begin(), func, stat, lock);
+    iterateImpl(queue.begin(), func, stat, LockedKeyPolicy::Wait, lock);
 }
 
 size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
@@ -350,6 +365,7 @@ LRUFileCachePriority::iterateImpl(
     LRUQueue::iterator start_pos,
     IterateFunc func,
     FileCacheReserveStat & stat,
+    LockedKeyPolicy locked_key_policy,
     const CachePriorityGuard::ReadLock &)
 {
     const size_t max_elements_to_iterate = queue.size();
@@ -385,7 +401,7 @@ LRUFileCachePriority::iterateImpl(
                 }
                 case Entry::State::Invalidated:
                 {
-                    /// Skip invalidated entries; the background cleanup task removes them.
+                    /// Skip invalidated entries; the background maintenance task removes them.
                     stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::Invalidated);
                     return false;
                 }
@@ -423,7 +439,25 @@ LRUFileCachePriority::iterateImpl(
         }
 
         auto key_metadata = entry.key_metadata.lock();
-        auto locked_key = key_metadata ? key_metadata->tryLock() : nullptr;
+        bool key_mutex_is_taken = false;
+        LockedKeyPtr locked_key;
+        if (key_metadata)
+        {
+            /// Waiting would keep the priority lock held for as long as the key is locked,
+            /// e.g. while another thread removes files of this key.
+            locked_key = locked_key_policy == LockedKeyPolicy::Skip
+                ? key_metadata->tryLockNoWait(key_mutex_is_taken)
+                : key_metadata->tryLock();
+        }
+
+        if (key_mutex_is_taken)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionSkippedLockedKeyFileSegments);
+            stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::LockedKey);
+            ++it;
+            continue;
+        }
+
         if (!locked_key)
         {
             /// locked_key == nullptr means that the cache key of
@@ -562,14 +596,71 @@ bool LRUFileCachePriority::collectCandidatesForEviction( /// NOLINT
     CacheStateGuard &,
     QueueEntryType)
 {
-    const auto & info = eviction_info.get(queue_id);
-    size_t size = info.size_to_evict;
-    size_t elements = info.elements_to_evict;
-
-    if (!size && !elements)
+    if (!eviction_info.get(queue_id).requiresEviction())
         return true;
 
     ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionTries);
+
+    bool success = false;
+    {
+        auto lock = getPriorityGuard().readLock();
+        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, lock);
+    }
+    if (!success)
+        logFailedToCollectCandidates(eviction_info, stat);
+    return success;
+}
+
+bool LRUFileCachePriority::tryCollectCandidatesForEviction(
+    EvictionInfo & eviction_info,
+    FileCacheReserveStat & stat,
+    EvictionCandidates & res,
+    EvictionCursor eviction_cursor,
+    size_t max_candidates_size)
+{
+    if (!eviction_info.get(queue_id).requiresEviction())
+        return true;
+
+    ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionTries);
+
+    bool success = false;
+    {
+        auto lock = getPriorityGuard().tryReadLock();
+        if (!lock.owns_lock())
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheSkippedBusyPriorityLock);
+            LOG_TEST(log, "Skipped collecting eviction candidates: the priority guard is busy");
+            return false;
+        }
+        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, lock);
+    }
+    if (!success)
+        logFailedToCollectCandidates(eviction_info, stat);
+    return success;
+}
+
+void LRUFileCachePriority::logFailedToCollectCandidates(const EvictionInfo & eviction_info, const FileCacheReserveStat & stat) const
+{
+    const auto & info = eviction_info.get(queue_id);
+    LOG_TEST(
+        log, "Failed to collect eviction candidates "
+        "(for size: {}, elements: {}, current size: {}, current elements: {}): {}",
+        info.size_to_evict, info.elements_to_evict, getSizeApprox(), getElementsCountApprox(), stat.total_stat.toString());
+}
+
+bool LRUFileCachePriority::collectCandidatesForEvictionImpl(
+    EvictionInfo & eviction_info,
+    FileCacheReserveStat & stat,
+    EvictionCandidates & res,
+    EvictionCursor eviction_cursor,
+    size_t max_candidates_size,
+    const CachePriorityGuard::ReadLock & lock)
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheEvictionCollectCandidatesMicroseconds);
+
+    const auto & info = eviction_info.get(queue_id);
+    const size_t size = info.size_to_evict;
+    const size_t elements = info.elements_to_evict;
 
     auto get_iteration_result = [&]()
     {
@@ -582,8 +673,6 @@ bool LRUFileCachePriority::collectCandidatesForEviction( /// NOLINT
 
         return IterationResult::CONTINUE;
     };
-
-    auto lock = getPriorityGuard().readLock();
 
     const bool use_cursor = eviction_cursor != EvictionCursor::FromHead;
 
@@ -629,25 +718,14 @@ bool LRUFileCachePriority::collectCandidatesForEviction( /// NOLINT
 
         return IterationResult::CONTINUE;
     },
-    stat, lock);
+    stat, LockedKeyPolicy::Skip, lock);
 
     if (use_cursor)
         setEvictionPos(eviction_cursor, iteration_pos, lock);
 
-    lock.unlock();
-
-    const bool success = (max_candidates_size && res.size() >= max_candidates_size)
+    return (max_candidates_size && res.size() >= max_candidates_size)
         || ((!size || stat.total_stat.releasable_size >= size)
             && (!elements || stat.total_stat.releasable_count >= elements));
-
-    if (!success)
-    {
-        LOG_TEST(
-            log, "Failed to collect eviction candidates "
-            "(for size: {}, elements: {}, current size: {}, current elements: {}): {}",
-            size, elements, getSizeApprox(), getElementsCountApprox(), stat.total_stat.toString());
-    }
-    return success;
 }
 
 LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
@@ -665,7 +743,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
             "(key: {}, offset: {})", entry.key, entry.offset);
     }
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue)
+    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
     {
         /// entry.size == 0 means entry was invalidated.
         if (queue_entry->size != 0 && queue_entry->key == entry.key && queue_entry->offset == entry.offset)
@@ -702,7 +780,7 @@ IFileCachePriority::PriorityDumpPtr LRUFileCachePriority::dump()
     {
         res.emplace_back(FileSegment::getInfo(segment_metadata->file_segment));
         return IterationResult::CONTINUE;
-    }, stat, lock);
+    }, stat, LockedKeyPolicy::Wait, lock);
     return std::make_shared<IPriorityDump>(res);
 }
 
@@ -795,7 +873,7 @@ void LRUFileCachePriority::LRUIterator::invalidate() noexcept
 {
     invalidateImpl();
 
-    /// Only the `Main` priority drains `invalidated_refs` via the background cleanup task.
+    /// Only the `Main` priority drains `invalidated_refs` via the background maintenance task.
     if (cache_priority->getQueueType() == QueueType::Main)
         cache_priority->addInvalidatedRef(entry, iterator);
 }
@@ -898,6 +976,7 @@ void LRUFileCachePriority::shuffle()
     auto lock = getPriorityGuard().writeLock();
     chassert(TSA_SUPPRESS_WARNING_FOR_READ(reserve_eviction_pos) == queue.end());
     chassert(TSA_SUPPRESS_WARNING_FOR_READ(background_eviction_pos) == queue.end());
+    chassert(TSA_SUPPRESS_WARNING_FOR_READ(promotion_eviction_pos) == queue.end());
     std::vector<LRUQueue::iterator> its;
     its.reserve(queue.size());
     for (auto it = queue.begin(); it != queue.end(); ++it)
@@ -977,6 +1056,8 @@ LRUFileCachePriority::LRUQueue::iterator & LRUFileCachePriority::evictionPos(Evi
             return reserve_eviction_pos;
         case EvictionCursor::Background:
             return background_eviction_pos;
+        case EvictionCursor::Promotion:
+            return promotion_eviction_pos;
         case EvictionCursor::FromHead:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "EvictionCursor::FromHead has no persistent cursor");
     }
@@ -990,6 +1071,8 @@ const LRUFileCachePriority::LRUQueue::iterator & LRUFileCachePriority::evictionP
             return reserve_eviction_pos;
         case EvictionCursor::Background:
             return background_eviction_pos;
+        case EvictionCursor::Promotion:
+            return promotion_eviction_pos;
         case EvictionCursor::FromHead:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "EvictionCursor::FromHead has no persistent cursor");
     }
@@ -1010,7 +1093,7 @@ void LRUFileCachePriority::setEvictionPos(EvictionCursor cursor, LRUQueue::itera
 void LRUFileCachePriority::moveEvictionPosIfEqual(LRUQueue::iterator it, const CachePriorityGuard::WriteLock &)
 {
     std::lock_guard lk(eviction_pos_mutex);
-    for (auto * pos : {&reserve_eviction_pos, &background_eviction_pos})
+    for (auto * pos : {&reserve_eviction_pos, &background_eviction_pos, &promotion_eviction_pos})
     {
         if (*pos != LRUQueue::iterator{} && *pos == it)
             *pos = std::next(it);

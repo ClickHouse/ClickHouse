@@ -123,7 +123,7 @@ SQLQueryPiece applySimpleFunction(
                 }
 
                 res.store_method = StoreMethod::VECTOR_GRID;
-                res.metric_name_dropped = argument.metric_name_dropped;
+                res.metric_name_count = argument.metric_name_count;
 
                 break;
             }
@@ -148,7 +148,7 @@ SQLQueryPiece applySimpleFunction(
     SelectQueryBuilder builder;
 
     if (res.store_method == StoreMethod::VECTOR_GRID)
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
     ASTPtr expression = apply_function_to_ast(std::move(function_args));
 

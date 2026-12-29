@@ -25,14 +25,14 @@ namespace
         const auto & operator_name = operator_node->operator_name;
         if (!(operator_name == "+" || operator_name == "-"))
         {
-            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY, "Unknown unary operator with name {}", operator_name);
+            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY, "{} is not implemented", operator_node->getTypeAndName());
         }
 
         if (!(argument.type == ResultType::SCALAR || argument.type == ResultType::INSTANT_VECTOR))
         {
             throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "Operator '{}' expects an argument of type {} or {}, but expression {} has type {}",
-                            operator_name, ResultType::SCALAR, ResultType::INSTANT_VECTOR,
+                            "{} expects an argument of type {} or {}, but expression {} has type {}",
+                            operator_node->getTypeAndName(), ResultType::SCALAR, ResultType::INSTANT_VECTOR,
                             getPromQLText(argument, context), argument.type);
         }
     }
@@ -90,11 +90,11 @@ SQLQueryPiece applyUnaryOperator(
             /// FROM <scalar_grid>
             ///
             /// For vector grid:
-            /// SELECT tags, arrayMap(x -> -x, values) AS values
+            /// SELECT group, arrayMap(x -> -x, values) AS values
             /// FROM <vector_grid>
             SelectQueryBuilder builder;
             if (argument.store_method == StoreMethod::VECTOR_GRID)
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
             builder.select_list.push_back(makeASTFunction(
                 "arrayMap",

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionHelpers.h>
@@ -104,6 +105,17 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
+    /// Comparing strings cannot throw, while the `Array` form converts both arguments to a common type, which can.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.size() == 2 && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0].type))
+            && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[1].type)))
+            return false;
+        return {};
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 2;
@@ -128,7 +140,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -226,7 +238,7 @@ private:
 
 
     template <typename HaystackSource>
-    void dispatch(HaystackSource haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
+    void dispatch(const HaystackSource & haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
     {
         if (const ColumnString * needle = checkAndGetColumn<ColumnString>(needle_column))
             execute<HaystackSource, StringSource>(haystack_source, StringSource(*needle), res_data);
@@ -241,7 +253,7 @@ private:
     }
 
     template <typename HaystackSource>
-    void dispatchUTF8(HaystackSource haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
+    void dispatchUTF8(const HaystackSource & haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
     {
         if (const ColumnString * needle = checkAndGetColumn<ColumnString>(needle_column))
             execute<HaystackSource, UTF8StringSource>(haystack_source, UTF8StringSource(*needle), res_data);
@@ -252,7 +264,7 @@ private:
     }
 
     template <typename HaystackSource, typename NeedleSource>
-    static void execute(HaystackSource haystack_source, NeedleSource needle_source, PaddedPODArray<UInt8> & res_data)
+    static void execute(const HaystackSource & haystack_source, const NeedleSource & needle_source, PaddedPODArray<UInt8> & res_data)
     {
         if constexpr (is_case_insensitive)
             executeCaseInsensitive(haystack_source, needle_source, res_data);
@@ -313,7 +325,7 @@ private:
 
     template <typename NeedleSource>
     requires is_case_insensitive
-    static CaseInsensitiveComparator constCaseInsensitiveComparatorOf(NeedleSource needle_source)
+    static CaseInsensitiveComparator constCaseInsensitiveComparatorOf(const NeedleSource & needle_source)
     {
         if constexpr (std::is_same_v<NeedleSource, ConstSource<StringSource>> || std::is_same_v<NeedleSource, ConstSource<FixedStringSource>>)
         {
@@ -330,7 +342,7 @@ private:
 
     /// A case-insensitive UTF-8 match can differ from the needle in byte length, so anchor it by code points, not bytes.
     template <typename HaystackSource, typename NeedleSlice>
-    static bool matchCaseInsensitiveUTF8(const HaystackSource & haystack_source, const NeedleSlice & needle, const CaseInsensitiveComparator & const_comparator)
+    static bool matchCaseInsensitiveUTF8(const HaystackSource & haystack_source, const NeedleSlice & needle, const CaseInsensitiveComparator & const_comparator, std::optional<size_t> const_needle_code_points)
     {
         const auto & const_searcher = std::get<std::unique_ptr<UTF8CaseInsensitiveStringSearcher>>(const_comparator);
         std::optional<UTF8CaseInsensitiveStringSearcher> row_searcher;
@@ -343,7 +355,10 @@ private:
         if constexpr (Name::is_starts_with)
             return searcher.matchEnd(haystack.data, haystack_end) != nullptr;
         else
-            return searcher.matchEnd(haystack_source.getSliceFromRight(UTF8::countCodePoints(needle.data, needle.size)).data, haystack_end) == haystack_end;
+        {
+            const size_t needle_code_points = const_needle_code_points ? *const_needle_code_points : UTF8::countCodePoints(needle.data, needle.size);
+            return searcher.matchEnd(haystack_source.getSliceFromRight(needle_code_points).data, haystack_end) == haystack_end;
+        }
     }
 
     template <typename HaystackSource, typename NeedleSource>
@@ -352,6 +367,12 @@ private:
     {
         /// Pull constant needle processing out of the loop over haystack comparisons
         const CaseInsensitiveComparator const_comparator = constCaseInsensitiveComparatorOf<NeedleSource>(needle_source);
+        std::optional<size_t> const_needle_code_points;
+        if constexpr (!Name::is_starts_with && std::is_same_v<NeedleSource, ConstSource<UTF8StringSource>>)
+        {
+            auto const_needle = needle_source.getWhole();
+            const_needle_code_points = UTF8::countCodePoints(const_needle.data, const_needle.size);
+        }
 
         size_t row_num = 0;
 
@@ -361,7 +382,7 @@ private:
             auto needle = needle_source.getWhole();
 
             if constexpr (std::is_same_v<Name, NameStartsWithCaseInsensitiveUTF8> || std::is_same_v<Name, NameEndsWithCaseInsensitiveUTF8>)
-                res_data[row_num] = matchCaseInsensitiveUTF8(haystack_source, needle, const_comparator);
+                res_data[row_num] = matchCaseInsensitiveUTF8(haystack_source, needle, const_comparator, const_needle_code_points);
             else if (needle.size > haystack.size)
                 res_data[row_num] = false;
             else

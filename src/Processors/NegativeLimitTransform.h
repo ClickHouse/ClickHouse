@@ -1,6 +1,7 @@
 #pragma once
 
-#include <deque>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
@@ -19,7 +20,7 @@ namespace DB
 ///
 /// This processor also supports WITH TIES, which extends the output backward to include
 /// all rows that tie on the ORDER BY columns with the first row of the limit window.
-/// For WITH TIES, there must be a single input stream, and a non-empty SortDescription must be provided to determine the tie key.
+/// For WITH TIES, there must be a single input stream, and a non-empty PositionalSortDescription must be provided to determine the tie key.
 ///
 /// For WITH TIES, we use the following definitions:
 ///
@@ -45,9 +46,9 @@ private:
     UInt64 offset;
 
     bool with_ties;
-    const SortDescription description;
+    const PositionalSortDescription description;
     bool is_shard_limit = false;
-    std::vector<size_t> sort_column_positions;
+    VectorWithMemoryTracking<size_t> sort_column_positions;
 
     /// Total rows currently queued across all inputs.
     UInt64 queued_row_count = 0;
@@ -69,7 +70,7 @@ private:
 
     UInt64 num_input_ports_finished = 0;
 
-    std::vector<PortsData> ports_data;
+    VectorWithMemoryTracking<PortsData> ports_data;
 
     /// Inputs are not requested before an output asks for data.
     bool was_output_needed = false;
@@ -90,7 +91,7 @@ private:
 
     /// Stores the pending chunks. With ties, chunks before the tie-run start are
     /// discarded during Pull. A deque is used for indexed access during boundary tracking.
-    std::deque<Chunk> chunks;
+    DequeWithMemoryTracking<Chunk> chunks;
 
     /// WITH TIES boundary tracking state.
     /// The boundary is the first row of the limit window.
@@ -113,7 +114,7 @@ public:
         UInt64 offset_,
         size_t num_streams = 1,
         bool with_ties_ = false,
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {});
 
     String getName() const override { return "NegativeLimit"; }
 

@@ -4,21 +4,14 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getToGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/joinSeriesTags.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-
-
-namespace DB::ErrorCodes
-{
-    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
-}
 
 
 namespace DB::PrometheusQueryToSQL
@@ -26,29 +19,6 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    /// Checks if the types of the specified arguments are valid for the function.
-    void checkArgumentTypes(std::string_view function_name, const std::vector<SQLQueryPiece> & arguments, const ConverterContext & context)
-    {
-        size_t expected_number_of_arguments = 1;
-
-        if (arguments.size() != expected_number_of_arguments)
-        {
-                throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                                "Function '{}' expects {} {}, got {} arguments",
-                                function_name, expected_number_of_arguments, (expected_number_of_arguments == 1 ? "argument" : "arguments"),
-                                arguments.size());
-        }
-
-        const auto & argument = arguments[0];
-        if (argument.type != ResultType::RANGE_VECTOR)
-        {
-            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "Function {} expects an argument of type {}, but expression {} has type {}",
-                            function_name, ResultType::RANGE_VECTOR,
-                            getPromQLText(argument, context), argument.type);
-        }
-    }
-
     struct ImplInfo
     {
         std::string_view ch_function_name;
@@ -233,6 +203,9 @@ bool isFunctionOverRange(std::string_view function_name)
 SQLQueryPiece applyFunctionOverRange(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
+    checkNumberOfArguments(function_node, arguments, 1);
+    checkArgumentType(function_node, arguments, 0, ResultType::RANGE_VECTOR, context);
+
     return applyFunctionOverRange(function_node, function_node->function_name, std::move(arguments), context);
 }
 
@@ -247,9 +220,7 @@ SQLQueryPiece applyFunctionOverRange(
     const auto * impl_info = getImplInfo(function_name);
     chassert(impl_info);
 
-    checkArgumentTypes(function_name, arguments, context);
-
-    auto node_range = context.node_range_getter.get(node);
+    auto node_range = context.node_range_getter.getEvaluationRange(node);
     if (node_range.empty())
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -263,30 +234,25 @@ SQLQueryPiece applyFunctionOverRange(
     if (argument.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
 
-    ASTs aggregate_function_arguments = getToGridAggregateFunctionArguments(argument, context);
+    ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(argument, context);
 
-    const auto * fixed_at_node = getFixedAtModifier(argument);
     const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 
-    /// A range vector made from a scalar has no `tags` column. The result is still a vector grid with one series without
+    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
     /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
     const bool from_scalar = (argument.store_method == StoreMethod::CONST_SCALAR)
         || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
-
-    /// The samples read by a selector are aggregated by `id`, then the tags are joined (see joinSeriesTags).
-    const bool from_selector = (argument.store_method == StoreMethod::SAMPLES) || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE);
-    const char * key_column = from_selector ? ColumnNames::ID : ColumnNames::Tags;
 
     SelectQueryBuilder builder;
 
     if (from_scalar)
     {
-        builder.select_list.push_back(timeSeriesNoTagsToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Tags);
+        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
+        builder.select_list.back()->setAlias(ColumnNames::Group);
     }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(key_column));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
     }
 
     /// <aggregate_function>(<timestamps>, <values>) AS values
@@ -305,15 +271,11 @@ SQLQueryPiece applyFunctionOverRange(
         aggregate_values = makeASTFunction("CAST", std::move(aggregate_values), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
     }
 
-    if (fixed_at_node)
-        aggregate_values = repeatFixedAtResultOverGrid(
-            std::move(aggregate_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
-
     builder.select_list.push_back(std::move(aggregate_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
     if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(key_column));
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
     if (argument.select_query)
     {
@@ -325,26 +287,16 @@ SQLQueryPiece applyFunctionOverRange(
     SQLQueryPiece res = argument;
     res.node = node;
     res.scalar_value = {};
-    res.series.clear();
 
     res.select_query = builder.getSelectQuery();
-    if (from_selector)
-        res.select_query = joinSeriesTags(std::move(res.select_query), argument.series, {ColumnNames::Values}, context);
     res.type = ResultType::INSTANT_VECTOR;
     res.store_method = StoreMethod::VECTOR_GRID;
     res.start_time = start_time;
     res.end_time = end_time;
     res.step = step;
 
-    if (from_scalar)
-    {
-        /// A scalar has no metric name.
-        res.metric_name_dropped = true;
-    }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
-    {
-        res = dropMetricName(std::move(res), context);
-    }
+    if (drop_metric_name.value_or(impl_info->drop_metric_name))
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 
     return res;
 }

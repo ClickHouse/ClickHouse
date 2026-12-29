@@ -22,10 +22,12 @@ export THREAD_FUZZER_CPU_TIME_PERIOD_US=1000
 export THREAD_FUZZER_SLEEP_PROBABILITY=0.01
 export THREAD_FUZZER_SLEEP_TIME_US_MAX=100000
 
-export THREAD_FUZZER_pthread_mutex_lock_BEFORE_MIGRATE_PROBABILITY=1
-export THREAD_FUZZER_pthread_mutex_lock_AFTER_MIGRATE_PROBABILITY=1
-export THREAD_FUZZER_pthread_mutex_unlock_BEFORE_MIGRATE_PROBABILITY=1
-export THREAD_FUZZER_pthread_mutex_unlock_AFTER_MIGRATE_PROBABILITY=1
+# Not 1: the mutexes of jemalloc are fuzzed too, and with per-CPU arenas a thread moves its cache to
+# the arena of the new CPU after every migration, which takes more mutexes.
+export THREAD_FUZZER_pthread_mutex_lock_BEFORE_MIGRATE_PROBABILITY=0.1
+export THREAD_FUZZER_pthread_mutex_lock_AFTER_MIGRATE_PROBABILITY=0.1
+export THREAD_FUZZER_pthread_mutex_unlock_BEFORE_MIGRATE_PROBABILITY=0.1
+export THREAD_FUZZER_pthread_mutex_unlock_AFTER_MIGRATE_PROBABILITY=0.1
 
 export THREAD_FUZZER_pthread_mutex_lock_BEFORE_SLEEP_PROBABILITY=0.001
 export THREAD_FUZZER_pthread_mutex_lock_AFTER_SLEEP_PROBABILITY=0.001
@@ -51,7 +53,16 @@ configure
 cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py logs_export_config
 
 cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_seaweedfs stateless || { echo "Failed to start seaweedfs"; exit 1; }
-cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_azurite || { echo "Failed to start azurite"; exit 1; }
+# A stress run cancels many of its writes (killed queries, stopped merges, restarts), and a cancelled
+# multi-block upload to Azure leaves its staged blocks behind. Azure drops them a week after the last
+# `Put Block` on the blob, and so does azurite-rs by default. It keeps them in memory, so they pile up
+# until the end of the run: about 34 GiB in one run, and the server, which shares the memory of the
+# container with it, rejects queries with `MEMORY_LIMIT_EXCEEDED`
+# (https://github.com/ClickHouse/ClickHouse/pull/107667#issuecomment-7453524159).
+# Drop them after five minutes instead: a quarter of the stress phase of a regular run
+# (`--global-time-limit` below). The price: an upload that stays idle for longer between two blocks,
+# or between the last block and the commit, fails with `InvalidBlockList`.
+cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_azurite --uncommitted-block-ttl 300 || { echo "Failed to start azurite"; exit 1; }
 
 # Start Redpanda (Kafka-compatible broker) so that Kafka engine tests work and
 # do not leave behind broken StorageKafka tables whose background threads cause
@@ -260,8 +271,8 @@ function run_prep_statement()
 
     echo -e "Stateful data preparation statement exceeded ${PREP_STATEMENT_TIMEOUT}s (see gdb.log)$FAIL" >> /test_output/test_results.tsv
     echo "thread apply all backtrace (on stateful prep bound)" >> /test_output/gdb.log
-    timeout --verbose --signal=TERM --kill-after=60 30m gdb -batch -ex 'thread apply all backtrace' -p "$(cat /var/run/clickhouse-server/clickhouse-server.pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log
-    clickhouse stop --force
+    timeout --verbose --signal=TERM --kill-after=60 30m gdb -batch -ex 'thread apply all backtrace' -p "$(serving_server_pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log
+    kill_server
     exit 1
 }
 
@@ -362,6 +373,13 @@ if [ $((RANDOM % 2)) -eq 0 ]; then
         | sudo tee /etc/clickhouse-server/users.d/s3queue_keeper_fault_injection.xml > /dev/null
 fi
 
+# Randomize allocation failures inside merges and mutations. Their thread groups take the settings of the
+# background profile (see `background_profile.xml`), built only at startup, so client options never reach them.
+if [ $((RANDOM % 3)) -eq 0 ]; then
+    echo "<clickhouse><profiles><background><memory_tracker_fault_probability>0.001</memory_tracker_fault_probability></background></profiles></clickhouse>" \
+        | sudo tee /etc/clickhouse-server/users.d/background_memory_fault_injection.xml > /dev/null
+fi
+
 # Randomize Keeper fault injection around a `ReplicatedMergeTree` part commit, to exercise the commit
 # retry path. These are `MergeTree` settings, read only by `StorageReplicatedMergeTree`, so they go in
 # the default `<merge_tree>` config and affect replicated tables only.
@@ -383,9 +401,13 @@ elif [[ "$USE_AZURE_STORAGE_FOR_MERGE_TREE" == "1" ]]; then
 fi
 
 cd /repo/tests/ || exit 1  # clickhouse-test can find queries dir from there
-python3 /repo/ci/jobs/scripts/stress/stress.py --test-cmd="/usr/bin/clickhouse-test${test_cmd_opts}" --hung-check --drop-databases --output-folder /test_output --skip-func-tests "$SKIP_TESTS_OPTION" --global-time-limit "${STRESS_GLOBAL_TIME_LIMIT:-1200}" --encrypted-storage "$USE_ENCRYPTED_STORAGE" \
-    && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
-    || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
+# The capture path stays outside /test_output, which is uploaded wholesale.
+run_capturing_output /tmp/stress_script.log \
+    python3 /repo/ci/jobs/scripts/stress/stress.py --test-cmd="/usr/bin/clickhouse-test${test_cmd_opts}" --hung-check --drop-databases --output-folder /test_output --skip-func-tests "$SKIP_TESTS_OPTION" --global-time-limit "${STRESS_GLOBAL_TIME_LIMIT:-1200}" --encrypted-storage "$USE_ENCRYPTED_STORAGE"
+stress_script_exit_code=$?
+set -e
+append_script_result_row /test_output/test_results.tsv "$stress_script_exit_code" \
+    /tmp/stress_script.log
 
 stop_server
 mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/clickhouse-server.stress.log
@@ -401,7 +423,11 @@ rm -f /etc/clickhouse-server/config.d/fail_points_active.xml
 
 # Use a larger timeout for the post-stress restart: under sanitizers with
 # async_load_databases=false the server may need minutes to load all tables.
-start_server 10 600 || { echo "Failed to start server"; exit 1; }
+if ! start_server 10 600; then
+    echo "Failed to start server"
+    check_logs_for_critical_errors ||:
+    exit 1
+fi
 
 check_server_start
 

@@ -42,7 +42,7 @@ SQLQueryPiece applyBinaryOperatorUnless(
     String right = context.subqueries.back().name;
 
     /// Step 1:
-    /// SELECT timeSeriesRemoveAllTagsExcept(tags, on_tags) AS join_group,
+    /// SELECT timeSeriesRemoveAllTagsExcept(group, on_tags) AS join_group,
     ///        groupBitOrForEach(arrayMap(x -> isNotNull(x), values)) AS join_presence
     /// GROUP BY join_group
     /// FROM right
@@ -51,12 +51,12 @@ SQLQueryPiece applyBinaryOperatorUnless(
     {
         SelectQueryBuilder builder;
 
-        bool right_metric_name_dropped = right_argument.metric_name_dropped;
+        MetricNameCount right_metric_name_count = right_argument.metric_name_count;
         builder.select_list.push_back(transformGroupASTForBinaryOperator(
             operator_node,
-            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
-            /*drop_metric_name=*/ true,
-            right_metric_name_dropped));
+            make_intrusive<ASTIdentifier>(ColumnNames::Group),
+            right_metric_name_count,
+            /*drop_metric_name=*/ true));
         builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
 
         builder.select_list.push_back(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -72,26 +72,26 @@ SQLQueryPiece applyBinaryOperatorUnless(
     }
 
     /// Step 2:
-    /// SELECT tags,
+    /// SELECT group,
     ///        if(notEmpty(join_presence), arrayMap(x, y -> if(y = 0, x, NULL), values, join_presence), values) AS values
     /// FROM left LEFT ANY JOIN step1
-    /// ON timeSeriesRemoveAllTagsExcept(tags, on_tags) == join_group
+    /// ON timeSeriesRemoveAllTagsExcept(group, on_tags) == join_group
     ///
     ASTPtr step2;
     {
-        bool left_metric_name_dropped = left_argument.metric_name_dropped;
+        MetricNameCount left_metric_name_count = left_argument.metric_name_count;
         ASTPtr left_join_key = makeJoinKeyColumn(
             left,
             transformGroupASTForBinaryOperator(
                 operator_node,
-                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
-                /*drop_metric_name=*/ true,
-                left_metric_name_dropped),
+                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                left_metric_name_count,
+                /*drop_metric_name=*/ true),
             context);
 
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
         builder.select_list.push_back(makeASTFunction(
             "if",
@@ -128,7 +128,7 @@ SQLQueryPiece applyBinaryOperatorUnless(
 
     SQLQueryPiece res{operator_node, ResultType::INSTANT_VECTOR, StoreMethod::VECTOR_GRID};
     res.select_query = std::move(step2);
-    res.metric_name_dropped = left_argument.metric_name_dropped;
+    res.metric_name_count = left_argument.metric_name_count;
 
     res.start_time = left_argument.start_time;
     res.end_time = left_argument.end_time;

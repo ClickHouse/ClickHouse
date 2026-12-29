@@ -1,10 +1,14 @@
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
+#include <Core/TimeSeries/TimeSeriesTagsTransforms.h>
+#include <Core/TimeSeries/getTimeSeriesTagsSamplingKey.h>
+
 #include <Common/PODArray.h>
 
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -17,11 +21,14 @@
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <base/unaligned.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
+#include <algorithm>
+#include <optional>
 #include <utility>
-#include <city.h>
+#include <boost/container_hash/hash.hpp>
 
 
 namespace DB
@@ -68,7 +75,8 @@ namespace
     {
         ColumnPtr column;                   /// The full column, it keeps `data` and `null_map` alive.
         const IColumn * data = nullptr;     /// The column containing values of identifiers (not Nullable).
-        const NullMap * null_map = nullptr; /// The null map if the original column was Nullable.
+        std::optional<NullMapView> null_map; /// The null map if the original column was Nullable and has a null map.
+        bool is_nullable = false;           /// Whether the original column was Nullable.
     };
 
     UnwrappedIDColumn unwrapIDColumn(const ColumnPtr & id_column)
@@ -76,10 +84,11 @@ namespace
         UnwrappedIDColumn res;
         res.column = id_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
         res.data = res.column.get();
-        res.null_map = nullptr;
+        res.null_map.reset();
         if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(res.data))
         {
-            res.null_map = &nullable_column->getNullMapData();
+            res.null_map = nullable_column->tryGetNullMapData();
+            res.is_nullable = true;
             res.data = &nullable_column->getNestedColumn();
         }
         return res;
@@ -282,6 +291,32 @@ namespace
         }
         return keys;
     }
+
+    template <typename TransformFunc2>
+    class TransformFunc2To1Adapter
+    {
+    public:
+        TransformFunc2To1Adapter(
+            TransformFunc2 && transform_func_, const TagNamesAndValuesPtr & other_argument_, bool is_other_argument_second_)
+            : transform_func(std::move(transform_func_))
+            , other_argument(other_argument_)
+            , is_other_argument_second(is_other_argument_second_)
+        {
+        }
+
+        TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & tags)
+        {
+            if (is_other_argument_second)
+                return transform_func(tags, other_argument);
+            else
+                return transform_func(other_argument, tags);
+        }
+
+    private:
+        TransformFunc2 transform_func;
+        TagNamesAndValuesPtr other_argument;
+        bool is_other_argument_second;
+    };
 }
 
 
@@ -307,13 +342,8 @@ String ContextTimeSeriesTagsCollector::toString(const TagNamesAndValuesPtr & tag
 
 ContextTimeSeriesTagsCollector::TagsKey::TagsKey(TagNamesAndValuesPtr tags_)
     : tags(std::move(tags_))
+    , hash(getTimeSeriesTagsSamplingKey(*tags))
 {
-    hash = 0;
-    for (const auto & [tag_name, tag_value] : *tags)
-    {
-        hash = CityHash_v1_0_2::CityHash64WithSeed(tag_name.data(), tag_name.length(), hash);
-        hash = CityHash_v1_0_2::CityHash64WithSeed(tag_value.data(), tag_value.length(), hash);
-    }
 }
 
 
@@ -384,7 +414,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
             if (res[i] != INVALID_GROUP)
                 continue;
             res[i] = tryAddGroupUnlocked(std::move(keys[i]));
-            if (++num_found == tags_vector.size())
+            ++num_found;
+            if (num_found == tags_vector.size())
                 break;
         }
     }
@@ -461,6 +492,78 @@ void ContextTimeSeriesTagsCollector::getSamplingKeyByGroup(const VectorWithMemor
 }
 
 
+String ContextTimeSeriesTagsCollector::extractTag(Group group, const String & tag_to_extract) const
+{
+    SharedLockGuard lock{mutex};
+    if (group >= groups.size())
+        throwGroupOutOfBound(group, groups.size());
+    const auto & tags = *groups[group];
+    for (const auto & [tag_name, tag_value] : tags)
+    {
+        if (tag_name == tag_to_extract)
+            return tag_value;
+    }
+    return {};
+}
+
+VectorWithMemoryTracking<String> ContextTimeSeriesTagsCollector::extractTag(const VectorWithMemoryTracking<Group> & groups_, const String & tag_to_extract) const
+{
+    VectorWithMemoryTracking<String> res;
+    res.resize(groups_.size());
+    SharedLockGuard lock{mutex};
+    for (size_t i = 0; i != groups_.size(); ++i)
+    {
+        Group group = groups_[i];
+        if (group >= groups.size())
+            throwGroupOutOfBound(group, groups.size());
+        const auto & tags = *groups[group];
+        for (const auto & [tag_name, tag_value] : tags)
+        {
+            if (tag_name == tag_to_extract)
+            {
+                res[i] = tag_value;
+                break;
+            }
+        }
+    }
+    return res;
+}
+
+void ContextTimeSeriesTagsCollector::extractTag(
+    const VectorWithMemoryTracking<Group> & groups_,
+    const String & tag_to_extract,
+    ColumnString & out_column,
+    PaddedPODArray<UInt8> & null_map) const
+{
+    out_column.reserve(groups_.size());
+    null_map.resize(groups_.size());
+    SharedLockGuard lock{mutex};
+    for (size_t i = 0; i != groups_.size(); ++i)
+    {
+        Group group = groups_[i];
+        if (group >= groups.size())
+            throwGroupOutOfBound(group, groups.size());
+        const auto & tags = *groups[group];
+        bool found = false;
+        for (const auto & [tag_name, tag_value] : tags)
+        {
+            if (tag_name == tag_to_extract)
+            {
+                out_column.insertData(tag_value.data(), tag_value.size());
+                null_map[i] = tag_value.empty();
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            out_column.insertDefault();
+            null_map[i] = 1;
+        }
+    }
+}
+
+
 template <typename IDType>
 ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap()
 {
@@ -498,7 +601,7 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
 void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    const NullMap * null_map = unwrapped.null_map;
+    std::optional<NullMapView> null_map = unwrapped.null_map;
     size_t num_rows = unwrapped.data->size();
     chassert(num_rows == tags_vector.size());
 
@@ -669,7 +772,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
 void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res) const
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    if (unwrapped.null_map)
+    if (unwrapped.is_nullable)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected Nullable column {} of identifiers", id_column->getName());
     size_t num_rows = unwrapped.data->size();
 
@@ -761,7 +864,7 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
 VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::getTagsByID(const ColumnPtr & id_column) const
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    if (unwrapped.null_map)
+    if (unwrapped.is_nullable)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected Nullable column {} of identifiers", id_column->getName());
     size_t num_rows = unwrapped.data->size();
 
@@ -844,6 +947,282 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::g
     }
 
     return res;
+}
+
+
+template <typename TransformFunc>
+Group ContextTimeSeriesTagsCollector::transformTags(Group group, TransformFunc && transform_func)
+{
+    auto old_tags = getTagsByGroup(group);
+    auto new_tags = transform_func(old_tags);
+    if (*new_tags == *old_tags)
+        return group;
+    return getGroupForTags(new_tags);
+}
+
+
+template <typename TransformFunc>
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(const VectorWithMemoryTracking<Group> & groups_, TransformFunc && transform_func)
+{
+    if (groups_.empty())
+        return {};
+
+    auto tags_vector = getTagsByGroup(groups_);
+    chassert(tags_vector.size() == groups_.size());
+
+    VectorWithMemoryTracking<Group> res;
+    res.resize(groups_.size());
+
+    size_t num_new_tags = 0;
+
+    auto [min_group_it, max_group_it] = std::minmax_element(groups_.begin(), groups_.end());
+    Group min_group = *min_group_it;
+    Group group_range = *max_group_it - min_group;
+
+    /// Groups are dense integer indices, and a block usually contains a compact range of them.
+    /// Avoid a large lookup array when a block contains only a sparse subset of all known groups.
+    constexpr size_t max_dense_range_to_input_size_ratio = 4;
+    bool use_dense_mapping = group_range / groups_.size() < max_dense_range_to_input_size_ratio;
+
+    if (use_dense_mapping)
+    {
+        const size_t not_found = groups_.size();
+        VectorWithMemoryTracking<size_t> indices_by_group;
+        indices_by_group.resize(static_cast<size_t>(group_range) + 1, not_found);
+
+        for (size_t i = 0; i != groups_.size(); ++i)
+        {
+            size_t & index = indices_by_group[groups_[i] - min_group];
+            if (index == not_found)
+            {
+                index = num_new_tags;
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
+            }
+            res[i] = index;
+        }
+    }
+    else
+    {
+        std::unordered_map<Group, size_t> indices_by_group;
+
+        for (size_t i = 0; i != groups_.size(); ++i)
+        {
+            Group group = groups_[i];
+            auto [it, inserted] = indices_by_group.try_emplace(group, num_new_tags);
+            if (inserted)
+            {
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
+            }
+            res[i] = it->second;
+        }
+    }
+
+    tags_vector.resize(num_new_tags);
+
+    auto new_groups = getGroupForTags(tags_vector);
+
+    for (auto & index : res)
+        index = new_groups.at(index);
+
+    return res;
+}
+
+
+Group ContextTimeSeriesTagsCollector::removeTag(Group group, const String & tag_to_remove)
+{
+    return transformTags(group, TimeSeriesTagsTransforms::RemoveTag{tag_to_remove});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::removeTag(const VectorWithMemoryTracking<Group> & groups_, const String & tag_to_remove)
+{
+    return transformTags(groups_, TimeSeriesTagsTransforms::RemoveTag{tag_to_remove});
+}
+
+
+Group ContextTimeSeriesTagsCollector::removeTags(Group group, const Strings & tags_to_remove)
+{
+    return transformTags(group, TimeSeriesTagsTransforms::RemoveTags{tags_to_remove});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::removeTags(const VectorWithMemoryTracking<Group> & groups_, const Strings & tags_to_remove)
+{
+    return transformTags(groups_, TimeSeriesTagsTransforms::RemoveTags{tags_to_remove});
+}
+
+
+Group ContextTimeSeriesTagsCollector::removeAllTagsExcept(Group group, const Strings & tags_to_keep)
+{
+    return transformTags(group, TimeSeriesTagsTransforms::RemoveAllTagsExcept{tags_to_keep});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::removeAllTagsExcept(const VectorWithMemoryTracking<Group> & groups_, const Strings & tags_to_keep)
+{
+    return transformTags(groups_, TimeSeriesTagsTransforms::RemoveAllTagsExcept{tags_to_keep});
+}
+
+
+template <typename TransformFunc2>
+Group ContextTimeSeriesTagsCollector::transformTags2(Group group1, Group group2, TransformFunc2 && transform_func)
+{
+    auto tags1 = getTagsByGroup(group1);
+    auto tags2 = getTagsByGroup(group2);
+    auto new_tags = transform_func(tags1, tags2);
+    return getGroupForTags(new_tags);
+}
+
+
+template <typename TransformFunc2>
+VectorWithMemoryTracking<Group>
+ContextTimeSeriesTagsCollector::transformTags2(const VectorWithMemoryTracking<Group> & groups1, Group group2, TransformFunc2 && transform_func)
+{
+    return transformTags(
+        groups1,
+        TransformFunc2To1Adapter<TransformFunc2>
+        {
+            std::forward<TransformFunc2>(transform_func),
+            /* other_argument = */ getTagsByGroup(group2),
+            /* is_other_argument_second = */ true
+        });
+}
+
+
+template <typename TransformFunc2>
+VectorWithMemoryTracking<Group>
+ContextTimeSeriesTagsCollector::transformTags2(Group group1, const VectorWithMemoryTracking<Group> & groups2, TransformFunc2 && transform_func)
+{
+    return transformTags(
+        groups2,
+        TransformFunc2To1Adapter<TransformFunc2>
+        {
+            std::forward<TransformFunc2>(transform_func),
+            /* other_argument = */ getTagsByGroup(group1),
+            /* is_other_argument_second = */ false
+        });
+}
+
+
+template <typename TransformFunc2>
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags2(const VectorWithMemoryTracking<Group> & groups1, const VectorWithMemoryTracking<Group> & groups2, TransformFunc2 && transform_func)
+{
+    chassert(groups1.size() == groups2.size());
+
+    auto tags_vector1 = getTagsByGroup(groups1);
+    auto tags_vector2 = getTagsByGroup(groups2);
+    chassert(tags_vector1.size() == groups1.size());
+    chassert(tags_vector2.size() == groups2.size());
+
+    std::unordered_map<std::pair<Group, Group>, size_t, boost::hash<std::pair<Group, Group>>> indices_in_result_vector;
+    size_t num_new_tags = 0;
+
+    for (size_t i = 0; i != groups1.size(); ++i)
+    {
+        Group group1 = groups1[i];
+        Group group2 = groups2[i];
+        auto it = indices_in_result_vector.find(std::make_pair(group1, group2));
+        if (it == indices_in_result_vector.end())
+        {
+            const auto & tags1 = tags_vector1[i];
+            const auto & tags2 = tags_vector2[i];
+            auto new_tags = transform_func(tags1, tags2);
+            indices_in_result_vector[std::make_pair(group1, group2)] = num_new_tags;
+            tags_vector1[num_new_tags] = new_tags;
+            ++num_new_tags;
+        }
+    }
+
+    tags_vector1.resize(num_new_tags);
+
+    auto new_groups = getGroupForTags(tags_vector1);
+
+    VectorWithMemoryTracking<Group> res;
+    res.reserve(groups1.size());
+
+    for (size_t i = 0; i != groups1.size(); ++i)
+    {
+        Group group1 = groups1[i];
+        Group group2 = groups2[i];
+        auto new_group = new_groups.at(indices_in_result_vector.at(std::make_pair(group1, group2)));
+        res.push_back(new_group);
+    }
+
+    return res;
+}
+
+
+Group ContextTimeSeriesTagsCollector::copyTag(Group dest_group, Group src_group, const String & tag_to_copy)
+{
+    return transformTags2(dest_group, src_group, TimeSeriesTagsTransforms::CopyTag{tag_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTag(Group dest_group, const VectorWithMemoryTracking<Group> & src_groups, const String & tag_to_copy)
+{
+    return transformTags2(dest_group, src_groups, TimeSeriesTagsTransforms::CopyTag{tag_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTag(const VectorWithMemoryTracking<Group> & dest_groups, Group src_group, const String & tag_to_copy)
+{
+    return transformTags2(dest_groups, src_group, TimeSeriesTagsTransforms::CopyTag{tag_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTag(const VectorWithMemoryTracking<Group> & dest_groups, const VectorWithMemoryTracking<Group> & src_groups, const String & tag_to_copy)
+{
+    return transformTags2(dest_groups, src_groups, TimeSeriesTagsTransforms::CopyTag{tag_to_copy});
+}
+
+
+Group ContextTimeSeriesTagsCollector::copyTags(Group dest_group, Group src_group, const Strings & tags_to_copy)
+{
+    return transformTags2(dest_group, src_group, TimeSeriesTagsTransforms::CopyTags{tags_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTags(Group dest_group, const VectorWithMemoryTracking<Group> & src_groups, const Strings & tags_to_copy)
+{
+    return transformTags2(dest_group, src_groups, TimeSeriesTagsTransforms::CopyTags{tags_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTags(const VectorWithMemoryTracking<Group> & dest_groups, Group src_group, const Strings & tags_to_copy)
+{
+    return transformTags2(dest_groups, src_group, TimeSeriesTagsTransforms::CopyTags{tags_to_copy});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::copyTags(const VectorWithMemoryTracking<Group> & dest_groups, const VectorWithMemoryTracking<Group> & src_groups, const Strings & tags_to_copy)
+{
+    return transformTags2(dest_groups, src_groups, TimeSeriesTagsTransforms::CopyTags{tags_to_copy});
+}
+
+
+Group ContextTimeSeriesTagsCollector::joinTags(Group group, const String & dest_tag, const String & separator, const Strings & src_tags)
+{
+    return transformTags(group, TimeSeriesTagsTransforms::JoinTags{dest_tag, separator, src_tags});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::joinTags(const VectorWithMemoryTracking<Group> & groups_, const String & dest_tag, const String & separator, const Strings & src_tags)
+{
+    return transformTags(groups_, TimeSeriesTagsTransforms::JoinTags{dest_tag, separator, src_tags});
+}
+
+
+Group ContextTimeSeriesTagsCollector::replaceTag(Group group, const String & dest_tag, const String & replacement, const String & src_tag, const String & regex)
+{
+    return transformTags(group, TimeSeriesTagsTransforms::ReplaceTag{dest_tag, replacement, src_tag, regex});
+}
+
+
+VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::replaceTag(const VectorWithMemoryTracking<Group> & groups_, const String & dest_tag, const String & replacement, const String & src_tag, const String & regex)
+{
+    return transformTags(groups_, TimeSeriesTagsTransforms::ReplaceTag{dest_tag, replacement, src_tag, regex});
 }
 
 
