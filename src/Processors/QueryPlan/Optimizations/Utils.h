@@ -181,6 +181,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
+/// A rewrite that finds its columns by names cannot tell two columns of one name apart.
+bool hasDuplicatedNames(const Block & header);
+
 /// Whether the read has no filter of its own and no `FINAL`.
 bool readsAllRows(const ReadFromMergeTree & reading);
 
