@@ -82,9 +82,8 @@ INSERT INTO t_with_fill_substitute VALUES (0, 5, 5, 5), (3, 8, 8, 8);
 SET convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 
 SELECT 'constraint substitution, sort key';
-SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL) WHERE explain LIKE '%column_name: b,%';
-SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT t2.a AS x FROM t_with_fill_substitute AS t1, t_with_fill_substitute AS t2 WHERE t2.k < 100 ORDER BY t1.a WITH FILL)
-WHERE explain LIKE '%column_name: b,%';
+SELECT countIf(explain LIKE '%column_name: a,%') > 0, countIf(explain LIKE '%column_name: b,%') > 0 -- only the filter is changed
+FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE a < 100 ORDER BY k WITH FILL);
 SELECT a AS x, a AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9;
 SELECT c AS x, c + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY 1 WITH FILL FROM 5 TO 9, y;
 SELECT a + 1 AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 6 TO 10;
@@ -101,9 +100,13 @@ SELECT if(1, a, a) AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WIT
 SELECT sum(if(a > 5, 1, 0)) AS x FROM t_with_fill_substitute WHERE k < 100 GROUP BY k ORDER BY countIf(a > 5) WITH FILL FROM 0 TO 3
 SETTINGS optimize_rewrite_sum_if_to_count_if = 1;
 DROP TABLE IF EXISTS t_with_fill_constant;
-CREATE TABLE t_with_fill_constant (k UInt64, a UInt64, d UInt8, CONSTRAINT c ASSUME d = 1) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_with_fill_constant VALUES (0, 5, 1), (3, 8, 1);
+CREATE TABLE t_with_fill_constant (k UInt64, s UInt8, a UInt64, z UInt8, d UInt8, e UInt8, CONSTRAINT c ASSUME k = s AND d = 1 AND e = multiIf(1, 1, z))
+ENGINE = MergeTree ORDER BY z SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_with_fill_constant VALUES (0, 0, 5, 0, 1, 1), (3, 3, 8, 1, 1, 1);
 SELECT if(d, a, k) AS x FROM t_with_fill_constant WHERE k < 100 ORDER BY a WITH FILL FROM 5 TO 9;
+SELECT if(e, a, k) AS x FROM t_with_fill_constant WHERE k < 100 ORDER BY a WITH FILL FROM 5 TO 9;
+SELECT countIf(explain LIKE '%column_name: s,%') > 0 -- the filter keeps the column that the projection reads anyway
+FROM (EXPLAIN QUERY TREE SELECT k FROM t_with_fill_constant WHERE k < 100 ORDER BY a WITH FILL);
 DROP TABLE t_with_fill_constant;
 
 SELECT 'constraint substitution, GROUP BY key that is not selected';
