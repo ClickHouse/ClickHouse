@@ -10,6 +10,7 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <Common/Exception.h>
 #include <Common/PageCache.h>
+#include <Common/tests/gtest_global_context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
@@ -126,6 +127,9 @@ protected:
 
     void SetUp() override
     {
+        /// `pread_threadpool` takes its thread pool from the global context.
+        getContext();
+
         root = fs::current_path() / ("read_pipeline_executor_local_file_" + std::to_string(::getpid()));
         fs::remove_all(root);
         fs::create_directories(root);
@@ -289,8 +293,8 @@ TEST_P(ReadPipelineExecutorLocalFileTest, NotRegularFileFallsBack)
 /// The key of the page cache has the version of the file that `prepareRead` saw.
 TEST_P(ReadPipelineExecutorLocalFileTest, PageCacheIsNotUsedForReplacedFile)
 {
-    if (GetParam().method == LocalFSReadMethod::mmap)
-        GTEST_SKIP() << "The page cache is not used with mmap";
+    if (GetParam().method == LocalFSReadMethod::mmap || GetParam().method == LocalFSReadMethod::pread_threadpool)
+        GTEST_SKIP() << "The page cache is not used with this method";
 
     for (const bool replace : {false, true})
     {
@@ -328,7 +332,9 @@ INSTANTIATE_TEST_SUITE_P(
         LocalReader{"read", LocalFSReadMethod::read, 0, 0},
         LocalReader{"pread", LocalFSReadMethod::pread, 0, 0},
         LocalReader{"mmap", LocalFSReadMethod::mmap, 1, 0},
-        LocalReader{"direct_io", LocalFSReadMethod::pread, 0, 1}),
+        LocalReader{"direct_io", LocalFSReadMethod::pread, 0, 1},
+        LocalReader{"pread_threadpool", LocalFSReadMethod::pread_threadpool, 0, 0},
+        LocalReader{"pread_threadpool_direct_io", LocalFSReadMethod::pread_threadpool, 0, 1}),
     [](const auto & info_) { return info_.param.name; });
 
 }
