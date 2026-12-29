@@ -359,6 +359,8 @@ def test_nats_materialized_column(nats_cluster):
                                 _subject String MATERIALIZED concat('computed-', toString(key)))
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'mvmaterialized',
                      nats_format = 'JSONEachRow',
                      nats_row_delimiter = '\\n'
@@ -399,6 +401,8 @@ def test_nats_materialized_column_from_subcolumn(nats_cluster):
         CREATE TABLE test.nats (key UInt64, payload Tuple(x UInt64), value UInt64 MATERIALIZED payload.x)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'mvsubcolumn',
                      nats_format = 'JSONEachRow',
                      nats_row_delimiter = '\\n'
@@ -426,6 +430,8 @@ def test_nats_materialized_column_shadowed_subcolumn(nats_cluster):
         CREATE TABLE test.nats (key UInt64, `a.x` Tuple(y UInt64), a Tuple(x Tuple(y UInt64)), value UInt64 MATERIALIZED `a.x.y`)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'mvshadowedsubcolumn',
                      nats_format = 'JSONEachRow',
                      nats_row_delimiter = '\\n'
@@ -454,6 +460,8 @@ def test_nats_materialized_column_from_alias(nats_cluster):
                                 _table UInt64 ALIAS key + 100, value2 UInt64 MATERIALIZED _table + 1)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'mvalias',
                      nats_format = 'JSONEachRow',
                      nats_row_delimiter = '\\n'
@@ -490,6 +498,8 @@ def test_nats_materialized_column_needs_definer(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64 MATERIALIZED key + 1)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'mvneedsdefiner',
                      nats_format = 'JSONEachRow',
                      nats_row_delimiter = '\\n';
@@ -538,6 +548,8 @@ def test_nats_materialized_column_definer_rights(nats_cluster):
             CREATE TABLE test.nats (key UInt64, value String MATERIALIZED dictGet('nats_mat_secret.dict', 'v', key))
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_subjects = 'mvdefinerrights',
                          nats_format = 'JSONEachRow',
                          nats_row_delimiter = '\\n'

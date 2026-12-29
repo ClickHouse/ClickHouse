@@ -460,6 +460,8 @@ def test_nats_materialized_column_direct_select(nats_cluster):
                                 _subject String MATERIALIZED concat('computed-', toString(key)))
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
