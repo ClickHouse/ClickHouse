@@ -388,6 +388,18 @@ void HTTPResponseReadBuffer::detachSession()
     session_holder.reset();
 }
 
+bool HTTPResponseReadBuffer::isReceived(size_t size)
+{
+    if (!session || response_complete || encoding != Poco::Net::HTTPClientSession::BodyEncoding::ContentLength)
+        return false;
+
+    const UInt64 needed = std::min<UInt64>(bytes_read + size, content_length);
+    /// On a TLS socket, `available` counts only the decrypted bytes.
+    if (received_end < needed)
+        received_end = bytes_read + session->buffered() + session->socket().available();
+    return received_end >= needed;
+}
+
 bool HTTPResponseReadBuffer::nextImpl()
 {
     if (response_complete)

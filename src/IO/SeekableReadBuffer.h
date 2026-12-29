@@ -130,6 +130,9 @@ public:
     /// It allows to reuse all the optimisations done for reading from local tables when reading from cache.
     /// Usually `offset` is equal to getPosition().
     virtual bool isContentCached([[maybe_unused]] size_t offset, [[maybe_unused]] size_t size) { return false; }
+
+    /// Whether the next read of up to `size` bytes does not wait for the storage, or parks the CPU slot itself. `false` if not known.
+    virtual bool canReadWithoutParking(size_t /*size*/) { return false; }
 };
 
 

@@ -54,6 +54,8 @@ public:
     /// is handed out, so that the connection can go back to the pool without one more read.
     [[nodiscard]] bool isStreamEof() const { return stream_eof; }
 
+    [[nodiscard]] bool isReceived(size_t size);
+
     [[nodiscard]] ObjectMetadata getObjectMetadata() const { return metadata; }
 };
 }

@@ -86,6 +86,12 @@ void ReadBufferFromGetObjectResult::releaseResult()
     result.reset();
 }
 
+bool ReadBufferFromGetObjectResult::isReceived(size_t size)
+{
+    /// `http_body` is owned by `result`.
+    return result && http_body && http_body->isReceived(size);
+}
+
 void ReadBufferFromGetObjectResult::detachSession()
 {
     /// `http_body` is owned by `result`.
