@@ -409,7 +409,10 @@ private:
 
         int capture_index = -1;
         if (capturing)
-            capture_index = next_capture_index++;
+        {
+            capture_index = next_capture_index;
+            ++next_capture_index;
+        }
 
         pos = body_start;
         std::vector<Op> body = parseSequence(depth + 1, /* in_group */ true);
