@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -161,6 +162,10 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
             if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
                 unrecomputable_columns.insert(column.name);
 
+    Block stored_columns;
+    for (const auto & column : storage_columns.getAllPhysical())
+        stored_columns.insert({column.type->createColumn(), column.type, column.name});
+
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
@@ -172,6 +177,15 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
         /// A non-deterministic expression would also change the rows the TTL did not touch.
         if (!expression || expression->getActionsDAG().hasNonDeterministic())
             continue;
+
+        /// A merge calculates the sorting key before the TTL, so the block may have a separate column named after a subcolumn,
+        /// with the value from before `SET`. The subcolumn is extracted from the stored column instead.
+        auto dag = expression->getActionsDAG().clone();
+        auto extracting_subcolumns_dag
+            = createSubcolumnsExtractionActions(stored_columns, dag.getRequiredColumnsNames(), context, &storage_columns);
+        if (!extracting_subcolumns_dag.getNodes().empty())
+            expression = std::make_shared<ExpressionActions>(
+                ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(dag)), expression->getSettings());
 
         levels[level_of[column.name]].push_back(
             {column.name, expression, std::move(result_column_name), expression->getRequiredColumns()});

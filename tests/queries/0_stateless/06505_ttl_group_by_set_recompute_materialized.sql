@@ -133,3 +133,51 @@ INSERT INTO t_ttl_set_column_ttl (d, k, v) VALUES ('2020-01-01', 1, 1), ('2020-0
 OPTIMIZE TABLE t_ttl_set_column_ttl FINAL;
 SELECT v, m FROM t_ttl_set_column_ttl;
 DROP TABLE t_ttl_set_column_ttl;
+
+-- A merge calculates the sorting key before the TTL, so its block has a separate column `t.a` with the value from before `SET`.
+-- A second TTL merge would read the new `t.a` there, so the TTL is added after the `INSERT`: `OPTIMIZE` is the first to apply it.
+SELECT 'subcolumn in the sorting key';
+DROP TABLE IF EXISTS t_ttl_set_key_subcolumn;
+CREATE TABLE t_ttl_set_key_subcolumn
+(
+    d Date,
+    k UInt32,
+    v Int64,
+    t Tuple(a Int64, b Int64),
+    m Int64 MATERIALIZED t.a + 1
+)
+ENGINE = MergeTree PRIMARY KEY (d, k) ORDER BY (d, k, t.a);
+
+INSERT INTO t_ttl_set_key_subcolumn (d, k, v, t) VALUES ('2020-01-01', 1, 10, (1, 1)), ('2020-01-01', 1, 20, (2, 2));
+ALTER TABLE t_ttl_set_key_subcolumn
+    MODIFY TTL d + INTERVAL 1 DAY GROUP BY d, k SET v = sum(v), t = tuple(sum(v), sum(v))
+SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_set_key_subcolumn FINAL;
+SELECT v, t, m FROM t_ttl_set_key_subcolumn;
+DROP TABLE t_ttl_set_key_subcolumn;
+
+-- `m2` also reads `w`, which has its own TTL, so it is computed after the column TTLs and not with the aggregated rows.
+-- By then a sorting key column named `t.a` has its new value, but a `t.a` that a sorting key expression reads does not.
+SELECT 'subcolumn in the sorting key and a column TTL';
+DROP TABLE IF EXISTS t_ttl_set_key_subcolumn_column_ttl;
+CREATE TABLE t_ttl_set_key_subcolumn_column_ttl
+(
+    d Date,
+    k UInt32,
+    v Int64,
+    t Tuple(a Int64, b Int64),
+    w Int64 DEFAULT 5,
+    m Int64 MATERIALIZED t.a + 1,
+    m2 Int64 MATERIALIZED t.a + w
+)
+ENGINE = MergeTree PRIMARY KEY (d, k) ORDER BY (d, k, t.a * 2);
+
+INSERT INTO t_ttl_set_key_subcolumn_column_ttl (d, k, v, t, w)
+VALUES ('2020-01-01', 1, 10, (1, 1), 100), ('2020-01-01', 1, 20, (2, 2), 200);
+ALTER TABLE t_ttl_set_key_subcolumn_column_ttl
+    MODIFY COLUMN w Int64 DEFAULT 5 TTL d + INTERVAL 1 DAY,
+    MODIFY TTL d + INTERVAL 1 DAY GROUP BY d, k SET v = sum(v), t = tuple(sum(v), sum(v))
+SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_set_key_subcolumn_column_ttl FINAL;
+SELECT v, t, w, m, m2 FROM t_ttl_set_key_subcolumn_column_ttl;
+DROP TABLE t_ttl_set_key_subcolumn_column_ttl;
