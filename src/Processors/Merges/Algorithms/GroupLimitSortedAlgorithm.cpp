@@ -35,9 +35,7 @@ GroupLimitSortedAlgorithm::GroupLimitSortedAlgorithm(
     size_t max_block_size_bytes_)
     : output_header(std::move(output_header_))
     , seen_column(seen_rows_column)
-    , description(inputSortDescription(
-          std::move(key_description), seen_column ? std::optional<String>(seen_column->name) : std::nullopt))
-    , num_key_columns(description.size() - (seen_column ? 1 : 0))
+    , num_key_columns(key_description.size())
     , group_offset(group_offset_)
     , group_limit_end(group_limit_end_)
     , max_block_size_rows(max_block_size_rows_)
@@ -45,13 +43,18 @@ GroupLimitSortedAlgorithm::GroupLimitSortedAlgorithm(
     , merged_data(false, max_block_size_rows, 0, std::nullopt)
 {
     chassert(num_key_columns > 0);
+    auto description = inputSortDescription(
+        std::move(key_description), seen_column ? std::optional<String>(seen_column->name) : std::nullopt);
     for (const auto & column : precedence_description)
     {
         precedence_columns.emplace_back(column.column_name, output_header->getByName(column.column_name).type);
         description.push_back(column);
     }
     for (auto & header : input_headers)
+    {
         addInput(std::move(header));
+        sources.back().description = bindSortDescription(description, *sources.back().header);
+    }
 }
 
 SortDescription GroupLimitSortedAlgorithm::inputSortDescription(
@@ -114,12 +117,18 @@ void GroupLimitSortedAlgorithm::initialize(Inputs inputs)
 {
     chassert(inputs.size() == sources.size());
     DataTypes sort_types;
-    for (const auto & column : description)
+    for (const auto & column : sources.front().description)
     {
         chassert(!column.collator);
-        sort_types.push_back(sources.front().header->getByName(column.column_name).type);
+        sort_types.push_back(sources.front().header->getByPosition(column.column_number).type);
     }
-    compileSortDescriptionIfNeeded(description, sort_types, /*increase_compile_attempts=*/ true);
+    /// The comparator depends on the types and directions only, so the sources share it.
+    compileSortDescriptionIfNeeded(sources.front().description, sort_types, /*increase_compile_attempts=*/ true);
+    for (auto & source : sources)
+    {
+        source.description.compiled_sort_description = sources.front().description.compiled_sort_description;
+        source.description.compiled_sort_description_holder = sources.front().description.compiled_sort_description_holder;
+    }
 
     current_inputs = std::move(inputs);
     Inputs output_inputs(current_inputs.size());
@@ -129,15 +138,15 @@ void GroupLimitSortedAlgorithm::initialize(Inputs inputs)
         /// An input that is already exhausted has a chunk without columns.
         if (current_inputs[source_num].chunk.getNumColumns())
             addMissingSortColumns(current_inputs[source_num].chunk, source_num);
-        removeReplicatedFromSortingColumns(source.header, current_inputs[source_num], description);
+        removeReplicatedFromSortingColumns(current_inputs[source_num], source.description);
         removeConstAndSparse(current_inputs[source_num]);
-        for (size_t i = 0; i < description.size(); ++i)
-            chassert(source.header->getByName(description[i].column_name).type->equals(*sort_types[i]));
+        for (size_t i = 0; i < source.description.size(); ++i)
+            chassert(source.header->getByPosition(source.description[i].column_number).type->equals(*sort_types[i]));
         const auto & chunk = current_inputs[source_num].chunk;
         if (chunk.hasRows())
         {
             auto & cursor = cursors[source_num];
-            cursor = SortCursorImpl(*source.header, chunk.getColumns(), chunk.getNumRows(), description, source_num);
+            cursor = SortCursorImpl(chunk.getColumns(), chunk.getNumRows(), source.description, source_num);
             chassert(source.holds_seen_rows == (seenRows(cursor, 0) != 0));
             if (!source.holds_seen_rows)
             {
@@ -158,12 +167,12 @@ void GroupLimitSortedAlgorithm::consume(Input & input, size_t source_num)
 {
     auto & source = sources[source_num];
     addMissingSortColumns(input.chunk, source_num);
-    removeReplicatedFromSortingColumns(source.header, input, description);
+    removeReplicatedFromSortingColumns(input, source.description);
     removeConstAndSparse(input);
     current_inputs[source_num].swap(input);
     const auto & chunk = current_inputs[source_num].chunk;
     auto & cursor = cursors[source_num];
-    cursor.reset(chunk.getColumns(), *source.header, chunk.getNumRows());
+    cursor.reset(chunk.getColumns(), chunk.getNumRows());
     chassert(source.holds_seen_rows == (seenRows(cursor, 0) != 0));
     for (size_t i = 0; i < source.output_positions.size(); ++i)
         source.output_columns[i] = cursor.all_columns[source.output_positions[i]];
