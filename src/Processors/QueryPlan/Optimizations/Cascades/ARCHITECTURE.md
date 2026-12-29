@@ -123,6 +123,11 @@ Each physical expression has **properties** describing what it produces:
   - `{4 nodes}` — data split across 4 nodes (any partitioning)
   - `{4 nodes, by custkey}` — data hash-partitioned by `custkey` across 4 nodes
   - `{4 nodes, replicated}` — full copy on every node
+  - `{4 nodes, by custkey, layout F}` — a table read divides the rows by the **layout
+    function** `F` of `custkey`, with no exchange. `F` is a partition key component of the
+    table, or a list of borders between ranges of the first primary key columns. Two inputs
+    divided by equal functions are co-located. A hash distribution and a layout never
+    satisfy each other, and no enforcer can make a layout: only a read delivers it
 
 - **Sorting**: Whether the output is sorted and by which columns. The sorting describes
   each stream on its own; with one stream per node it is the node's total order.
@@ -561,11 +566,13 @@ The lists below use class names; `getName` log names may omit the `Implementatio
   join keeps every left row on its node, so when the parent-required distribution
   columns map to equi-join keys or to surviving left-side columns, a keyed broadcast
   variant requires the left input partitioned by them and advertises them on the
-  output instead of forcing a shuffle above the join.
+  output instead of forcing a shuffle above the join. A co-located join takes both
+  inputs divided by one layout function (see "Storage layouts").
 - `AggregationImplementation` — creates local and shuffle aggregation (including
   single-key alternatives for multi-key `GROUP BY`) and implements the partial
   aggregations; shuffle is not created for global aggregation, grouping sets, overflow
-  rows, or `max_rows_to_group_by`
+  rows, or `max_rows_to_group_by`. A co-located aggregation is a shuffle aggregation whose
+  input has a layout by some of the keys
 - `DistinctImplementation` — creates local and shuffle final `DISTINCT` (shuffle by all
   `DISTINCT` columns and, for several columns, by each single one); a `DISTINCT` that keeps
   its input order stays local. The preliminary `DISTINCT` below it is a passthrough step,
@@ -593,6 +600,15 @@ The lists below use class names; `getName` log names may omit the `Implementatio
   variants; expressions with per-block or non-deterministic functions stay single-node
 - `UnionImplementation` — a `UnionStep` on one node, or on every node when the union comes
   from the query (`isNarrowingAllowed`) and its inputs have no requirements of their own
+
+**Storage layouts** (`StorageLayout.h`, `getDeliveredStorageLayouts` in `RuleUtils.h`): each
+group knows the layouts that the table reads below it can give, found on first use and kept
+in the group. They pass through passthrough steps, joins, final aggregations and `DISTINCT`.
+A layout by a partition expression has its function from the table. A layout by key ranges has
+no borders: the join, aggregation or `DISTINCT` rule that uses it calls `getLayoutFunction`,
+which takes the function that the parent requires, or selects borders from the primary index of
+all the reads together. The memo keeps the selected functions, so each set of reads is scanned
+one time and equal functions are mostly the same object.
 
 **Enforcer rules** (bridge property gaps):
 - `DistributionEnforcer` — adds `GatherExchange`, `BroadcastExchange`,

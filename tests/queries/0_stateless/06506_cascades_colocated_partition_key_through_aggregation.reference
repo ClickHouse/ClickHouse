@@ -1,0 +1,78 @@
+-- 1. join of two aggregations by the key
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (PartitionedRead default.t_coloc_through_events)
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (PartitionedRead default.t_coloc_through_groups)
+1000	10000	9992
+1000	10000	9992
+-- 2. LEFT join of a table with a DISTINCT of the key of another table
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_coloc_through_events)
+            Expression ((Change column names to column identifiers + Project names))
+              Distinct (Co-located (by modulo(cityHash64(#0), 8)) DISTINCT)
+                Distinct (Preliminary DISTINCT)
+                  Expression ((Projection + Change column names to column identifiers))
+                    ReadFromMergeTree (PartitionedRead default.t_coloc_through_groups)
+20000	199990000	10000
+20000	199990000	10000
+-- 3. an aggregation by the key above an aggregation by the key and one more column
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (PartitionedRead default.t_coloc_through_events)
+2000	4000	14000
+2000	4000	14000
+-- 4. the join compares a result of an aggregate function: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Broadcast HashJoin  swapped)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ParallelRead default.t_coloc_through_groups)
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              BroadcastExchange
+                Aggregating
+                  Expression ((Before GROUP BY + Change column names to column identifiers))
+                    ReadFromMergeTree (default.t_coloc_through_events)
+4000	36000
+4000	36000
+-- 5. the aggregation is not by the key: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Broadcast HashJoin  swapped)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ParallelRead default.t_coloc_through_groups)
+            Expression ((Change column names to column identifiers + (Project names + Projection)))
+              BroadcastExchange
+                Aggregating
+                  Expression ((Before GROUP BY + Change column names to column identifiers))
+                    ReadFromMergeTree (default.t_coloc_through_events)
+14	40000	50
+14	40000	50

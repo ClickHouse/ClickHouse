@@ -109,6 +109,8 @@
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
+#include <Common/FieldVisitorHash.h>
+#include <Common/FieldVisitors.h>
 #include <Common/checkStackSize.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -5923,6 +5925,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->distributed_read_buckets = distributed_read_buckets;
     cloned_step->distributed_read_lanes_per_task = distributed_read_lanes_per_task;
     cloned_step->distributed_read_param_name = distributed_read_param_name;
+    cloned_step->divided_by_key_ranges = divided_by_key_ranges;
     /// Filters deferred until after FINAL merging: losing them would apply the filter
     /// before deduplication and return rows a newer version should have replaced.
     if (deferred_row_level_filter)
@@ -6500,7 +6503,6 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     String blob = settings.parameter_lookup->getParameter(distributed_read_param_name).safeGet<String>();
     ReadBufferFromString buf(blob);
     const auto & primary_key = storage_snapshot->metadata->getPrimaryKey();
-    DB::FormatSettings format_settings;
     size_t num_lanes = 0;
     readVarUInt(num_lanes, buf);
     /// The coordinator sends one lane per bucket of the task, an empty bucket included, and a read
@@ -6513,24 +6515,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, settings.distributed_execution_formats.readBucketMarksVersion());
-        readBinary(bucket.needs_merge, buf);
-        if (bucket.needs_merge)
-        {
-            size_t border_arity = 0;
-            readVarUInt(border_arity, buf);
-            if (border_arity > primary_key.data_types.size())
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Distributed read: the layer borders have {} columns, the primary key has {}",
-                    border_arity, primary_key.data_types.size());
-            size_t num_borders = 0;
-            readVarUInt(num_borders, buf);
-            bucket.borders.assign(num_borders, VectorWithMemoryTracking<Field>(border_arity));
-            for (auto & border : bucket.borders)
-                for (size_t i = 0; i < border_arity; ++i)
-                    primary_key.data_types[i]->getDefaultSerialization()->deserializeBinary(border[i], buf, format_settings);
-            readVarUInt(bucket.index, buf);
-        }
+        bucket.deserialize(buf, primary_key, settings.distributed_execution_formats);
         distributed_read_task_buckets.push_back(std::move(bucket));
     }
 
@@ -7332,6 +7317,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
 
     for (const auto & processor : pipe.getProcessors())
         processor->setStorageLimits(query_info.storage_limits);
+
+    if (distributed_read_bucket_count > 0 && settings.parameter_lookup && !isQueryWithFinal())
+        trimToKeyRangeOfTask(pipe, distributed_read_task_buckets.front(), divided_by_key_ranges, storage_snapshot->metadata, context);
 
     if (pipe.empty())
     {
@@ -8578,9 +8566,13 @@ void ReadFromMergeTree::shareLazyReadOf(const ReadFromMergeTree & other)
     columns_read_lazily = other.columns_read_lazily;
 }
 
+/// The version of the serialized step that can say that the read is divided by key ranges.
+static constexpr UInt64 version_with_key_ranges = 2;
+
 void ReadFromMergeTree::setDistributedRead(size_t bucket_count)
 {
     distributed_read_bucket_count = bucket_count;
+    divided_by_key_ranges = false;
 }
 
 /// A process-wide counter gives each bucketed read a distinct task-parameter key. Assigned on the
@@ -8617,7 +8609,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
         /// downstream exchange (dropping empties would shrink the count for tiny tables and force a reshuffle).
         VectorWithMemoryTracking<DistributedReadBucket> buckets;
         for (auto & slice : sliceMarksAcrossBuckets(analysis->parts_with_ranges, target_buckets))
-            buckets.push_back({std::move(slice), /*needs_merge=*/ false, {}, 0});
+            buckets.push_back({std::move(slice), /*has_borders=*/ false, {}, 0});
 
         if (buckets.empty() || buckets.size() > max_total_buckets)
             return 0;
@@ -8727,7 +8719,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
                 const size_t non_intersecting_buckets = std::max<size_t>(1, span_budget * non_intersecting_marks / span_marks);
                 for (auto & slice : sliceMarksAcrossBuckets(ranges.non_intersecting_parts_ranges, non_intersecting_buckets))
                     if (!slice.empty())
-                        buckets.push_back({std::move(slice), /*needs_merge=*/ false, {}, 0});
+                        buckets.push_back({std::move(slice), /*has_borders=*/ false, {}, 0});
             }
         }
         else
@@ -8745,7 +8737,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
                 std::move(intersecting), intersecting_layers, primary_key.column_names.size(), *in_reverse_order, log);
             for (size_t i = 0; i < split.layers.size(); ++i)
                 if (!split.layers[i].empty())
-                    buckets.push_back({split.layers[i].getDescriptions(), /*needs_merge=*/ true, split.borders, i});
+                    buckets.push_back({split.layers[i].getDescriptions(), /*has_borders=*/ true, split.borders, i});
         }
     }
 
@@ -8777,12 +8769,8 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         return result;
 
     const auto & primary_key = storage_snapshot->metadata->getPrimaryKey();
-    DB::FormatSettings format_settings;
 
-    /// Each task gets `distributed_read_lanes_per_task` consecutive virtual buckets (lanes): a count, then
-    /// for each lane its marks, its merge flag, and (for a merge lane) the span borders + its index among
-    /// them so the worker can rebuild the trimming filter. Borders are concrete PK values (the producer
-    /// gates on `isSafePrimaryKey`).
+    /// Each task gets `distributed_read_lanes_per_task` consecutive virtual buckets (lanes): a count, then the lanes.
     const size_t lanes_per_task = std::max<size_t>(1, distributed_read_lanes_per_task);
     for (size_t start = 0; start < distributed_read_buckets.size(); start += lanes_per_task)
     {
@@ -8791,23 +8779,122 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         writeVarUInt(end - start, buf);
         for (size_t i = start; i < end; ++i)
         {
-            const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
-            writeBinary(bucket.needs_merge, buf);
-            if (bucket.needs_merge)
-            {
-                const size_t border_arity = bucket.borders.empty() ? 0 : bucket.borders.front().size();
-                writeVarUInt(border_arity, buf);
-                writeVarUInt(bucket.borders.size(), buf);
-                for (const auto & border : bucket.borders)
-                    for (size_t j = 0; j < border_arity; ++j)
-                        primary_key.data_types[j]->getDefaultSerialization()->serializeBinary(border[j], buf, format_settings);
-                writeVarUInt(bucket.index, buf);
-            }
+            distributed_read_buckets[i].serialize(buf, primary_key, formats);
         }
         result.push_back(buf.str());
     }
     return result;
+}
+
+/// The bucket of the parts whose partition key component has `value`. It depends only on the value, so
+/// two tables with the same component agree on it. An integer goes by its remainder: a component like
+/// `hash % 16` then fills 4 buckets evenly.
+static size_t bucketOfPartitionValue(const Field & value, size_t bucket_count)
+{
+    if (value.getType() == Field::Types::UInt64)
+        return value.safeGet<UInt64>() % bucket_count;
+    if (value.getType() == Field::Types::Int64)
+        return static_cast<UInt64>(value.safeGet<Int64>()) % bucket_count;
+
+    SipHash hash;
+    applyVisitor(FieldVisitorHash(hash), value);
+    return hash.get64() % bucket_count;
+}
+
+size_t ReadFromMergeTree::setupDistributedReadBucketsByPartitionValue(size_t component_index, size_t target_buckets)
+{
+    if (target_buckets == 0 || target_buckets > max_distributed_read_buckets || !supportsBucketedRead())
+        return 0;
+
+    /// `FINAL` can merge rows of different partitions, and this split could put them into different buckets.
+    if (isQueryWithFinal() && data.merging_params.mode != MergeTreeData::MergingParams::Ordinary)
+        return 0;
+
+    auto analysis = getOrCreateAnalyzedResult();
+    if (!analysis || analysis->parts_with_ranges.empty())
+        return 0;
+
+    /// A bucket can stay empty: the count must be `target_buckets` in every table of the join.
+    VectorWithMemoryTracking<DistributedReadBucket> buckets(target_buckets);
+    for (const auto & part : analysis->parts_with_ranges)
+    {
+        const auto & partition_value = part.data_part->partition.value;
+        if (component_index >= partition_value.size())
+            return 0;
+
+        RangesInDataPartDescription description;
+        description.info = part.data_part->info;
+        description.ranges = part.ranges;
+        buckets[bucketOfPartitionValue(partition_value[component_index], target_buckets)].marks.push_back(std::move(description));
+    }
+
+    distributed_read_lanes_per_task = 1;
+    setDistributedRead(buckets.size());
+    distributed_read_param_name = nextDistributedReadParamName();
+    distributed_read_buckets = std::move(buckets);
+    return distributed_read_buckets.size();
+}
+
+size_t ReadFromMergeTree::setupDistributedReadBucketsByKeyRanges(
+    const VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> & borders, bool in_reverse_order, size_t target_buckets)
+{
+    if (target_buckets == 0 || target_buckets > max_distributed_read_buckets || borders.size() >= target_buckets || !supportsBucketedRead())
+        return 0;
+
+    /// A `FINAL` read has its own layers of key ranges, see `setupDistributedReadBuckets`.
+    if (isQueryWithFinal())
+        return 0;
+
+    /// The row filter of a bucket compares the first key columns with the borders, so the read must return them.
+    const auto & primary_key = storage_snapshot->metadata->getPrimaryKey();
+    const size_t border_size = borders.empty() ? 0 : borders.front().size();
+    if (border_size > primary_key.column_names.size())
+        return 0;
+    for (size_t i = 0; i < border_size; ++i)
+    {
+        if (!getOutputHeader()->has(primary_key.column_names[i]))
+            return 0;
+    }
+
+    auto analysis = getOrCreateAnalyzedResult();
+    if (!analysis)
+        return 0;
+
+    VectorWithMemoryTracking<RangesInDataParts> layers;
+    if (!analysis->parts_with_ranges.empty())
+    {
+        layers = splitPartsRangesByBorders(analysis->parts_with_ranges, borders, in_reverse_order);
+        if (layers.empty())
+            return 0;
+    }
+
+    /// A bucket above the last border stays empty, and all buckets do when no parts are selected: the count must be
+    /// `target_buckets` in every table of the join.
+    VectorWithMemoryTracking<DistributedReadBucket> buckets(target_buckets);
+    for (size_t i = 0; i < layers.size(); ++i)
+        buckets[i] = {layers[i].getDescriptions(), /*has_borders=*/ true, borders, i};
+
+    distributed_read_lanes_per_task = 1;
+    setDistributedRead(buckets.size());
+    distributed_read_param_name = nextDistributedReadParamName();
+    distributed_read_buckets = std::move(buckets);
+    divided_by_key_ranges = true;
+    return distributed_read_buckets.size();
+}
+
+Float64 ReadFromMergeTree::getLargestDistributedReadBucketShare() const
+{
+    size_t total_marks = 0;
+    size_t largest_bucket_marks = 0;
+    for (const auto & bucket : distributed_read_buckets)
+    {
+        size_t bucket_marks = 0;
+        for (const auto & part : bucket.marks)
+            bucket_marks += part.ranges.getNumberOfMarks();
+        total_marks += bucket_marks;
+        largest_bucket_marks = std::max(largest_bucket_marks, bucket_marks);
+    }
+    return total_marks == 0 ? 0 : static_cast<Float64>(largest_bucket_marks) / static_cast<Float64>(total_marks);
 }
 
 Strings ReadFromMergeTree::getShardsForDistributedRead() const
@@ -8930,6 +9017,14 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// `top_k_filter_info`, and a TopK-stamped read is rejected above.)
     if (!allow_query_condition_cache)
         flags |= 64;
+    if (divided_by_key_ranges)
+    {
+        if (ctx.step_version < version_with_key_ranges)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "A read divided by key ranges needs query plan serialization version {} or newer, but the plan is written at version {}",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_BY_KEY_RANGES, ctx.version);
+        flags |= 128;
+    }
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
@@ -9020,6 +9115,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
     const bool query_condition_cache_disabled = flags & 64;
+    const bool is_divided_by_key_ranges = flags & 128;
+    if (is_divided_by_key_ranges && ctx.step_version < version_with_key_ranges)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Version {} of a read step cannot have a read divided by key ranges", ctx.step_version);
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -9167,6 +9265,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
                     "Coordinator asked for a read-in-order distributed read that this node refused");
 
             read_from_merge_tree_step->setDistributedReadParamName(std::move(distributed_read_param_name));
+            read_from_merge_tree_step->divided_by_key_ranges = is_divided_by_key_ranges;
         }
         /// Restore the optimizer's correctness decision from the coordinator (see `serialize`).
         if (query_condition_cache_disabled)
@@ -9191,8 +9290,11 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it.
-    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
+    /// version writes it. Version 2 carries the flag bit 128 of a read divided by key ranges.
+    registry.registerStep(
+        "ReadFromMergeTree",
+        ReadFromMergeTree::deserialize,
+        {{1, 0}, {version_with_key_ranges, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_BY_KEY_RANGES}});
 }
 
 }

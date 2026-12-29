@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StorageLayout.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Common/typeid_cast.h>
 #include <memory>
@@ -15,7 +16,9 @@ namespace DB
 /// Implementations of a final `DISTINCT`:
 ///   - Local: the whole input on one node (always applicable);
 ///   - Shuffle: the input split among the nodes by the `DISTINCT` columns, by all of them or by a single one,
-///     so equal rows meet on one node and each node deduplicates its own share of the values.
+///     so equal rows meet on one node and each node deduplicates its own share of the values;
+///   - Co-located: as Shuffle, but the input is read already divided by a layout function of some of the
+///     `DISTINCT` columns (see `StorageLayout`), so no exchange is necessary.
 ///
 /// The preliminary `DISTINCT` below it deduplicates each stream on its own, so it runs wherever its input is
 /// (see `isDistributionPassthroughStep`): before a gather it deduplicates on every node and the gather moves
@@ -83,6 +86,17 @@ protected:
                 by_one_column.node_count = node_count;
                 by_one_column.columns.push_back({column});
                 add_alternative(strategySingleton<ShuffleDistinctStrategy>(), by_one_column, fmt::format("Shuffle (by {})", column));
+            }
+        }
+
+        for (size_t node_count : getCandidateNodeCounts(memo.getContext().cluster_node_count))
+        {
+            for (const auto & layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
+            {
+                const auto by_layout = tryGetCoLocatedDistribution(memo, layout, columns, node_count, required_properties.distribution);
+                if (by_layout)
+                    add_alternative(strategySingleton<ShuffleDistinctStrategy>(), *by_layout,
+                        fmt::format("Co-located (by {})", by_layout->layout_function->dump()));
             }
         }
         return result;

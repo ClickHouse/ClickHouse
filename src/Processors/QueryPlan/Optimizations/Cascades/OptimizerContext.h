@@ -23,6 +23,12 @@ struct OptimizerContext
     bool distributed_plan_force_shuffle_aggregation = false;
     bool distributed_plan_partial_aggregation_before_shuffle = true;
     bool cascades_aggregation_pushdown = true;
+    /// Lets a join or an aggregation take its inputs divided by a partition key component of the tables,
+    /// with no exchange.
+    bool distributed_plan_use_partition_key_layout = true;
+    /// Lets a join, an aggregation or a `DISTINCT` take its inputs divided by ranges of the first primary key
+    /// columns of the tables, with no exchange.
+    bool distributed_plan_use_primary_key_range_layout = false;
     bool cascades_distinct_aggregation_split = true;
     bool exact_rows_before_limit = false;
     /// Sort settings taken from the query (size limits, spill thresholds), used when

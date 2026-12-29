@@ -49,6 +49,7 @@ namespace DB::ErrorCodes
 {
 extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
+extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -260,15 +261,12 @@ struct FixedParameterLookup : IParameterLookup
     String blob;
 };
 
-/// The bucket payload of a task with one lane that is not a `FINAL` merge lane, in the layout
-/// `serializeDistributedReadBuckets` writes.
-String makeBucketBlob(const RangesInDataPartsDescription & marks)
+/// The bucket parameter of a task with this one lane.
+String makeBucketBlob(const DistributedReadBucket & lane, const TableFixture & fixture)
 {
     WriteBufferFromOwnString buf;
     writeVarUInt(1, buf);
-    const DistributedExecutionFormatsVersion formats;
-    marks.serialize(buf, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
-    writeBinary(false, buf);
+    lane.serialize(buf, fixture.storage_snapshot->metadata->getPrimaryKey(), DistributedExecutionFormatsVersion{});
     return buf.str();
 }
 
@@ -280,14 +278,10 @@ RangesInDataPartDescription makePartDescription(const String & part_name, const 
     return description;
 }
 
-/// Builds the pipeline of a distributed worker read that receives `blob`, and returns the error code it
+/// Builds the pipeline of the distributed worker read `read` that receives `blob`, and returns the error code it
 /// fails with, or 0 if it does not fail.
-int workerErrorCode(const TableFixture & fixture, String blob)
+int workerErrorCode(const TableFixture & fixture, std::unique_ptr<ReadFromMergeTree> read, String blob)
 {
-    auto read = fixture.makeRead();
-    read->setDistributedRead(1);
-    read->setDistributedReadParamName("bucket");
-
     BuildQueryPipelineSettings settings(fixture.context);
     settings.parameter_lookup = std::make_shared<FixedParameterLookup>(std::move(blob));
 
@@ -301,6 +295,23 @@ int workerErrorCode(const TableFixture & fixture, String blob)
         return e.code();
     }
     return 0;
+}
+
+int workerErrorCode(const TableFixture & fixture, String blob)
+{
+    auto read = fixture.makeRead();
+    read->setDistributedRead(1);
+    read->setDistributedReadParamName("bucket");
+    return workerErrorCode(fixture, std::move(read), std::move(blob));
+}
+
+/// A read whose tasks keep only the rows of their key ranges, as the coordinator makes it.
+std::unique_ptr<ReadFromMergeTree> makeReadByKeyRanges(const TableFixture & fixture)
+{
+    auto read = fixture.makeRead();
+    if (read->setupDistributedReadBucketsByKeyRanges(/*borders=*/{}, /*in_reverse_order=*/false, /*target_buckets=*/2) != 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The read was not divided by key ranges");
+    return read;
 }
 
 }
@@ -374,7 +385,7 @@ TEST(ReadFromMergeTreeDistributedBucket, RejectsRepeatedPartWithoutFinal)
     marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
     marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
 
-    EXPECT_EQ(workerErrorCode(fixture, makeBucketBlob(marks)), ErrorCodes::INCORRECT_DATA);
+    EXPECT_EQ(workerErrorCode(fixture, makeBucketBlob({.marks = marks, .borders = {}}, fixture)), ErrorCodes::INCORRECT_DATA);
 }
 
 /// The check rejects a part named twice only: a part named once is not rejected for it.
@@ -386,5 +397,60 @@ TEST(ReadFromMergeTreeDistributedBucket, AcceptsPartNamedOnceWithoutFinal)
     RangesInDataPartsDescription marks;
     marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
 
-    EXPECT_NE(workerErrorCode(fixture, makeBucketBlob(marks)), ErrorCodes::INCORRECT_DATA);
+    EXPECT_NE(workerErrorCode(fixture, makeBucketBlob({.marks = marks, .borders = {}}, fixture)), ErrorCodes::INCORRECT_DATA);
+}
+
+/// The marks of a key range also hold rows of the next range. A read that does not trim them must not run.
+TEST(ReadFromMergeTreeDistributedBucket, RejectsBordersInReadNotDividedByKeyRanges)
+{
+    TableFixture fixture;
+    const String part_name = fixture.storage->getDataPartsVectorForInternalUsage().front()->info.getPartNameV1();
+
+    DistributedReadBucket lane;
+    lane.marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
+    EXPECT_EQ(workerErrorCode(fixture, makeBucketBlob(lane, fixture)), 0);
+
+    lane.has_borders = true;
+    EXPECT_EQ(workerErrorCode(fixture, makeBucketBlob(lane, fixture)), ErrorCodes::INCORRECT_DATA);
+}
+
+/// The plan carries to the worker that the read is divided by key ranges, and each lane with marks must then have borders.
+TEST(ReadFromMergeTreeDistributedBucket, WorkerKnowsThatReadIsDividedByKeyRanges)
+{
+    TableFixture fixture;
+    const String part_name = fixture.storage->getDataPartsVectorForInternalUsage().front()->info.getPartNameV1();
+    const String bytes = serializeRead(*makeReadByKeyRanges(fixture), DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    auto make_worker_read = [&] { return deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION); };
+
+    DistributedReadBucket lane;
+    EXPECT_EQ(workerErrorCode(fixture, make_worker_read(), makeBucketBlob(lane, fixture)), 0);
+
+    lane.marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
+    EXPECT_EQ(workerErrorCode(fixture, make_worker_read(), makeBucketBlob(lane, fixture)), ErrorCodes::INCORRECT_DATA);
+
+    lane.has_borders = true;
+    EXPECT_EQ(workerErrorCode(fixture, make_worker_read(), makeBucketBlob(lane, fixture)), 0);
+
+    /// There is only range 0, because there are no borders.
+    lane.index = 1;
+    EXPECT_EQ(workerErrorCode(fixture, make_worker_read(), makeBucketBlob(lane, fixture)), ErrorCodes::INCORRECT_DATA);
+}
+
+/// A worker at an older plan version does not trim the rows, so the plan must not be written for it.
+TEST(ReadFromMergeTreeDistributedBucket, ReadByKeyRangesNeedsNewPlanVersion)
+{
+    TableFixture fixture;
+    const UInt64 older_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_BY_KEY_RANGES - 1;
+    EXPECT_NO_THROW(serializeRead(*fixture.makeRead(), older_version));
+
+    int error_code = 0;
+    try
+    {
+        serializeRead(*makeReadByKeyRanges(fixture), older_version);
+    }
+    catch (const Exception & e)
+    {
+        error_code = e.code();
+    }
+    EXPECT_EQ(error_code, ErrorCodes::SUPPORT_IS_DISABLED);
 }

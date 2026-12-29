@@ -6,11 +6,13 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StorageLayout.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Core/SortDescription.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
+#include <algorithm>
 #include <memory>
 
 namespace DB
@@ -61,6 +63,7 @@ public:
     void addLocalAggregation();
     void addShuffleAggregation(size_t node_count);
     void addSingleKeyShuffleAggregations(const VectorWithMemoryTracking<size_t> & candidate_node_counts);
+    void addCoLocatedAggregations(size_t node_count);
 
     /// See `addShuffleAggregation` for why each condition disables the shuffle strategy.
     [[nodiscard]] bool isShuffleApplicable() const
@@ -255,6 +258,24 @@ void AggregationImplementation::StrategyEnumerator::addSingleKeyShuffleAggregati
     }
 }
 
+/// Co-located - the input is read already divided by a function of some of the group keys: a partition key
+/// component of the table, or ranges of its first primary key columns. The rows of one group are then on one
+/// node, as after a shuffle by those keys, so each node produces final results and no exchange is necessary
+/// below the aggregation.
+void AggregationImplementation::StrategyEnumerator::addCoLocatedAggregations(size_t node_count)
+{
+    for (const auto & layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
+    {
+        const auto distribution = tryGetCoLocatedDistribution(
+            memo, layout, agg_step.getParams().keys, node_count, required_properties.distribution);
+        if (!distribution)
+            continue;
+
+        addAlternative(strategySingleton<ShuffleAggregationStrategy>(), *distribution, *distribution,
+            fmt::format("Co-located (by {}) {}", distribution->layout_function->dump(), agg_step.getStepDescription()));
+    }
+}
+
 GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const
 {
     const auto * agg_step = typeid_cast<const AggregatingStep *>(expression->getQueryPlanStep());
@@ -347,6 +368,9 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
 
         if (strategies.hasMultipleKeys())
             strategies.addSingleKeyShuffleAggregations(candidate_node_counts);
+
+        for (size_t candidate_node_count : candidate_node_counts)
+            strategies.addCoLocatedAggregations(candidate_node_count);
     }
 
     return result;

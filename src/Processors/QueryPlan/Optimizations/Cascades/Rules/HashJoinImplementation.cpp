@@ -7,12 +7,14 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StorageLayout.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/JoinOperator.h>
 #include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Common/typeid_cast.h>
+#include <algorithm>
 #include <memory>
 
 namespace DB
@@ -55,6 +57,7 @@ public:
     void addBroadcastJoins(size_t node_count);
     void addShuffleJoin(size_t node_count);
     void addSingleKeyShuffleJoins(size_t node_count);
+    void addCoLocatedJoins(size_t node_count);
 
     [[nodiscard]] bool hasEquiKeys() const { return !equi_keys.empty(); }
     [[nodiscard]] bool hasMultipleEquiKeys() const { return equi_keys.size() >= 2; }
@@ -78,6 +81,12 @@ private:
     };
 
     void extractEquiJoinKeys();
+
+    /// The alternatives of `addCoLocatedJoins` that the layouts of one input give.
+    void addCoLocatedJoinsFromInput(size_t node_count, bool from_left);
+    void addCoLocatedJoinsByKeyRanges(size_t node_count);
+    /// The equi-join key whose column on the given side is one of `argument`, or nullptr.
+    [[nodiscard]] const JoinKeyPair * findEquiKey(const NameSet & argument, bool on_left) const;
 
     /// Clones the logical join into a physical alternative with the given strategy and
     /// distributions and offers it to the memo.
@@ -113,19 +122,6 @@ static bool allowsHashFamilyAlgorithm(const std::vector<JoinAlgorithm> & join_al
     return isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
         || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::GRACE_HASH)
         || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::AUTO);
-}
-
-/// A side is preserved when the join never emits rows with that side null/default-extended:
-/// its key columns are real values in every output row. Only a preserved side's key columns can
-/// be advertised as the output distribution of a shuffle join.
-static bool joinPreservesLeftSide(JoinKind kind)
-{
-    return kind == JoinKind::Inner || kind == JoinKind::Left || kind == JoinKind::Cross || kind == JoinKind::Comma;
-}
-
-static bool joinPreservesRightSide(JoinKind kind)
-{
-    return kind == JoinKind::Inner || kind == JoinKind::Right || kind == JoinKind::Cross || kind == JoinKind::Comma;
 }
 
 HashJoinImplementation::StrategyEnumerator::StrategyEnumerator(
@@ -256,11 +252,15 @@ void HashJoinImplementation::StrategyEnumerator::addBroadcastJoins(size_t node_c
         return left_header->getByName(name).type->equals(*output_header->getByName(name).type);
     };
 
+    /// Every output row stays on the node of its left row, so a layout function of the left input also
+    /// divides the output.
     DistributionDescription keyed_left_dist;
     keyed_left_dist.node_count = node_count;
     keyed_left_dist.without_enforcer = required_properties.distribution.without_enforcer;
+    keyed_left_dist.layout_function = required_properties.distribution.layout_function;
     DistributionDescription keyed_output_dist;
     keyed_output_dist.node_count = node_count;
+    keyed_output_dist.layout_function = required_properties.distribution.layout_function;
 
     for (const auto & required_col_set : required_properties.distribution.columns)
     {
@@ -451,6 +451,122 @@ void HashJoinImplementation::StrategyEnumerator::addSingleKeyShuffleJoins(size_t
     }
 }
 
+const HashJoinImplementation::StrategyEnumerator::JoinKeyPair * HashJoinImplementation::StrategyEnumerator::findEquiKey(
+    const NameSet & argument, bool on_left) const
+{
+    for (const auto & key : equi_keys)
+    {
+        /// A key that is cast before the comparison has another value than the one the table used.
+        if (key.hash_type_name.empty() && argument.contains(on_left ? key.left : key.right))
+            return &key;
+    }
+    return nullptr;
+}
+
+/// Co-located join - both inputs are read already divided by one function of the join keys: a partition key
+/// component that the two tables have, or ranges of the first primary key columns of the two tables.
+/// Each node joins the rows of its bucket, with no exchange.
+void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoins(size_t node_count)
+{
+    addCoLocatedJoinsFromInput(node_count, /*from_left=*/ true);
+    addCoLocatedJoinsFromInput(node_count, /*from_left=*/ false);
+    addCoLocatedJoinsByKeyRanges(node_count);
+}
+
+/// A layout of one input gives the function and the argument columns of that input; the equi-join keys
+/// give the columns of the other input. The read of each input checks that its table has the function,
+/// so an input that cannot deliver it leaves the alternative without a plan.
+void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsFromInput(size_t node_count, bool from_left)
+{
+    for (const auto & layout : getDeliveredStorageLayouts(memo, expression->inputs[from_left ? 0 : 1].group_id))
+    {
+        const auto * function = std::get_if<StorageLayoutFunctionPtr>(&layout.source);
+        if (!function)
+            continue;
+
+        DistributionDescription left_dist;
+        left_dist.node_count = node_count;
+        left_dist.layout_function = *function;
+
+        DistributionDescription right_dist = left_dist;
+        DistributionDescription output_dist = left_dist;
+
+        bool all_arguments_are_join_keys = true;
+        for (const auto & argument : layout.argument_columns)
+        {
+            const JoinKeyPair * key = findEquiKey(argument, from_left);
+            if (!key)
+            {
+                all_arguments_are_join_keys = false;
+                break;
+            }
+            left_dist.columns.push_back({key->left});
+            right_dist.columns.push_back({key->right});
+
+            /// Advertise the output layout only on the preserved side(s), as `addShuffleJoin` does. The input
+            /// that gives the layout can know more names of the argument (columns equal to it after joins
+            /// below), and a consumer above can use any of them.
+            NameSet output_key;
+            if (left_preserved)
+                output_key.insert(key->left);
+            if (right_preserved)
+                output_key.insert(key->right);
+            if (from_left ? left_preserved : right_preserved)
+                output_key.insert(argument.begin(), argument.end());
+            output_dist.columns.push_back(std::move(output_key));
+        }
+        if (!all_arguments_are_join_keys)
+            continue;
+
+        if (std::ranges::any_of(output_dist.columns, [](const NameSet & names) { return names.empty(); }))
+        {
+            output_dist.columns.clear();
+            output_dist.layout_function = nullptr;
+        }
+
+        addAlternative(strategySingleton<ShuffleJoinStrategy>(), left_dist, right_dist, output_dist,
+            fmt::format("(co-located by {})", (*function)->dump()));
+    }
+}
+
+/// No table stores the borders of key ranges, so the join gets one function for the table reads below its two
+/// inputs and requires it from both.
+void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsByKeyRanges(size_t node_count)
+{
+    const auto equalities = getJoinEqualities(join_step);
+    for (const auto & left_layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
+    {
+        for (const auto & right_layout : getDeliveredStorageLayouts(memo, expression->inputs[1].group_id))
+        {
+            const auto layout = tryJoinKeyRangeLayouts(left_layout, right_layout, equalities, left_preserved, right_preserved);
+            if (!layout)
+                continue;
+            const auto function = getLayoutFunction(memo, *layout, node_count, required_properties.distribution);
+            if (!function)
+                continue;
+
+            auto divide_by_function = [&](const StorageLayout & divided_layout)
+            {
+                DistributionDescription distribution;
+                distribution.node_count = node_count;
+                distribution.columns = divided_layout.argument_columns;
+                distribution.columns.resize(function->getArgumentTypes().size());
+                distribution.layout_function = function;
+                return distribution;
+            };
+
+            /// The columns of a side that is not preserved also have default values in the output.
+            DistributionDescription output_dist;
+            output_dist.node_count = node_count;
+            if (left_preserved || right_preserved)
+                output_dist = divide_by_function(*layout);
+
+            addAlternative(strategySingleton<ShuffleJoinStrategy>(), divide_by_function(left_layout), divide_by_function(right_layout),
+                output_dist, fmt::format("(co-located by {})", function->dump()));
+        }
+    }
+}
+
 GroupExpressions HashJoinImplementation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const
 {
     chassert(typeid_cast<const JoinStepLogical *>(expression->getQueryPlanStep()));
@@ -488,6 +604,9 @@ GroupExpressions HashJoinImplementation::applyImpl(GroupExpressionPtr expression
 
         if (strategies.hasMultipleEquiKeys())
             strategies.addSingleKeyShuffleJoins(candidate_node_count);
+
+        if (strategies.hasEquiKeys())
+            strategies.addCoLocatedJoins(candidate_node_count);
     }
 
     return result;
