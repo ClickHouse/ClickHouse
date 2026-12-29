@@ -5,11 +5,18 @@
 #include <GPU/GPUDevice.h>
 
 #include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
 
 #include <algorithm>
 #include <cstring>
 #include <utility>
+
+namespace ProfileEvents
+{
+    extern const Event GPUQueryMemoryPeakBytes;
+}
 
 namespace DB::ErrorCodes
 {
@@ -62,6 +69,100 @@ void PinnedMemoryPool::release(char * buffer, size_t bytes) noexcept
 {
     if (buffer != nullptr)
         pool->deallocate_sync(buffer, bytes);
+}
+
+
+std::pair<size_t, size_t> PinnedMemoryPool::usedAndReservedBytes() const
+{
+    if (!pool)
+        return {0, 0};
+
+    return {
+        poolAttribute(pool->get(), cudaMemPoolAttrUsedMemCurrent, "Cannot tell the pinned memory in use"),
+        poolAttribute(pool->get(), cudaMemPoolAttrReservedMemCurrent, "Cannot tell the pinned memory of the pool")};
+}
+
+
+uint64_t poolAttribute(cudaMemPool_t pool, cudaMemPoolAttr attribute, const char * message)
+{
+    uint64_t value = 0;
+    checkCuda(cudaMemPoolGetAttribute(pool, attribute, &value), message);
+    return value;
+}
+
+
+QueryDeviceMemory & QueryDeviceMemory::instance()
+{
+    static QueryDeviceMemory instance;
+    return instance;
+}
+
+void QueryDeviceMemory::allocated(void * memory, size_t bytes)
+{
+    const ThreadGroupPtr group = CurrentThread::getGroup();
+    if (!group || memory == nullptr || bytes == 0)
+        return;
+
+    std::shared_ptr<Counters> counters;
+    {
+        std::lock_guard lock(mutex);
+        Group & entry = groups[group.get()];
+        if (entry.group.lock() != group)
+        {
+            entry = Group{.group = group, .counters = std::make_shared<Counters>()};
+            /// The groups that are gone, whose allocations keep their counters until they are freed.
+            std::erase_if(groups, [](const auto & other) { return other.second.group.expired(); });
+        }
+        counters = entry.counters;
+        if (!allocations.emplace(memory, Allocation{.counters = counters, .bytes = static_cast<Int64>(bytes)}).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Device memory at {} is allocated again before it is freed", reinterpret_cast<uintptr_t>(memory));
+    }
+
+    const Int64 current = counters->current.fetch_add(static_cast<Int64>(bytes), std::memory_order_relaxed) + static_cast<Int64>(bytes);
+    Int64 peak = counters->peak.load(std::memory_order_relaxed);
+    while (current > peak)
+    {
+        if (counters->peak.compare_exchange_weak(peak, current, std::memory_order_relaxed))
+        {
+            ProfileEvents::increment(ProfileEvents::GPUQueryMemoryPeakBytes, current - peak);
+            break;
+        }
+    }
+}
+
+void QueryDeviceMemory::freed(void * memory) noexcept
+{
+    std::shared_ptr<Counters> counters;
+    Int64 bytes = 0;
+    {
+        std::lock_guard lock(mutex);
+        const auto it = allocations.find(memory);
+        if (it == allocations.end())
+            return;
+        counters = std::move(it->second.counters);
+        bytes = it->second.bytes;
+        allocations.erase(it);
+    }
+    counters->current.fetch_sub(bytes, std::memory_order_relaxed);
+}
+
+QueryDeviceMemoryUsage QueryDeviceMemory::usageOf(const ThreadGroup & group) const
+{
+    std::lock_guard lock(mutex);
+    const auto it = groups.find(&group);
+    if (it == groups.end() || it->second.group.lock().get() != &group)
+        return {};
+    return {.current = it->second.counters->current.load(std::memory_order_relaxed), .peak = it->second.counters->peak.load(std::memory_order_relaxed)};
+}
+
+void deviceMemoryAllocated(void * memory, size_t bytes)
+{
+    QueryDeviceMemory::instance().allocated(memory, bytes);
+}
+
+void deviceMemoryFreed(void * memory) noexcept
+{
+    QueryDeviceMemory::instance().freed(memory);
 }
 
 
@@ -142,7 +243,10 @@ void appendFromDevice(PinnedBuffer & buffer, const char * device_bytes, size_t b
 DeviceBuffer::~DeviceBuffer()
 {
     if (memory != nullptr)
+    {
+        QueryDeviceMemory::instance().freed(memory);
         cudaFreeAsync(memory, stream.get());
+    }
 }
 
 DeviceBuffer::DeviceBuffer(DeviceBuffer && other) noexcept
@@ -158,7 +262,10 @@ DeviceBuffer & DeviceBuffer::operator=(DeviceBuffer && other) noexcept
     if (this != &other)
     {
         if (memory != nullptr)
+        {
+            QueryDeviceMemory::instance().freed(memory);
             cudaFreeAsync(memory, stream.get());
+        }
         stream = other.stream;
         memory = std::exchange(other.memory, nullptr);
         capacity = std::exchange(other.capacity, 0);
@@ -180,6 +287,7 @@ void DeviceBuffer::reserve(size_t bytes)
         cudaMallocFromPoolAsync(&fresh, grown.capacity, GPUResources::get().memory_pool, stream.get()),
         "Cannot allocate device memory");
     grown.memory = static_cast<char *>(fresh);
+    QueryDeviceMemory::instance().allocated(grown.memory, grown.capacity);
 
     if (used != 0)
         checkCuda(
