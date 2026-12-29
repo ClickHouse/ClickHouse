@@ -22,6 +22,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Storages/StorageFile.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/String.h>
@@ -63,12 +64,19 @@ bool hasBodyLength(const Map & response_headers)
 class SubstraitBackendSource final : public ISource
 {
 public:
-    SubstraitBackendSource(SharedHeader header_, String serialized_plan_, String backend_url_, ContextPtr context_)
+    SubstraitBackendSource(
+        SharedHeader header_,
+        String serialized_plan_,
+        String backend_url_,
+        ContextPtr context_,
+        const ReadFromSubstraitBackend::Files & files)
         : ISource(std::move(header_))
         , serialized_plan(std::move(serialized_plan_))
         , backend_url(std::move(backend_url_))
         , context(std::move(context_))
     {
+        for (const auto & file : files)
+            file_holders.push_back(file->holdForExternalRead(context));
     }
 
     String getName() const override { return "SubstraitBackend"; }
@@ -180,6 +188,7 @@ private:
     String serialized_plan;
     String backend_url;
     ContextPtr context;
+    VectorWithMemoryTracking<std::shared_ptr<const void>> file_holders;
 
     ReadWriteBufferFromHTTPPtr backend;
     std::unique_ptr<PeekableReadBuffer> response;
@@ -190,17 +199,18 @@ private:
 }
 
 ReadFromSubstraitBackend::ReadFromSubstraitBackend(
-    SharedHeader output_header_, substrait::Plan plan_, String backend_url_, ContextPtr context_)
+    SharedHeader output_header_, substrait::Plan plan_, String backend_url_, ContextPtr context_, Files files_)
     : ISourceStep(std::move(output_header_))
     , plan(std::move(plan_))
     , backend_url(std::move(backend_url_))
     , context(std::move(context_))
+    , files(std::move(files_))
 {
 }
 
 void ReadFromSubstraitBackend::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    pipeline.init(Pipe(std::make_shared<SubstraitBackendSource>(getOutputHeader(), plan.SerializeAsString(), backend_url, context)));
+    pipeline.init(Pipe(std::make_shared<SubstraitBackendSource>(getOutputHeader(), plan.SerializeAsString(), backend_url, context, files)));
 }
 
 QueryPlanStepPtr ReadFromSubstraitBackend::clone() const { return std::make_unique<ReadFromSubstraitBackend>(*this); }

@@ -99,6 +99,8 @@ public:
     /// Used by the unified `URL` engine to persist the delegate's inferred format.
     const String & getFormatName() const { return format_name; }
 
+    std::shared_ptr<const void> holdForExternalRead(const ContextPtr & context) const { return lockRwlock(RWLockImpl::Read, context); }
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,

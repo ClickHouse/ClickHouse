@@ -34,12 +34,6 @@ struct Subtree
     size_t step_count = 0;
 };
 
-/// Are we reading from the table that the query inserts into?
-bool readsInsertTarget(const ReadFromFile & read)
-{
-    return read.getStorageSnapshot()->storage.getStorageID() == read.getContext()->getInsertionTable();
-}
-
 /// Are we reading inside a `DEFINER` or `NONE` view? Its body does not run with the grants of the user who chose the backend.
 bool readsWithOverriddenSQLSecurity(const ReadFromFile & read) { return read.getContext()->isSQLSecurityOverriddenBody(); }
 
@@ -60,7 +54,7 @@ Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNode
     /// Of all reads, only `ReadFromFile` can go to the backend, and the serializer accepts it only for a Parquet file.
     const bool is_read = node.children.empty();
     const auto * file_read = typeid_cast<const ReadFromFile *>(node.step.get());
-    const bool read_is_offloadable = file_read && !readsInsertTarget(*file_read) && !readsWithOverriddenSQLSecurity(*file_read);
+    const bool read_is_offloadable = file_read && !readsWithOverriddenSQLSecurity(*file_read);
     const bool node_is_offloadable = (!is_read || read_is_offloadable) && !blocking_nodes.contains(&node);
     return node_is_offloadable && children_are_offloadable ? whole : largest_below;
 }
@@ -68,6 +62,17 @@ Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNode
 const SourceStepWithFilter & firstRead(const QueryPlan::Node & node)
 {
     return node.children.empty() ? dynamic_cast<const SourceStepWithFilter &>(*node.step) : firstRead(*node.children.front());
+}
+
+void collectFiles(const QueryPlan::Node & node, ReadFromSubstraitBackend::Files & files)
+{
+    if (node.children.empty())
+    {
+        const auto & storage = typeid_cast<const ReadFromFile &>(*node.step).getStorageSnapshot()->storage;
+        files.push_back(std::static_pointer_cast<const StorageFile>(storage.shared_from_this()));
+    }
+    for (const auto * child : node.children)
+        collectFiles(*child, files);
 }
 
 }
@@ -99,8 +104,11 @@ void applySubstraitOffload(QueryPlan::Node & root, const QueryPlanOptimizationSe
 
     const auto backend = NamedCollectionFactory::instance().get(settings.substrait_backend, context);
 
+    ReadFromSubstraitBackend::Files files;
+    collectFiles(*subtree.root, files);
+
     auto step = std::make_unique<ReadFromSubstraitBackend>(
-        subtree.root->step->getOutputHeader(), std::move(*plan), backend->get<String>("url"), context);
+        subtree.root->step->getOutputHeader(), std::move(*plan), backend->get<String>("url"), context, std::move(files));
     step->setStepDescription(fmt::format("{} steps absorbed", subtree.step_count), settings.max_step_description_length);
 
     subtree.root->step = std::move(step);
