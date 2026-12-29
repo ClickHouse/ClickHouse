@@ -63,6 +63,9 @@ SELECT [[toDate(1)], [toDate('2025-01-01')]] IN (SELECT [[toUInt8(1)], [toUInt8(
 0	0
 SELECT ['abc'] IN (SELECT [toUInt8(1)]), ['1'] IN (SELECT [toUInt8(1)]);
 0	1
+SELECT s, [s] IN (SELECT [CAST(42, 'Nullable(Int32)')]), [s] IN (SELECT [CAST(NULL, 'Nullable(Int32)')]), map('k', s) IN (SELECT map('k', CAST(42, 'Nullable(Int32)'))), ([s], 1) IN (SELECT ([CAST(42, 'Nullable(Int32)')], 1)) FROM values('s String', 'abc', '42') ORDER BY s;
+42	1	0	1	1
+abc	0	0	0	0
 SELECT count() FROM numbers(1000) WHERE [toUInt16(number)] IN (SELECT [toUInt8(number)] FROM numbers(256));
 256
 SELECT materialize([(toUInt16(257), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize(([toUInt16(257)], [toUInt8(1)])) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize([(toUInt16(1), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1)));

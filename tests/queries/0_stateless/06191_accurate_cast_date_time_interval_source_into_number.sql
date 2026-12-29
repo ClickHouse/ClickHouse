@@ -40,6 +40,7 @@ SELECT arr, arr IN (SELECT [toUInt8(1)]), arr NOT IN (SELECT [toUInt8(1)]) FROM 
 SELECT [CAST(NULL, 'Nullable(Date)'), toDate('2025-01-01')] IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 121]), [CAST(NULL, 'Nullable(Date)'), toDate(5)] IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 5]) SETTINGS transform_null_in = 1;
 SELECT [[toDate(1)], [toDate('2025-01-01')]] IN (SELECT [[toUInt8(1)], [toUInt8(121)]]), [(toDate('2025-01-01'), 1)] IN (SELECT [(toUInt8(121), 1)]);
 SELECT ['abc'] IN (SELECT [toUInt8(1)]), ['1'] IN (SELECT [toUInt8(1)]);
+SELECT s, [s] IN (SELECT [CAST(42, 'Nullable(Int32)')]), [s] IN (SELECT [CAST(NULL, 'Nullable(Int32)')]), map('k', s) IN (SELECT map('k', CAST(42, 'Nullable(Int32)'))), ([s], 1) IN (SELECT ([CAST(42, 'Nullable(Int32)')], 1)) FROM values('s String', 'abc', '42') ORDER BY s;
 SELECT count() FROM numbers(1000) WHERE [toUInt16(number)] IN (SELECT [toUInt8(number)] FROM numbers(256));
 SELECT materialize([(toUInt16(257), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize(([toUInt16(257)], [toUInt8(1)])) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize([(toUInt16(1), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1)));
 SELECT materialize([CAST(NULL, 'Nullable(Date)')]) IN (SELECT [toUInt8(0)]), materialize(map(1, CAST(NULL, 'Nullable(UInt8)'))) IN (SELECT map(1, toUInt8(0))), materialize([CAST(NULL, 'Nullable(UInt16)'), 1]) IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 1]);
