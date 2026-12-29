@@ -364,11 +364,23 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     assert outdated_parts("o_insert") == "0\n"
     assert outdated_parts("o_wait") == "0\n"
     postponed = wait_log_time("o_expire", "outdated data parts is postponed")
-    loaded = wait_log_time("o_expire", "Loaded 1 outdated data parts")
+    loaded = wait_log_time("o_expire", "Loaded .* outdated data parts")
     assert (loaded - postponed).total_seconds() >= 5
 
+    # The parts are loaded one at a time: each load ends before the next one starts.
+    uuid = node.query(
+        "SELECT uuid FROM system.tables WHERE database = 'default' AND name = 'o_expire'"
+    ).strip()
+    loads = re.findall(
+        r"(Loading|Finished loading) Outdated part (\S+)",
+        node.grep_in_log(f"{uuid}).*oading Outdated part"),
+    )
+    assert len(loads) == 2 * int(outdated["o_expire"])
+    for started, finished in zip(loads[::2], loads[1::2]):
+        assert started == ("Loading", finished[1]) and finished[0] == "Finished loading"
+
     # The parts are removed right after the load, not by the next periodic run of the cleanup thread.
-    wait_log_time("o_cleanup", "Loaded 1 outdated data parts")
+    wait_log_time("o_cleanup", "Loaded .* outdated data parts")
     wait_outdated_parts("o_cleanup", "0\n")
 
     # Tables with the same delay start at different moments between one and two delays.

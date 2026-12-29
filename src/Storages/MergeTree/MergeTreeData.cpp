@@ -5380,10 +5380,9 @@ try
             return;
         }
 
-        if (!outdated_data_parts_loading_postponed)
-            LOG_DEBUG(log, "Loading {} outdated data parts {}",
-                outdated_unloaded_data_parts.size(),
-                is_async ? "asynchronously" : "synchronously");
+        LOG_DEBUG(log, "Loading {} outdated data parts {}",
+            outdated_unloaded_data_parts.size(),
+            is_async ? "asynchronously" : "synchronously");
     }
 
     /// Stops at table shutdown like the loading below, so a long testing sleep does not delay the shutdown.
@@ -5452,8 +5451,6 @@ try
         Canceled,
         /// The background workers were disabled, see `StorageMergeTree::alter`.
         Suspended,
-        /// One part of a postponed load was handed to the pool, the next run of the task loads the next one.
-        Postponed,
         /// Every part was handed to the pool.
         Drained,
     };
@@ -5464,6 +5461,7 @@ try
         ThreadFuzzer::maybeInjectSleep();
         FailPointInjection::pauseFailPoint(FailPoints::mt_pause_before_loading_outdated_part);
         PartLoadingTree::NodePtr part;
+        bool one_at_a_time = false;
 
         {
             std::lock_guard lock(outdated_data_parts_mutex);
@@ -5492,9 +5490,7 @@ try
 
             part = outdated_unloaded_data_parts.back();
             outdated_unloaded_data_parts.pop_back();
-
-            if (is_async && outdated_data_parts_loading_postponed && !outdated_unloaded_data_parts.empty())
-                stop_reason = StopReason::Postponed;
+            one_at_a_time = outdated_data_parts_loading_postponed;
         }
 
         /// The captured locals will outlive runner, so capturing by reference is ok
@@ -5592,8 +5588,9 @@ try
             break;
         }
 
-        if (stop_reason == StopReason::Postponed)
-            break;
+        /// No query waits for these parts, so the load leaves most of the disk to the queries.
+        if (one_at_a_time)
+            runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     /// Wait for every queued load without holding `outdated_data_parts_mutex`: a load that found the
@@ -5631,12 +5628,6 @@ try
             getExceptionMessage(retryable_exception, /*with_stacktrace=*/ false));
 
         outdated_data_parts_loading_task->scheduleAfter(loading_parts_max_backoff_ms);
-        return;
-    }
-
-    if (stop_reason == StopReason::Postponed)
-    {
-        outdated_data_parts_loading_task->schedule();
         return;
     }
 
