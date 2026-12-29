@@ -64,6 +64,12 @@ bool tryEstimateWithStatistics(
         return false;
 
     auto profile = estimator->estimateRelationProfile(metadata, filter_node);
+
+    /// Statistics that miss some of the selected rows say nothing about the rest.
+    for (const auto & [_, column_stats] : profile.column_stats)
+        if (column_stats.range_provenance.has(PartialStatisticsCoverage))
+            return false;
+
     auto unfiltered = estimator->estimateRelationProfile(metadata);
     if (unfiltered.rows == 0)
         return false;

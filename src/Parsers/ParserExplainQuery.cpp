@@ -1664,7 +1664,7 @@ Estimation:
 
 The number comes from the column-statistic selectivity of `b < 10` (about 10 rows out of 10000). It is a share of rows, not of granules, so the report gives no `marks` or `skip_ratio`. There are no `sampled_parts` / `sampled_marks`, because no data was read.
 
-If neither path is available (e.g. `empirical = 0` and no column statistics defined), the estimator reports `source: applicability_only` and no `marks`, `est_bytes` or `skip_ratio`.
+If neither path is available (e.g. `empirical = 0` and no column statistics defined), the estimator reports `source: applicability_only` and no `marks`, `est_bytes` or `skip_ratio`. Since version 27.1, the same applies when a selected part has no statistics for a column of the filter. An example is a part written before `ADD STATISTICS` that `MATERIALIZE STATISTICS` did not process.
 
 **Hypothetical projections**
 

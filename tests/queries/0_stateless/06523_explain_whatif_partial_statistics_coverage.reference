@@ -1,0 +1,12 @@
+-- the part p = 0 has no statistics for s
+source:           applicability_only
+-- both parts have statistics for b
+source:           statistical
+row_selectivity:  25.0%
+-- s and b together
+source:           applicability_only
+-- a subcolumn of s
+source:           applicability_only
+-- s again, after both parts have statistics for it
+source:           statistical
+row_selectivity:  50.0%
