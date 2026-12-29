@@ -1,3 +1,5 @@
 [libfuzzer]
 timeout = 20
 use_value_profile = 1
+# A snapshot can declare a size of almost 2 GiB, and the loaders allocate it before they read its bytes.
+rss_limit_mb = 4096

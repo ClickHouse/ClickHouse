@@ -65,6 +65,9 @@ NameSet getColumnsReadByDefault(
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
 
+/// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+
 /// Finds the physical columns that the default of a column can read, so that the header given to `evaluateMissingDefaults`
 /// for it holds those instead of all columns of the table. Must not outlive `columns`.
 class ColumnsReadByDefaults
