@@ -7,11 +7,14 @@
 #include <Common/Logger.h>
 #include <base/defines.h>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 
 namespace DB
 {
+
+class WriteBuffer;
 
 class PersistentRemovalQueue final : public IRemovalQueue
 {
@@ -33,7 +36,7 @@ private:
     class PendingBatch;
 
     void flushBatch() TSA_REQUIRES(mutex);
-    void appendToLog(const auto & write_entries) TSA_REQUIRES(mutex);
+    void appendToLog(const std::function<void(WriteBuffer &)> & write_entries) TSA_REQUIRES(mutex);
     void compactLog() TSA_REQUIRES(mutex);
 
     const DiskPtr disk;
@@ -44,7 +47,7 @@ private:
 
     InMemoryRemovalQueue queue;
 
-    const std::unique_ptr<PendingBatch> pending;
+    const std::unique_ptr<PendingBatch> group_commit;
 
     std::mutex mutex;
 

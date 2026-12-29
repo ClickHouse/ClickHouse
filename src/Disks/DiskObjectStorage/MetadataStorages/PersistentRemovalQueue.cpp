@@ -6,10 +6,9 @@
 
 #include <Core/Defines.h>
 
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
-#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
 #include <exception>
@@ -17,12 +16,14 @@
 #include <filesystem>
 #include <future>
 #include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
-    extern const Event PersistentRemovalQueueWaitMicroseconds;
+    extern const Event PersistentRemovalQueueWriterElapsedMicroseconds;
+    extern const Event PersistentRemovalQueueFollowerWaitMicroseconds;
 }
 
 namespace DB
@@ -153,7 +154,7 @@ class PersistentRemovalQueue::PendingBatch
         std::promise<void> done;
     };
 
-    using Batch = InlinedVectorWithMemoryTracking<RemovalRequest, 1>;
+    using Batch = std::vector<RemovalRequest>;
 
 public:
     [[nodiscard]] std::pair<bool, std::future<void>> add(const StoredObjects & blobs)
@@ -180,7 +181,7 @@ PersistentRemovalQueue::PersistentRemovalQueue(DiskPtr disk_, const std::string 
     , log_path((fs::path(directory_) / "blobs_to_remove.log").string())
     , compaction_threshold(compaction_threshold_)
     , log(getLogger("PersistentRemovalQueue"))
-    , pending(std::make_unique<PendingBatch>())
+    , group_commit(std::make_unique<PendingBatch>())
 {
 }
 
@@ -206,18 +207,16 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
     if (blobs.empty())
         return;
 
-    Stopwatch watch;
-    auto [first, done] = pending->add(blobs);
+    auto [first, done] = group_commit->add(blobs);
+
+    ProfileEventTimeIncrement<Microseconds> submitting_time(
+        first ? ProfileEvents::PersistentRemovalQueueWriterElapsedMicroseconds
+              : ProfileEvents::PersistentRemovalQueueFollowerWaitMicroseconds);
+
     if (first)
     {
         std::lock_guard guard(mutex);
-        ProfileEvents::increment(ProfileEvents::PersistentRemovalQueueWaitMicroseconds, watch.elapsedMicroseconds());
         flushBatch();
-    }
-    else
-    {
-        done.wait();
-        ProfileEvents::increment(ProfileEvents::PersistentRemovalQueueWaitMicroseconds, watch.elapsedMicroseconds());
     }
 
     done.get();
@@ -225,7 +224,7 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
 
 void PersistentRemovalQueue::flushBatch()
 {
-    auto batch = pending->take();
+    auto batch = group_commit->take();
     try
     {
         appendToLog([&](WriteBuffer & buf)
@@ -276,7 +275,7 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
     return removed_count;
 }
 
-void PersistentRemovalQueue::appendToLog(const auto & write_entries)
+void PersistentRemovalQueue::appendToLog(const std::function<void(WriteBuffer &)> & write_entries)
 {
     if (log_needs_repair)
     {
