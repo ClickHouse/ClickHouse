@@ -45,4 +45,7 @@ FROM numbers(4));
 SELECT 'An offset that a Decimal column cannot hold is rejected';
 SELECT count() OVER (ORDER BY toDecimal32(number, 8) RANGE BETWEEN 30 PRECEDING AND CURRENT ROW) FROM numbers(3); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
+SELECT 'A frame bound past the range of a Decimal column is not an error for a function that ignores the frame';
+SELECT row_number() OVER (ORDER BY toDecimal128(number + 9, 37) RANGE BETWEEN CURRENT ROW AND 9 FOLLOWING) FROM numbers(1);
+
 DROP TABLE edges;

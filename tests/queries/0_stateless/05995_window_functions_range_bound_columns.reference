@@ -38,3 +38,5 @@ An Int64 offset on a DateTime column and an INTERVAL offset on a DateTime64 colu
 INTERVAL offsets longer than 400 years on a Date32 column
 [1,2,3,4]	[1,2,3,4]
 An offset that a Decimal column cannot hold is rejected
+A frame bound past the range of a Decimal column is not an error for a function that ignores the frame
+1
