@@ -242,7 +242,8 @@ bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
     return boost::iequals(configuration->format, "Parquet") && !need_only_count
         && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
-        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader())
+        && std::ranges::all_of(*getOutputHeader(), [](const auto & column) { return FormatFilterInfo::canTakeMinMaxFromStatistics(column.type); });
 }
 
 void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
