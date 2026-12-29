@@ -137,6 +137,27 @@ TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
     EXPECT_THROW(load("999"), DB::Exception);
 }
 
+TEST(CoordinationSettingsValidation, SnapshotZstdWindowLog)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_zstd_window_log>" + value
+            + "</snapshot_zstd_window_log></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// 0 is the window of the compression level. Keeper cannot read a snapshot with a window above 2^27 bytes.
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("10"));
+    EXPECT_NO_THROW(load("23"));
+    EXPECT_NO_THROW(load("27"));
+    EXPECT_THROW(load("1"), DB::Exception);
+    EXPECT_THROW(load("9"), DB::Exception);
+    EXPECT_THROW(load("28"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
 {
     auto load = [](const std::string & value)
@@ -891,6 +912,9 @@ static void testLogAndStateMachine(
             changelog.compact(i - (*settings)[DB::CoordinationSetting::reserved_log_items]);
     }
 
+    /// `compact` removes files in the background, so the original store is stopped before another one opens its directory.
+    changelog.flushChangelogAndShutdown();
+
     SnapshotsQueue snapshots_queue1{1};
     keeper_context = get_keeper_context();
     auto restore_machine = std::make_shared<KeeperStateMachine>(nullptr, snapshots_queue1, keeper_context, nullptr);
@@ -915,8 +939,8 @@ static void testLogAndStateMachine(
 
     for (size_t i = restore_machine->last_commit_index() + 1; i < restore_changelog.next_slot(); ++i)
     {
-        restore_machine->pre_commit(i, changelog.entry_at(i)->get_buf());
-        restore_machine->commit(i, changelog.entry_at(i)->get_buf());
+        restore_machine->pre_commit(i, restore_changelog.entry_at(i)->get_buf());
+        restore_machine->commit(i, restore_changelog.entry_at(i)->get_buf());
     }
 
     auto & source_storage = state_machine->getStorageUnsafe();
