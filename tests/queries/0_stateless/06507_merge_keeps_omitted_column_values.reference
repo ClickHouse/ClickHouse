@@ -1,0 +1,10 @@
+-- The type gets another default, then a merge
+aggregating	1	zero
+key	1	zero
+ttl	1	zero
+-- A merge, then the column gets another default
+stored	0
+replacing	1	0	5
+coalescing	1	zero	5
+-- The omitted column is the only one that the merged part can keep
+last_column	1970-01-01 00:00:00	0

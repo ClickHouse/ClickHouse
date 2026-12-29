@@ -373,6 +373,15 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         files_to_remove_after_sync
             = removeEmptyColumnsFromPart(new_part, part_columns, columns_substreams, new_part->expired_columns, serialization_infos, checksums);
 
+        if (!gathered_data.expired_missing_columns.empty())
+        {
+            auto missing_columns = serialization_infos.getMissingColumns();
+            for (const auto & missing : gathered_data.expired_missing_columns)
+                if (!part_columns.contains(missing.name))
+                    missing_columns.push_back(missing);
+            serialization_infos.setMissingColumns(std::move(missing_columns));
+        }
+
         new_part->setColumns(part_columns, serialization_infos, metadata_snapshot->getMetadataVersion());
     }
 
