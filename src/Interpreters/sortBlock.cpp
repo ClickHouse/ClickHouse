@@ -526,7 +526,11 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
     {
         size_t * next_position = &offsets[chunk * num_ranges];
         for (size_t row = chunk_begin(chunk); row < chunk_begin(chunk + 1); ++row)
-            permutation[next_position[range_of_row[row]]++] = row;
+        {
+            size_t & next = next_position[range_of_row[row]];
+            permutation[next] = row;
+            ++next;
+        }
     };
 
     auto sort_range = [&](size_t range)
@@ -573,6 +577,7 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
     range_begin[num_ranges] = position;
 
     run_in_parallel(scatter_chunk);
+    range_of_row = {}; /// Freed before the sort of the ranges, which needs the most memory.
     run_in_parallel(sort_range);
 
 #ifndef NDEBUG
