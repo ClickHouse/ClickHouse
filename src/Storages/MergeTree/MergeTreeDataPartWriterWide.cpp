@@ -696,6 +696,7 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
     serialize_settings.object_shared_data_max_paths_in_statistics = settings.object_shared_data_max_paths_in_statistics;
     serialize_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    serialize_settings.substream_naming_version = settings.stream_file_name_settings.substream_naming_version;
     serialize_settings.serialization_spill_max_bytes_to_buffer = settings.serialization_spill_max_bytes_to_buffer;
     serialize_settings.serialization_spill_buffered_bytes = serialization_spill_buffered_bytes;
     serialize_settings.serialization_spill_max_temporary_data_size = settings.serialization_spill_max_temporary_data_size;

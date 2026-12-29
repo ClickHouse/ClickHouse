@@ -396,7 +396,7 @@ public:
             {
                 if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
                     return;
-                auto name = SerializationObjectTypedSharedData::getSubstreamName(substream_path);
+                auto name = SerializationObjectTypedSharedData::getSubstreamName(substream_path, settings.substream_naming_version);
                 if (substreams_by_name.contains(name))
                     return;
                 substreams.push_back(std::make_unique<SubstreamBuffer>(name));
@@ -574,7 +574,7 @@ private:
 
     SubstreamBuffer & getSubstream(const ISerialization::SubstreamPath & substream_path) const
     {
-        auto name = SerializationObjectTypedSharedData::getSubstreamName(substream_path);
+        auto name = SerializationObjectTypedSharedData::getSubstreamName(substream_path, settings.substream_naming_version);
         auto it = substreams_by_name.find(name);
         if (it == substreams_by_name.end())
             throw Exception(
@@ -1314,11 +1314,14 @@ ISerialization::Substream SerializationObjectTypedSharedData::getPathElement(con
     return element;
 }
 
-String SerializationObjectTypedSharedData::getSubstreamName(std::span<const Substream> path_substream_path)
+String SerializationObjectTypedSharedData::getSubstreamName(
+    std::span<const Substream> path_substream_path, MergeTreeSubstreamNamingVersion naming_version)
 {
     SubstreamPath substream_path;
     substream_path.insert(substream_path.end(), path_substream_path.begin(), path_substream_path.end());
-    return ISerialization::getFileNameForStream(String{}, substream_path, StreamFileNameSettings{});
+    StreamFileNameSettings name_settings;
+    name_settings.substream_naming_version = naming_version;
+    return ISerialization::getFileNameForStream(String{}, substream_path, name_settings);
 }
 
 std::optional<ISerialization::Substream::SizeHint> SerializationObjectTypedSharedData::pathsSizeHint(
@@ -1544,6 +1547,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData
 
     auto shared_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>();
     shared_state->header = readHeader(*stream, num_paths, settings.data_part_type != MergeTreeDataPartType::Compact);
+    shared_state->substream_naming_version = settings.substream_naming_version;
     shared_state->num_paths = num_paths;
     addToSubstreamsDeserializeStatesCache(cache, settings, shared_state);
     return shared_state;
@@ -1711,12 +1715,13 @@ std::optional<ISerialization::SubstreamPath> getRegionPath(
     const ISerialization::SubstreamPath & substream_path,
     size_t prefix_size,
     const SerializationObjectTypedSharedData::Header & header,
+    MergeTreeSubstreamNamingVersion naming_version,
     size_t path_index,
     const SerializationObjectTypedSharedData::PathState & path_state)
 {
     if (substream_path.size() <= prefix_size)
         return std::nullopt;
-    auto name = SerializationObjectTypedSharedData::getSubstreamName(std::span(substream_path).subspan(prefix_size));
+    auto name = SerializationObjectTypedSharedData::getSubstreamName(std::span(substream_path).subspan(prefix_size), naming_version);
     const auto & regions = header.path_records.at(path_index).substreams;
     auto region = std::ranges::find(regions, name, &SerializationObjectTypedSharedData::SubstreamRegion::name);
     if (region == regions.end())
@@ -1754,21 +1759,23 @@ ISerialization::DeserializeBinaryBulkSettings getPathRegionsDeserializeSettings(
     auto region_settings = settings;
     const size_t prefix_size = settings.path.size();
     const auto * header = shared_state.header.get();
+    const auto naming_version = shared_state.substream_naming_version;
     const auto * path_state = &shared_state.requested_paths.at(path_index);
     const auto * path_name = &path_state->name;
-    auto region_path = [header, prefix_size, path_index, path_state](const SubstreamPath & substream_path)
+    auto region_path = [header, naming_version, prefix_size, path_index, path_state](const SubstreamPath & substream_path)
     {
-        return getRegionPath(substream_path, prefix_size, *header, path_index, *path_state);
+        return getRegionPath(substream_path, prefix_size, *header, naming_version, path_index, *path_state);
     };
 
-    region_settings.getter = [getter = settings.getter, region_path, path_name, prefix_size](const SubstreamPath & substream_path) -> ReadBuffer *
+    region_settings.getter = [getter = settings.getter, region_path, path_name, prefix_size, naming_version](const SubstreamPath & substream_path) -> ReadBuffer *
     {
         auto path = region_path(substream_path);
         if (!path)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Path {} of the typed shared data of Object has no region of substream '{}'",
-                *path_name, SerializationObjectTypedSharedData::getSubstreamName(std::span(substream_path).subspan(prefix_size)));
+                *path_name,
+                SerializationObjectTypedSharedData::getSubstreamName(std::span(substream_path).subspan(prefix_size), naming_version));
         return getter(*path);
     };
     region_settings.check_stream_exists_callback = [region_path](const SubstreamPath & substream_path)
@@ -2033,7 +2040,8 @@ void SerializationObjectTypedSharedData::enumeratePathRegionsStreams(
         settings,
         [&](const SubstreamPath & substream_path)
         {
-            if (auto region_path = getRegionPath(substream_path, prefix_size, *shared_state.header, path_index, path_state))
+            if (auto region_path = getRegionPath(
+                    substream_path, prefix_size, *shared_state.header, shared_state.substream_naming_version, path_index, path_state))
                 callback(*region_path);
         },
         path_data);

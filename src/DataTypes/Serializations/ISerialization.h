@@ -396,6 +396,8 @@ public:
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
         /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
         size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
+        /// The naming scheme of the part, for the names of substreams a serialization keeps in its own data.
+        MergeTreeSubstreamNamingVersion substream_naming_version = MergeTreeSubstreamNamingVersion::BASIC;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
@@ -413,6 +415,8 @@ public:
         /// Must match the table setting: it decides whether the columns of a flattened Nested group
         /// resolve to one shared offsets stream, and therefore to one cache entry.
         bool share_nested_offsets = true;
+        /// The naming scheme of the part, for the names of substreams a serialization keeps in its own data.
+        MergeTreeSubstreamNamingVersion substream_naming_version = MergeTreeSubstreamNamingVersion::BASIC;
 
         /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own regions
         /// in a v2 part; a wider sub-object makes every reader of its paths read them from the plain layout. Used at the

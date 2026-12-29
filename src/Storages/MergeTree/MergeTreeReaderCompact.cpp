@@ -283,6 +283,7 @@ void MergeTreeReaderCompact::readData(
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
         deserialize_settings.name_in_storage = name_and_type.getNameInStorage();
         deserialize_settings.share_nested_offsets = stream_file_name_settings.share_nested_offsets;
+        deserialize_settings.substream_naming_version = stream_file_name_settings.substream_naming_version;
         deserialize_settings.getter = buffer_getter;
         deserialize_settings.use_specialized_prefixes_and_suffixes_substreams = true;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Compact;
@@ -597,6 +598,7 @@ void MergeTreeReaderCompact::readPrefix(
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
         deserialize_settings.name_in_storage = name_and_type.getNameInStorage();
         deserialize_settings.share_nested_offsets = stream_file_name_settings.share_nested_offsets;
+        deserialize_settings.substream_naming_version = stream_file_name_settings.substream_naming_version;
         deserialize_settings.getter = buffer_getter;
         /// Only merges and mutations use the internal statistics.
         deserialize_settings.read_statistics = settings.is_merge_or_mutation
