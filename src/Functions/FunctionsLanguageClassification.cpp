@@ -38,11 +38,8 @@ struct FunctionDetectLanguageImpl
 {
     static std::string_view codeISO(std::string_view code_string)
     {
-        if (code_string.ends_with("-Latn"))
-            code_string.remove_suffix(code_string.size() - 5);
-
-        if (code_string.ends_with("-Hant"))
-            code_string.remove_suffix(code_string.size() - 5);
+        if (code_string.ends_with("-Latn") || code_string.ends_with("-Hant"))
+            code_string.remove_suffix(5);
 
         // Old deprecated codes
         if (code_string == "iw")

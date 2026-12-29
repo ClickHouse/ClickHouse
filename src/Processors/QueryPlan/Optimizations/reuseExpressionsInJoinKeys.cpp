@@ -67,8 +67,10 @@ struct Origin
 struct ChainStep
 {
     QueryPlan::Node * plan_node;
-    ActionsDAG * dag;
-    const FilterStep * filter;
+    const ActionsDAG * dag;
+    /// One of the two is set.
+    ExpressionStep * expression;
+    FilterStep * filter;
     UnorderedMapWithMemoryTracking<std::string_view, size_t> output_name_count;
 };
 
@@ -104,14 +106,14 @@ public:
         {
             auto * expression = typeid_cast<ExpressionStep *>(node->step.get());
             auto * filter = typeid_cast<FilterStep *>(node->step.get());
-            ActionsDAG * dag = expression ? &expression->getExpression() : (filter ? &filter->getExpression() : nullptr);
+            const ActionsDAG * dag = expression ? &expression->getExpression() : (filter ? &filter->getExpression() : nullptr);
             if (!dag || dag->hasArrayJoin() || dag->hasStatefulFunctions())
                 break;
             /// The columns that the DAG does not read go after its outputs, so a new output would not be the last column.
             if (dag->getOutputs().size() != node->step->getOutputHeader()->columns() + (filter && filter->removesFilterColumn()))
                 break;
 
-            ChainStep step{node, dag, filter, {}};
+            ChainStep step{node, dag, expression, filter, {}};
             for (const auto & column : *node->step->getOutputHeader())
                 ++step.output_name_count[column.name];
             chain.push_back(std::move(step));
@@ -277,42 +279,17 @@ public:
         return result;
     }
 
-    /// Adds the column to the outputs of the chain steps. Returns the number of changed steps.
+    /// Adds the column to the output of the chain steps, after their other columns. Returns the number of changed steps.
     size_t applyProvidedColumn(const ProvidedColumn & column)
     {
-        size_t changed_steps = 0;
-        if (column.export_step)
-        {
-            auto & outputs = chain[*column.export_step].dag->getOutputs();
-            if (std::ranges::find(outputs, column.exported) == outputs.end())
-                outputs.push_back(column.exported);
-            changed_steps = *column.export_step + 1;
-        }
+        const size_t changed_steps = column.export_step ? *column.export_step + 1 : column.forward_steps;
+        /// Another operand may have added the same column.
+        if (changed_steps == 0 || chain.front().plan_node->step->getOutputHeader()->has(column.name))
+            return changed_steps;
 
-        for (size_t step = 0; step < column.forward_steps; ++step)
-        {
-            auto & dag = *chain[step].dag;
-            const Node * input = nullptr;
-            for (const auto * node : dag.getInputs())
-                if (node->result_name == column.name)
-                    input = node;
-            if (!input)
-                input = &dag.addInput(column.name, column.type);
-
-            auto & outputs = dag.getOutputs();
-            if (std::ranges::find(outputs, input) == outputs.end())
-                outputs.push_back(input);
-        }
-        return std::max(changed_steps, column.forward_steps);
-    }
-
-    void updateHeaders(size_t changed_steps)
-    {
         for (size_t step = changed_steps; step > 0; --step)
-        {
-            auto & plan_node = *chain[step - 1].plan_node;
-            plan_node.step->updateInputHeader(plan_node.children.front()->step->getOutputHeader());
-        }
+            addOutput(chain[step - 1], column, column.export_step == step - 1 ? column.exported : nullptr);
+        return changed_steps;
     }
 
 private:
@@ -321,6 +298,32 @@ private:
         if (auto it = planned.find({step, name}); it != planned.end())
             return it->second == provider;
         return !hasOutput(step, name);
+    }
+
+    /// Adds `node` to the outputs of the step, or the column of its input header if `node` is not set.
+    static void addOutput(ChainStep & step, const ProvidedColumn & column, const Node * node)
+    {
+        const auto & input_header = step.plan_node->children.front()->step->getOutputHeader();
+        auto actions = step.filter ? step.filter->takeExpression() : step.expression->takeExpression();
+
+        if (!node)
+        {
+            const auto & inputs = actions.dag.getInputs();
+            const size_t index = std::ranges::find(inputs, column.name, &Node::result_name) - inputs.begin();
+            if (index == inputs.size())
+            {
+                actions.dag.addInput(column.name, column.type);
+                actions.input_positions.emplace_back();
+            }
+            actions.input_positions[index] = input_header->getPositionByName(column.name);
+            node = inputs[index];
+        }
+        actions.dag.getOutputs().push_back(node);
+
+        if (step.filter)
+            step.filter->replaceExpression(input_header, std::move(actions), step.filter->getFilterOutput());
+        else
+            step.expression->replaceExpression(input_header, std::move(actions));
     }
 
     bool isSameComputationImpl(const Origin & lhs, const Origin & rhs)
@@ -368,7 +371,7 @@ private:
 
         if (const auto * filter = chain[step].filter)
         {
-            const auto * filter_output = &dag.findInOutputs(filter->getFilterColumnName());
+            const auto * filter_output = &filter->getFilterNode();
             const auto * filter_node = skipAliases(filter_output);
             std::erase_if(stack, [&](const Node * output) { return output == filter_output || output == filter_node; });
             excluded.insert(filter_node);
@@ -470,18 +473,6 @@ bool isRebuilt(const Node * node, const UnorderedSetWithMemoryTracking<const Nod
         sensitive = true;
     rebuilt.emplace(node, result);
     return result;
-}
-
-[[maybe_unused]] bool hasInputsInHeaderOrder(const JoinStepLogical & join_step)
-{
-    const auto & inputs = join_step.getActionsDAG().getInputs();
-    const size_t left_inputs = join_step.getInputHeaders().front()->columns();
-    if (inputs.size() != left_inputs + join_step.getInputHeaders().back()->columns())
-        return false;
-    for (size_t i = 0; i < inputs.size(); ++i)
-        if (JoinActionRef(inputs[i], join_step.getExpressionActions()).fromLeft() != (i < left_inputs))
-            return false;
-    return true;
 }
 
 /// The operands of the equi-join keys of one side that can be computed from columns of the chain under it.
@@ -637,20 +628,17 @@ size_t tryReuseExpressionsInJoinKeys(QueryPlan::Node * parent_node, QueryPlan::N
         for (const auto & operand : operands)
             for (const auto & column : operand.columns)
                 changed_steps = std::max(changed_steps, side.applyProvidedColumn(column));
-        side.updateHeaders(changed_steps);
 
         UnorderedMapWithMemoryTracking<String, JoinActionRef> provided_inputs;
         if (changed_steps > 0)
         {
-            const size_t old_columns = join_step->getInputHeaders()[side_index]->columns();
-            join_step->updateInputHeader(child.step->getOutputHeader(), side_index);
-            const auto & new_header = *child.step->getOutputHeader();
-            for (size_t position = old_columns; position < new_header.columns(); ++position)
+            const auto & new_header = child.step->getOutputHeader();
+            for (size_t position = join_step->getInputHeaders()[side_index]->columns(); position < new_header->columns(); ++position)
             {
-                const auto & column = new_header.getByPosition(position);
-                provided_inputs.emplace(column.name,
-                    expression_actions.addInputOfSide(column.name, column.type, is_left ? JoinTableSide::Left : JoinTableSide::Right));
+                const auto & column = new_header->getByPosition(position);
+                provided_inputs.emplace(column.name, expression_actions.addInput(column.name, column.type, {side_index, position}));
             }
+            join_step->updateInputHeader(new_header, side_index);
         }
         for (const auto & operand : operands)
             for (const auto & column : operand.columns)
@@ -676,7 +664,6 @@ size_t tryReuseExpressionsInJoinKeys(QueryPlan::Node * parent_node, QueryPlan::N
             [&](ActionsDAG & dag, ActionsDAG::NodeRawConstPtrs arguments) { return &dag.addFunction(function_base, std::move(arguments), {}); });
     }
 
-    chassert(hasInputsInHeaderOrder(*join_step));
     return update_depth;
 }
 
