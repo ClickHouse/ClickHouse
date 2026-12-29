@@ -9,6 +9,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <IO/WriteBuffer.h>
 
+#include <optional>
+
 namespace DB
 {
 class StorageTimeSeries;
@@ -41,6 +43,7 @@ public:
         String end_param;
         String step_param;
         String lookback_delta_param;
+        std::optional<Int64> round_digits = std::nullopt;
     };
 
     /// Execute an instant query (/api/v1/query) or range query (/api/v1/query_range)
@@ -115,17 +118,26 @@ private:
         UInt64 limit,
         QueryFinishCallback query_finish_callback);
 
+    struct ValueRounder
+    {
+        int digits = 100;
+        Float64 scale = 1.0;
+
+        explicit ValueRounder(std::optional<Int64> round_digits);
+        [[nodiscard]] Float64 apply(Float64 value) const;
+    };
+
     /// Writes the result of a prometheus query as a JSON.
-    void writeQueryResponse(WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type);
+    void writeQueryResponse(WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type, ValueRounder rounder);
 
     /// Helper methods.
     void writeQueryResponseHeader(WriteBuffer & response, PrometheusQueryResultType result_type);
     void writeQueryResponseFooter(WriteBuffer & response);
-    void writeQueryResponseBlock(WriteBuffer & response, PrometheusQueryResultType result_type, const Block & result_block, bool first);
-    void writeQueryResponseScalarBlock(WriteBuffer & response, const Block & result_block, bool first);
+    void writeQueryResponseBlock(WriteBuffer & response, PrometheusQueryResultType result_type, const Block & result_block, bool first, ValueRounder rounder);
+    void writeQueryResponseScalarBlock(WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder);
     void writeQueryResponseStringBlock(WriteBuffer & response, const Block & result_block, bool first);
-    void writeQueryResponseInstantVectorBlock(WriteBuffer & response, const Block & result_block, bool first);
-    void writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first);
+    void writeQueryResponseInstantVectorBlock(WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder);
+    void writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder);
     void writeTags(WriteBuffer & response, const Block & result_block, size_t row_index);
     void writeTimestamp(WriteBuffer & response, DateTime64 value, UInt32 scale);
     void writeScalar(WriteBuffer & response, Float64 value);
