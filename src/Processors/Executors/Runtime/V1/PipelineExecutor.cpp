@@ -714,10 +714,17 @@ SlotAllocationPtr PipelineExecutor::allocateCPU(size_t num_threads, bool concurr
 {
     if (concurrency_control)
     {
+        /// The calling thread waits in `processAsyncTasks` while the pool works, so it starts the threads whose slots are
+        /// granted later. Without a pool there is nobody to wake.
+        std::function<void()> on_grant;
+        if (num_threads > 1)
+            on_grant = [this] { tasks.notifySlotGranted(); };
+
         return allocateCPUSlots(num_threads, lazy_allocation, /*blocking=*/ true,
             {
                 .on_preempt = [this](size_t slot_id) { tasks.preempt(slot_id); },
                 .on_resume = [this](size_t slot_id) { tasks.resume(slot_id); },
+                .on_grant = std::move(on_grant),
             });
     }
 
@@ -820,7 +827,7 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
         {
             // Start at least one thread on the first CPU slot
             spawnThreads(cpu_slots->acquire());
-            tasks.processAsyncTasks();
+            tasks.processAsyncTasks([this] { spawnThreads({}); });
             pool->wait();
         }
         else

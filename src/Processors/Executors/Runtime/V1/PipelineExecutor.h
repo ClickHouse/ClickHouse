@@ -99,7 +99,8 @@ private:
     // Methods for CPU scheduling
     SlotAllocationPtr allocateCPU(size_t num_threads, bool concurrency_control, bool lazy_allocation);
     /// Start a thread for `slot` (if any) and for every other granted slot, until `tasks` has no capacity left.
-    /// Lock-free: any thread calls it after a task while `tasks` has requested threads.
+    /// Lock-free: while `tasks` has requested threads, any thread calls it after a task, and the calling thread of
+    /// `execute` calls it when a slot is granted.
     void spawnThreads(AcquiredSlotPtr slot);
 };
 
