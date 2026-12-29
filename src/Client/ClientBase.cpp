@@ -979,7 +979,8 @@ void ClientBase::adjustQueryEnd(
         {
             if (*pos == ';')
             {
-                this_query_end = ++pos;
+                ++pos;
+                this_query_end = pos;
                 line_end = nullptr;
             }
             else if (isWhitespaceASCII(*pos))
@@ -994,7 +995,8 @@ void ClientBase::adjustQueryEnd(
                 if (comment_end == pos)
                     break;
                 /// Never split a block comment. A SQL line comment can include the CR of a CRLF terminator.
-                if (!line_end && *pos == '/' && find_first_symbols<'\r', '\n'>(pos, comment_end) != comment_end)
+                if (!line_end && comment_end - pos >= 2 && pos[0] == '/' && pos[1] == '*'
+                    && find_first_symbols<'\r', '\n'>(pos, comment_end) != comment_end)
                     line_end = pos;
                 pos = comment_end;
             }

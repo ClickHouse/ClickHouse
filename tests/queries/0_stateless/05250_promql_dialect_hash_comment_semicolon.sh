@@ -111,6 +111,7 @@ promql_client -m -q $'vector(3); /* a\nb */ #next\rvector(4)' | cut -f1,3
 echo "-- a same-line SQL test hint applies to the preceding PromQL statement"
 promql_client -m -q $'SET promql_table = \'missing_promql_table\';\nup; -- { serverError UNKNOWN_TABLE }\nSET dialect = \'clickhouse\';\nSELECT \'hint applied\';'
 promql_client -m -q $'SET promql_table = \'missing_promql_table\';\r\nup; -- { serverError UNKNOWN_TABLE }\r\nSET dialect = \'clickhouse\';\r\nSELECT \'CRLF hint applied\';'
+promql_client -m -q $'SET promql_table = \'missing_promql_table\';\r\nup; // { serverError UNKNOWN_TABLE }\r\nSET dialect = \'clickhouse\';\r\nSELECT \'CRLF slash hint applied\';'
 
 echo "-- malformed PromQL after a #comment is rejected"
 if promql_client -q $'#comment\nup{' >/dev/null 2>&1; then
