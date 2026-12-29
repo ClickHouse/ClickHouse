@@ -116,6 +116,8 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
+    extern const QueryPlanSerializationSettingsBool read_in_order_use_buffering;
+    extern const QueryPlanSerializationSettingsBool read_in_order_use_virtual_row_per_block;
     extern const QueryPlanSerializationSettingsFloat remerge_sort_lowered_memory_bytes_ratio;
     extern const QueryPlanSerializationSettingsOverflowMode sort_overflow_mode;
     extern const QueryPlanSerializationSettingsString temporary_files_codec;
@@ -135,6 +137,9 @@ static size_t getMaxBytesInQueryBeforeExternalSort(double max_bytes_ratio_before
 {
     return getMaxBytesBeforeExternalProcessing(0, max_bytes_ratio_before_external_sort, "max_bytes_ratio_before_external_sort");
 }
+
+/// A stream spills only after holding at least the smaller of this and the threshold.
+static constexpr size_t MIN_BYTES_IN_SPILLED_RUN = DEFAULT_BLOCK_SIZE * 256;
 
 SortingStep::Settings::Settings(const DB::Settings & settings)
 {
@@ -178,7 +183,10 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     max_block_bytes = settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes];
-    read_in_order_use_buffering = false; //settings.read_in_order_use_buffering;
+    /// Without buffering, the streams of a read in order with parallel replicas stop asking the coordinator for ranges while
+    /// the merge takes rows from the other streams, so the initiator reads most of the data.
+    read_in_order_use_buffering = settings[QueryPlanSerializationSetting::read_in_order_use_buffering];
+    read_in_order_use_virtual_row_per_block = settings[QueryPlanSerializationSetting::read_in_order_use_virtual_row_per_block];
 
     temporary_files_codec = settings[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings[QueryPlanSerializationSetting::temporary_files_buffer_size]);
@@ -204,6 +212,11 @@ void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
 
     settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = min_free_disk_space;
     settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes] = max_block_bytes;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING)
+    {
+        settings[QueryPlanSerializationSetting::read_in_order_use_buffering] = read_in_order_use_buffering;
+        settings[QueryPlanSerializationSetting::read_in_order_use_virtual_row_per_block] = read_in_order_use_virtual_row_per_block;
+    }
     settings[QueryPlanSerializationSetting::temporary_files_codec] = temporary_files_codec;
     settings[QueryPlanSerializationSetting::temporary_files_buffer_size] = temporary_files_buffer_size;
 }
@@ -470,7 +483,8 @@ void SortingStep::finishSorting(
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
 
-            return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+            return std::make_shared<PartialSortingTransform>(
+                header, result_sort_desc, limit_, threshold_tracker, threshold_collector, /*with_ties=*/ false, input_sort_desc.size());
         });
 
     bool increase_sort_description_compile_attempts = true;
@@ -545,8 +559,10 @@ void SortingStep::mergingSorted(
                     return std::make_shared<BufferChunksTransform>(header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_);
 
                 chassert(next_input_index < num_streams);
+                const size_t input_index = next_input_index;
+                ++next_input_index;
                 return std::make_shared<BufferChunksTransform>(
-                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, next_input_index++);
+                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, input_index);
             });
         }
 
@@ -596,7 +612,11 @@ void SortingStep::mergeSorting(
         && tmp_data_on_disk == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external sorting is not provided");
 
-    const size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort / num_streams;
+    size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort;
+    if (max_bytes_in_block_before_external_sort)
+        max_bytes_in_block_before_external_sort = std::max(
+            max_bytes_in_block_before_external_sort / num_streams,
+            std::min(max_bytes_in_block_before_external_sort, MIN_BYTES_IN_SPILLED_RUN));
     const size_t max_bytes_in_query_before_external_sort_per_stream = sort_settings.max_bytes_in_query_before_external_sort / num_streams;
     size_t min_bytes_in_block_before_external_sort = sort_settings.min_bytes_in_block_before_external_sort;
     if (max_bytes_in_block_before_external_sort)
