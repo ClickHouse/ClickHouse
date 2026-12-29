@@ -1067,12 +1067,11 @@ def test_failed_quorum_repair_fetch_and_merge(started_cluster):
         # Block 2: another ordinary part, after the failed one.
         zero.query(f"INSERT INTO {table_name}(a,d) VALUES(3, '2011-01-01')")
 
-        # The repair fetch must be dropped instead of retrying forever or creating an empty part.
+        # `zero` and `second` can satisfy the quorum before `first` pulls block 2.
+        # Sync before checking that the repair fetch drained and running `OPTIMIZE FINAL`.
         for node in (zero, first, second):
-            wait_for(
-                lambda: queue_size(node) == 0,
-                f"empty replication queue on {node.name}",
-            )
+            node.query(f"SYSTEM SYNC REPLICA {table_name}", timeout=120)
+            assert queue_size(node) == 0
             assert not has_active_part(node, "all_1_1_0")
 
         assert first.contains_in_log(
