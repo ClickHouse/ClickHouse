@@ -10,7 +10,7 @@ using namespace DB;
 
 TEST(ValidateParameterizedViewSchema, EmptyDeclaredColumnsDoesNotThrow)
 {
-    NamesAndTypesList actual = {{"n", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList actual = {{"n", make_intrusive<DataTypeUInt64>()}};
     ColumnsDescription declared;
     EXPECT_NO_THROW(validateParameterizedViewSchema("test_view", actual, declared));
 }
@@ -18,44 +18,44 @@ TEST(ValidateParameterizedViewSchema, EmptyDeclaredColumnsDoesNotThrow)
 TEST(ValidateParameterizedViewSchema, MatchingSchemaDoesNotThrow)
 {
     NamesAndTypesList actual = {
-        {"n", std::make_shared<DataTypeUInt64>()},
-        {"s", std::make_shared<DataTypeString>()},
+        {"n", make_intrusive<DataTypeUInt64>()},
+        {"s", make_intrusive<DataTypeString>()},
     };
     ColumnsDescription declared;
-    declared.add(ColumnDescription("n", std::make_shared<DataTypeUInt64>()));
-    declared.add(ColumnDescription("s", std::make_shared<DataTypeString>()));
+    declared.add(ColumnDescription("n", make_intrusive<DataTypeUInt64>()));
+    declared.add(ColumnDescription("s", make_intrusive<DataTypeString>()));
     EXPECT_NO_THROW(validateParameterizedViewSchema("test_view", actual, declared));
 }
 
 TEST(ValidateParameterizedViewSchema, ColumnCountMismatchThrows)
 {
-    NamesAndTypesList actual = {{"n", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList actual = {{"n", make_intrusive<DataTypeUInt64>()}};
     ColumnsDescription declared;
-    declared.add(ColumnDescription("n", std::make_shared<DataTypeUInt64>()));
-    declared.add(ColumnDescription("s", std::make_shared<DataTypeString>()));
+    declared.add(ColumnDescription("n", make_intrusive<DataTypeUInt64>()));
+    declared.add(ColumnDescription("s", make_intrusive<DataTypeString>()));
     EXPECT_THROW(validateParameterizedViewSchema("test_view", actual, declared), Exception);
 }
 
 TEST(ValidateParameterizedViewSchema, ColumnNameMismatchThrows)
 {
-    NamesAndTypesList actual = {{"x", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList actual = {{"x", make_intrusive<DataTypeUInt64>()}};
     ColumnsDescription declared;
-    declared.add(ColumnDescription("n", std::make_shared<DataTypeUInt64>()));
+    declared.add(ColumnDescription("n", make_intrusive<DataTypeUInt64>()));
     EXPECT_THROW(validateParameterizedViewSchema("test_view", actual, declared), Exception);
 }
 
 TEST(ValidateParameterizedViewSchema, ColumnTypeMismatchThrows)
 {
-    NamesAndTypesList actual = {{"n", std::make_shared<DataTypeString>()}};
+    NamesAndTypesList actual = {{"n", make_intrusive<DataTypeString>()}};
     ColumnsDescription declared;
-    declared.add(ColumnDescription("n", std::make_shared<DataTypeUInt64>()));
+    declared.add(ColumnDescription("n", make_intrusive<DataTypeUInt64>()));
     EXPECT_THROW(validateParameterizedViewSchema("test_view", actual, declared), Exception);
 }
 
 TEST(ValidateParameterizedViewSchema, SingleColumnMatchDoesNotThrow)
 {
-    NamesAndTypesList actual = {{"n", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList actual = {{"n", make_intrusive<DataTypeUInt64>()}};
     ColumnsDescription declared;
-    declared.add(ColumnDescription("n", std::make_shared<DataTypeUInt64>()));
+    declared.add(ColumnDescription("n", make_intrusive<DataTypeUInt64>()));
     EXPECT_NO_THROW(validateParameterizedViewSchema("test_view", actual, declared));
 }
