@@ -21,16 +21,16 @@ std::optional<std::string> askOneOf(
         writeText(question, out);
         out.next();
         readStringUntilNewlineInto(answer, in);
-        /// Checked before the newline itself is consumed below, so pressing Enter (an empty
-        /// answer, but a completed line) is distinguishable from terminating the input.
-        const bool input_ended = in.eof();
-        skipToNextLineOrEOF(in);
+        /// A line that was finished with Enter still has its newline in the buffer. Not `in.eof()`: a terminal can
+        /// be read again after Ctrl+D, and the next line would be taken for the end of this one.
+        const bool input_ended = !in.hasPendingData();
 
         /// EOF (e.g. Ctrl+D) means the input was aborted, not answered, also after an unfinished line: fail closed
         /// instead of acting on the default, like the `std::getline` overload below. Otherwise a prompt
         /// with `default_yes` would treat aborted input as an approval.
         if (input_ended)
             return {};
+        skipToNextLineOrEOF(in);
 
         if (answer.empty())
             return answer;

@@ -248,8 +248,9 @@ def main():
         client.run_turn("question after clear")
 
         # A permission that was given for one session with the server is not valid for the next one.
+        # Ctrl+D declines the query, and the line that is typed after it does not change that.
         client.read_until(lambda o: False, timeout=WAIT_FOR_RECONNECT_SECONDS)
-        output = client.run_turn("question after reconnect", ["n"])
+        output = client.run_turn("question after reconnect", ["\x04"])
         print("  connected again:", yes_no("connection to the server was re-established" in output))
         print("  model told:", yes_no(server.model_told))
 
