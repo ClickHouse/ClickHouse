@@ -1694,7 +1694,8 @@ MapWithMemoryTracking<UUID, SharedResultExchange> reserveSharedResultExchanges(Q
         if (!writer)
             continue;
         SharedResultExchange exchange;
-        exchange.id = next_id++;
+        exchange.id = next_id;
+        ++next_id;
         exchange.exchange_name = "exchange_" + std::to_string(exchange.id);
         exchange.stage_name = "stage_" + std::to_string(exchange.id);
         exchange.bucket_count = writer->getResultBucketCount();
