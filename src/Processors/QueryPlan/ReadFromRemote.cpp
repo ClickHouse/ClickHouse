@@ -1222,10 +1222,10 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
     }
 }
 
-/// The text of a plan printed by a remote server, one row per line.
-using ExplainTexts = VectorWithMemoryTracking<ColumnString::MutablePtr>;
+/// The texts of the plans printed by remote servers, one row per line.
+using ExplainTexts = VectorWithMemoryTracking<ColumnPtr>;
 
-/// A shard skipped by `skip_unavailable_shards` returns no lines and is left out.
+/// A server returns its plan in one block. Several replicas of a shard can answer in one pipe, each with its own plan.
 static ExplainTexts readExplainTexts(Pipes pipes)
 {
     ExplainTexts texts;
@@ -1234,23 +1234,12 @@ static ExplainTexts readExplainTexts(Pipes pipes)
         QueryPipeline pipeline(std::move(pipe));
         PullingPipelineExecutor executor(pipeline);
 
-        auto lines = ColumnString::create();
         Chunk chunk;
         while (executor.pull(chunk))
         {
-            if (!chunk.hasColumns() || !chunk.hasRows())
-                continue;
-
-            const auto & col = chunk.getColumns().front();
-            for (size_t row = 0; row < col->size(); ++row)
-            {
-                const auto line = col->getDataAt(row);
-                lines->insertData(line.data(), line.size());
-            }
+            if (chunk.hasColumns() && chunk.hasRows())
+                texts.push_back(chunk.getColumns().front());
         }
-
-        if (!lines->empty())
-            texts.push_back(std::move(lines));
     }
     return texts;
 }

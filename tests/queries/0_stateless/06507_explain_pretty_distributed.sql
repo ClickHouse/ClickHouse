@@ -21,6 +21,19 @@ EXPLAIN distributed = 1, description = 0 SELECT * FROM remote('127.0.0.{2,3}', v
 SELECT '-- details of the remote step';
 EXPLAIN distributed = 1, header = 1 SELECT * FROM remote('127.0.0.{2,3}', numbers(10));
 
+DROP TABLE IF EXISTS t_sample;
+CREATE TABLE t_sample (k UInt64) ENGINE = MergeTree ORDER BY intHash32(k) SAMPLE BY intHash32(k);
+INSERT INTO t_sample SELECT number FROM numbers(10);
+
+-- Without details: the replicas read different samples and answer in any order.
+SELECT '-- several replicas of one shard';
+EXPLAIN distributed = 1, description = 0, actions = 0
+SELECT sum(k) FROM (SELECT k FROM remote('127.0.0.{1|2|3}', currentDatabase(), t_sample))
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'sampling_key',
+    parallel_replicas_for_non_replicated_merge_tree = 1, prefer_localhost_replica = 0, use_hedged_requests = 0;
+
+DROP TABLE t_sample;
+
 DROP TABLE IF EXISTS t_pr;
 CREATE TABLE t_pr (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8192;
 INSERT INTO t_pr SELECT number FROM numbers(10);

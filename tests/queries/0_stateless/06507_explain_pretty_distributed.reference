@@ -82,6 +82,19 @@ ReadFromRemote (Read from remote replica)
 └──ReadFromSystemNumbers
       Header: number UInt64
       Output: number
+-- several replicas of one shard
+Output: sum(k)
+
+Expression
+└──Aggregating
+   └──Expression
+      └──ReadFromRemote
+         ├──Expression
+         │  └──ReadFromMergeTree
+         ├──Expression
+         │  └──ReadFromMergeTree
+         └──Expression
+            └──ReadFromMergeTree
 -- parallel replicas, the plan is sent
 Output: k, count()
 
