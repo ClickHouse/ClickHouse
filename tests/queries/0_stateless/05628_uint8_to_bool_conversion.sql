@@ -165,3 +165,8 @@ CREATE TABLE proj_plain (id UInt32, active UInt8, PROJECTION p (SELECT id, activ
 INSERT INTO proj_plain VALUES (1, 0), (2, 255), (3, 2);
 ALTER TABLE proj_plain MODIFY COLUMN active Bool SETTINGS mutations_sync = 2;
 SELECT toUInt8(active) FROM proj_plain WHERE id = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+SELECT 'Set operations';
+-- A set operation compares the bytes without a conversion, also when it runs as a join.
+SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT materialize(2::UInt8))), (SELECT count() FROM (SELECT true AS x EXCEPT DISTINCT SELECT materialize(2::UInt8))) SETTINGS rewrite_intersect_except_distinct_to_join = 1;
+SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT materialize(2::UInt8))), (SELECT count() FROM (SELECT true AS x EXCEPT DISTINCT SELECT materialize(2::UInt8))) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
