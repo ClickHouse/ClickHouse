@@ -141,6 +141,12 @@ public:
     /// padding is allowed by design. It is rounded up to a whole number of elements, like the padding.
     static constexpr size_t right_guard_size = pad_right ? integerRoundUp(sizeof(UInt64), ELEMENT_SIZE) : 0;
 
+    /// The bytes to allocate for `num_elements` elements with the padding and the guards.
+    static size_t minimumMemoryForElements(size_t num_elements)
+    {
+        return PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, right_reserved_size);
+    }
+
 protected:
     static_assert(pad_left <= empty_pod_array_size && "Left Padding exceeds empty_pod_array_size. Is the element size too large?");
     static_assert(pad_left % ELEMENT_SIZE == 0, "pad_left must be multiple of element alignment");
@@ -162,7 +168,7 @@ protected:
 
     void alloc_for_num_elements(size_t num_elements) /// NOLINT
     {
-        alloc(PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, right_reserved_size));
+        alloc(minimumMemoryForElements(num_elements));
     }
 
     /// The right guard follows the padding of a full array. The capacity is a whole number of elements,
@@ -358,10 +364,6 @@ protected:
         c_end = new_end;
     }
 
-    /// For storage whose capacity is accessible, keeping the left padding as it is.
-    void poisonUnusedCapacity() const { annotateAccessibleEnd(storageEnd(), c_end + pad_right); }
-    void unpoisonUnusedCapacity() const { annotateAccessibleEnd(c_end + pad_right, storageEnd()); }
-
     /// For storage that is accessible as a whole, such as just allocated, and before it is given back to the allocator.
     void poisonStorage() const { annotate(c_start - pad_left, storageEnd(), c_start - left_zero_size, c_end + pad_right); }
     void unpoisonStorage() const { annotate(c_start - left_zero_size, c_end + pad_right, c_start - pad_left, storageEnd()); }
@@ -387,7 +389,7 @@ protected:
             // The allocated memory should be multiplication of ELEMENT_SIZE to hold the element, otherwise,
             // memory issue such as corruption could appear in edge case.
             realloc(std::max(integerRoundUp(initial_bytes, ELEMENT_SIZE),
-                             PODArrayDetails::minimum_memory_for_elements(1, ELEMENT_SIZE, pad_left, right_reserved_size)),
+                             minimumMemoryForElements(1)),
                     std::forward<TAllocatorParams>(allocator_params)...);
         }
         else
@@ -397,7 +399,7 @@ protected:
     template <typename ... TAllocatorParams>
     NO_INLINE void reallocPowerOfTwoElements(size_t n, TAllocatorParams &&... allocator_params)
     {
-        realloc(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(n, ELEMENT_SIZE, pad_left, right_reserved_size)), std::forward<TAllocatorParams>(allocator_params)...);
+        realloc(roundUpToPowerOfTwoOrZero(minimumMemoryForElements(n)), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
 #ifndef NDEBUG
@@ -442,7 +444,7 @@ public:
     void reserve_exact(size_t n, TAllocatorParams &&... allocator_params) /// NOLINT
     {
         if (n > capacity())
-            realloc(PODArrayDetails::minimum_memory_for_elements(n, ELEMENT_SIZE, pad_left, right_reserved_size), std::forward<TAllocatorParams>(allocator_params)...);
+            realloc(minimumMemoryForElements(n), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
     template <typename ... TAllocatorParams>
@@ -462,7 +464,7 @@ public:
     template <typename ... TAllocatorParams>
     void shrink_to_fit(TAllocatorParams &&... allocator_params)
     {
-        realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, right_reserved_size), std::forward<TAllocatorParams>(allocator_params)...);
+        realloc(minimumMemoryForElements(size()), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
     void resize_assume_reserved(const size_t n) /// NOLINT

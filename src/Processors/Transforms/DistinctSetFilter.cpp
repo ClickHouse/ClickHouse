@@ -495,9 +495,7 @@ size_t DistinctSetFilter::estimateFilteringMemory(const Chunk & chunk) const
     /// `skip_null_keys` mode, so can the mask of the rows without a `NULL` key and the null map that combines
     /// several `Nullable` key columns. Round up all masks to cover the allocation rounding of those that are
     /// resized.
-    const size_t mask_bytes = roundUpToPowerOfTwoOrZero(
-        chunk.getNumRows() * sizeof(IColumn::Filter::value_type) + IColumn::Filter::pad_left + IColumn::Filter::pad_right
-            + IColumn::Filter::right_guard_size);
+    const size_t mask_bytes = roundUpToPowerOfTwoOrZero(IColumn::Filter::minimumMemoryForElements(chunk.getNumRows()));
     const size_t num_masks = skip_null_keys ? 4 : 2;
     /// Packed keys live through insertion but are released before filtering copies the columns.
     const size_t prepared_keys_bytes = data->estimatePreparedKeysMemory(chunk.getNumRows(), key_sizes);

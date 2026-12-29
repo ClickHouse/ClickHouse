@@ -145,13 +145,11 @@ size_t GroupLimitSpillLayout::estimateServiceColumnsMemory(
     size_t bytes = 0;
     if (attach_arrival_numbers)
     {
-        using Array = ColumnUInt64::Container;
-        bytes += PODArrayDetails::minimum_memory_for_elements(num_rows, sizeof(UInt64), Array::pad_left, Array::pad_right + Array::right_guard_size);
+        bytes += ColumnUInt64::Container::minimumMemoryForElements(num_rows);
     }
     if (key_representation == SpillKeyRepresentation::Hash128)
     {
-        using Array = ColumnUInt128::Container;
-        bytes += PODArrayDetails::minimum_memory_for_elements(num_rows, sizeof(UInt128), Array::pad_left, Array::pad_right + Array::right_guard_size);
+        bytes += ColumnUInt128::Container::minimumMemoryForElements(num_rows);
     }
     return bytes;
 }
