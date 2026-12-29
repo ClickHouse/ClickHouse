@@ -15,7 +15,6 @@
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
