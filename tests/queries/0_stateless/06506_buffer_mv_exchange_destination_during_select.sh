@@ -11,8 +11,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# <reader>_<change of the destination>. In the `grant` cases the reading user has grants on the name `dst_*` only.
-CASES="buf_exchange mv_exchange rmv_exchange buf_mv_exchange buf_replace mv_replace buf_merge mv_merge buf_grant mv_grant rmv_refresh"
+# <reader>_<change of the destination>. In the `grant` cases the reading user has grants on the name `dst_*`, not on `new_*`.
+CASES="buf_exchange mv_exchange rmv_exchange buf_mv_exchange buf_replace mv_replace buf_merge mv_merge buf_grant mv_grant mv_replicas rmv_refresh"
 
 MERGE_TREE="MergeTree ORDER BY x AS SELECT arrayJoin([10, 20, 30])"
 DISTRIBUTED="Distributed(test_cluster_two_shards_localhost, currentDatabase(), shard)"
@@ -31,17 +31,18 @@ $CLICKHOUSE_CLIENT -m -q "
     GRANT SELECT ON buf_grant TO $user;
     GRANT SELECT ON dst_buf_grant TO $user;
     GRANT SELECT ON source TO $user;
+    GRANT SELECT ON shard TO $user;
     GRANT SELECT, INSERT ON dst_mv_grant TO $user;
 "
 
-declare -A create change drop old_answer new_answer url_params result
+declare -A create change drop old_answer new_answer expected url_params result
 
 for c in $CASES; do
     old=$MERGE_TREE; old_answer[$c]=$'3\t60'
     new=$DISTRIBUTED; new_answer[$c]=$'6\t12'
     case $c in
         *_merge) old=$MERGE; old_answer[$c]=$'9\t18'; new=$MERGE_TREE; new_answer[$c]=$'3\t60' ;;
-        *_grant) new="MergeTree ORDER BY x AS SELECT 7"; new_answer[$c]=$'1\t7' ;;
+        *_replicas) new="MergeTree ORDER BY x AS SELECT 7"; new_answer[$c]=$'1\t7' ;;
         rmv_refresh) new_answer[$c]=$'3\t6' ;;
     esac
     create[$c]="CREATE TABLE dst_$c (x UInt64) ENGINE = $old;"
@@ -67,6 +68,11 @@ for c in $CASES; do
     drop[$c]="DROP TABLE $c; DROP TABLE IF EXISTS view_$c; DROP TABLE dst_$c; DROP TABLE IF EXISTS new_$c;"
 done
 url_params[buf_grant]="&user=$user"
+# With parallel replicas every replica finds the table by its name when it plans its part, so all of them read the new one.
+url_params[mv_replicas]="&enable_parallel_replicas=1&parallel_replicas_plan_based=0&automatic_parallel_replicas_mode=0&max_parallel_replicas=3"
+url_params[mv_replicas]+="&cluster_for_parallel_replicas=test_cluster_one_shard_three_replicas_localhost"
+url_params[mv_replicas]+="&parallel_replicas_for_non_replicated_merge_tree=1&parallel_replicas_local_plan=1"
+expected[mv_replicas]="new rows"
 
 pending=$CASES
 for _ in {1..5}; do
@@ -77,12 +83,14 @@ for _ in {1..5}; do
     done
 
     $CLICKHOUSE_CLIENT -m -q "$create_all"
+    SECONDS=0
     for c in $pending; do
         ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&merge_tree_storage_snapshot_sleep_ms=3000${url_params[$c]}" \
             -d "SELECT count(), sum(x) FROM $c" > "${answer_file}_$c" 2>&1 &
     done
     sleep 0.7
     $CLICKHOUSE_CLIENT -m -q "$change_all"
+    late=$(( SECONDS >= 3 ))
     wait
     $CLICKHOUSE_CLIENT -m -q "$drop_all"
 
@@ -92,10 +100,11 @@ for _ in {1..5}; do
         rm "${answer_file}_$c"
         case "$answer" in
             "${old_answer[$c]}") result[$c]="old rows" ;;
-            # The SELECT started after the change, so it says nothing.
-            "${new_answer[$c]}") result[$c]="new rows"; again+=" $c" ;;
-            *) result[$c]=$answer ;;
+            "${new_answer[$c]}") result[$c]="new rows" ;;
+            *) result[$c]=$answer; continue ;;
         esac
+        # The SELECT started after the change, or the change came after the first sleep: this attempt says nothing.
+        if [ "$late" = 1 ] || [ "${result[$c]}" != "${expected[$c]:-old rows}" ]; then again+=" $c"; fi
     done
     pending=$again
     [ -z "$pending" ] && break

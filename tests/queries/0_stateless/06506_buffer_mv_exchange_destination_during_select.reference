@@ -8,5 +8,6 @@ buf_merge old rows
 mv_merge old rows
 buf_grant old rows
 mv_grant old rows
+mv_replicas new rows
 rmv_refresh old rows
 3
