@@ -258,34 +258,21 @@ void AggregationImplementation::StrategyEnumerator::addSingleKeyShuffleAggregati
     }
 }
 
-/// Co-located - the input is read already divided by a function of some of the group keys, which the table
-/// stores as a partition key component. The rows of one group are then on one node, as after a shuffle by
-/// those keys, so each node produces final results and no exchange is necessary below the aggregation.
+/// Co-located - the input is read already divided by a function of some of the group keys: a partition key
+/// component of the table, or ranges of its first primary key columns. The rows of one group are then on one
+/// node, as after a shuffle by those keys, so each node produces final results and no exchange is necessary
+/// below the aggregation.
 void AggregationImplementation::StrategyEnumerator::addCoLocatedAggregations(size_t node_count)
 {
-    const auto & keys = agg_step.getParams().keys;
     for (const auto & layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
     {
-        DistributionDescription by_layout;
-        by_layout.node_count = node_count;
-        by_layout.layout_function = layout.function;
-
-        bool all_arguments_are_keys = true;
-        for (const auto & argument : layout.argument_columns)
-        {
-            auto key = std::ranges::find_if(keys, [&](const String & key_name) { return argument.contains(key_name); });
-            if (key == keys.end())
-            {
-                all_arguments_are_keys = false;
-                break;
-            }
-            by_layout.columns.push_back({*key});
-        }
-        if (!all_arguments_are_keys)
+        const auto distribution = tryGetCoLocatedDistribution(
+            memo, layout, agg_step.getParams().keys, node_count, required_properties.distribution);
+        if (!distribution)
             continue;
 
-        addAlternative(strategySingleton<ShuffleAggregationStrategy>(), by_layout, by_layout,
-            fmt::format("Co-located (by {}) {}", layout.function->dump(), agg_step.getStepDescription()));
+        addAlternative(strategySingleton<ShuffleAggregationStrategy>(), *distribution, *distribution,
+            fmt::format("Co-located (by {}) {}", distribution->layout_function->dump(), agg_step.getStepDescription()));
     }
 }
 
@@ -382,11 +369,8 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
         if (strategies.hasMultipleKeys())
             strategies.addSingleKeyShuffleAggregations(candidate_node_counts);
 
-        if (memo.getContext().distributed_plan_use_partition_key_layout)
-        {
-            for (size_t candidate_node_count : candidate_node_counts)
-                strategies.addCoLocatedAggregations(candidate_node_count);
-        }
+        for (size_t candidate_node_count : candidate_node_counts)
+            strategies.addCoLocatedAggregations(candidate_node_count);
     }
 
     return result;

@@ -766,10 +766,16 @@ public:
     /// one bucket, and another table with the same component puts them into the bucket with the same number.
     /// Returns the bucket count, or 0 when the read cannot be split this way.
     size_t setupDistributedReadBucketsByPartitionValue(size_t component_index, size_t target_buckets);
+    /// Puts the analyzed marks into `target_buckets` distributed-read buckets by ranges of the first primary key
+    /// columns: bucket `i` reads the rows with a key in `(borders[i-1], borders[i]]`. Another table that is
+    /// divided at the same borders puts rows with equal keys into the bucket with the same number.
+    /// Returns the bucket count, or 0 when the read cannot be split this way.
+    size_t setupDistributedReadBucketsByKeyRanges(
+        const VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> & borders, bool in_reverse_order, size_t target_buckets);
     /// The part of all marks of a distributed read that its largest bucket holds: 1/N for N equal buckets,
     /// more when the buckets are not equal. 0 when the read is not distributed or has no marks.
     [[nodiscard]] Float64 getLargestDistributedReadBucketShare() const;
-    /// Serializes each bucket (its marks, the merge flag, and a merge layer's borders + index) into a
+    /// Serializes each bucket (its marks, and the borders + index of a merge layer or a key range) into a
     /// per-bucket blob shipped as the per-read bucket task parameter; empty unless this is a distributed read.
     VectorWithMemoryTracking<String> serializeDistributedReadBuckets(const DistributedExecutionFormatsVersion & formats) const;
     /// Makes a list of shards to read in parallel in distributed query plan
@@ -906,6 +912,7 @@ public:
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
     const PrewhereInfoPtr & getDeferredPrewhereInfo() const { return deferred_prewhere_info; }
     size_t getDistributedReadBucketCount() const { return distributed_read_bucket_count; }
+    bool isDividedByKeyRanges() const { return divided_by_key_ranges; }
     /// The task-parameter key under which this read's bucket marks travel. Unique per read so several
     /// bucketed reads can share one worker fragment (e.g. a broadcast join's partitioned probe side and
     /// its replicated build side) without their bucket blobs colliding in the shared parameter map.
@@ -1205,6 +1212,9 @@ private:
     /// `distributed_read_lanes_per_task` of them into each task's bucket parameter. Empty on a worker.
     VectorWithMemoryTracking<DistributedReadBucket> distributed_read_buckets;
     size_t distributed_read_lanes_per_task = 1;
+    /// Each task of this read keeps only the rows of one range of key values. A worker takes it from the plan, so a
+    /// server that does not trim the rows cannot run the read.
+    bool divided_by_key_ranges = false;
     /// Worker side: the virtual buckets (lanes) of this worker's task, filled from its bucket
     /// parameter. A FINAL worker builds one merge/non-merge pipe per lane and unites them.
     VectorWithMemoryTracking<DistributedReadBucket> distributed_read_task_buckets;

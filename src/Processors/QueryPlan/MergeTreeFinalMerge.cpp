@@ -3,6 +3,11 @@
 
 #include <Common/Exception.h>
 #include <Core/Settings.h>
+#include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/FormatSettings.h>
+#include <IO/ReadHelpers.h>
+#include <IO/VarInt.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/ASTFunction.h>
@@ -36,6 +41,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -181,6 +187,73 @@ Pipe buildFullFinalMergePipe(
     return pipe;
 }
 
+void DistributedReadBucket::serialize(
+    WriteBuffer & out, const KeyDescription & primary_key, const DistributedExecutionFormatsVersion & formats) const
+{
+    marks.serialize(out, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
+    writeBinary(has_borders, out);
+    if (!has_borders)
+        return;
+
+    /// Borders are concrete values: the coordinator divides only by key columns of safe types (`isSafePrimaryDataKeyType`).
+    const FormatSettings format_settings;
+    const size_t border_arity = borders.empty() ? 0 : borders.front().size();
+    writeVarUInt(border_arity, out);
+    writeVarUInt(borders.size(), out);
+    for (const auto & border : borders)
+        for (size_t i = 0; i < border_arity; ++i)
+            primary_key.data_types[i]->getDefaultSerialization()->serializeBinary(border[i], out, format_settings);
+    writeVarUInt(index, out);
+}
+
+void DistributedReadBucket::deserialize(
+    ReadBuffer & in, const KeyDescription & primary_key, const DistributedExecutionFormatsVersion & formats)
+{
+    marks.deserialize(in, formats.readBucketMarksVersion());
+    readBinary(has_borders, in);
+    if (!has_borders)
+        return;
+
+    const FormatSettings format_settings;
+    size_t border_arity = 0;
+    readVarUInt(border_arity, in);
+    if (border_arity > primary_key.data_types.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Distributed read: the layer borders have {} columns, the primary key has {}",
+            border_arity, primary_key.data_types.size());
+    size_t num_borders = 0;
+    readVarUInt(num_borders, in);
+    borders.assign(num_borders, VectorWithMemoryTracking<Field>(border_arity));
+    for (auto & border : borders)
+        for (size_t i = 0; i < border_arity; ++i)
+            primary_key.data_types[i]->getDefaultSerialization()->deserializeBinary(border[i], in, format_settings);
+    readVarUInt(index, in);
+    if (index > borders.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Distributed read: the lane has key range {}, but there are {} borders", index, borders.size());
+}
+
+void trimToKeyRangeOfTask(
+    Pipe & pipe,
+    const DistributedReadBucket & lane,
+    bool divided_by_key_ranges,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context)
+{
+    /// A lane with no marks can have no borders: there are more tasks than key ranges.
+    if (lane.has_borders != divided_by_key_ranges && !lane.marks.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Distributed read: the lane of the task has {} borders, but the read is {} by key ranges",
+            lane.has_borders ? "key range" : "no", divided_by_key_ranges ? "divided" : "not divided");
+    if (!lane.has_borders || pipe.empty())
+        return;
+
+    /// The coordinator divides a read only by key columns with one sort direction.
+    const auto & reverse_flags = metadata_snapshot->getSortingKey().reverse_flags;
+    const bool in_reverse_order = !reverse_flags.empty() && reverse_flags.front();
+    addLayerRangeFilterToPipe(pipe, metadata_snapshot->getPrimaryKey(), lane.borders, lane.index, in_reverse_order, context);
+}
+
 Pipe buildDistributedFinalPipe(
     const VectorWithMemoryTracking<DistributedReadBucket> & lanes,
     const StorageMetadataPtr & metadata_snapshot,
@@ -205,7 +278,7 @@ Pipe buildDistributedFinalPipe(
     RangesInDataPartsDescription non_intersecting_marks;
     for (const auto & lane : lanes)
     {
-        if (!lane.needs_merge)
+        if (!lane.has_borders)
         {
             for (const auto & part_marks : lane.marks)
                 non_intersecting_marks.push_back(part_marks);

@@ -27,7 +27,7 @@ struct DistributionDescription
     /// types agree). Aligns buckets across both sides of a shuffle join.
     Names hash_type_names;
     /// Set when a table read divides the rows, not the hash of an exchange: a row is on the node that
-    /// reads the parts with its value of this function (see `StorageLayoutFunction`). `columns` are then
+    /// reads the partitions or the key range with its value of this function (see `StorageLayoutFunction`). `columns` are then
     /// the arguments of the function, in its order. Rows divided by one function in two inputs are
     /// co-located; rows divided by a function and rows hashed by an exchange are not.
     StorageLayoutFunctionPtr layout_function;

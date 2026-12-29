@@ -84,6 +84,7 @@ private:
 
     /// The alternatives of `addCoLocatedJoins` that the layouts of one input give.
     void addCoLocatedJoinsFromInput(size_t node_count, bool from_left);
+    void addCoLocatedJoinsByKeyRanges(size_t node_count);
     /// The equi-join key whose column on the given side is one of `argument`, or nullptr.
     [[nodiscard]] const JoinKeyPair * findEquiKey(const NameSet & argument, bool on_left) const;
 
@@ -462,24 +463,30 @@ const HashJoinImplementation::StrategyEnumerator::JoinKeyPair * HashJoinImplemen
     return nullptr;
 }
 
-/// Co-located join - both inputs are read already divided by one function of the join keys, which the two
-/// tables store as a partition key component. Each node joins the parts of its bucket, with no exchange.
-/// A layout of one input gives the function and the argument columns of that input; the equi-join keys
-/// give the columns of the other input. The read of each input checks that its table has the function,
-/// so an input that cannot deliver it leaves the alternative without a plan.
+/// Co-located join - both inputs are read already divided by one function of the join keys: a partition key
+/// component that the two tables have, or ranges of the first primary key columns of the two tables.
+/// Each node joins the rows of its bucket, with no exchange.
 void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoins(size_t node_count)
 {
     addCoLocatedJoinsFromInput(node_count, /*from_left=*/ true);
     addCoLocatedJoinsFromInput(node_count, /*from_left=*/ false);
+    addCoLocatedJoinsByKeyRanges(node_count);
 }
 
+/// A layout of one input gives the function and the argument columns of that input; the equi-join keys
+/// give the columns of the other input. The read of each input checks that its table has the function,
+/// so an input that cannot deliver it leaves the alternative without a plan.
 void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsFromInput(size_t node_count, bool from_left)
 {
     for (const auto & layout : getDeliveredStorageLayouts(memo, expression->inputs[from_left ? 0 : 1].group_id))
     {
+        const auto * function = std::get_if<StorageLayoutFunctionPtr>(&layout.source);
+        if (!function)
+            continue;
+
         DistributionDescription left_dist;
         left_dist.node_count = node_count;
-        left_dist.layout_function = layout.function;
+        left_dist.layout_function = *function;
 
         DistributionDescription right_dist = left_dist;
         DistributionDescription output_dist = left_dist;
@@ -518,7 +525,52 @@ void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsFromInput(size
         }
 
         addAlternative(strategySingleton<ShuffleJoinStrategy>(), left_dist, right_dist, output_dist,
-            fmt::format("(co-located by {})", layout.function->dump()));
+            fmt::format("(co-located by {})", (*function)->dump()));
+    }
+}
+
+/// No table stores the borders of key ranges, so the join gets one function for the table reads below its two
+/// inputs and requires it from both.
+void HashJoinImplementation::StrategyEnumerator::addCoLocatedJoinsByKeyRanges(size_t node_count)
+{
+    /// A key that is cast before the comparison has another value than the one the table is sorted by.
+    JoinEqualities equalities;
+    for (const auto & key : equi_keys)
+    {
+        if (key.hash_type_name.empty())
+            equalities.emplace_back(key.left, key.right);
+    }
+
+    for (const auto & left_layout : getDeliveredStorageLayouts(memo, expression->inputs[0].group_id))
+    {
+        for (const auto & right_layout : getDeliveredStorageLayouts(memo, expression->inputs[1].group_id))
+        {
+            const auto layout = tryJoinKeyRangeLayouts(left_layout, right_layout, equalities, left_preserved, right_preserved);
+            if (!layout)
+                continue;
+            const auto function = getLayoutFunction(memo, *layout, node_count, required_properties.distribution);
+            if (!function)
+                continue;
+
+            auto divide_by_function = [&](const StorageLayout & divided_layout)
+            {
+                DistributionDescription distribution;
+                distribution.node_count = node_count;
+                distribution.columns = divided_layout.argument_columns;
+                distribution.columns.resize(function->getArgumentTypes().size());
+                distribution.layout_function = function;
+                return distribution;
+            };
+
+            /// The columns of a side that is not preserved also have default values in the output.
+            DistributionDescription output_dist;
+            output_dist.node_count = node_count;
+            if (left_preserved || right_preserved)
+                output_dist = divide_by_function(*layout);
+
+            addAlternative(strategySingleton<ShuffleJoinStrategy>(), divide_by_function(left_layout), divide_by_function(right_layout),
+                output_dist, fmt::format("(co-located by {})", function->dump()));
+        }
     }
 }
 
@@ -560,7 +612,7 @@ GroupExpressions HashJoinImplementation::applyImpl(GroupExpressionPtr expression
         if (strategies.hasMultipleEquiKeys())
             strategies.addSingleKeyShuffleJoins(candidate_node_count);
 
-        if (strategies.hasEquiKeys() && memo.getContext().distributed_plan_use_partition_key_layout)
+        if (strategies.hasEquiKeys())
             strategies.addCoLocatedJoins(candidate_node_count);
     }
 

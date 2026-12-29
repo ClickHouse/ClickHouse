@@ -14,6 +14,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/DagNameTranslation.h>
+#include <Processors/QueryPlan/PartsSplitter.h>
 #include <Storages/KeyDescription.h>
 #include <fmt/ranges.h>
 #include <algorithm>
@@ -242,32 +243,81 @@ StorageLayoutFunctionPtr StorageLayoutFunction::tryCreate(const KeyDescription &
         return nullptr;
 
     std::shared_ptr<StorageLayoutFunction> function(new StorageLayoutFunction);
-    function->dag = ActionsDAG::cloneSubDAG({component}, /*remove_aliases=*/ true);
+    auto & expression = function->form.emplace<PartitionExpression>();
+    expression.dag = ActionsDAG::cloneSubDAG({component}, /*remove_aliases=*/ true);
 
     SipHash hash;
-    StructureCollector collector(function->argument_names, function->argument_types, hash);
-    collector.visit(*function->dag.getOutputs().front());
+    StructureCollector collector(expression.argument_names, function->argument_types, hash);
+    collector.visit(*expression.dag.getOutputs().front());
 
     /// A component with no arguments is a constant: all rows are in one group.
-    if (function->argument_names.empty())
+    if (expression.argument_names.empty())
         return nullptr;
 
     function->structure_hash = hash.get64();
     return function;
 }
 
+StorageLayoutFunctionPtr StorageLayoutFunction::createKeyRanges(
+    DataTypes key_types, bool in_reverse_order, VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> borders)
+{
+    SipHash hash;
+    hash.update(key_types.size());
+    for (const auto & type : key_types)
+        hash.update(type->getName());
+    hash.update(in_reverse_order);
+    hash.update(borders.size());
+    for (const auto & border : borders)
+    {
+        hash.update(border.size());
+        for (const auto & value : border)
+            applyVisitor(FieldVisitorHash(hash), value);
+    }
+
+    std::shared_ptr<StorageLayoutFunction> function(new StorageLayoutFunction);
+    function->form = KeyRanges{.in_reverse_order = in_reverse_order, .borders = std::move(borders)};
+    function->argument_types = std::move(key_types);
+    function->structure_hash = hash.get64();
+    return function;
+}
+
+static bool haveEqualTypes(const DataTypes & left, const DataTypes & right)
+{
+    return std::ranges::equal(left, right, [](const auto & left_type, const auto & right_type) { return left_type->equals(*right_type); });
+}
+
 bool StorageLayoutFunction::equals(const StorageLayoutFunction & other) const
 {
     if (this == &other)
         return true;
-    if (structure_hash != other.structure_hash || argument_names.size() != other.argument_names.size())
+    if (structure_hash != other.structure_hash || form.index() != other.form.index())
         return false;
-    return sameStructure(*dag.getOutputs().front(), argument_names, *other.dag.getOutputs().front(), other.argument_names);
+
+    if (const auto * expression = tryGetPartitionExpression())
+    {
+        const auto & other_expression = std::get<PartitionExpression>(other.form);
+        return expression->argument_names.size() == other_expression.argument_names.size()
+            && sameStructure(
+                *expression->dag.getOutputs().front(), expression->argument_names,
+                *other_expression.dag.getOutputs().front(), other_expression.argument_names);
+    }
+
+    const auto & ranges = std::get<KeyRanges>(form);
+    const auto & other_ranges = std::get<KeyRanges>(other.form);
+    return ranges.in_reverse_order == other_ranges.in_reverse_order && ranges.borders == other_ranges.borders
+        && haveEqualTypes(argument_types, other.argument_types);
 }
 
 String StorageLayoutFunction::dump() const
 {
-    return dumpNode(*dag.getOutputs().front(), argument_names);
+    if (const auto * expression = tryGetPartitionExpression())
+        return dumpNode(*expression->dag.getOutputs().front(), expression->argument_names);
+
+    /// No border values: they are values of key columns that the user may not be allowed to read.
+    Strings arguments;
+    for (size_t i = 0; i < argument_types.size(); ++i)
+        arguments.push_back(fmt::format("#{}", i));
+    return fmt::format("keyRanges({}; {} borders)", fmt::join(arguments, ", "), std::get<KeyRanges>(form).borders.size());
 }
 
 bool sameStorageLayoutFunction(const StorageLayoutFunctionPtr & left, const StorageLayoutFunctionPtr & right)
@@ -277,7 +327,19 @@ bool sameStorageLayoutFunction(const StorageLayoutFunctionPtr & left, const Stor
     return left->equals(*right);
 }
 
-StorageLayouts getStorageLayouts(const KeyDescription & partition_key)
+bool StorageLayout::keepFirstArguments(size_t count)
+{
+    if (count == argument_columns.size())
+        return count != 0;
+    auto * key_range_reads = std::get_if<KeyRangeReads>(&source);
+    if (!key_range_reads || count == 0)
+        return false;
+    argument_columns.resize(count);
+    key_range_reads->key_types.resize(count);
+    return true;
+}
+
+StorageLayouts getPartitionLayouts(const KeyDescription & partition_key)
 {
     StorageLayouts layouts;
     for (size_t component_index = 0; component_index < partition_key.column_names.size(); ++component_index)
@@ -287,46 +349,89 @@ StorageLayouts getStorageLayouts(const KeyDescription & partition_key)
             continue;
 
         StorageLayout layout;
-        for (const auto & argument_name : function->getArgumentNames())
+        for (const auto & argument_name : function->tryGetPartitionExpression()->argument_names)
             layout.argument_columns.push_back({argument_name});
-        layout.function = std::move(function);
+        layout.source = std::move(function);
         layouts.push_back(std::move(layout));
     }
     return layouts;
 }
 
+std::optional<StorageLayout> tryGetKeyRangeLayout(
+    const KeyDescription & primary_key, const KeyDescription & sorting_key, const Block & output_header, size_t read_group)
+{
+    if (!primary_key.expression)
+        return {};
+
+    const auto & key_actions = primary_key.expression->getActionsDAG();
+    const auto & reverse_flags = sorting_key.reverse_flags;
+
+    KeyRangeReads reads;
+    reads.in_reverse_order = !reverse_flags.empty() && reverse_flags.front();
+    reads.read_groups.push_back(read_group);
+
+    StorageLayout layout;
+    for (size_t i = 0; i < primary_key.column_names.size(); ++i)
+    {
+        const bool is_reverse = i < reverse_flags.size() && reverse_flags[i];
+        if (is_reverse != reads.in_reverse_order || !isSafePrimaryDataKeyType(*primary_key.data_types[i]))
+            break;
+
+        /// A key column that is an expression is not used: the query computes the expression again, and its
+        /// settings can give other values than the ones that the table stores in the primary index.
+        const auto * key_column = key_actions.tryFindInOutputs(primary_key.column_names[i]);
+        while (key_column && key_column->type == ActionsDAG::ActionType::ALIAS)
+            key_column = key_column->children.front();
+        if (!key_column || key_column->type != ActionsDAG::ActionType::INPUT || !output_header.has(key_column->result_name))
+            break;
+
+        layout.argument_columns.push_back({key_column->result_name});
+        reads.key_types.push_back(primary_key.data_types[i]);
+    }
+
+    if (layout.argument_columns.empty())
+        return {};
+    layout.source = std::move(reads);
+    return layout;
+}
+
+/// The layouts after `rename` is applied to the names of each argument.
+template <typename Rename>
+static StorageLayouts renameArgumentsOfLayouts(const StorageLayouts & layouts, const Rename & rename)
+{
+    StorageLayouts result;
+    for (StorageLayout layout : layouts)
+    {
+        if (layout.renameArguments(rename))
+            result.push_back(std::move(layout));
+    }
+    return result;
+}
+
 StorageLayouts remapStorageLayouts(const StorageLayouts & layouts, const ActionsDAG & actions)
 {
     const auto input_to_outputs = identityOutputNames(actions);
-
-    StorageLayouts result;
-    for (const auto & layout : layouts)
+    return renameArgumentsOfLayouts(layouts, [&](const NameSet & names)
     {
-        StorageLayout renamed_layout;
-        renamed_layout.function = layout.function;
-
-        bool all_arguments_reach_output = true;
-        for (const auto & argument : layout.argument_columns)
+        NameSet renamed;
+        for (const auto & name : names)
         {
-            NameSet renamed_argument;
-            for (const auto & name : argument)
-            {
-                auto it = input_to_outputs.find(name);
-                if (it != input_to_outputs.end())
-                    renamed_argument.insert(it->second.begin(), it->second.end());
-            }
-            if (renamed_argument.empty())
-            {
-                all_arguments_reach_output = false;
-                break;
-            }
-            renamed_layout.argument_columns.push_back(std::move(renamed_argument));
+            auto it = input_to_outputs.find(name);
+            if (it != input_to_outputs.end())
+                renamed.insert(it->second.begin(), it->second.end());
         }
+        return renamed;
+    });
+}
 
-        if (all_arguments_reach_output)
-            result.push_back(std::move(renamed_layout));
-    }
-    return result;
+StorageLayouts restrictStorageLayouts(const StorageLayouts & layouts, const Names & columns)
+{
+    const NameSet column_set(columns.begin(), columns.end());
+    return renameArgumentsOfLayouts(layouts, [&](NameSet names)
+    {
+        std::erase_if(names, [&](const String & name) { return !column_set.contains(name); });
+        return names;
+    });
 }
 
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Field.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
@@ -29,16 +30,32 @@ void addMergingFinal(
     bool enable_vertical_final,
     bool read_in_reverse = false);
 
-/// One lane of a distributed task's read: the marks it reads. When `needs_merge` it is a FINAL intersecting
-/// layer (read in order, trimmed to `(borders[index-1], borders[index]]`, then merge-deduplicated); otherwise
-/// a plain or non-intersecting read with `borders`/`index` unused.
+/// One lane of a distributed task's read: the marks it reads, and for a lane with borders the range
+/// `(borders[index-1], borders[index]]` of key values to which its rows are trimmed. The marks of such a lane also
+/// hold the granules that cross a border. In a `FINAL` read, a lane with borders is an intersecting layer: it is
+/// read in order, trimmed, then merge-deduplicated. In another read it is a bucket of a read divided by key ranges.
 struct DistributedReadBucket
 {
     RangesInDataPartsDescription marks;
-    bool needs_merge = false;
+    bool has_borders = false;
     VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> borders;
     size_t index = 0;
+
+    /// The format of one lane in the task parameter of a distributed read. The borders are written as values of
+    /// the first columns of `primary_key`.
+    void serialize(WriteBuffer & out, const KeyDescription & primary_key, const DistributedExecutionFormatsVersion & formats) const;
+    void deserialize(ReadBuffer & in, const KeyDescription & primary_key, const DistributedExecutionFormatsVersion & formats);
 };
+
+/// Checks the lanes that the task of a read without `FINAL` received, and keeps in `pipe`, the read of the only lane,
+/// the rows of the key range of the lane. `divided_by_key_ranges` is what the read step says about its lanes.
+/// Without the trim, the rows of a granule that crosses a border would come from two tasks.
+void trimToKeyRangeOfTask(
+    Pipe & pipe,
+    const DistributedReadBucket & lane,
+    bool divided_by_key_ranges,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context);
 
 /// Reads one lane's marks into a pipe -- the part-source-specific seam of `buildDistributedFinalPipe`.
 using DistributedFinalReadStepGetter = std::function<Pipe(const RangesInDataPartsDescription & marks)>;
