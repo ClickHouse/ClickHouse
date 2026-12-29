@@ -6,6 +6,7 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -92,6 +93,9 @@ public:
 
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
 
+        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
+        const bool has_date_time = anyInTypeTree(*result_type, [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
+
         while (true)
         {
             /// Check if last `multiIf` argument is `if` function
@@ -101,6 +105,10 @@ public:
 
             /// A `GROUP BY` key is read from the aggregation result, so it is not spliced into the chain.
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
+                break;
+
+            /// The inner `if` converts its branches to its own type first, and with another time zone this gives other values.
+            if (has_date_time && !isSameType(*if_chain_function_node->getResultType(), *result_type))
                 break;
 
             /// Replace last `multiIf` argument with `if` function arguments
@@ -122,9 +130,9 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
-        /// Ignore if returned type changed. Compare names, because `equals` ignores the time zone of `DateTime` and `DateTime64`.
+        /// Ignore if returned type changed. `equals` is not enough, it ignores the time zone of `DateTime` and `DateTime64`.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (multi_if_function->getResultType()->getName() != function_node->getFunctionOrThrow()->getResultType()->getName())
+        if (!isSameType(*multi_if_function->getResultType(), *result_type))
             return;
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
