@@ -18,8 +18,8 @@ struct FormatSettings;
 /// when they do not line up or their kind is in types_to_not_descend.
 void transformTypesRecursively(
     DataTypes & types,
-    std::function<void(DataTypes &, TypeIndexesSet &)> transform_simple_types,
-    std::function<void(DataTypes &, TypeIndexesSet &)> transform_complex_types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_simple_types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_complex_types,
     const FormatSettings * format_settings = nullptr,
     const TypeIndexesSet & types_to_not_descend = {});
 

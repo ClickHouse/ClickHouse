@@ -33,27 +33,29 @@ void transformChildren(
     const FormatSettings * format_settings,
     const TypeIndexesSet & types_to_not_descend)
 {
-    std::vector<DataTypes> children(types.size());
-    DataTypes paired(types.size());
-    for (size_t child = 0; child != types[0]->getNumberOfChildren(); ++child)
+    /// The transformed child `child` of the type `i` is children[child][i].
+    std::vector<DataTypes> children(types[0]->getNumberOfChildren());
+    for (size_t child = 0; child != children.size(); ++child)
     {
-        for (size_t i = 0; i != types.size(); ++i)
-            paired[i] = types[i]->getChild(child);
-        transformTypesRecursively(paired, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
-        for (size_t i = 0; i != types.size(); ++i)
-            children[i].push_back(std::move(paired[i]));
+        children[child].reserve(types.size());
+        for (const auto & type : types)
+            children[child].push_back(type->getChild(child));
+        transformTypesRecursively(children[child], transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
     }
 
     for (size_t i = 0; i != types.size(); ++i)
     {
-        for (size_t child = 0; child != children[i].size(); ++child)
-        {
-            if (children[i][child].get() != types[i]->getChild(child).get())
-            {
-                types[i] = types[i]->cloneWithChildren(children[i]);
-                break;
-            }
-        }
+        bool changed = false;
+        for (size_t child = 0; child != children.size() && !changed; ++child)
+            changed = children[child][i].get() != types[i]->getChild(child).get();
+        if (!changed)
+            continue;
+
+        DataTypes new_children;
+        new_children.reserve(children.size());
+        for (const auto & paired : children)
+            new_children.push_back(paired[i]);
+        types[i] = types[i]->cloneWithChildren(new_children);
     }
 }
 
@@ -61,8 +63,8 @@ void transformChildren(
 
 void transformTypesRecursively(
     DataTypes & types,
-    std::function<void(DataTypes &, TypeIndexesSet &)> transform_simple_types,
-    std::function<void(DataTypes &, TypeIndexesSet &)> transform_complex_types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_simple_types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_complex_types,
     const FormatSettings * format_settings,
     const TypeIndexesSet & types_to_not_descend)
 {

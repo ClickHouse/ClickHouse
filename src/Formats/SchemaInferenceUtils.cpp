@@ -32,6 +32,9 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <array>
+#include <functional>
+
 namespace DB
 {
 
@@ -752,8 +755,8 @@ namespace
         };
 
         /// Inference descends only into the kinds of types_to_descend and merges the others together with the simple types.
-        const TypeIndexesSet types_to_descend = {TypeIndex::Nullable, TypeIndex::Array, TypeIndex::Tuple, TypeIndex::Map};
-        const TypeIndexesSet types_to_not_descend = {TypeIndex::LowCardinality, TypeIndex::Object, TypeIndex::Variant};
+        static constexpr std::array types_to_descend{TypeIndex::Nullable, TypeIndex::Array, TypeIndex::Tuple, TypeIndex::Map};
+        static const TypeIndexesSet types_to_not_descend{TypeIndex::LowCardinality, TypeIndex::Object, TypeIndex::Variant};
 
         auto transform_complex_types = [&](DataTypes & data_types, TypeIndexesSet & type_indexes)
         {
@@ -797,7 +800,8 @@ namespace
                 transformVariant(data_types, type_indexes);
         };
 
-        transformTypesRecursively(types, transform_simple_types, transform_complex_types, &settings, types_to_not_descend);
+        /// The captures of transform_complex_types do not fit into a std::function without an allocation.
+        transformTypesRecursively(types, transform_simple_types, std::cref(transform_complex_types), &settings, types_to_not_descend);
     }
 
     template <bool is_json>
