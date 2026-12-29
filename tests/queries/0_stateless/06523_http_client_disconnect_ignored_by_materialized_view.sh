@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,6 +46,11 @@ class Handler(BaseHTTPRequestHandler):
 class Server(HTTPServer):
     timeout = 60
     answered = False
+
+    # Without the reverse DNS lookup of `HTTPServer.server_bind`, which takes 35 s on the macOS CI runners.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_timeout(self):
         sys.exit('The view did not request the URL')
