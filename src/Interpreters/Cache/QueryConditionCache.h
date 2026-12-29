@@ -6,6 +6,7 @@
 #include <Interpreters/Cache/IQueryConditionCacheSink.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <limits>
 #include <mutex>
@@ -50,10 +51,10 @@ public:
     using MatchingMarks = std::vector<bool>;
 
     /// The exact number of rows of each mark that match the predicate, or `UNKNOWN_MATCH_COUNT` (not counted, or too many).
-    using MatchCounts = std::vector<UInt16>;
+    using MatchCounts = VectorWithMemoryTracking<UInt16>;
     static constexpr UInt16 UNKNOWN_MATCH_COUNT = std::numeric_limits<UInt16>::max();
     /// Pairs of (mark, number of rows of the mark that match the predicate).
-    using MarkMatchCounts = std::vector<std::pair<size_t, size_t>>;
+    using MarkMatchCounts = VectorWithMemoryTracking<std::pair<size_t, size_t>>;
 
 private:
     /// A hash of the table id, part name and condition id.

@@ -1,5 +1,6 @@
 #pragma once
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsCommon.h>
@@ -348,7 +349,7 @@ public:
 
         /// For each granule read from its first row: the mark and the number of its rows that passed all steps so far.
         /// Like `computeUnmatchedMarkRanges`, valid only with use_query_condition_cache. Empty if a mark was skipped.
-        std::vector<std::pair<size_t, size_t>> computeMarkMatchCounts(const MergeTreeIndexGranularity & part_index_granularity) const;
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> computeMarkMatchCounts(const MergeTreeIndexGranularity & part_index_granularity) const;
 
     private:
         friend class MergeTreeRangeReader;

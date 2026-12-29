@@ -507,9 +507,10 @@ void MergeTreeRangeReader::ReadResult::checkInternalConsistency() const
     }
 }
 
-std::vector<std::pair<size_t, size_t>> MergeTreeRangeReader::ReadResult::computeMarkMatchCounts(const MergeTreeIndexGranularity & part_index_granularity) const
+VectorWithMemoryTracking<std::pair<size_t, size_t>>
+MergeTreeRangeReader::ReadResult::computeMarkMatchCounts(const MergeTreeIndexGranularity & part_index_granularity) const
 {
-    std::vector<std::pair<size_t, size_t>> result;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> result;
 
     /// A skipped mark has an entry in `rows_per_granule` without a granule offset of its own.
     if (rows_per_granule.empty() || debug_skipped_marks != 0 || granule_offsets.size() != rows_per_granule.size())
