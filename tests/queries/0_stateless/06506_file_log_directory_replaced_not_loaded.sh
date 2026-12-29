@@ -18,8 +18,8 @@ for t in reset select; do
     echo '{"a":1}' > "$dir/$t/f.log"
     # The new file has the inode of the old one, as a file system that reuses inode numbers can do.
     ln "$dir/$t/f.log" "$dir/$t.new/f.log"
-    # The long interval lets the statements below run before the table notices the new directory.
-    echo "CREATE TABLE fl_$t (a UInt64) ENGINE = FileLog('$dir/$t/', 'JSONEachRow') SETTINGS poll_directory_watch_events_backoff_init = 3000;"
+    # The table looks for a new directory by itself only after an hour: the statements below run before it is loaded.
+    echo "CREATE TABLE fl_$t (a UInt64) ENGINE = FileLog('$dir/$t/', 'JSONEachRow') SETTINGS poll_directory_watch_events_backoff_init = 3600000, poll_directory_watch_events_backoff_max = 3600000;"
 done | $CLICKHOUSE_CLIENT
 
 function select_directly()
@@ -37,8 +37,11 @@ for t in reset select; do
 done
 
 select_directly select
+# A RESET of all files starts the load at once. Not if the SELECT has read a row: it would be read again.
+[[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM dst") == 0 ]] && $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_select"
 for _ in {1..100}; do
-    error=$($CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset FILE 'f.log' TO END" 2>&1) && break
+    error=$($CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset FILE 'f.log' TO END" 2>&1) && error= && break
+    $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset"
     sleep 0.2
 done
 [[ -n $error ]] && echo "The position was not reset: $error"
