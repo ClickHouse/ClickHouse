@@ -29,6 +29,8 @@ SET max_block_size = 128;
 -- One read task per part. A part on a remote disk is cut into two tasks even for one stream, and the granule that
 -- holds the boundary at the end of each task is not recorded.
 SET merge_tree_min_read_task_size = 1000;
+-- A descending primary key puts the granule that holds the result first, and then the others are skipped, not read.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_desc;
 DROP TABLE IF EXISTS t_desc_unique;
@@ -59,19 +61,27 @@ SETTINGS log_comment = '05233_qcc_orderby_1';
 SELECT 'order by, repeated', arraySort(groupArray(k)) FROM (SELECT k FROM t_desc_unique WHERE s = 0 ORDER BY k LIMIT 7)
 SETTINGS log_comment = '05233_qcc_orderby_2';
 
+-- The primary key excludes the first 10 granules of the part.
+SELECT 'key range, first', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_desc WHERE v > 1280 GROUP BY k LIMIT 7)
+SETTINGS log_comment = '05233_qcc_keyrange_1';
+SELECT 'key range, repeated', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_desc WHERE v > 1280 GROUP BY k LIMIT 7)
+SETTINGS log_comment = '05233_qcc_keyrange_2';
+
 SYSTEM FLUSH LOGS query_log;
 
--- The first run selects all 75 granules; the repeated one hits the cache and selects only the one holding the result.
+-- The first run selects all 75 granules of the part, or the 65 of the key range; the repeated one hits the cache and
+-- selects only the one holding the result.
 SELECT
-    splitByChar('_', log_comment)[3] AS arm,
-    anyIf(ProfileEvents['SelectedMarks'], endsWith(log_comment, '_1')) = 75,
+    splitByChar('_', log_comment)[3] AS query_kind,
+    anyIf(ProfileEvents['SelectedMarks'], endsWith(log_comment, '_1')) = if(query_kind = 'keyrange', 65, 75),
     anyIf(ProfileEvents['QueryConditionCacheHits'], endsWith(log_comment, '_2')) > 0,
     anyIf(ProfileEvents['SelectedMarks'], endsWith(log_comment, '_2')) = 1
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-    AND log_comment IN ('05233_qcc_groupby_1', '05233_qcc_groupby_2', '05233_qcc_orderby_1', '05233_qcc_orderby_2')
-GROUP BY arm
-ORDER BY arm
+    AND log_comment IN ('05233_qcc_groupby_1', '05233_qcc_groupby_2', '05233_qcc_orderby_1', '05233_qcc_orderby_2',
+        '05233_qcc_keyrange_1', '05233_qcc_keyrange_2')
+GROUP BY query_kind
+ORDER BY query_kind
 SETTINGS max_block_size = 65409;
 
 -- A part that does not store a read column computes it from its DEFAULT on every read, so the values can differ on

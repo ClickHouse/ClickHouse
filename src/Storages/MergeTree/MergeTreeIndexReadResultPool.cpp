@@ -1098,8 +1098,13 @@ bool MergeTreeIndexReadResult::canSkipAnyMarkBesidesTopKThreshold() const
 
 bool MergeTreeIndexReadResult::isMarkBeyondTopKThreshold(size_t mark) const
 {
-    return skip_index_read_result && mark < skip_index_read_result->granules_selected.size()
-        && skip_index_read_result->granules_selected[mark] && skip_index_read_result->isGranuleBeyondTopKThresholdByMinMax(mark);
+    if (!skip_index_read_result || mark < skip_index_read_result->first_mark)
+        return false;
+
+    const auto & granules_selected = skip_index_read_result->granules_selected;
+    const size_t position = mark - skip_index_read_result->first_mark;
+    return position < granules_selected.size() && granules_selected[position]
+        && skip_index_read_result->isGranuleBeyondTopKThresholdByMinMax(mark);
 }
 
 bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGranularity & index_granularity) const

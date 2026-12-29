@@ -22,6 +22,8 @@ SET max_rows_to_group_by = 0;
 -- One stream reading one granule per block, so the boundary is set after the first granule.
 SET max_threads = 1;
 SET max_block_size = 128;
+-- A descending primary key changes the order the granules are read in, and with it how many of them are skipped.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_gbmm;
 DROP TABLE IF EXISTS t_gbmm_auto;
@@ -59,7 +61,6 @@ SELECT 'ref', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_gbm
 SELECT 'offset', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_gbmm GROUP BY k ORDER BY k LIMIT 3 OFFSET 4);
 SELECT 'ref', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_gbmm GROUP BY k ORDER BY k LIMIT 3 OFFSET 4 SETTINGS enable_group_by_top_k_optimization = 0, use_skip_indexes = 0);
 SELECT 'four threads', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_gbmm GROUP BY k LIMIT 7 SETTINGS max_threads = 4, max_block_size = 65409);
--- Floating-point columns are left out: a NaN bound does not bound a granule.
 SELECT 'float', arraySort(groupArray((f, c))) FROM (SELECT f, count() c FROM t_gbmm GROUP BY f LIMIT 7) SETTINGS log_comment = '05233_mm_float';
 SELECT 'ignored index', arraySort(groupArray((k, c))) FROM (SELECT k, count() c FROM t_gbmm GROUP BY k LIMIT 7) SETTINGS ignore_data_skipping_indices = 'ik', log_comment = '05233_mm_ignored';
 
@@ -76,6 +77,10 @@ SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi', add_minmax_i
 INSERT INTO t_gbmm_nan SELECT number, multiIf(number < 1280, number % 100, number < 1408, nan, 1000 + number % 3) FROM numbers(1536);
 SELECT 'float desc, nan max', arraySort(groupArray((f, c))) FROM (SELECT f, count() c FROM t_gbmm_nan GROUP BY f ORDER BY f DESC LIMIT 3);
 SELECT 'ref', arraySort(groupArray((f, c))) FROM (SELECT f, count() c FROM t_gbmm_nan GROUP BY f ORDER BY f DESC LIMIT 3 SETTINGS enable_group_by_top_k_optimization = 0, use_skip_indexes = 0);
+-- The smallest values and an all-NaN granule share the last index granule. An ascending boundary must not skip it.
+INSERT INTO t_gbmm_nan SELECT 1536 + number, multiIf(number < 256, 500 + number % 100, number < 384, toInt64(number % 3) - 10, nan) FROM numbers(512);
+SELECT 'float asc, nan', arraySort(groupArray((f, c))) FROM (SELECT f, count() c FROM t_gbmm_nan GROUP BY f ORDER BY f LIMIT 3);
+SELECT 'ref', arraySort(groupArray((f, c))) FROM (SELECT f, count() c FROM t_gbmm_nan GROUP BY f ORDER BY f LIMIT 3 SETTINGS enable_group_by_top_k_optimization = 0, use_skip_indexes = 0);
 
 SYSTEM FLUSH LOGS query_log;
 

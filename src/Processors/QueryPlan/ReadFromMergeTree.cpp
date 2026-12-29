@@ -7999,10 +7999,9 @@ void ReadFromMergeTree::setTopKColumn(const TopKFilterInfo & top_k_filter_info_)
     top_k_filter_info->condition_hash = combined_hash;
 
     /// The `GROUP BY ... LIMIT` top-K pass runs after `buildIndexes`, so the `minmax` index for the threshold is picked here.
-    /// Floats are left out: a NaN max does not bound a granule, so a descending threshold could skip its finite rows.
     const auto & settings = context->getSettingsRef();
     if (indexes && indexes->use_skip_indexes && !indexes->skip_indexes.skip_index_for_top_k_filtering
-        && settings[Setting::use_skip_indexes_for_top_k] && !isFloat(removeLowCardinality(top_k_filter_info->data_type)))
+        && settings[Setting::use_skip_indexes_for_top_k])
     {
         std::unordered_set<std::string> ignored_index_names; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- assigned from `parseIdentifiersOrStringLiteralsToSet`, which returns std::unordered_set
         if (settings[Setting::ignore_data_skipping_indexes].changed)
@@ -8010,8 +8009,7 @@ void ReadFromMergeTree::setTopKColumn(const TopKFilterInfo & top_k_filter_info_)
 
         for (const auto & index : storage_snapshot->metadata->getSecondaryIndices())
         {
-            if (index.type != "minmax" || index.column_names.size() != 1 || index.column_names[0] != top_k_filter_info->column_name
-                || ignored_index_names.contains(index.name))
+            if (!canSkipIndexBeUsedForTopKFiltering(index, *top_k_filter_info) || ignored_index_names.contains(index.name))
                 continue;
 
             auto index_helper = MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings);
