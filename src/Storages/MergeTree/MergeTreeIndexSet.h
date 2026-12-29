@@ -138,14 +138,16 @@ private:
 
     bool checkDAGUseless(const ActionsDAG::Node & node, const ContextPtr & context, std::vector<FutureSetPtr> & sets_to_prepare, bool atomic = false) const;
 
-    ColumnPtr tryExecuteConditionByAtoms(const Block & block) const;
+    /// Returns a mask per stored value, or `nullptr` if the index cannot rule out any granules.
+    ColumnPtr evaluateCondition(const Block & block) const;
 
     /// The atoms of `actions` and the mask operators over them, built on the first failure of `actions`.
     struct AtomActions
     {
         struct Atom
         {
-            ExpressionActionsPtr actions; /// nullptr: never run again, reads as unknown.
+            /// A null pointer marks an atom that cannot be evaluated twice. Its mask is unknown.
+            ExpressionActionsPtr actions;
             String name;
             DataTypePtr type;
         };
