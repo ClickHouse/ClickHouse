@@ -7,6 +7,8 @@
 SET s3_truncate_on_insert = 1, azure_truncate_on_insert = 1;
 -- With parallel replicas `s3` and `azureBlobStorage` are read through their `-Cluster` storage, which rejects PREWHERE.
 SET parallel_replicas_for_cluster_engines = 0;
+-- `s != ''` and `length(s)` must read `s`, not only its sizes `s.size`.
+SET optimize_functions_to_subcolumns = 0;
 
 INSERT INTO FUNCTION s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet', format = Parquet,
     structure = 'id UInt64, s String, u String, w UInt32, n Nullable(String), lc LowCardinality(String), arr Array(UInt32), t Tuple(a UInt32, b String), f UInt8')

@@ -10,6 +10,10 @@
     needs the strings, so it must not change.
 -->
 <test>
+    <settings>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
     <fill_query><![CDATA[
         INSERT INTO FUNCTION file('test_parquet_string_sizes.parquet', Parquet)
         SELECT

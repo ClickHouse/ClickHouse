@@ -217,6 +217,19 @@ DROP TABLE t_merge;
 DROP TABLE t_file;
 EOF
 
+# The statistics kept for a column named `s.size` do not describe the sizes of `s`.
+FILE="${CLICKHOUSE_DATABASE}_05331_kept.parquet"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('${FILE}', Parquet) SELECT 'abcdefgh' AS s, 5::UInt64 AS \`s.size\` FROM numbers(10)"
+# The metadata of a file is cached only if it has not been modified for a few seconds.
+touch -d '1 minute ago' "${USER_FILES_PATH}/${FILE}"
+${CLICKHOUSE_CLIENT} --query "
+${SETTINGS}
+SET use_parquet_metadata_cache = 1, input_format_parquet_filter_push_down = 1, use_query_condition_cache = 0;
+SELECT '-- kept statistics';
+SELECT count() FROM file('${FILE}', Parquet, '\`s.size\` UInt64') WHERE \`s.size\` > 6;
+SELECT count() FROM file('${FILE}', Parquet, 's String') WHERE length(s) > 6;
+"
+
 # S3 and URL go through the object storage and URL sources.
 S3_PATH="http://localhost:11111/test/${CLICKHOUSE_DATABASE}_05331/data.parquet"
 ${CLICKHOUSE_CLIENT} --query "

@@ -4,6 +4,8 @@
 -- A file() / url() read with a PREWHERE does not return the columns that only the PREWHERE uses.
 
 SET engine_file_truncate_on_insert = 1, s3_truncate_on_insert = 1;
+-- `s != ''` must read `s`, not only its sizes `s.size`.
+SET optimize_functions_to_subcolumns = 0;
 
 INSERT INTO FUNCTION file(currentDatabase() || '_05327.parquet', Parquet,
     'id UInt64, s String, u String, w UInt32, n Nullable(String), lc LowCardinality(String), arr Array(UInt32), t Tuple(a UInt32, b String), f UInt8')
