@@ -2040,7 +2040,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// AggregatingStep, where GROUP BY likewise never empties a non-empty group.
         /// `step_changes_the_number_of_rows = true`: LIMIT BY drops rows, so
         /// non-deterministic key predicates must NOT be pushed.
-        const auto & keys = limit_by->getColumns();
+        const auto keys = limit_by->getColumns();
         if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
