@@ -12,6 +12,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -71,7 +72,11 @@ namespace ErrorCodes
 namespace VirtualColumnUtils
 {
 
-static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered)
+static bool buildSetsForDagImpl(
+    const ActionsDAG & dag,
+    const ContextPtr & context,
+    bool ordered,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits = {})
 {
     bool all_sets_are_ready = true;
 
@@ -90,7 +95,7 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
                         if (ordered)
                             set_from_subquery->buildOrderedSetInplace(context);
                         else
-                            set_from_subquery->buildSetInplace(context);
+                            set_from_subquery->buildSetInplace(context, keep_set_elements_within_limits);
                     }
 
                     /// The set can stay unbuilt: an in-place build is a no-op once the subquery plan has been
@@ -106,9 +111,10 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
     return all_sets_are_ready;
 }
 
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context)
+bool buildSetsForDAG(
+    const ActionsDAG & dag, const ContextPtr & context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    return buildSetsForDagImpl(dag, context, /* ordered = */ false);
+    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_set_elements_within_limits);
 }
 
 void buildSetsForDAGExcludingGlobalIn(const ActionsDAG & dag, const ContextPtr & context)
@@ -172,9 +178,23 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
     buildSetsForDagImpl(dag, context, /* ordered = */ false);
 }
 
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context)
+ExpressionActionsPtr
+buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    buildSetsForDAG(dag, context);
+    if (!buildSetsForDAG(dag, context, keep_set_elements_within_limits))
+    {
+        /// In the `break` mode the time limit stops the build before the set is created, and `in` would throw on it.
+        /// The query is over then, so nothing has to be read.
+        /// `checkTimeLimit` throws in the `throw` mode and for `KILL QUERY`.
+        auto query_status = context->getProcessListElementSafe();
+        if (query_status && !query_status->checkTimeLimit())
+        {
+            auto type = make_intrusive<DataTypeUInt8>();
+            ActionsDAG always_false;
+            always_false.getOutputs().push_back(&always_false.addColumn(type->createColumnConst(1, 0u), type, "__time_limit_exceeded"));
+            dag = std::move(always_false);
+        }
+    }
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
 }
 
@@ -243,7 +263,7 @@ static bool isReaderOnlyVirtualColumn(const String & name)
 
 std::string_view findHivePartitioningInPath(const String & path)
 {
-    auto key_values = HivePartitioningUtils::parseHivePartitioningKeysAndValues(path);
+    auto key_values = HivePartitioningUtils::parseHivePartitioningForQueue(path);
 
     if (key_values.empty())
         return std::string_view();
