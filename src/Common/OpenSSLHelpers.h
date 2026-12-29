@@ -1,9 +1,13 @@
 #pragma once
 
-#include "config.h"
-
 #include <Common/Exception.h>
 #include <Common/NoDumpAllocator.h>
+#include <base/types.h>
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/stack.h>
+#include <openssl/x509.h>
+#include <span>
 
 namespace DB
 {
@@ -18,21 +22,6 @@ struct TLSConnectionParameters
     /// Empty if no group was used, for example with a key exchange that is not based on (EC)DHE.
     String group;
 };
-
-}
-
-#if USE_SSL
-
-#include <base/types.h>
-#include <openssl/evp.h>
-#include <openssl/kdf.h>
-#include <openssl/stack.h>
-#include <openssl/x509.h>
-#include <span>
-
-
-namespace DB
-{
 
 struct X509ExtensionStackDeleter
 {
@@ -104,4 +93,3 @@ String getOpenSSLErrors();
 TLSConnectionParameters getTLSConnectionParameters(SSL * ssl);
 
 }
-#endif

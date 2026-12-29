@@ -1828,7 +1828,7 @@ InputOrder buildInputOrderInfo(
     if (!reading_node)
         return {};
 
-    const auto & keys = distinct.getColumnNames();
+    const auto keys = distinct.getColumnNames();
     const auto & header = *distinct.getInputHeaders().front();
     size_t limit = 0;
 
@@ -1938,7 +1938,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
     if (!reading_node)
         return {};
 
-    const auto & keys = limit_by.getColumns();
+    const auto keys = limit_by.getColumns();
     size_t limit = 0;
 
     std::optional<ActionsDAG> dag;
@@ -2624,7 +2624,7 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
 
     auto order_info = buildInputOrderInfo(*distinct, *node.children.front(), optimization_settings, canStopReadingEarly(stack));
     if (order_info.input_order)
-        distinct->applyOrder(std::move(order_info.sort_description));
+        distinct->applyOrder(order_info.sort_description);
 }
 
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
@@ -2644,7 +2644,7 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     /// key not covered by the prefix would be dropped from grouping.
     auto sort_prefix
         = getCollationAwareSortPrefixInColumns(order_info.sort_description, limit_by->getColumns(), *limit_by->getInputHeaders().front());
-    if (sort_prefix.size() != limit_by->getColumns().size())
+    if (sort_prefix.size() != limit_by->getColumnPositions().size())
         return;
 
     limit_by->applyOrder(sort_prefix);

@@ -9,9 +9,6 @@
 #include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
-#include "config.h"
-
-#if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
@@ -20,7 +17,6 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#endif
 
 #include <algorithm>
 #include <bit>
@@ -40,7 +36,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_CONNECT_RABBITMQ;
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
@@ -262,7 +257,6 @@ void enableKeepAlive(Poco::Net::StreamSocket & socket)
 #endif
 }
 
-#if USE_SSL
 X509Certificate::List readCertificates(const String & pem, const char * setting)
 {
     try
@@ -333,7 +327,6 @@ Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
     loadPEMContents(context->sslContext(), tls);
     return context;
 }
-#endif
 
 String formatReply(Reader & reader)
 {
@@ -479,9 +472,8 @@ void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer &
 }
 
 
-void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
+void validateTLSSettings(const TLSSettings & tls)
 {
-#if USE_SSL
     try
     {
         makeTLSContext(tls);
@@ -490,9 +482,6 @@ void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot load the TLS certificates of RabbitMQ: {}", e.displayText());
     }
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to RabbitMQ are disabled, because ClickHouse was built without SSL support");
-#endif
 }
 
 
@@ -658,25 +647,19 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
 {
     try
     {
-#if USE_SSL
         Poco::Net::Context::Ptr tls_context;
         if (settings.address.secure)
             tls_context = makeTLSContext(settings.tls);
-#endif
 
         auto make_socket = [&]() -> std::unique_ptr<Poco::Net::StreamSocket>
         {
             if (settings.address.secure)
             {
-#if USE_SSL
                 auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(tls_context);
                 secure_socket->setPeerHostName(settings.address.host);
                 /// The handshake is done explicitly after connecting.
                 secure_socket->setLazyHandshake(true);
                 return secure_socket;
-#else
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to RabbitMQ are disabled, because ClickHouse was built without SSL support");
-#endif
             }
             return std::make_unique<Poco::Net::StreamSocket>();
         };
@@ -705,7 +688,6 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
         socket->setSendTimeout(settings.request_timeout);
         socket->setNoDelay(true);
 
-#if USE_SSL
         if (auto * secure_socket = dynamic_cast<Poco::Net::SecureStreamSocket *>(socket.get()))
         {
             /// The handshake is bounded by the socket timeouts. Everything after it waits with `poll` against deadlines.
@@ -721,7 +703,6 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
                 secure_socket->verifyPeerCertificate();
             }
         }
-#endif
         socket->setBlocking(false);
 
         handshake();
@@ -827,10 +808,8 @@ void Connection::flushOutput()
 
         /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
-#if USE_SSL
         if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
-#endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
         if (remaining <= 0 || !socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
         {
@@ -863,10 +842,8 @@ bool Connection::waitForInput(Clock::time_point deadline)
 
         /// Would block: nothing complete has arrived yet (with TLS, possibly a part of a record).
         int mode = Poco::Net::Socket::SELECT_READ;
-#if USE_SSL
         if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE)
             mode = Poco::Net::Socket::SELECT_WRITE;
-#endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
         if (remaining <= 0 || !socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
             return false;
