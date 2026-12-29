@@ -72,7 +72,7 @@ struct ZkNodeCache
     bool changed;
 
     ZkNodeCache() : exists(true), changed(false) { }
-    ZkNodeCache(String path_, bool exists_) : path(path_), exists(exists_), changed(false) { }
+    ZkNodeCache(String path_, bool exists_) : path(std::move(path_)), exists(exists_), changed(false) { }
 
     void insert(const std::vector<String> & nodes, zkutil::ZooKeeperPtr zookeeper, const String & value_to_set, size_t index)
     {
@@ -135,7 +135,7 @@ class ZooKeeperSink final : public SinkToStorage
 
 public:
     ZooKeeperSink(SharedHeader header, ContextPtr context_)
-        : SinkToStorage(header), context(context_)
+        : SinkToStorage(std::move(header)), context(context_)
     {}
 
     String getName() const override { return "ZooKeeperSink"; }
@@ -261,7 +261,7 @@ public:
         SharedHeader header_,
         UInt64 max_block_size_,
         ContextPtr context_)
-        : ISource(header_)
+        : ISource(std::move(header_))
         , max_block_size(max_block_size_)
         , name(std::move(zookeeper_name_))
         , paths(std::move(paths_))
@@ -793,22 +793,37 @@ Chunk SystemZooKeeperSource::generate()
             const Coordination::Stat & stat = res.stat;
 
             size_t col_num = 0;
-            res_columns[col_num++]->insert(get_task.node);
-            res_columns[col_num++]->insert(res.data);
-            res_columns[col_num++]->insert(name);
-            res_columns[col_num++]->insert(stat.czxid);
-            res_columns[col_num++]->insert(stat.mzxid);
-            res_columns[col_num++]->insert(UInt64(stat.ctime / 1000));
-            res_columns[col_num++]->insert(UInt64(stat.mtime / 1000));
-            res_columns[col_num++]->insert(stat.version);
-            res_columns[col_num++]->insert(stat.cversion);
-            res_columns[col_num++]->insert(stat.aversion);
-            res_columns[col_num++]->insert(stat.ephemeralOwner);
-            res_columns[col_num++]->insert(stat.dataLength);
-            res_columns[col_num++]->insert(stat.numChildren);
-            res_columns[col_num++]->insert(stat.pzxid);
-            res_columns[col_num++]->insert(
+            res_columns[col_num]->insert(get_task.node);
+            ++col_num;
+            res_columns[col_num]->insert(res.data);
+            ++col_num;
+            res_columns[col_num]->insert(name);
+            ++col_num;
+            res_columns[col_num]->insert(stat.czxid);
+            ++col_num;
+            res_columns[col_num]->insert(stat.mzxid);
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(stat.ctime / 1000));
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(stat.mtime / 1000));
+            ++col_num;
+            res_columns[col_num]->insert(stat.version);
+            ++col_num;
+            res_columns[col_num]->insert(stat.cversion);
+            ++col_num;
+            res_columns[col_num]->insert(stat.aversion);
+            ++col_num;
+            res_columns[col_num]->insert(stat.ephemeralOwner);
+            ++col_num;
+            res_columns[col_num]->insert(stat.dataLength);
+            ++col_num;
+            res_columns[col_num]->insert(stat.numChildren);
+            ++col_num;
+            res_columns[col_num]->insert(stat.pzxid);
+            ++col_num;
+            res_columns[col_num]->insert(
                 list_task.path); /// This is the original path. In order to process the request, condition in WHERE should be triggered.
+            ++col_num;
 
             ++row_count;
 

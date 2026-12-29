@@ -4,6 +4,7 @@
 #include <base/unaligned.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/transformEndianness.h>
 
 #include <algorithm>
 #include <bit>
@@ -361,6 +362,10 @@ struct ALPDecoder : public PageDecoder
                 memcpy(out, vector_buffer.data() + offset_in_vector, n * sizeof(T));
             }
 
+            if constexpr (std::endian::native == std::endian::big)
+                for (size_t i = 0; i < n; ++i)
+                    transformEndianness<std::endian::little>(out[i]);
+
             out += n;
             value_idx += n;
             num_values -= n;
@@ -616,9 +621,11 @@ private:
                 best_size = size;
                 without_improvement = 0;
             }
-            else if (++without_improvement == MAX_CANDIDATES_WITHOUT_IMPROVEMENT)
+            else
             {
-                break;
+                ++without_improvement;
+                if (without_improvement == MAX_CANDIDATES_WITHOUT_IMPROVEMENT)
+                    break;
             }
         }
         return best;
@@ -755,8 +762,18 @@ void ALPEncoder<T>::flush(PODArray<char> & out)
     else
     {
         last_page_encoding = parq::Encoding::PLAIN;
-        const char * data = reinterpret_cast<const char *>(values.data());
-        out.insert(data, data + values.size() * sizeof(T));
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            const char * data = reinterpret_cast<const char *>(values.data());
+            out.insert(data, data + values.size() * sizeof(T));
+        }
+        else
+        {
+            const size_t offset = out.size();
+            out.resize(offset + values.size() * sizeof(T));
+            for (size_t i = 0; i < values.size(); ++i)
+                unalignedStoreLittleEndian<T>(out.data() + offset + i * sizeof(T), values[i]);
+        }
     }
     values.clear();
 }
