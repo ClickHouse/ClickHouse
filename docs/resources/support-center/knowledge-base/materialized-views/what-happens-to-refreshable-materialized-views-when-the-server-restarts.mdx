@@ -14,9 +14,9 @@ A restart does not force every refreshable materialized view to refresh. A view 
 
 Refreshes are coordinated through ClickHouse Keeper for a view in a [`Replicated`](/reference/engines/database-engines/replicated) database. In ClickHouse Cloud, the same is true for a [`Shared`](/cloud/reference/shared-catalog) database. An `APPEND`-family view in either Cloud database can opt out of coordination with `SETTINGS all_replicas = 1`; on an open-source ClickHouse server, only a `Replicated` database has this coordination.
 
-A view without Keeper coordination can save its schedule on the database disk. For example, a view in an `Atomic` database with a `MergeTree` target reloads its last refresh state at startup. If a refresh fell due during downtime, the view can refresh immediately.
+Starting in ClickHouse 26.12, a view without Keeper coordination can save its schedule on the database disk. For example, a view in an `Atomic` database with a `MergeTree` target reloads its last refresh state at startup. If a refresh fell due during downtime, the view can refresh immediately.
 
-Before local schedule persistence was introduced, uncoordinated views kept their schedule only in memory. On the first restart after upgrading, there is no saved state from the previous version, so these views can still refresh together. Subsequent restarts use the saved schedule.
+Before 26.12, uncoordinated views keep their schedule only in memory and can refresh together on every restart. When you upgrade from an earlier version to 26.12 or later, these views can still refresh together on the first restart. Once a view saves its schedule, it uses that schedule on subsequent restarts.
 
 Some views still cannot save their schedule, for example when the target keeps data only in memory, the view has no UUID, or the database disk is read-only. These views can become overdue after every restart. `RANDOMIZE FOR` does not spread out refreshes that are already overdue.
 
