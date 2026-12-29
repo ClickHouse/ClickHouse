@@ -43,7 +43,7 @@ SELECT
     countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')
 );
 
 SELECT
@@ -52,7 +52,7 @@ SELECT
     countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')
 );
 
 SELECT
@@ -61,7 +61,7 @@ SELECT
     countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, return_columns = 'id_samples')
 );
 
 SELECT
@@ -70,72 +70,72 @@ SELECT
     countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, return_columns = 'id_samples')
 );
 
 SELECT '-- no such condition if `optimize_move_to_prewhere` is set, and for the samples table';
 SELECT count() FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')
     SETTINGS optimize_move_to_prewhere = 1
 ) WHERE explain ILIKE '%Prewhere filter column:%NOT IN%';
 
 SELECT count() FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')
     SETTINGS optimize_move_to_prewhere = 0
 ) WHERE explain ILIKE '%Prewhere filter column:%NOT IN%';
 
 SELECT count() FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')
     SETTINGS time_series_prefer_recent_samples_table = 0
 ) WHERE explain ILIKE '%Prewhere filter column:%NOT IN%';
 
 SELECT '-- the same samples as in the samples table';
-SELECT 'ts, whole bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, samples at both bounds', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, inside one bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, several buckets', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, only min_time', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999950, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999950, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, no samples in the range', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, no time series', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, whole bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, samples at both bounds', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, inside one bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, several buckets', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, only min_time', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999950, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999950, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, no samples in the range', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, no time series', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
 
-SELECT 'ts_v12, whole bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, samples at both bounds', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, inside one bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, several buckets', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, only min_time', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999950, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999950, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, no samples in the range', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, no time series', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, whole bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800.001, max_time = 1700000100, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, samples at both bounds', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999800, max_time = 1700000100, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, inside one bucket', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999900, max_time = 1700000000, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, several buckets', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999500, max_time = 1700000100.001, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, only min_time', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999950, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999950, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, no samples in the range', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'm', min_time = 1700001000, max_time = 1700002000, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, no time series', (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_v12, 'unknown', min_time = 1699999500, max_time = 1700000200, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
 
 SELECT '-- the row of the bucket matches the range by min_time and max_time, but has no samples in it';
-SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1700000000, max_time = 1700000050, return_columns = 'samples');
-SELECT count() FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1700000000, max_time = 1700000050, return_columns = 'samples');
+SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1700000000, max_time = 1700000050, return_columns = 'id_samples');
+SELECT count() FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1700000000, max_time = 1700000050, return_columns = 'id_samples');
 
 SELECT '-- histograms';
-SELECT 'ts, histograms', (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'histograms')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts, samples_and_histograms', (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'samples_and_histograms')) AS recent,
-    recent = (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'samples_and_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, histograms', (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'histograms')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
-SELECT 'ts_v12, samples_and_histograms', (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'samples_and_histograms')) AS recent,
-    recent = (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'samples_and_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, histograms', (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_histograms')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts, samples_and_histograms', (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_samples_histograms')) AS recent,
+    recent = (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_samples_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, histograms', (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_histograms')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT 'ts_v12, samples_and_histograms', (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_samples_histograms')) AS recent,
+    recent = (SELECT (arraySort(groupArrayArray(arrayMap(h -> h.count_int, histograms))), arraySort(groupArrayArray(arrayMap(s -> s.2, samples)))) FROM timeSeriesSelector(ts_v12, 'm{env="prod"}', min_time = 1699999900, max_time = 1700000100, return_columns = 'id_samples_histograms') SETTINGS time_series_prefer_recent_samples_table = 0);
 
 -- A range without min_time is in the TTL only if the TTL covers the minimum of the timestamp type.
 CREATE TABLE ts_uint32 (samples Array(Tuple(UInt32, Float64))) ENGINE = TimeSeries
@@ -149,18 +149,18 @@ SELECT
     countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'id_samples')
 );
-SELECT (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
 
 SELECT countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples, countIf(explain ILIKE '%Prewhere filter column:%NOT IN%') AS one_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
-    SELECT * FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'samples')
+    SELECT * FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'id_samples')
 );
-SELECT (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'samples')) AS recent,
-    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
+SELECT (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'id_samples')) AS recent,
+    recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'id_samples') SETTINGS time_series_prefer_recent_samples_table = 0);
 
 DROP TABLE ts;
 DROP TABLE ts_v12;
