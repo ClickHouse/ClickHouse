@@ -778,6 +778,14 @@ void refreshDefaultCluster(
         || port != getEffectiveConfigValue(extra_args, config_file, "tcp_port"))
         return;
 
+    /// `incl` is substituted after `config.d` is merged, and an element loses it when a file of `config.d` gives it a child:
+    /// the secret would replace the included clusters, or stop their updates.
+    if (config.has("include_from"))
+    {
+        std::cerr << "docker-init: the configuration has a file with substitutions, leaving the 'default' cluster as is\n";
+        return;
+    }
+
     const fs::path dir = fs::path(default_cluster_xml).parent_path();
     fs::create_directories(dir, ec);
     if (ec || access(dir.c_str(), W_OK) != 0)

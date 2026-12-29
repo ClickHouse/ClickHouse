@@ -1,8 +1,8 @@
 #!/bin/bash
 # The stock `default` cluster connects to its replica as `default` without a password. With CLICKHOUSE_PASSWORD
 # or a CLICKHOUSE_USER other than `default` the entrypoint replaces that user, so it gives the cluster a random secret
-# instead, also when the configuration is persisted. A cluster with its own credentials or with other shards is left
-# as configured.
+# instead, also when the configuration is persisted. A cluster with its own credentials, with other shards or in a
+# configuration with an include file is left as configured.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -93,6 +93,13 @@ stop
 password=p
 start "-v $dir/two-shards.xml:/etc/clickhouse-server/config.d/two-shards.xml:ro -e CLICKHOUSE_PASSWORD=$password"
 [ "$(docker exec "$cid" clickhouse-client --user "$user" --password "$password" --query "SELECT count() FROM system.clusters WHERE cluster = 'default'")" = 2 ]
+[ -z "$(clusterSecret)" ]
+stop
+
+# The clusters come from an include, which a secret merged into them would replace.
+password=p
+start "-v $dir/clusters.xml:/etc/clickhouse-server/config.d/clusters.xml:ro -e CLICKHOUSE_PASSWORD=$password"
+[ "$(docker exec "$cid" clickhouse-client --user "$user" --password "$password" --query "SELECT arraySort(groupArray((cluster, host_name))) FROM system.clusters")" = "[('default','localhost'),('production','192.0.2.1')]" ]
 [ -z "$(clusterSecret)" ]
 stop
 
