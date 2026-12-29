@@ -5591,6 +5591,11 @@ void MergeTreeData::waitForOutdatedPartsToBeLoaded() const TSA_NO_THREAD_SAFETY_
             return outdated_data_parts_loading_finished || outdated_data_parts_loading_canceled;
         });
 
+        /// A read-only table loads no parts, and the caller must not continue without them.
+        if (!done && !areBackgroundWorkersEnabled())
+            throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY,
+                "The table became read-only before its outdated data parts were loaded");
+
         if (query_status)
         {
             lock.unlock();
