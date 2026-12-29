@@ -12211,7 +12211,9 @@ Makes `hash`, `parallel_hash` and `grace_hash` joins on several integer keys fas
 
 It applies when the keys take more than 64 bits by their types, and the values that occur in the right table need at most 63 bits. A key needs the bits of the difference between its largest and its smallest value. For example, two `Int64` keys with values from 1 to 1,000,000 need 20 bits each.
 
-Because the hash table is smaller, a join reaches `max_bytes_in_join` and `max_bytes_before_external_join` later.
+While the join reads the right table, it estimates the size of the hash table with the original keys. So the join can still reach `max_bytes_in_join` or `max_bytes_before_external_join` when the table with packed keys would fit.
+
+The keys are not packed when the join starts to fill the hash table before it has read the whole right table. This happens when the keys repeat many times, or when the join gets close to `max_rows_in_join` or `max_bytes_in_join`.
 
 The setting does not apply to `ASOF` joins, to joins with `OR`, to `LowCardinality` keys of the right table, to tables with the `Join` engine, or to `joinGet`.
 

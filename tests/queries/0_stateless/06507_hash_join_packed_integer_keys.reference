@@ -109,44 +109,53 @@ no right row is not packed	294	9212959624181405161
 63 and 0 bits	[(-4611686018427387904,5,-4611686018427387904,5),(4611686018427387903,5,4611686018427387903,5)]
 all values of Int64 are not packed	[(-9223372036854775808,5,-9223372036854775808,5),(9223372036854775807,5,9223372036854775807,5)]
 all values of Int64 are not packed	[(-9223372036854775808,5,-9223372036854775808,5),(9223372036854775807,5,9223372036854775807,5)]
+-- the last round is planned for the packed table
+4924	4289197122270564104
+4924	4289197122270564104
 -- Bloom filter that the join builds from its table
 10000	8963726892815455569
 10000	8963726892815455569
--- queries, and how many of them packed the keys and built a Bloom filter
-63 and 0 bits 0	1	0	0
-63 and 0 bits 1	1	1	0
-63 bits 0	1	0	0
-63 bits 1	1	1	0
-64 bits are not packed 0	1	0	0
-64 bits are not packed 1	1	0	0
-ASOF is not packed 0	1	0	0
-ASOF is not packed 1	1	0	0
-Bloom filter 0	1	0	1
-Bloom filter 1	1	1	1
-Decimal64 is not packed 0	2	0	0
-Decimal64 is not packed 1	2	0	0
-Enum8 and Date 0	2	0	0
-Enum8 and Date 1	2	2	0
-Join engine is not packed 1	1	0	0
-LowCardinality on both sides is not packed 0	2	0	0
-LowCardinality on both sides is not packed 1	2	0	0
-LowCardinality on the left side 0	2	0	0
-LowCardinality on the left side 1	2	2	0
-Nullable 0	2	0	0
-Nullable 1	2	2	0
-Nullable on one side 0	2	0	0
-Nullable on one side 1	2	2	0
-ON condition 0	2	0	0
-ON condition 1	2	2	0
-OR is not packed 0	2	0	0
-OR is not packed 1	2	0	0
-all NULL is not packed 0	2	0	0
-all NULL is not packed 1	2	0	0
-all values of Int64 are not packed 0	1	0	0
-all values of Int64 are not packed 1	1	0	0
-kinds 0	26	0	0
-kinds 1	26	26	0
-no right row is not packed 0	1	0	0
-no right row is not packed 1	1	0	0
-three keys 0	2	0	0
-three keys 1	2	2	0
+10000	8963726892815455569
+10000	8963726892815455569
+-- queries, and how many of them packed the keys, built a Bloom filter, rejected left rows by it, and switched to grace_hash
+63 and 0 bits 0	1	0	0	0	0
+63 and 0 bits 1	1	1	0	0	0
+63 bits 0	1	0	0	0	0
+63 bits 1	1	1	0	0	0
+64 bits are not packed 0	1	0	0	0	0
+64 bits are not packed 1	1	0	0	0	0
+ASOF is not packed 0	1	0	0	0	0
+ASOF is not packed 1	1	0	0	0	0
+Bloom filter 0	1	0	1	1	0
+Bloom filter 1	1	1	1	1	0
+Bloom filter, second key 0	1	0	1	1	0
+Bloom filter, second key 1	1	1	1	1	0
+Decimal64 is not packed 0	2	0	0	0	0
+Decimal64 is not packed 1	2	0	0	0	0
+Enum8 and Date 0	2	0	0	0	0
+Enum8 and Date 1	2	2	0	0	0
+Join engine is not packed 1	1	0	0	0	0
+LowCardinality on both sides is not packed 0	2	0	0	0	0
+LowCardinality on both sides is not packed 1	2	0	0	0	0
+LowCardinality on the left side 0	2	0	0	0	0
+LowCardinality on the left side 1	2	2	0	0	0
+Nullable 0	2	0	0	0	0
+Nullable 1	2	2	0	0	0
+Nullable on one side 0	2	0	0	0	0
+Nullable on one side 1	2	2	0	0	0
+ON condition 0	2	0	0	0	0
+ON condition 1	2	2	0	0	0
+OR is not packed 0	2	0	0	0	0
+OR is not packed 1	2	0	0	0	0
+all NULL is not packed 0	2	0	0	0	0
+all NULL is not packed 1	2	0	0	0	0
+all values of Int64 are not packed 0	1	0	0	0	0
+all values of Int64 are not packed 1	1	0	0	0	0
+kinds 0	26	0	0	0	0
+kinds 1	26	26	0	0	0
+last round 0	1	0	0	0	1
+last round 1	1	1	0	0	0
+no right row is not packed 0	1	0	0	0	0
+no right row is not packed 1	1	0	0	0	0
+three keys 0	2	0	0	0	0
+three keys 1	2	2	0	0	0

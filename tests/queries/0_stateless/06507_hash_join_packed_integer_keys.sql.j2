@@ -103,22 +103,34 @@ SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ p
 {% endfor -%}
 {% endfor %}
 
+SELECT '-- the last round is planned for the packed table';
+-- The stored right rows and a table of original keys do not fit in the limit, with packed keys they do.
+{% for packed in [0, 1] -%}
+SELECT count(), sum(cityHash64(l.a, l.b, l.c)) FROM (SELECT toInt64(number * 13) AS a, a AS b, toUInt64(a) AS c FROM numbers(5000)) AS l
+INNER JOIN (SELECT toInt64(number) AS a, a AS b, number AS c FROM numbers(64000)) AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 65536, max_bytes_before_external_join = 5000000, enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'last round {{ packed }}';
+{% endfor %}
+
 SELECT '-- Bloom filter that the join builds from its table';
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_bloom_filter_bytes = 4096, join_runtime_filter_size_from_hash_table_stats = 0, max_block_size = 8192;
-CREATE TABLE l_bloom (a Int64, b Int32) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
-INSERT INTO l_bloom SELECT ((number * 7919) % 2000000) * 1013 - 1000000000 AS a_, a_ % 1000 FROM numbers(2000000);
-CREATE TABLE r_bloom (a Int64, b Int32, v UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO r_bloom SELECT (number - 10000) * 1013 - 1000000000 AS a_, a_ % 1000, number FROM numbers(20000);
+-- `b` has so few values that its filter is an exact set, which rejects no row. So the join builds the Bloom filter of the other key.
+CREATE TABLE l_bloom (a Int64, b Int64, c Int32) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO l_bloom SELECT ((number * 7919) % 2000000) * 1013 - 1000000000 AS a_, positiveModulo(a_, 100), intDiv(a_, 7) FROM numbers(2000000);
+CREATE TABLE r_bloom (a Int64, b Int64, c Int32, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO r_bloom SELECT (number - 10000) * 1013 - 1000000000 AS a_, positiveModulo(a_, 100), intDiv(a_, 7), number FROM numbers(20000);
 
 {% for packed in [0, 1] -%}
 SELECT count(), sum(cityHash64(l.a, r.v)) FROM l_bloom AS l INNER JOIN r_bloom AS r ON l.a = r.a AND l.b = r.b
 SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'Bloom filter {{ packed }}';
+SELECT count(), sum(cityHash64(l.a, r.v)) FROM l_bloom AS l INNER JOIN r_bloom AS r ON l.b = r.b AND l.c = r.c
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'Bloom filter, second key {{ packed }}';
 {% endfor %}
 
-SELECT '-- queries, and how many of them packed the keys and built a Bloom filter';
+SELECT '-- queries, and how many of them packed the keys, built a Bloom filter, rejected left rows by it, and switched to grace_hash';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, count(), countIf(ProfileEvents['JoinPackedIntegerKeyTables'] > 0), countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] > 0)
+SELECT log_comment, count(), countIf(ProfileEvents['JoinPackedIntegerKeyTables'] > 0), countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] > 0),
+    countIf(ProfileEvents['RuntimeFilterRowsPassed'] < ProfileEvents['RuntimeFilterRowsChecked']), countIf(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE '% _'
 GROUP BY log_comment

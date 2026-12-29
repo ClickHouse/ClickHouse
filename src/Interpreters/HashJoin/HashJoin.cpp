@@ -3121,7 +3121,7 @@ void HashJoin::insertStorageJoinBlock(const Block & block)
 
 void HashJoin::tryPackIntegerKeys()
 {
-    const auto & state = *delayed;
+    auto & state = *delayed;
     if (!state.tracks_key_ranges || state.waiting.empty() || state.rows_taken.load(std::memory_order_relaxed))
         return;
 
@@ -3145,6 +3145,8 @@ void HashJoin::tryPackIntegerKeys()
     /// A cell of the packed table is smaller, and an empty table has the same number of cells for each key type.
     chassert(table.bufferBytes() <= bytes_before);
     data->releaseBytes(bytes_before - table.bufferBytes());
+    /// The cached plan has the cell size of the replaced table.
+    state.rows_at_refresh.store(0, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::JoinPackedIntegerKeyTables);
 }
 
