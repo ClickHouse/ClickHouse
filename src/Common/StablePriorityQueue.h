@@ -21,7 +21,8 @@ public:
     template <typename... Args>
     void emplace(Args &&... args)
     {
-        heap.push_back(Entry{T(std::forward<Args>(args)...), next_sequence_number++});
+        heap.push_back(Entry{T(std::forward<Args>(args)...), next_sequence_number});
+        ++next_sequence_number;
         std::push_heap(heap.begin(), heap.end(), less);
     }
 
