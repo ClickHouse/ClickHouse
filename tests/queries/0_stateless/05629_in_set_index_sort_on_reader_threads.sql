@@ -1,6 +1,6 @@
--- Tags: no-fasttest, no-replicated-database
+-- Tags: no-fasttest, need-query-parameters
 -- Tag no-fasttest: requires `IcebergLocal` (USE_AVRO).
--- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
+-- Tag need-query-parameters: the path of the table contains the database name.
 -- Random settings limits: max_bytes_before_external_set=(0, 0); max_bytes_ratio_before_external_set=(0, 0)
 
 -- The readers of an Iceberg table prune its manifests concurrently, each with its own condition, so such a condition
@@ -8,14 +8,7 @@
 
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
-CREATE TEMPORARY TABLE iceberg_path AS
-WITH if(changed, trimBoth(value), 'user_files/') AS user_files_path
-SELECT concat(
-    if(startsWith(user_files_path, '/'), '', (SELECT path FROM system.disks WHERE name = 'default')),
-    user_files_path, '/', currentDatabase(), '/05629_in_set_index_sort_on_reader_threads/') AS path
-FROM system.server_settings WHERE name = 'user_files_path';
-
-CREATE TABLE t (k Int64, v Int64) ENGINE = IcebergLocal((SELECT path FROM iceberg_path), 'Parquet');
+CREATE TABLE t (k Int64, v Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/t/', 'Parquet');
 -- One manifest per insert. The set matches every row of the first four files and none of the last, which the pruning skips.
 INSERT INTO t SELECT number, number % 2 FROM numbers(1000);
 INSERT INTO t SELECT number + 1000, number % 2 FROM numbers(1000);
