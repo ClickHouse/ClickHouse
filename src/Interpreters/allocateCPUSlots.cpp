@@ -95,6 +95,7 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
             .preemption_timeout = std::chrono::milliseconds(blocking ? query_context->getCPUSlotPreemptionTimeout() : 0),
             .on_preempt = std::move(callbacks.on_preempt),
             .on_resume = std::move(callbacks.on_resume),
+            .on_grant = std::move(callbacks.on_grant),
             .workload = settings[Setting::workload],
             .parking_enabled = query_context->getCPUSlotParking(),
             .trace_cpu_scheduling = settings[Setting::opentelemetry_trace_cpu_scheduling],

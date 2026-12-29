@@ -44,6 +44,10 @@ struct CPULeaseSettings
     /// Callback to be invoked when a thread is resumed
     std::function<void(size_t slot_id)> on_resume;
 
+    /// Callback to be invoked when a granted slot has no thread, so the owner can start one with `tryAcquire`.
+    /// Called under the mutex of the allocation, usually by the scheduler thread: it must not block or call the allocation.
+    std::function<void()> on_grant;
+
     /// For debugging purposes, not used in production
     String workload;
 

@@ -607,6 +607,8 @@ void CPULeaseAllocation::grant()
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 {
+    const bool had_slot_without_thread = granted > 0;
+
     // Cycle is required to deal with noncompeting requests, so the main case is a single iteration here
     do
     {
@@ -622,6 +624,10 @@ void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 
     if (allParked())
         finishSurplusRequests();
+
+    /// Only the first such slot: the owner takes all of them. The mutex is held, so `free` ends all calls.
+    if (settings.on_grant && granted > 0 && !had_slot_without_thread && !shutdown)
+        settings.on_grant();
 }
 
 void CPULeaseAllocation::setMax(SlotCount new_max)
