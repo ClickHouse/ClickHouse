@@ -72,12 +72,8 @@ struct WhatIfScanBudget
     /// a scan does not start at a limit, as its first block would go past it
     [[nodiscard]] bool reachedLimit() const;
 
-    /// the rows or bytes read are over a limit of a scope
-    [[nodiscard]] bool pastLimit() const;
-
-    /// after a block of a scan with `rows_left`: false if a limit stops the scan before it is complete, so a partial scan
-    /// is not passed off as done. A scan that ends exactly at a limit is complete. Past it throw mode raises
-    [[nodiscard]] bool checkScan(bool rows_left) const;
+    /// the reason for the candidate if the scans read more than a limit of a scope, empty if not
+    [[nodiscard]] String passedLimit() const;
 
     /// before a scan of `marks` marks: once the marks of the statement reach `min_marks_to_honor_max_concurrent_queries`,
     /// it takes its slot of `max_concurrent_queries` of the table, as a read does, one time

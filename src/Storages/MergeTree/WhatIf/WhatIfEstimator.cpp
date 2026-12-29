@@ -746,7 +746,7 @@ WhatIfResult estimateHypotheticalObjects(
     };
 
     /// only the candidates whose estimates would scan as the only candidate share the row limit, so count them before the first scan
-    if (settings.empirical)
+    if (settings.empirical && scan_budget.rowsShare() != 0 && hypo_indexes.size() + hypo_projections.size() > 1)
     {
         WhatIfScanBudget counting = scan_budget;
         counting.count_only = true;

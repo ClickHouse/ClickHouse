@@ -20,12 +20,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int TOO_MANY_ROWS;
-    extern const int TOO_MANY_BYTES;
-}
-
 size_t samplingStep(UInt64 rows_to_scan, size_t units, UInt64 budget, UInt64 rows_limit)
 {
     if (rows_limit != 0)
@@ -110,25 +104,19 @@ bool WhatIfScanBudget::reachedLimit() const
     });
 }
 
-bool WhatIfScanBudget::pastLimit() const
-{
-    return std::ranges::any_of(read_limits, [&](const SizeLimits & limits)
-    {
-        return (limits.max_rows && rows_read > limits.max_rows) || (limits.max_bytes && bytes_read > limits.max_bytes);
-    });
-}
-
-bool WhatIfScanBudget::checkScan(bool rows_left) const
+String WhatIfScanBudget::passedLimit() const
 {
     for (const auto & limits : read_limits)
     {
-        const bool past_limit = (limits.max_rows && rows_read > limits.max_rows) || (limits.max_bytes && bytes_read > limits.max_bytes);
-        const char * what = limits.leaf ? "rows or bytes to read on leaf node" : "rows or bytes to read";
-        if (!limits.check(rows_read, bytes_read, what, ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
-            && (past_limit || rows_left))
-            return false;
+        const bool rows = limits.max_rows && rows_read > limits.max_rows;
+        if (rows || (limits.max_bytes && bytes_read > limits.max_bytes))
+            return fmt::format(
+                "The scan read more than max_{}_to_read{} = {}, so its partial result is discarded",
+                rows ? "rows" : "bytes",
+                limits.leaf ? "_leaf" : "",
+                rows ? limits.max_rows : limits.max_bytes);
     }
-    return true;
+    return {};
 }
 
 void WhatIfScanBudget::admitScan(UInt64 marks, const ReadFromMergeTree & read_step)
