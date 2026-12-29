@@ -2,6 +2,8 @@
 
 #if USE_SUBSTRAIT
 
+#include <Columns/ColumnConst.h>
+#include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -25,6 +27,7 @@
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -128,11 +131,23 @@ private:
         auto input = FormatFactory::instance().getInput(
             "ArrowStream", *response, backend_header, context, context->getSettingsRef()[Setting::max_block_size]);
 
+        const auto & plan_header = getPort().getHeader();
         auto converting = ActionsDAG::makeConvertingActions(
             backend_header.getColumnsWithTypeAndName(),
-            getPort().getHeader().getColumnsWithTypeAndName(),
+            materializeBlock(plan_header).getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
             context);
+
+        /// A constant of the plan is an ordinary column in the answer. Its value is taken from the plan.
+        auto & outputs = converting.getOutputs();
+        for (size_t i = 0; i < outputs.size(); ++i)
+        {
+            const auto & column = plan_header.getByPosition(i);
+            if (const auto * constant = typeid_cast<const ColumnConst *>(column.column.get()))
+                outputs[i] = &converting.addColumn(constant->getPtr(), column.type, column.name);
+        }
+        converting.removeUnusedActions(/*allow_remove_inputs=*/false);
+
         auto convert = std::make_shared<ExpressionActions>(std::move(converting), ExpressionActionsSettings(context));
 
         Pipe pipe(std::move(input));
