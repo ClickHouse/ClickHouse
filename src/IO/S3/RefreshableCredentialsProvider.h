@@ -7,10 +7,12 @@
 #include <base/defines.h>
 #include <base/types.h>
 #include <Common/Logger.h>
+#include <Common/MultiVersion.h>
 
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -43,7 +45,7 @@ public:
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
 
-    /// A `SetNeedRefresh` during a fetch is cleared when that fetch succeeds: it refers to the credentials being replaced.
+    /// Marks the current credentials as rejected. If a fetch is running, its new credentials are not marked.
     void SetNeedRefresh() override;
 
     /// For the client refresher of `S3ObjectStorage`: fetches once now, unless another request fetched while this one waited.
@@ -60,40 +62,41 @@ private:
         String message;
     };
 
-    /// What a request does before fetching: uses `use`, throws `failure`, or fetches if neither is set.
-    struct Decision
+    /// One version of the credentials. Only `rejected` changes after the version is published.
+    struct State
     {
-        std::optional<Aws::Auth::AWSCredentials> use;
-        std::optional<Failure> failure;
+        explicit State(Aws::Auth::AWSCredentials credentials_) : credentials(std::move(credentials_)) {}
+
+        const Aws::Auth::AWSCredentials credentials;
+        /// S3 rejected these credentials, so a request must not use them.
+        mutable std::atomic<bool> rejected = false;
+
+        /// Failed attempts in a row to replace these credentials, the last of them, and when the next one may be made.
+        UInt64 failures = 0;
+        std::optional<Failure> last_failure;
+        TimePoint next_attempt_at;
     };
 
-    Decision decide() const TSA_REQUIRES(state_mutex);
+    /// The credentials of `current` if S3 did not reject them. Throws the last failure during the back-off.
+    /// `std::nullopt` means that new credentials have to be fetched.
+    std::optional<Aws::Auth::AWSCredentials> tryGetCredentials(const State & current) const;
 
     /// Calls `fetch` outside of a fiber's cooperative mode, as a helper request.
     std::optional<Aws::Auth::AWSCredentials> callFetch() const;
     /// `callFetch`, with exceptions returned as `failure`, except cancellation, timeout and memory errors, which propagate.
     std::optional<Aws::Auth::AWSCredentials> fetchCredentials(std::optional<Failure> & failure) const;
-    void install(Aws::Auth::AWSCredentials new_credentials) TSA_REQUIRES(state_mutex);
+    void install(Aws::Auth::AWSCredentials new_credentials) TSA_REQUIRES(fetch_mutex);
 
     const FetchFunction fetch;
     const Clock clock;
     const LoggerPtr log;
 
-    /// Held across a fetch, so only one request fetches at a time. Like every `std::mutex`, it is Silk-aware: requests from
-    /// fibers wait for it.
-    std::mutex fetch_mutex;
+    /// Requests read the current version without waiting for a fetch.
+    MultiVersion<State> state;
 
-    /// Never held across a fetch or a log message.
-    mutable std::mutex state_mutex;
-    Aws::Auth::AWSCredentials credentials TSA_GUARDED_BY(state_mutex);
-    /// Set by `SetNeedRefresh` and cleared only by a successful fetch.
-    bool need_refresh TSA_GUARDED_BY(state_mutex) = false;
-    /// Incremented by each successful fetch, so a request that waited for another one's fetch does not fetch again.
-    UInt64 generation TSA_GUARDED_BY(state_mutex) = 0;
-    /// Failed fetches in a row, the last of them, and when the next fetch may be attempted.
-    UInt64 failures TSA_GUARDED_BY(state_mutex) = 0;
-    std::optional<Failure> last_failure TSA_GUARDED_BY(state_mutex);
-    TimePoint next_attempt_at TSA_GUARDED_BY(state_mutex);
+    /// Held across a fetch, so only one request fetches and publishes a version at a time. Like every `std::mutex`, it is
+    /// Silk-aware: requests from fibers wait for it.
+    std::mutex fetch_mutex;
 };
 
 }

@@ -82,18 +82,17 @@ RefreshableCredentialsProvider::RefreshableCredentialsProvider(
     : fetch(std::move(fetch_))
     , clock(std::move(clock_))
     , log(getLogger("RefreshableCredentialsProvider"))
-    , credentials(std::move(initial_credentials))
+    , state(std::make_unique<const State>(std::move(initial_credentials)))
 {
 }
 
-RefreshableCredentialsProvider::Decision RefreshableCredentialsProvider::decide() const
+std::optional<Aws::Auth::AWSCredentials> RefreshableCredentialsProvider::tryGetCredentials(const State & current) const
 {
-    Decision decision;
-    if (!need_refresh)
-        decision.use = credentials;
-    else if (last_failure && clock() < next_attempt_at)
-        decision.failure = last_failure;
-    return decision;
+    if (!current.rejected)
+        return current.credentials;
+    if (current.last_failure && clock() < current.next_attempt_at)
+        throwCannotRefresh(current.last_failure->code, current.last_failure->message);
+    return std::nullopt;
 }
 
 std::optional<Aws::Auth::AWSCredentials> RefreshableCredentialsProvider::callFetch() const
@@ -140,91 +139,58 @@ std::optional<Aws::Auth::AWSCredentials> RefreshableCredentialsProvider::fetchCr
 
 void RefreshableCredentialsProvider::install(Aws::Auth::AWSCredentials new_credentials)
 {
-    credentials = std::move(new_credentials);
-    ++generation;
-    need_refresh = false;
-    failures = 0;
-    last_failure.reset();
+    state.set(std::make_unique<const State>(std::move(new_credentials)));
     ProfileEvents::increment(ProfileEvents::S3RefreshableCredentialsRefreshes);
 }
 
 Aws::Auth::AWSCredentials RefreshableCredentialsProvider::GetAWSCredentials()
 {
-    UInt64 seen_generation = 0;
-    Decision decision;
+    if (auto credentials = tryGetCredentials(*state.get()))
+        return std::move(*credentials);
+
+    std::lock_guard lock(fetch_mutex);
+
+    /// Another request may have fetched, or failed to, while this one waited.
+    const auto current = state.get();
+    if (auto credentials = tryGetCredentials(*current))
+        return std::move(*credentials);
+
+    std::optional<Failure> failure;
+    auto fetched = fetchCredentials(failure);
+    if (!failure)
     {
-        std::lock_guard lock(state_mutex);
-        decision = decide();
-        seen_generation = generation;
+        if (auto reason = getReasonToReject(fetched))
+            failure = Failure{.code = ErrorCodes::S3_ERROR, .message = std::move(*reason)};
     }
 
-    if (!decision.use && !decision.failure)
+    if (failure)
     {
-        std::lock_guard fetch_lock(fetch_mutex);
-        {
-            std::lock_guard lock(state_mutex);
-            /// Another request may have fetched, or failed to, while this one waited.
-            if (generation != seen_generation)
-                return credentials;
-            decision = decide();
-        }
-
-        if (!decision.use && !decision.failure)
-        {
-            std::optional<Failure> failure;
-            auto fetched = fetchCredentials(failure);
-            if (!failure)
-            {
-                if (auto reason = getReasonToReject(fetched))
-                    failure = Failure{.code = ErrorCodes::S3_ERROR, .message = std::move(*reason)};
-            }
-
-            if (failure)
-            {
-                ProfileEvents::increment(ProfileEvents::S3RefreshableCredentialsRefreshFailures);
-                std::lock_guard lock(state_mutex);
-                ++failures;
-                next_attempt_at = clock() + getBackoff(failures);
-                last_failure = failure;
-                decision.failure = std::move(failure);
-            }
-            else
-            {
-                {
-                    std::lock_guard lock(state_mutex);
-                    install(*fetched);
-                }
-                LOG_INFO(log, "Refreshed the temporary S3 credentials that S3 rejected");
-                decision.use = std::move(fetched);
-            }
-        }
+        ProfileEvents::increment(ProfileEvents::S3RefreshableCredentialsRefreshFailures);
+        auto failed = std::make_unique<State>(current->credentials);
+        failed->rejected = true;
+        failed->failures = current->failures + 1;
+        failed->last_failure = failure;
+        failed->next_attempt_at = clock() + getBackoff(failed->failures);
+        state.set(std::move(failed));
+        throwCannotRefresh(failure->code, failure->message);
     }
 
-    if (decision.failure)
-        throwCannotRefresh(decision.failure->code, decision.failure->message);
-    return std::move(*decision.use);
+    install(*fetched);
+    LOG_INFO(log, "Refreshed the temporary S3 credentials that S3 rejected");
+    return std::move(*fetched);
 }
 
 void RefreshableCredentialsProvider::SetNeedRefresh()
 {
-    std::lock_guard lock(state_mutex);
-    need_refresh = true;
+    state.get()->rejected = true;
 }
 
 void RefreshableCredentialsProvider::refreshNow()
 {
-    UInt64 seen_generation = 0;
-    {
-        std::lock_guard lock(state_mutex);
-        seen_generation = generation;
-    }
-
-    std::lock_guard fetch_lock(fetch_mutex);
-    {
-        std::lock_guard lock(state_mutex);
-        if (generation != seen_generation)
-            return;
-    }
+    const auto seen = state.get();
+    std::lock_guard lock(fetch_mutex);
+    if (const auto current = state.get(); current != seen && !current->rejected)
+        return;
 
     auto fetched = callFetch();
     if (auto reason = getReasonToReject(fetched))
@@ -233,10 +199,7 @@ void RefreshableCredentialsProvider::refreshNow()
         return;
     }
 
-    {
-        std::lock_guard lock(state_mutex);
-        install(std::move(*fetched));
-    }
+    install(std::move(*fetched));
     LOG_INFO(log, "Refreshed the temporary S3 credentials");
 }
 
