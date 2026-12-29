@@ -15,6 +15,8 @@ DROP TABLE t_replacing;
 -- The shape found by SQLancer: rows with equal sorting keys and versions, the last one survives.
 DROP TABLE IF EXISTS t_versioned;
 CREATE TABLE t_versioned (c0 String, c1 DateTime, c2 Int8) ENGINE = ReplacingMergeTree(c1) ORDER BY c0 PARTITION BY c2 - c2;
+-- The two parts must stay separate: a background merge would leave only the last row, and `min` would be 84.
+SYSTEM STOP MERGES t_versioned;
 INSERT INTO t_versioned (c2) VALUES (113), (-91), (-90);
 INSERT INTO t_versioned (c2) VALUES (84);
 
@@ -32,5 +34,6 @@ ALTER TABLE t_legacy DETACH PARTITION 202401;
 ALTER TABLE t_legacy ATTACH PARTITION 202401;
 SELECT min(d), max(d) FROM t_legacy;
 SELECT min(d), max(d) FROM t_legacy SETTINGS optimize_use_implicit_projections = 0;
-SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
+-- The name is printed without the level: this test is about the dates in the name, and the level that `ATTACH` gives to a part is covered by other tests.
+SELECT replaceRegexpOne(name, '_\\d+$', '') FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
 DROP TABLE t_legacy;
