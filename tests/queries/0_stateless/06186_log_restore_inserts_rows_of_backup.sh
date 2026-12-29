@@ -8,8 +8,8 @@
 # files of the backup hold: the rows of the backup, or a refused restore that leaves the table as it was.
 # The crafted backups below replace objects of an S3 backup; the manifest is left as it is.
 # Each case adds its statements to three client calls that run at the end: SETUP creates the tables and the
-# backups, RESTORES runs every RESTORE, and the third call reads the tables. A table is read only after the
-# expected outcome of its restore, because a table damaged by a restore can fail every read.
+# backups, RESTORES runs every RESTORE, and the third call reads the tables and drops them. A table is read only
+# after the expected outcome of its restore, because a table damaged by a restore can fail every read.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -299,6 +299,9 @@ for t in "${CASES[@]}"; do
     fi
     reads+="SELECT 'begin $t'; $sql SELECT 'end $t';"
 done
+# The table `b` is created by its RESTORE.
+tables=$(grep -oE 'CREATE TABLE [a-zA-Z0-9_]+' <<< "$SETUP" | cut -d ' ' -f 3; echo b)
+reads+="DROP TABLE IF EXISTS ${tables//$'\n'/, };"
 reads_out=$($CLICKHOUSE_CLIENT -m --ignore-error -q "$reads")
 
 for action in "${OUTPUT[@]}"; do
