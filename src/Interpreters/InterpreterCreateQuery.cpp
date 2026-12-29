@@ -3670,19 +3670,19 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
         return (*settings)[MergeTreeSetting::table_disk] || (*settings)[MergeTreeSetting::table_readonly];
     }
 
-    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
+    const auto is_protected = [&](const StoragePtr & inner_table)
     {
-        const auto inner_table = view->tryGetTargetTable();
-        return inner_table && canUseExistingData(*inner_table, context);
-    }
+        /// With `create_if_not_exists` the CREATE of an inner table succeeds without creating it when the name is taken.
+        return inner_table && (context->getSettingsRef()[Setting::create_if_not_exists] || canUseExistingData(*inner_table, context));
+    };
+
+    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
+        return is_protected(view->tryGetTargetTable());
 
     if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         return std::ranges::any_of(StorageTimeSeries::getTargetKinds(), [&](auto kind)
         {
-            if (!time_series->isInnerTable(kind))
-                return false;
-            const auto inner_table = time_series->tryGetTargetTable(kind, context);
-            return inner_table && canUseExistingData(*inner_table, context);
+            return time_series->isInnerTable(kind) && is_protected(time_series->tryGetTargetTable(kind, context));
         });
 
     return false;

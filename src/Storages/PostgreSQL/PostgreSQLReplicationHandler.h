@@ -41,7 +41,8 @@ public:
     void shutdown();
 
     /// Clean up replication: remove publication and replication slots.
-    void shutdownFinal();
+    /// A failed CREATE keeps a publication that it has replaced: another table can replicate through it.
+    void shutdownFinal(bool keep_replaced_publication = false);
 
     /// Add storage pointer to let handler know which tables it needs to keep in sync.
     void addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage);
@@ -159,6 +160,7 @@ private:
     String replication_slot;
     String tmp_replication_slot;
     String publication_name;
+    bool replaced_publication = false;
     /// The legacy, schema-unaware replication slot and publication names this configuration would have
     /// used before the generated names became schema-aware. Equal to the current names when the engine
     /// targets the default PostgreSQL schema, or (for the slot) when the slot name does not depend on

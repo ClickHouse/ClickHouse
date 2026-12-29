@@ -902,6 +902,7 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
                     "Publication {} already exists, but it is a CREATE query, not ATTACH. Publication will be dropped",
                     doubleQuoteString(publication_name));
 
+        replaced_publication = true;
         dropPublication(tx);
     }
 
@@ -1224,7 +1225,7 @@ Strings PostgreSQLReplicationHandler::getTableAllowedColumns(const std::string &
 }
 
 
-void PostgreSQLReplicationHandler::shutdownFinal()
+void PostgreSQLReplicationHandler::shutdownFinal(bool keep_replaced_publication)
 {
     try
     {
@@ -1234,7 +1235,8 @@ void PostgreSQLReplicationHandler::shutdownFinal()
         /// can exhaust PostgreSQL's max_replication_slots and break subsequent
         /// MaterializedPostgreSQL databases.
         postgres::Connection connection(connection_info);
-        connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
+        if (!keep_replaced_publication || !replaced_publication)
+            connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
         String last_committed_lsn;
 
         if (is_materialized_postgresql_database)

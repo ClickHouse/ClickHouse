@@ -108,10 +108,7 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     replication_handler->addStorage(remote_table_name, this);
     /// CREATE loads the snapshot here, so that its error fails the query. ATTACH starts the replication in `startup`.
     if (!is_attach)
-    {
-        owns_nested_table = false;
         replication_handler->startup(/* delayed */ false);
-    }
 }
 
 
@@ -233,7 +230,7 @@ void StorageMaterializedPostgreSQL::createNestedIfNeeded(PostgreSQLTableStructur
 
         /// Not a lookup by name: another session can already have replaced the table.
         nested_table_id = StorageID(table_id.database_name, getNestedTableName(), ast_create->as<ASTCreateQuery &>().uuid);
-        owns_nested_table = true;
+        created_nested_table = true;
     }
     catch (...)
     {
@@ -270,7 +267,7 @@ StorageMaterializedPostgreSQL::~StorageMaterializedPostgreSQL()
 void StorageMaterializedPostgreSQL::startup()
 {
     std::lock_guard lock(replication_handler_mutex);
-    owns_nested_table = true;
+    is_started = true;
     if (replication_handler && is_attach)
         replication_handler->startup(/* delayed */ true);
 }
@@ -311,8 +308,9 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         /// Already reset if an earlier drop of this table failed while it dropped the nested table.
         if (replication_handler)
         {
-            replication_handler->shutdownFinal();
-            auto nested = owns_nested_table ? tryGetNested() : nullptr;
+            const bool is_failed_create = !is_attach && !is_started;
+            replication_handler->shutdownFinal(/* keep_replaced_publication= */ is_failed_create);
+            auto nested = is_failed_create && !created_nested_table ? nullptr : tryGetNested();
             nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
             replication_handler.reset();
         }

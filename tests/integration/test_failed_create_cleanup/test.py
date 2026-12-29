@@ -149,6 +149,20 @@ def test_inner_iceberg_table_is_kept(started_cluster):
     node.query(f"DROP DATABASE {db} SYNC")
 
 
+def test_existing_inner_table_is_kept(started_cluster):
+    db = create_database()
+    view_uuid = str(uuid.uuid4())
+    inner_table = f"{db}.`.inner_id.{view_uuid}`"
+    node.query(f"CREATE TABLE {inner_table} (x Int32) ENGINE = MergeTree ORDER BY x")
+    node.query(f"INSERT INTO {inner_table} VALUES (1), (2), (3)")
+
+    create_query = f"CREATE MATERIALIZED VIEW {db}.mv UUID '{view_uuid}' (x Int32) ENGINE = MergeTree ORDER BY x AS SELECT 1::Int32 AS x"
+    # With this setting the CREATE of the inner table does nothing, and the view takes the existing one.
+    check_create_fails(db, "mv", create_query, settings={"create_if_not_exists": 1})
+    assert node.query(f"SELECT count() FROM {inner_table}") == "3\n"
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
 def table_disk_engine(db):
     return (
         "ENGINE = MergeTree ORDER BY x SETTINGS table_disk = 1, "
@@ -329,7 +343,12 @@ def check_replication(db, cursor):
 
 def test_materialized_postgresql(started_cluster):
     db = create_database()
-    create_query = f"CREATE TABLE {db}.pg {materialized_postgresql(db)}"
+    # The setting allows several tables over one PostgreSQL table. They share the publication.
+    definition = materialized_postgresql(
+        db,
+        "SETTINGS materialized_postgresql_use_unique_replication_consumer_identifier = 1",
+    )
+    create_query = f"CREATE TABLE {db}.pg {definition}"
 
     with postgres_table(db) as cursor:
         check_create_fails(db, "pg", create_query, suffix=".sql")
@@ -343,6 +362,21 @@ def test_materialized_postgresql(started_cluster):
                 f"SELECT count() FROM system.tables WHERE database = '{db}' AND name LIKE '%_nested'"
             )
             == "1\n"
+        )
+
+        # A failed CREATE of a second table keeps what the first one uses.
+        objects = get_postgres_objects(cursor)
+        check_create_fails(
+            db, "pg2", f"CREATE TABLE {db}.pg2 {definition}", suffix=".sql"
+        )
+        assert get_postgres_objects(cursor) == objects
+        cursor.execute("INSERT INTO test_table VALUES (5, 5)")
+        assert_eq_with_retry(
+            node,
+            f"SELECT count() FROM {db}.pg",
+            "5",
+            retry_count=120,
+            sleep_time=0.5,
         )
 
         node.query(f"DROP DATABASE {db} SYNC")
