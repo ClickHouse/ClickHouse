@@ -38,9 +38,7 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 ///
 /// When `build_subquery_sets` is false and `unbuilt_subquery_sets` is not null, it receives the
 /// unbuilt sets, for a caller that plans a step to build them (see `addDelayedCreatingSetsStep`).
-///
-/// `share_nested_offsets` is `ColumnsDescription::sharesNestedOffsets` of the table that `available_columns` belong to:
-/// when it is false, `n` is not a `Nested` of `n.a` and `n.b`.
+/// `share_nested_offsets` is `ColumnsDescription::sharesNestedOffsets` of the table that `available_columns` belong to.
 ActionsDAG analyzeExpressionToActionsDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
