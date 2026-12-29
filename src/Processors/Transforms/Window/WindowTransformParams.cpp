@@ -20,10 +20,11 @@ namespace ErrorCodes
 namespace
 {
 
-/// The position of the bound column of a RANGE OFFSET frame, which has exactly one ORDER BY key. Zero for any other bound.
-size_t findRangeBound(const Block & header, const WindowDescription & description, WindowFrame::BoundaryType bound_type, const String & bound_column_name)
+/// The position of the bound column of a RANGE OFFSET frame that the functions read, which has exactly one ORDER BY key. Zero for any other bound.
+size_t findRangeBound(const Block & header, const WindowDescription & description, const WindowFunctionRequirements & requirements, WindowFrame::BoundaryType bound_type, const String & bound_column_name)
 {
-    if (description.frame.type != WindowFrame::FrameType::RANGE || bound_type != WindowFrame::BoundaryType::Offset)
+    const bool is_frame_read = requirements.frame_start || requirements.frame_end;
+    if (!is_frame_read || description.frame.type != WindowFrame::FrameType::RANGE || bound_type != WindowFrame::BoundaryType::Offset)
         return 0;
 
     const ColumnWithTypeAndName & key = header.getByName(description.order_by[0].column_name);
@@ -130,9 +131,9 @@ WindowTransformParams WindowTransformParams::create(
     auto range_begin_bound_column = window_description.getRangeBeginBoundColumnName();
     auto range_end_bound_column = window_description.getRangeEndBoundColumnName();
     auto should_materialize = markColumnsToMaterialize(header, window_description.partition_by, window_description.order_by, functions, {range_begin_bound_column, range_end_bound_column});
-    auto range_begin_bound_index = findRangeBound(header, window_description, window_description.frame.begin_type, range_begin_bound_column);
-    auto range_end_bound_index = findRangeBound(header, window_description, window_description.frame.end_type, range_end_bound_column);
     auto requirements = collectRequirements(window_description, functions);
+    auto range_begin_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.begin_type, range_begin_bound_column);
+    auto range_end_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.end_type, range_end_bound_column);
     auto needs_peer_group_indexes = needsPeerGroupIndexes(window_description, requirements);
 
     return WindowTransformParams{
