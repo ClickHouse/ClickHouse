@@ -377,8 +377,10 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::selectPipeline(
 
     auto & transform_inputs = transform->getInputs();
     auto it = transform_inputs.begin();
-    connect(*signal->pipe.output_ports.front(), *it++);
-    connect(*true_pipeline->pipe.output_ports.front(), *it++);
+    connect(*signal->pipe.output_ports.front(), *it);
+    ++it;
+    connect(*true_pipeline->pipe.output_ports.front(), *it);
+    ++it;
     connect(*false_pipeline->pipe.output_ports.front(), *it);
 
     if (collected_processors)
@@ -476,7 +478,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
 
     if (join->getTableJoin().kind() == JoinKind::Paste)
     {
-        auto joining = std::make_shared<PasteJoinTransform>(join, inputs, out_header, max_block_size);
+        auto joining = std::make_shared<PasteJoinTransform>(join, inputs, out_header);
         auto result = mergePipelines(std::move(left), std::move(right), std::move(joining), collected_processors);
         assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Default);
         return result;
@@ -613,7 +615,10 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesMultiwa
         auto joining = create_transform(headers);
         auto input = joining->getInputs().begin();
         for (auto & pipeline : pipelines)
-            connect(*pipeline->pipe.output_ports[stream], *input++);
+        {
+            connect(*pipeline->pipe.output_ports[stream], *input);
+            ++input;
+        }
         result->pipe.output_ports[stream] = &joining->getOutputs().front();
 
         if (collected_processors)
@@ -693,7 +698,10 @@ void QueryPipelineBuilder::wireSealGatedReading(
         auto resize = std::make_shared<ResizeProcessor>(seal_output->getSharedHeader(), seal_ports.size(), 1);
         auto input_it = resize->getInputs().begin();
         for (auto * seal_port : seal_ports)
-            connect(*seal_port, *(input_it++));
+        {
+            connect(*seal_port, *(input_it));
+            ++input_it;
+        }
         seal_output = &resize->getOutputs().front();
         add_processor(std::move(resize));
     }
@@ -709,7 +717,10 @@ void QueryPipelineBuilder::wireSealGatedReading(
         connect(*seal_output, copy->getInputs().front());
         auto output_it = copy->getOutputs().begin();
         for (auto * seal_input : pending_inputs)
-            connect(*(output_it++), *seal_input);
+        {
+            connect(*(output_it), *seal_input);
+            ++output_it;
+        }
         add_processor(std::move(copy));
     }
 
@@ -843,7 +854,10 @@ static bool addJoiningTransforms(
     // Connect @delayed_processor ports with inputs (JoiningTransforms & NonJoinedBlocksTransforms) / pipe outputs
     auto next_delayed_input = delayed_processor->getInputs().begin();
     for (OutputPort * port : joined_output_ports)
-        connect(*port, *next_delayed_input++);
+    {
+        connect(*port, *next_delayed_input);
+        ++next_delayed_input;
+    }
     left_ports.clear();
     for (OutputPort & port : delayed_processor->getOutputs())
         left_ports.push_back(&port);
@@ -860,7 +874,10 @@ static OutputPortRawPtrs resizePorts(
     auto resize = std::make_shared<ResizeProcessor>(ports.front()->getSharedHeader(), ports.size(), num_outputs);
     auto input = resize->getInputs().begin();
     for (auto * port : ports)
-        connect(*port, *(input++));
+    {
+        connect(*port, *(input));
+        ++input;
+    }
 
     OutputPortRawPtrs res;
     res.reserve(num_outputs);
@@ -961,11 +978,15 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
             for (OutputPort * port : outports)
             {
                 auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
-                    right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
+                    right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream, outports.size()));
+                ++next_stream;
                 if (wire_seal_gates)
                     filling_transforms_for_seal.push_back(adding_joined.get());
                 if (coordinator)
-                    connect(*coordinator_output++, *adding_joined->addBuildStepPort());
+                {
+                    connect(*coordinator_output, *adding_joined->addBuildStepPort());
+                    ++coordinator_output;
+                }
                 if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
@@ -1216,7 +1237,10 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
                 right_header, shard_join, filling_finish_counter,
                 parallel_build ? JoinBuildContext::forStream(stream, fill_streams) : JoinBuildContext::serial());
             if (coordinator)
-                connect(*coordinator_output++, *filling->addBuildStepPort());
+            {
+                connect(*coordinator_output, *filling->addBuildStepPort());
+                ++coordinator_output;
+            }
             connect(*port, filling->getInputs().front());
             ports[stream] = &filling->getOutputs().front();
             add_to_right_pipe(std::move(filling));
@@ -1361,10 +1385,17 @@ void QueryPipelineBuilder::addPipelineBefore(QueryPipelineBuilder pipeline)
     auto processor = std::make_shared<DelayedPortsProcessor>(getSharedHeader(), pipe.numOutputPorts() + num_extra_ports, delayed_streams, true);
     auto in = processor->getInputs().begin();
     auto out = processor->getOutputs().begin();
-    InputPort * totals_in = has_totals ? &*(in++) : nullptr;
-    InputPort * extremes_in = has_extremes ? &*(in++) : nullptr;
-    OutputPort * totals_out = has_totals ? &*(out++) : nullptr;
-    OutputPort * extremes_out = has_extremes ? &*(out++) : nullptr;
+    InputPort * totals_in = nullptr;
+    OutputPort * totals_out = nullptr;
+    if (has_totals)
+    {
+        totals_in = &*in;
+        ++in;
+        totals_out = &*out;
+        ++out;
+    }
+    InputPort * extremes_in = has_extremes ? &*in : nullptr;
+    OutputPort * extremes_out = has_extremes ? &*out : nullptr;
     pipe.addTransform(std::move(processor), totals_in, extremes_in, totals_out, extremes_out);
 }
 

@@ -207,7 +207,7 @@ ColumnsHashing::RowRange joinKeyRows(
     std::optional<NullMapView> null_map,
     const JoinCommon::JoinMask & join_mask,
     const ScatteredBlock::Selector & selector,
-    [[maybe_unused]] bool prefetches)
+    bool prefetches)
 {
     if constexpr (!detail::PacksKeysIntoBlob<KeyGetter>)
         return {};
@@ -541,8 +541,13 @@ private:
         std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
         indexes.resize_exact(offsets.back());
         for (size_t i = num_rows; i > 0; --i)
-            if (!skip || !skip[i - 1])
-                indexes[--offsets[row_to_slot[i - 1]]] = static_cast<UInt32>(i - 1);
+        {
+            if (skip && skip[i - 1])
+                continue;
+            auto & offset = offsets[row_to_slot[i - 1]];
+            --offset;
+            indexes[offset] = static_cast<UInt32>(i - 1);
+        }
 
         VectorWithMemoryTracking<std::span<const UInt32>> result;
         result.reserve(num_slots);

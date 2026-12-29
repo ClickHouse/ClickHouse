@@ -1194,7 +1194,10 @@ void HashJoin::initRowStore(const Block & block)
             row_store_types.push_back(types[i]);
         }
         else
-            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns++});
+        {
+            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns});
+            ++remaining_columns;
+        }
     }
 
     RowDataStore::RowLayoutPtr layout = RowDataStore::computeLayout(row_store_columns, row_store_types);
@@ -1445,7 +1448,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
     }
     const bool accepted_after_limit = limitReached();
     const size_t rows = stored.rows;
-    size_t waiting_rows;
+    size_t waiting_rows = 0;
     {
         SCOPE_FAIL({ data->budget->release(block_bytes); });
         doDebugAsserts();
@@ -1633,19 +1636,20 @@ void HashJoin::shrinkStoredBlock(StoredBlock & block)
     auto & columns = block.columns;
     for (auto it = columns.begin(); it != columns.end(); ++it)
     {
-        const ColumnPtr old = *it;
-        if (std::find(std::next(it), columns.end(), old) != columns.end())
+        const IColumn * old = it->get();
+        const auto is_old = [old](const ColumnPtr & column) { return column.get() == old; };
+        if (std::any_of(std::next(it), columns.end(), is_old))
             continue;
 
         ColumnPtr compact;
         /// A `RIGHT` or `FULL` join can share this map with its unmatched rows.
-        if (const auto * nullable = typeid_cast<const ColumnNullable *>(old.get()))
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(old))
             compact = ColumnNullable::create(
                 ColumnPtr(nullable->getNestedColumn().cloneResized(old->size())), nullable->tryGetNullMapColumnPtr());
         else
             compact = old->cloneResized(old->size());
         if (compact->allocatedBytes() < old->allocatedBytes())
-            std::replace(columns.begin(), std::next(it), old, compact);
+            std::replace_if(columns.begin(), std::next(it), is_old, compact);
     }
 }
 
