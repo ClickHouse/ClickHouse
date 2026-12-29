@@ -116,8 +116,7 @@ StoragePtr StorageAlias::resolveChain(
 
         if (alias_ids)
             alias_ids->push_back(alias->getStorageID());
-        /// The target is looked up only once the user may see it. The error names the alias, because the user may be unable
-        /// to see its definition.
+        /// The target is looked up only once the user may see it, and the error names the alias, not the target.
         if (query_context && !alias->isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,

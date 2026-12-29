@@ -52,9 +52,8 @@ public:
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
     StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
 
-    /// The table at the end of the chain of aliases that starts at `storage` (`storage` itself if it is not an `Alias`), or
-    /// nullptr for a cyclic chain. With a `query_context`, `SHOW_TABLES` is checked on each target before its lookup, as in
-    /// `read`. The caller checks its access to the aliases, returned in `alias_ids`.
+    /// The table at the end of a chain of aliases (`storage` itself if it is not an `Alias`), nullptr for a cyclic chain.
+    /// With a `query_context`, checks `SHOW_TABLES` on each target. The caller checks access to the aliases, see `alias_ids`.
     static StoragePtr resolveChain(
         StoragePtr storage, const ContextPtr & query_context, VectorWithMemoryTracking<StorageID> * alias_ids = nullptr);
 
