@@ -341,6 +341,18 @@ void stripInitiatorOnlySettings(Settings & settings)
     stripDatabaseSetting(settings);
 }
 
+void stripInsertExpectations(Settings & settings)
+{
+    settings.setDefaultValue("insert_expected_table_engine");
+    settings.setDefaultValue("insert_expected_column_types");
+}
+
+void stripInsertExpectationsFromQuery(const ASTPtr & query)
+{
+    static constexpr std::string_view names[] = {"insert_expected_table_engine", "insert_expected_column_types"};
+    removeSettingsFromQuery(query, names);
+}
+
 /// Single source of truth for the initiator-only setting names. MUST list exactly the settings reset by
 /// `stripInitiatorOnlySettings` above. Used both to test membership (`isInitiatorOnlySettingName`) and to
 /// remove these settings from a query's own `SETTINGS` clause before that query *text* is forwarded to a
@@ -480,6 +492,7 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     /// Strip the initiator-only settings (query-shaping and result-serialisation) so the
     /// inter-server `Settings` packet does not carry them; see `stripInitiatorOnlySettings`.
     stripInitiatorOnlySettings(new_settings);
+    stripInsertExpectations(new_settings);
 
     /// Limits on the result apply only to the final result, which is produced on the initiator.
     /// A shard may run the query up to `Complete` (e.g. for `INSERT SELECT`), and would apply them to its partial result.
@@ -711,7 +724,7 @@ void executeQuery(
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
         /// Assign, not emplace: a stale `_shard_count` of an enclosing distributed query must not leak into this one.
-        scalars["_shard_count"] = Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}};
+        scalars["_shard_count"] = Block{ColumnWithTypeAndName{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}};
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -1225,6 +1238,8 @@ void executeQueryWithParallelReplicas(
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
+    /// What an INSERT requires of its destination is never sent on by a read, see `stripInsertExpectations`.
+    new_context->resetSettingsToDefaultValue({"insert_expected_table_engine", "insert_expected_column_types"});
     auto [connection_pools, max_replicas_to_use] = prepareConnectionPoolsForParallelReplicas(logger, new_context, cluster);
 
     auto external_tables = new_context->getExternalTables();
@@ -1372,6 +1387,8 @@ QueryPlanPtr createParallelReplicasPlan(
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
+    /// What an INSERT requires of its destination is never sent on by a read, see `stripInsertExpectations`.
+    new_context->resetSettingsToDefaultValue({"insert_expected_table_engine", "insert_expected_column_types"});
     auto [connection_pools, max_replicas_to_use] = prepareConnectionPoolsForParallelReplicas(logger, new_context, cluster);
     if (connection_pools.size() == 1)
         return nullptr;
