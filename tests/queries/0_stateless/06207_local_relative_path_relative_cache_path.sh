@@ -53,3 +53,18 @@ EOF
 $CLICKHOUSE_LOCAL --config-file config_external_cache_disk.yaml --path data --query "
     SELECT name FROM system.disks WHERE name = 'b_cache'
 "
+
+# A relative `custom_cached_disks_base_directory` is resolved against the working directory.
+cat > config_relative_custom_cached_disks.yaml <<EOF
+custom_cached_disks_base_directory: 'rel_custom/'
+custom_local_disks_base_directory: '${WORK_DIR}/'
+EOF
+
+$CLICKHOUSE_LOCAL --config-file config_relative_custom_cached_disks.yaml --path "${WORK_DIR}/data_custom" --query "
+    CREATE TABLE t (a Int32) ENGINE = MergeTree ORDER BY a
+    SETTINGS disk = disk(type = cache, path = 'c1/', max_size = '1Gi',
+        disk = disk(type = object_storage, object_storage_type = local, metadata_type = local, path = '${WORK_DIR}/blobs_custom/'));
+    INSERT INTO t VALUES (1);
+    SELECT a FROM t;
+    SELECT match(path, '^/.+/rel_custom/c1/?$') FROM system.filesystem_cache_settings WHERE path LIKE '%rel_custom%';
+"
