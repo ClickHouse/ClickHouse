@@ -952,93 +952,88 @@ size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, St
 template <typename TTraits>
 SettingsChanges BaseSettings<TTraits>::readChanges(ReadBuffer & in)
 {
+    struct ReadEntry
+    {
+        size_t index;
+        size_t seq;
+        SettingChange change;
+    };
+
     static constexpr size_t custom_index = static_cast<size_t>(-1);
     const auto & accessor = Traits::Accessor::instance();
-    SettingsChanges res;
-    bool sorted_unique = true;
-    size_t prev_index = 0;
-
-    auto append = [&](size_t index, std::string_view name, Field && value)
-    {
-        if (!res.empty() && (prev_index == custom_index || index <= prev_index))
-            sorted_unique = false;
-        prev_index = index;
-        res.emplace_back(name, std::move(value));
-    };
+    VectorWithMemoryTracking<ReadEntry> entries;
+    size_t seq = 0;
 
     readImpl(
         in,
         nullptr,
         [&](size_t index, std::string_view /* name */, bool /* is_important */, bool is_custom, const String & value)
         {
-            Field parsed;
             if (is_custom)
             {
                 SettingFieldCustom temp;
                 temp.parseFromString(value);
-                parsed = accessor.castValueUtil(index, static_cast<Field>(temp));
+                entries.push_back(ReadEntry{
+                    index, seq++, SettingChange{accessor.getName(index), accessor.castValueUtil(index, static_cast<Field>(temp))}});
             }
             else
             {
-                parsed = accessor.stringToValueUtil(index, value);
+                entries.push_back(ReadEntry{
+                    index, seq++, SettingChange{accessor.getName(index), accessor.stringToValueUtil(index, value)}});
             }
-            append(index, accessor.getName(index), std::move(parsed));
         },
         [&](std::string_view custom_name, const String & value)
         {
             SettingFieldCustom temp;
             temp.parseFromString(value);
-            append(custom_index, custom_name, static_cast<Field>(temp));
+            entries.push_back(ReadEntry{custom_index, seq++, SettingChange{custom_name, static_cast<Field>(temp)}});
         });
 
-    /// `BaseSettings::write` emits built-in settings in ascending `index` order without duplicates.
-    if (sorted_unique)
-        return res;
+    if (entries.empty())
+        return {};
 
-    VectorWithMemoryTracking<std::pair<size_t, size_t>> order;
-    order.reserve(res.size());
-    for (size_t i = 0; i < res.size(); ++i)
-        order.emplace_back(accessor.find(res[i].name), i);
-
-    /// Sort built-in settings by `index` and custom settings last, keeping occurrence order via position.
-    std::sort(
-        order.begin(),
-        order.end(),
-        [&](const auto & lhs, const auto & rhs)
-        {
-            if (lhs.first != rhs.first)
-                return lhs.first < rhs.first;
-            if (lhs.first == custom_index && res[lhs.second].name != res[rhs.second].name)
-                return res[lhs.second].name < res[rhs.second].name;
-            return lhs.second < rhs.second;
-        });
-
-    auto same_key = [&](const auto & lhs, const auto & rhs)
+    /// Sort built-in settings by `index` and custom settings last, keeping occurrence order via `seq`.
+    if (entries.size() > 1)
     {
-        return lhs.first == rhs.first && (lhs.first != custom_index || res[lhs.second].name == res[rhs.second].name);
+        std::sort(
+            entries.begin(),
+            entries.end(),
+            [](const ReadEntry & lhs, const ReadEntry & rhs)
+            {
+                if (lhs.index != rhs.index)
+                    return lhs.index < rhs.index;
+                if (lhs.index == custom_index && lhs.change.name != rhs.change.name)
+                    return lhs.change.name < rhs.change.name;
+                return lhs.seq < rhs.seq;
+            });
+    }
+
+    auto same_key = [](const ReadEntry & lhs, const ReadEntry & rhs)
+    {
+        return lhs.index == rhs.index && (lhs.index != custom_index || lhs.change.name == rhs.change.name);
     };
 
     auto is_last = [&](size_t i)
     {
-        return i + 1 == order.size() || !same_key(order[i], order[i + 1]);
+        return i + 1 == entries.size() || !same_key(entries[i], entries[i + 1]);
     };
 
     /// Keep only the last occurrence of each setting, matching repeated assignments in `read`.
     size_t unique_count = 0;
-    for (size_t i = 0; i < order.size(); ++i)
+    for (size_t i = 0; i < entries.size(); ++i)
     {
         if (is_last(i))
             ++unique_count;
     }
 
-    SettingsChanges sorted;
-    sorted.reserve(unique_count);
-    for (size_t i = 0; i < order.size(); ++i)
+    SettingsChanges res;
+    res.reserve(unique_count);
+    for (size_t i = 0; i < entries.size(); ++i)
     {
         if (is_last(i))
-            sorted.push_back(std::move(res[order[i].second]));
+            res.push_back(std::move(entries[i].change));
     }
-    return sorted;
+    return res;
 }
 
 template <typename TTraits>
