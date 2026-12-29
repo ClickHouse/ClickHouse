@@ -594,9 +594,9 @@ public:
 
     static bool needTransformFunction(const String & function_name)
     {
-        /// The local helpers also cover the per-token pattern functions, which the
-        /// MergeTreeIndexConditionText statics do not.
-        return needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+        /// Master statics only: the mutation entry point (applyTextIndexTransforms) must not
+        /// rewrite the per-token pattern functions, whose mutation handling stays as before.
+        return MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
     }
 
 private:
@@ -787,7 +787,9 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function = needTransformFunction(function_name);
+        /// The local helpers also cover the per-token pattern functions, which the
+        /// MergeTreeIndexConditionText statics (and needTransformFunction) do not.
+        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
