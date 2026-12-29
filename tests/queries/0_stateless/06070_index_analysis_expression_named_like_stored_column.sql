@@ -49,3 +49,12 @@ ENGINE = MergeTree PARTITION BY arraySum(arrayMap(x -> `plus(x, 1)` + `plus(x, 1
 INSERT INTO t_named_lambda VALUES ([1], 99);
 SELECT 'lambda', count() FROM t_named_lambda WHERE arraySum(arrayMap(x -> (x + 1) + `plus(x, 1)`, arr)) = 101 SETTINGS analyze_index_match_key_by_structure = 0;
 DROP TABLE t_named_lambda;
+
+-- the column is also a source column of the key, after the key column with its name
+DROP TABLE IF EXISTS t_named_source;
+CREATE TABLE t_named_source (x UInt64, `plus(x, 1)` UInt64)
+ENGINE = MergeTree PARTITION BY (x + 1, toString(`plus(x, 1)`)) ORDER BY tuple();
+INSERT INTO t_named_source VALUES (1, 950);
+SELECT 'source column', count() FROM t_named_source WHERE `plus(x, 1)` = 950;
+SELECT 'source column, by name', count() FROM t_named_source WHERE `plus(x, 1)` = 950 SETTINGS analyze_index_match_key_by_structure = 0;
+DROP TABLE t_named_source;

@@ -3114,6 +3114,10 @@ ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index
         expression, index.expression->getRequiredColumnsWithTypes(), context,
         /*add_aliases=*/ true, /*project_result=*/ true, /*build_subquery_sets=*/ true, /*unbuilt_subquery_sets=*/ nullptr,
         /*rewrite_empty_string_comparisons=*/ true);
+    /// The rewrite changes the names of the arguments, and so the values of such functions as `formatRow`.
+    if (!getNamesDependingOnArgumentNames(dag).empty())
+        return {};
+
     const auto * output = dag.getOutputs().front();
     /// Give constants the same names as in the filter.
     const ActionsDAGWithInversionPushDown normalized(output, context, /*boolean_context=*/ false);

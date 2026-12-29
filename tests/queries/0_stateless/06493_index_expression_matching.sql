@@ -121,3 +121,11 @@ INSERT INTO t_match_enum VALUES ('', 'hit'), ('a', 'hit'), ('', '');
 SELECT count() FROM t_match_enum WHERE hasToken(if(e = '', if(s != '', s, 'empty'), 'other'), 'hit')
     SETTINGS optimize_empty_string_comparisons = 1, force_data_skipping_indices = 'i';
 DROP TABLE t_match_enum;
+
+-- The rewrite changes the argument names that `formatRow` writes, so the index is not used.
+DROP TABLE IF EXISTS t_match_format_row;
+CREATE TABLE t_match_format_row (a Array(String), INDEX i arrayMap(x -> formatRow('TSVWithNames', x = ''), a) TYPE text(tokenizer = 'array') GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_format_row VALUES (['hit']);
+SELECT count() FROM t_match_format_row WHERE has(arrayMap(x -> formatRow('TSVWithNames', empty(x)), a), 'empty(x)\n0\n');
+DROP TABLE t_match_format_row;

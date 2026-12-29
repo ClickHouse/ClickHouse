@@ -2020,8 +2020,9 @@ KeyCondition::KeyStructure KeyCondition::makeKeyStructure(
             nodes.push_back(&node);
     }
 
+    /// The source columns are appended to the outputs after the key columns and can have the name of a key column.
     for (const auto * output : key_dag.getOutputs())
-        if (key_columns.contains(output->result_name))
+        if (key_columns.contains(output->result_name) && key_dag.tryFindInOutputs(output->result_name) == output)
             result.key_column_by_class.try_emplace(*result.classes->tryGetClass(output), output);
 
     return result;
@@ -3377,9 +3378,9 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
     for (const auto & node : dag.getNodes())
     {
-        /// Only an output is a key column. The order of the nodes gives the order of the atoms.
+        /// Only the first output with its name is a key column (see `makeKeyStructure`). The order of the nodes gives the order of the atoms.
         const auto * key_node = &node;
-        if (!std::ranges::contains(dag.getOutputs(), key_node))
+        if (dag.tryFindInOutputs(key_node->result_name) != key_node)
             continue;
 
         /// An input depends only on itself. Reject unrelated inputs before allocating traversal
@@ -5577,9 +5578,9 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
     const auto & dag = info.key_expr->getActionsDAG();
     for (const auto & dag_node : dag.getNodes())
     {
-        /// Only an output is a key column. The order of the nodes gives the order of the atoms.
+        /// Only the first output with its name is a key column (see `makeKeyStructure`). The order of the nodes gives the order of the atoms.
         const auto * node = &dag_node;
-        if (!std::ranges::contains(dag.getOutputs(), node))
+        if (dag.tryFindInOutputs(node->result_name) != node)
             continue;
 
         auto it = key_columns.find(node->result_name);

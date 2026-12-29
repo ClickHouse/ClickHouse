@@ -8,3 +8,5 @@ map element, tokenbf_v1	1
 map element, text	1
 ARRAY JOIN	1
 lambda	1
+source column	1
+source column, by name	1
