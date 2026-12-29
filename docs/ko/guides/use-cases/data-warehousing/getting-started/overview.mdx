@@ -226,7 +226,7 @@ ClickHouse는 오픈 테이블 포맷을 읽는 3가지 방법을 제공합니�
     CREATE TABLE output_iceberg
     (
         url String,
-        cnt UInt64
+        cnt Int64
     )
     ENGINE = IcebergS3('https://your-bucket.s3.amazonaws.com/output/', 'access_key', 'secret_key')
     ```
@@ -234,7 +234,7 @@ ClickHouse는 오픈 테이블 포맷을 읽는 3가지 방법을 제공합니�
     집계 결과를 기록합니다:
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ ClickHouse는 오픈 테이블 포맷을 읽는 3가지 방법을 제공합니�
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      25.7부터 26.1 버전까지는 이 설정의 이름이 `allow_experimental_insert_into_iceberg`입니다.
+    </Note>
 
     결과로 생성된 Iceberg 테이블은 Iceberg와 호환되는 모든 엔진에서 읽을 수 있습니다.
 

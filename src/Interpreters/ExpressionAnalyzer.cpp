@@ -9,7 +9,6 @@
 #include <Core/Block.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
@@ -19,6 +18,7 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/validateGroupByKeyType.h>
@@ -29,30 +29,16 @@
 #include <Interpreters/ActionsVisitor.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/ArrayJoinAction.h>
-#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/DirectJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
-#include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GetAggregatesVisitor.h>
 #include <Interpreters/GlobalSubqueriesVisitor.h>
-#include <Interpreters/GraceHashJoin.h>
-#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/JoinSwitcher.h>
-#include <Interpreters/JoinUtils.h>
-#include <Interpreters/MergeJoin.h>
-#include <Interpreters/PasteJoin.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/RowDataStore.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/SpillingHashJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
-#include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/interpretSubquery.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/replaceForPositionalArguments.h>
 #include <Parsers/ASTExpressionList.h>
@@ -63,18 +49,13 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/QueryParameterVisitor.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageDistributed.h>
-#include <Storages/StorageJoin.h>
 #include <Common/StringUtils.h>
-#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 
@@ -85,34 +66,23 @@ using LogAST = DebugASTLog<false>; /// set to true to enable logs
 
 namespace Setting
 {
-    extern const SettingsBool compile_sort_description;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool enable_early_constant_folding;
-    extern const SettingsBool enable_hash_join_row_store;
     extern const SettingsBool enable_positional_arguments;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsUInt64 max_rows_in_set;
-    extern const SettingsMaxThreads max_threads;
     extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
-    extern const SettingsUInt64 min_count_to_compile_sort_description;
-    extern const SettingsDouble min_rows_ratio_for_hash_join_row_store;
-    extern const SettingsUInt64 min_string_column_bytes_for_hash_join_row_store;
     extern const SettingsOverflowMode set_overflow_mode;
-    extern const SettingsUInt64 parallel_hash_join_threshold;
-    extern const SettingsHashJoinLayout hash_join_layout;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
     extern const SettingsBool allow_suspicious_types_in_group_by;
     extern const SettingsBool allow_suspicious_types_in_order_by;
-    extern const SettingsNonZeroUInt64 grace_hash_join_initial_buckets;
-    extern const SettingsNonZeroUInt64 grace_hash_join_max_buckets;
 }
 
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_PREWHERE;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
@@ -144,8 +114,6 @@ bool allowEarlyConstantFolding(const ActionsDAG & actions, const Settings & sett
     }
     return true;
 }
-
-LoggerPtr getLogger() { return ::getLogger("ExpressionAnalyzer"); }
 
 }
 
@@ -208,13 +176,15 @@ ExpressionAnalyzer::ExpressionAnalyzer(
     else
         prepared_sets = std::make_shared<PreparedSets>();
 
+    if (const auto * select_query = query->as<ASTSelectQuery>(); select_query && select_query->hasJoin())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The old interpreter does not support table joins");
+
     /// external_tables, sets for global subqueries.
     /// Replaces global subqueries with the generated names of temporary tables that will be sent to remote servers.
     initGlobalSubqueriesAndExternalTables(do_global, is_explain);
 
     ActionsDAG temp_actions(sourceColumns());
     columns_after_array_join = getColumnsAfterArrayJoin(temp_actions, sourceColumns());
-    columns_after_join = analyzeJoin(temp_actions, columns_after_array_join);
     /// has_aggregation, aggregation_keys, aggregate_descriptions, aggregated_columns.
     /// This analysis should be performed after processing global subqueries, because otherwise,
     /// if the aggregate function contains a global subquery, then `analyzeAggregation` method will save
@@ -262,26 +232,6 @@ NamesAndTypesList ExpressionAnalyzer::getColumnsAfterArrayJoin(ActionsDAG & acti
     return new_columns_after_array_join;
 }
 
-NamesAndTypesList ExpressionAnalyzer::analyzeJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns)
-{
-    const auto * select_query = query->as<ASTSelectQuery>();
-    if (!select_query)
-        return {};
-
-    const ASTTablesInSelectQueryElement * join = select_query->join();
-    if (join)
-    {
-        getRootActionsNoMakeSet(analyzedJoin().leftKeysList(), actions, false);
-        auto sample_columns = actions.getNamesAndTypesList();
-        syntax->analyzed_join->addJoinedColumnsAndCorrectTypes(sample_columns, true);
-        actions = ActionsDAG(sample_columns);
-    }
-
-    NamesAndTypesList result_columns = src_columns;
-    syntax->analyzed_join->addJoinedColumnsAndCorrectTypes(result_columns, false);
-    return result_columns;
-}
-
 void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
 {
     /** Find aggregation keys (aggregation_keys), information about aggregate functions (aggregate_descriptions),
@@ -323,7 +273,7 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
             /// For GROUPING SETS with multiple groups we always add virtual __grouping_set column
             /// With set number, which is used as an additional key at the stage of merging aggregating data.
             if (group_by_kind != GroupByKind::ORDINARY)
-                aggregated_columns.emplace_back("__grouping_set", std::make_shared<DataTypeUInt64>());
+                aggregated_columns.emplace_back("__grouping_set", make_intrusive<DataTypeUInt64>());
 
             for (ssize_t i = 0; i < static_cast<ssize_t>(group_asts.size()); ++i)
             {
@@ -472,7 +422,7 @@ void ExpressionAnalyzer::initGlobalSubqueriesAndExternalTables(bool do_global, b
     if (do_global)
     {
         GlobalSubqueriesVisitor::Data subqueries_data(
-            getContext(), subquery_depth, isRemoteStorage(), is_explain, external_tables, prepared_sets, has_global_subqueries, syntax->analyzed_join.get());
+            getContext(), subquery_depth, isRemoteStorage(), is_explain, external_tables, prepared_sets, has_global_subqueries);
         GlobalSubqueriesVisitor(subqueries_data).visit(query);
     }
 }
@@ -492,7 +442,6 @@ void ExpressionAnalyzer::getRootActions(const ASTPtr & ast, bool no_makeset_for_
         false /* no_makeset */,
         only_consts,
         getAggregationKeysInfo(),
-        false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
@@ -512,7 +461,6 @@ void ExpressionAnalyzer::getRootActionsNoMakeSet(const ASTPtr & ast, ActionsDAG 
         true /* no_makeset */,
         only_consts,
         getAggregationKeysInfo(),
-        false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
@@ -534,28 +482,7 @@ void ExpressionAnalyzer::getRootActionsForHaving(
         false /* no_makeset */,
         only_consts,
         getAggregationKeysInfo(),
-        false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
-    ActionsVisitor(visitor_data, log.stream()).visit(ast);
-    actions = visitor_data.getActions();
-}
-
-
-void ExpressionAnalyzer::getRootActionsForWindowFunctions(const ASTPtr & ast, bool no_makeset_for_subqueries, ActionsDAG & actions)
-{
-    LogAST log;
-    ActionsVisitor::Data visitor_data(
-        getContext(),
-        settings.size_limits_for_set,
-        subquery_depth,
-        sourceColumns(),
-        std::move(actions),
-        prepared_sets,
-        no_makeset_for_subqueries,
-        false /* no_makeset */,
-        false /*only_consts */,
-        getAggregationKeysInfo(),
-        true);
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
 }
@@ -596,305 +523,13 @@ void ExpressionAnalyzer::makeAggregateDescriptions(ActionsDAG & actions, Aggrega
         aggregate.parameters = (node.parameters) ? getAggregateFunctionParametersArray(node.parameters, "", getContext()) : Array();
         aggregate.function
             = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
+        /// Not for stored definitions (TTL, projections), see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate.function->checkAllowedBySettings(getContext()->getSettingsRef());
 
         descriptions.push_back(aggregate);
     }
 }
-
-void ExpressionAnalyzer::makeWindowDescriptionFromAST(const Context & context_,
-    const WindowDescriptions & existing_descriptions,
-    WindowDescription & desc, const IAST * ast)
-{
-    const auto & definition = ast->as<const ASTWindowDefinition &>();
-
-    if (!definition.parent_window_name.empty())
-    {
-        auto it = existing_descriptions.find(definition.parent_window_name);
-        if (it == existing_descriptions.end())
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Window definition '{}' references an unknown window '{}'",
-                definition.formatForErrorMessage(),
-                definition.parent_window_name);
-        }
-
-        const auto & parent = it->second;
-        desc.partition_by = parent.partition_by;
-        desc.order_by = parent.order_by;
-        desc.frame = parent.frame;
-
-        // If an existing_window_name is specified it must refer to an earlier
-        // entry in the WINDOW list; the new window copies its partitioning clause
-        // from that entry, as well as its ordering clause if any. In this case
-        // the new window cannot specify its own PARTITION BY clause, and it can
-        // specify ORDER BY only if the copied window does not have one. The new
-        // window always uses its own frame clause; the copied window must not
-        // specify a frame clause.
-        // -- https://www.postgresql.org/docs/current/sql-select.html
-        if (definition.partition_by)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Derived window definition '{}' is not allowed to override PARTITION BY",
-                definition.formatForErrorMessage());
-        }
-
-        if (definition.order_by && !parent.order_by.empty())
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Derived window definition '{}' is not allowed to override a non-empty ORDER BY",
-                definition.formatForErrorMessage());
-        }
-
-        if (!parent.frame.is_default)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Parent window '{}' is not allowed to define a frame: while processing derived window definition '{}'",
-                definition.parent_window_name,
-                definition.formatForErrorMessage());
-        }
-    }
-
-    if (definition.partition_by)
-    {
-        for (const auto & column_ast : definition.partition_by->children)
-        {
-            const auto * with_alias = dynamic_cast<const ASTWithAlias *>(
-                column_ast.get());
-            if (!with_alias)
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Expected a column in PARTITION BY in window definition,"
-                    " got '{}'",
-                    column_ast->formatForErrorMessage());
-            }
-            desc.partition_by.push_back(SortColumnDescription(
-                    with_alias->getColumnName(), 1 /* direction */,
-                    1 /* nulls_direction */));
-
-            auto actions_dag = std::make_unique<ActionsDAG>(aggregated_columns);
-            getRootActions(column_ast, false, *actions_dag);
-
-            for (const auto & col : actions_dag->getResultColumns())
-            {
-                if (col.name == with_alias->getColumnName())
-                {
-                    DB::validateGroupByKeyType(col.type, context_.getSettingsRef()[Setting::allow_suspicious_types_in_group_by]);
-                    DB::validateWindowKeyType(col.type, "PARTITION BY");
-                }
-            }
-
-            desc.partition_by_actions.push_back(std::move(actions_dag));
-        }
-    }
-
-    if (definition.order_by)
-    {
-        for (const auto & column_ast
-            : definition.order_by->children)
-        {
-            // Parser should have checked that we have a proper element here.
-            const auto & order_by_element
-                = column_ast->as<ASTOrderByElement &>();
-            // Ignore collation for now.
-            desc.order_by.push_back(
-                SortColumnDescription(
-                    order_by_element.children.front()->getColumnName(),
-                    order_by_element.direction,
-                    order_by_element.nulls_direction));
-
-            auto actions_dag = std::make_unique<ActionsDAG>(aggregated_columns);
-            getRootActions(column_ast, false, *actions_dag);
-
-            const auto & sort_key_name = order_by_element.children.front()->getColumnName();
-            for (const auto & col : actions_dag->getResultColumns())
-            {
-                if (col.name == sort_key_name)
-                    DB::validateWindowKeyType(col.type, "ORDER BY");
-            }
-
-            desc.order_by_actions.push_back(std::move(actions_dag));
-        }
-    }
-
-    desc.full_sort_description = desc.partition_by;
-    desc.full_sort_description.insert(desc.full_sort_description.end(),
-        desc.order_by.begin(), desc.order_by.end());
-
-    desc.frame.is_default = definition.frame_is_default;
-    desc.frame.type = definition.frame_type;
-    desc.frame.begin_type = definition.frame_begin_type;
-    desc.frame.begin_preceding = definition.frame_begin_preceding;
-    desc.frame.end_type = definition.frame_end_type;
-    desc.frame.end_preceding = definition.frame_end_preceding;
-
-    if (definition.frame_end_type == WindowFrame::BoundaryType::Offset)
-    {
-        auto [value, _] = evaluateConstantExpression(definition.frame_end_offset,
-            context_.shared_from_this());
-        desc.frame.end_offset = value;
-    }
-
-    if (definition.frame_begin_type == WindowFrame::BoundaryType::Offset)
-    {
-        auto [value, _] = evaluateConstantExpression(definition.frame_begin_offset,
-            context_.shared_from_this());
-        desc.frame.begin_offset = value;
-    }
-
-    desc.checkValid();
-}
-
-void ExpressionAnalyzer::makeWindowDescriptions(ActionsDAG & actions)
-{
-    auto current_context = getContext();
-
-    // Window definitions from the WINDOW clause
-    const auto * select_query = query->as<ASTSelectQuery>();
-    if (select_query && select_query->window())
-    {
-        for (const auto & ptr : select_query->window()->children)
-        {
-            const auto & elem = ptr->as<const ASTWindowListElement &>();
-            WindowDescription desc;
-            desc.window_name = elem.name;
-            makeWindowDescriptionFromAST(*current_context, window_descriptions, desc, elem.definition.get());
-
-            auto [it, inserted] = window_descriptions.insert(
-                {elem.name, std::move(desc)});
-
-            if (!inserted)
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Window '{}' is defined twice in the WINDOW clause",
-                   elem.name);
-            }
-        }
-    }
-
-    // Window functions
-    for (const ASTPtr & ast : syntax->window_function_asts)
-    {
-        const ASTFunction & function_node = typeid_cast<const ASTFunction &>(*ast);
-        chassert(function_node.isWindowFunction());
-
-        WindowFunctionDescription window_function;
-        window_function.column_name = function_node.getColumnName();
-        window_function.function_parameters
-            = function_node.parameters
-                ? getAggregateFunctionParametersArray(
-                    function_node.parameters, "", getContext())
-                : Array();
-
-        // Requiring a constant reference to a shared pointer to non-const AST
-        // doesn't really look sane, but the visitor does indeed require it.
-        // Hence, we clone the node (not very sane either, I know).
-        getRootActionsNoMakeSet(function_node.clone(), actions);
-
-        const ASTs & arguments = function_node.arguments->children;
-        window_function.argument_types.resize(arguments.size());
-        window_function.argument_names.resize(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-        {
-            const std::string & name = arguments[i]->getColumnName();
-            const auto * node = actions.tryFindInOutputs(name);
-
-            if (!node)
-            {
-                throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "Unknown identifier '{}' in window function '{}'",
-                    name, function_node.formatForErrorMessage());
-            }
-
-            window_function.argument_types[i] = node->result_type;
-            window_function.argument_names[i] = name;
-        }
-
-        if (WindowFunctionFactory::instance().isWindowFunctionName(function_node.name))
-        {
-            const DataTypes bound_types = WindowFunctionFactory::instance().bindArgumentTypes(function_node.name, window_function.argument_types);
-            for (size_t i = 0; i < arguments.size(); ++i)
-            {
-                if (window_function.argument_types[i]->equals(*bound_types[i]))
-                    continue;
-
-                String cast_name = fmt::format("_CAST({}, '{}')", window_function.argument_names[i], bound_types[i]->getName());
-                const auto & argument_node = actions.findInOutputs(window_function.argument_names[i]);
-                actions.addOrReplaceInOutputs(actions.addCast(argument_node, bound_types[i], cast_name, current_context));
-                window_function.argument_types[i] = bound_types[i];
-                window_function.argument_names[i] = std::move(cast_name);
-            }
-
-            window_function.general_function = WindowFunctionFactory::instance().get(
-                function_node.name,
-                function_node.getNullsAction(),
-                window_function.argument_types,
-                window_function.function_parameters);
-        }
-        else
-        {
-            AggregateFunctionProperties properties;
-            window_function.aggregate_function = AggregateFunctionFactory::instance().get(
-                function_node.name,
-                function_node.getNullsAction(),
-                window_function.argument_types,
-                window_function.function_parameters,
-                properties,
-                AggregateFunctionStateVariant::Window);
-        }
-
-        // Find the window corresponding to this function. It may be either
-        // referenced by name and previously defined in WINDOW clause, or it
-        // may be defined inline.
-        if (!function_node.window_name.empty())
-        {
-            auto it = window_descriptions.find(function_node.window_name);
-            if (it == std::end(window_descriptions))
-            {
-                throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "Window '{}' is not defined (referenced by '{}')",
-                    function_node.window_name,
-                    function_node.formatForErrorMessage());
-            }
-
-            it->second.window_functions.push_back(window_function);
-        }
-        else
-        {
-            const auto & definition = function_node.window_definition->as<
-                const ASTWindowDefinition &>();
-            auto default_window_name = definition.getDefaultWindowName();
-            WindowDescription desc;
-            desc.window_name = default_window_name;
-            makeWindowDescriptionFromAST(*current_context, window_descriptions, desc, &definition);
-
-            auto full_sort_description = desc.full_sort_description;
-
-            auto [it, inserted] = window_descriptions.insert(
-                {desc.window_name, std::move(desc)});
-
-            if (!inserted)
-            {
-                chassert(it->second.full_sort_description == full_sort_description);
-            }
-
-            it->second.window_functions.push_back(window_function);
-        }
-    }
-
-    bool compile_sort_description = current_context->getSettingsRef()[Setting::compile_sort_description];
-    size_t min_count_to_compile_sort_description = current_context->getSettingsRef()[Setting::min_count_to_compile_sort_description];
-
-    for (auto & [_, window_description] : window_descriptions)
-    {
-        validateWindowFunctions(window_description);
-        window_description.full_sort_description.compile_sort_description = compile_sort_description;
-        window_description.full_sort_description.min_count_to_compile_sort_description = min_count_to_compile_sort_description;
-
-        window_description.partition_by.compile_sort_description = compile_sort_description;
-        window_description.partition_by.min_count_to_compile_sort_description = min_count_to_compile_sort_description;
-    }
-}
-
 
 const ASTSelectQuery * ExpressionAnalyzer::getSelectQuery() const
 {
@@ -959,360 +594,6 @@ std::optional<ArrayJoin> SelectQueryExpressionAnalyzer::appendArrayJoin(Expressi
     chain.addStep();
 
     return array_join;
-}
-
-bool SelectQueryExpressionAnalyzer::appendJoinLeftKeys(ExpressionActionsChain & chain, bool only_types)
-{
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-
-    getRootActions(analyzedJoin().leftKeysList(), only_types, step.actions()->dag);
-    return true;
-}
-
-JoinPtr SelectQueryExpressionAnalyzer::appendJoin(
-    ExpressionActionsChain & chain,
-    ActionsAndProjectInputsFlagPtr & converting_join_columns)
-{
-    const ColumnsWithTypeAndName & left_sample_columns = chain.getLastStep().getResultColumns();
-
-    std::optional<ActionsDAG> converting_actions;
-    JoinPtr join = makeJoin(*syntax->ast_join, left_sample_columns, converting_actions);
-
-    if (converting_actions)
-    {
-        converting_join_columns = std::make_shared<ActionsAndProjectInputsFlag>();
-        converting_join_columns->dag = std::move(*converting_actions);
-        chain.steps.push_back(std::make_unique<ExpressionActionsChainSteps::ExpressionActionsStep>(converting_join_columns));
-        chain.addStep();
-    }
-
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-    chain.steps.push_back(std::make_unique<ExpressionActionsChainSteps::JoinStep>(
-        syntax->analyzed_join, join, step.getResultColumns()));
-    chain.addStep();
-    return join;
-}
-
-std::shared_ptr<DirectKeyValueJoin> tryKeyValueJoin(std::shared_ptr<TableJoin> analyzed_join, const Block & right_sample_block);
-
-
-static std::shared_ptr<IJoin> tryCreateJoin(
-    JoinAlgorithm algorithm,
-    std::shared_ptr<TableJoin> analyzed_join,
-    const ColumnsWithTypeAndName & left_sample_columns,
-    SharedHeader right_sample_block,
-    std::unique_ptr<QueryPlan> & joined_plan,
-    ContextPtr context)
-{
-    if (context->getSettingsRef()[Setting::enable_hash_join_row_store]
-        && context->getSettingsRef()[Setting::min_rows_ratio_for_hash_join_row_store] == 0.0)
-        analyzed_join->setRowStoreCandidateColumns(computeRowStoreCandidateColumns(
-            *analyzed_join, *right_sample_block, 0, context->getSettingsRef()[Setting::min_string_column_bytes_for_hash_join_row_store]));
-
-    if (analyzed_join->kind() == JoinKind::Paste)
-        return std::make_shared<PasteJoin>(analyzed_join, right_sample_block);
-
-    /// Preserve the set of algorithms that accepted CROSS and comma joins before they were handled by ConstantJoin.
-    const auto is_cross_join_compatible = algorithm == JoinAlgorithm::DEFAULT || algorithm == JoinAlgorithm::AUTO
-        || algorithm == JoinAlgorithm::HASH
-        || algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE;
-
-    if (is_cross_join_compatible && isCrossOrComma(analyzed_join->kind()))
-        return std::make_shared<ConstantJoin>(analyzed_join, right_sample_block);
-
-    if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
-    {
-        JoinPtr direct_join = tryKeyValueJoin(analyzed_join, *right_sample_block);
-        if (direct_join)
-        {
-            /// Do not need to execute plan for right part, it's ready.
-            joined_plan.reset();
-            return direct_join;
-        }
-    }
-
-    if (analyzed_join->isJoinWithConstant()
-        || (!isCrossOrComma(analyzed_join->kind()) && analyzed_join->getClauses().empty() && analyzed_join->strictness() != JoinStrictness::Asof))
-        return std::make_shared<ConstantJoin>(analyzed_join, right_sample_block);
-
-    if (algorithm == JoinAlgorithm::PARTIAL_MERGE ||
-        algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE)
-    {
-        if (MergeJoin::isSupported(analyzed_join))
-            return std::make_shared<MergeJoin>(analyzed_join, right_sample_block);
-    }
-
-    /// The old analyzer has no estimate of the right table size.
-    const auto build_layout
-        = analyzed_join->preferParallelHashLayout(
-              context->getSettingsRef()[Setting::hash_join_layout],
-              /*rhs_size_estimation=*/std::nullopt,
-              context->getSettingsRef()[Setting::parallel_hash_join_threshold])
-        ? HashJoinBuildLayout::twoLevel(context->getSettingsRef()[Setting::max_threads])
-        : HashJoinBuildLayout::oneBucket(1);
-
-    if (algorithm == JoinAlgorithm::HASH ||
-        /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
-        algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
-        algorithm == JoinAlgorithm::DEFAULT)
-    {
-        const auto & settings = context->getSettingsRef();
-
-        if (analyzed_join->maxBytesBeforeExternalJoin() > 0 && context->getTempDataOnDisk()
-            && GraceHashJoin::isSupported(analyzed_join))
-        {
-            Block left_sample_block(left_sample_columns);
-            if (sanitizeBlock(left_sample_block, false))
-            {
-                return std::make_shared<SpillingHashJoin>(
-                    analyzed_join,
-                    std::make_shared<const Block>(std::move(left_sample_block)),
-                    right_sample_block,
-                    context->getTempDataOnDisk(),
-                    settings[Setting::grace_hash_join_initial_buckets],
-                    settings[Setting::grace_hash_join_max_buckets],
-                    build_layout);
-            }
-        }
-
-        return HashJoin::create(analyzed_join, right_sample_block, build_layout);
-    }
-
-    if (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
-    {
-        if (FullSortingMergeJoin::isSupported(analyzed_join))
-            return std::make_shared<FullSortingMergeJoin>(
-                analyzed_join, right_sample_block, /*null_direction_=*/1,
-                /*is_parallel_=*/algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
-    }
-
-    if (algorithm == JoinAlgorithm::GRACE_HASH)
-    {
-        /// Without a spill threshold `grace_hash` cannot run, but `join_algorithm` is a preference list:
-        /// leave it to the next algorithm. Listed alone, the constructor says what to set.
-        if (!analyzed_join->legacyJoinSizeLimitsTriggerSpilling() && analyzed_join->maxBytesBeforeExternalJoin() == 0
-            && analyzed_join->getEnabledJoinAlgorithms().size() > 1)
-            return {};
-
-        if (!context->getTempDataOnDisk())
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "Grace hash join requires temporary storage. Set `tmp_path` or `tmp_policy` in server configuration");
-
-        // Grace hash join requires that columns exist in left_sample_block.
-        Block left_sample_block(left_sample_columns);
-        if (sanitizeBlock(left_sample_block, false) && GraceHashJoin::isSupported(analyzed_join))
-            /// Same spill threshold as `hash` uses, `grace_hash` just starts partitioned right away.
-            /// Legacy mode gets 0, which is what standalone `grace_hash` was built with before the
-            /// threshold applied to it, so the size limits stay its only spill trigger.
-            return std::make_shared<GraceHashJoin>(
-                context->getSettingsRef()[Setting::grace_hash_join_initial_buckets],
-                context->getSettingsRef()[Setting::grace_hash_join_max_buckets],
-                analyzed_join,
-                std::make_shared<const Block>(std::move(left_sample_block)),
-                right_sample_block,
-                context->getTempDataOnDisk(),
-                /*any_take_last_row_=*/false,
-                analyzed_join->legacyJoinSizeLimitsTriggerSpilling() ? 0 : analyzed_join->maxBytesBeforeExternalJoin(),
-                context->getSettingsRef()[Setting::max_threads]);
-    }
-
-    if (algorithm == JoinAlgorithm::AUTO)
-    {
-        const auto & settings = context->getSettingsRef();
-
-        if (analyzed_join->maxBytesBeforeExternalJoin() > 0 && context->getTempDataOnDisk()
-            && GraceHashJoin::isSupported(analyzed_join))
-        {
-            Block left_sample_block(left_sample_columns);
-            if (sanitizeBlock(left_sample_block, false))
-            {
-                return std::make_shared<SpillingHashJoin>(
-                    analyzed_join,
-                    std::make_shared<const Block>(std::move(left_sample_block)),
-                    right_sample_block,
-                    context->getTempDataOnDisk(),
-                    settings[Setting::grace_hash_join_initial_buckets],
-                    settings[Setting::grace_hash_join_max_buckets],
-                    build_layout);
-            }
-        }
-
-        if (MergeJoin::isSupported(analyzed_join))
-            return std::make_shared<JoinSwitcher>(analyzed_join, right_sample_block, /*any_take_last_row_=*/false);
-        return HashJoin::create(analyzed_join, right_sample_block, build_layout);
-    }
-    return nullptr;
-}
-
-static std::shared_ptr<IJoin> chooseJoinAlgorithm(
-    std::shared_ptr<TableJoin> analyzed_join, const ColumnsWithTypeAndName & left_sample_columns, std::unique_ptr<QueryPlan> & joined_plan, ContextPtr context)
-{
-    auto right_sample_block = joined_plan->getCurrentHeader();
-    const auto & join_algorithms = analyzed_join->getEnabledJoinAlgorithms();
-    for (const auto alg : join_algorithms)
-    {
-        auto join = tryCreateJoin(alg, analyzed_join, left_sample_columns, right_sample_block, joined_plan, context);
-        if (join)
-            return join;
-    }
-
-    /// Print the names the way they are spelled in the `join_algorithm` setting, so that they can be
-    /// pasted straight back into it. `toString(JoinAlgorithm)` returns the uppercase enum spelling,
-    /// which the setting parser rejects.
-    std::vector<String> enabled_algorithm_names;
-    enabled_algorithm_names.reserve(join_algorithms.size());
-    for (auto algorithm : join_algorithms)
-        enabled_algorithm_names.emplace_back(SettingFieldJoinAlgorithmTraits::toString(algorithm));
-
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-        "None of the algorithms enabled by the 'join_algorithm' setting [{}] can execute this {} {} JOIN "
-        "with the given right table storage type",
-        fmt::join(enabled_algorithm_names, ", "),
-        toString(analyzed_join->strictness()),
-        toString(analyzed_join->kind()));
-}
-
-static std::unique_ptr<QueryPlan> buildJoinedPlan(
-    ContextPtr context,
-    PreparedSetsPtr prepared_sets,
-    const ASTTablesInSelectQueryElement & join_element,
-    TableJoin & analyzed_join,
-    SelectQueryOptions query_options)
-{
-    /// Actions which need to be calculated on joined block.
-    auto joined_block_actions = analyzed_join.createJoinedBlockActions(context, std::move(prepared_sets));
-    NamesWithAliases required_columns_with_aliases = analyzed_join.getRequiredColumns(
-        Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-    Names original_right_column_names;
-    for (auto & pr : required_columns_with_aliases)
-        original_right_column_names.push_back(pr.first);
-
-    /** For GLOBAL JOINs (in the case, for example, of the push method for executing GLOBAL subqueries), the following occurs
-        * - in the addExternalStorage function, the JOIN (SELECT ...) subquery is replaced with JOIN _data1,
-        *   in the subquery_for_set object this subquery is exposed as source and the temporary table _data1 as the `table`.
-        * - this function shows the expression JOIN _data1.
-        * - JOIN tables will need aliases to correctly resolve USING clause.
-        */
-    auto interpreter = interpretSubquery(
-        join_element.table_expression,
-        context,
-        original_right_column_names,
-        query_options.copy().setWithAllColumns().ignoreAlias(false));
-    auto joined_plan = std::make_unique<QueryPlan>();
-    interpreter->buildQueryPlan(*joined_plan);
-    {
-        auto original_right_columns = interpreter->getSampleBlock();
-        ActionsDAG rename_dag(original_right_columns->getColumnsWithTypeAndName());
-        for (const auto & name_with_alias : required_columns_with_aliases)
-        {
-            if (name_with_alias.first != name_with_alias.second && original_right_columns->has(name_with_alias.first))
-            {
-                auto pos = original_right_columns->getPositionByName(name_with_alias.first);
-                const auto & alias = rename_dag.addAlias(*rename_dag.getInputs()[pos], name_with_alias.second);
-                rename_dag.getOutputs()[pos] = &alias;
-            }
-        }
-        rename_dag.appendInputsForUnusedColumns(*joined_plan->getCurrentHeader());
-        auto rename_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(rename_dag));
-        rename_step->setStepDescription("Rename joined columns");
-        joined_plan->addStep(std::move(rename_step));
-    }
-
-    auto joined_actions_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(joined_block_actions));
-    joined_actions_step->setStepDescription("Joined actions");
-    joined_plan->addStep(std::move(joined_actions_step));
-
-    return joined_plan;
-}
-
-std::shared_ptr<DirectKeyValueJoin> tryKeyValueJoin(std::shared_ptr<TableJoin> analyzed_join, const Block & right_sample_block)
-{
-    auto storage = analyzed_join->getStorageKeyValue();
-    if (!storage)
-        return nullptr;
-
-    bool allowed_inner = isInner(analyzed_join->kind()) && analyzed_join->strictness() == JoinStrictness::All;
-    bool allowed_left = isLeft(analyzed_join->kind()) && (analyzed_join->strictness() == JoinStrictness::Any ||
-                                                          analyzed_join->strictness() == JoinStrictness::All ||
-                                                          analyzed_join->strictness() == JoinStrictness::Semi ||
-                                                          analyzed_join->strictness() == JoinStrictness::Anti);
-    if (!allowed_inner && !allowed_left)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: {} {} is not supported",
-            analyzed_join->kind(), analyzed_join->strictness());
-        return nullptr;
-    }
-
-    const auto & clauses = analyzed_join->getClauses();
-    bool only_one_key = clauses.size() == 1 &&
-        clauses[0].key_names_left.size() == 1 &&
-        clauses[0].key_names_right.size() == 1 &&
-        !clauses[0].on_filter_condition_left &&
-        !clauses[0].on_filter_condition_right;
-
-    if (!only_one_key)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: only one key is supported");
-        return nullptr;
-    }
-
-    String key_name = clauses[0].key_names_right[0];
-    String original_key_name = analyzed_join->getOriginalName(key_name);
-    const auto & storage_primary_key = storage->getPrimaryKey();
-    if (storage_primary_key.size() != 1 || storage_primary_key[0] != original_key_name)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: join key '{}' doesn't match to storage key ({})",
-            original_key_name, fmt::join(storage_primary_key, ", "));
-        return nullptr;
-    }
-
-    return std::make_shared<DirectKeyValueJoin>(analyzed_join, right_sample_block, storage);
-}
-
-JoinPtr SelectQueryExpressionAnalyzer::makeJoin(
-    const ASTTablesInSelectQueryElement & join_element,
-    const ColumnsWithTypeAndName & left_columns,
-    std::optional<ActionsDAG> & left_convert_actions)
-{
-    /// Two JOINs are not supported with the same subquery, but different USINGs.
-
-    if (joined_plan)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Table join was already created for query");
-
-    std::optional<ActionsDAG> right_convert_actions;
-
-    const auto & analyzed_join = syntax->analyzed_join;
-
-    if (auto storage = analyzed_join->getStorageJoin())
-    {
-        auto joined_block_actions = analyzed_join->createJoinedBlockActions(getContext(), getPreparedSets());
-        NamesWithAliases required_columns_with_aliases = analyzed_join->getRequiredColumns(
-            Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-        Names original_right_column_names;
-        for (auto & pr : required_columns_with_aliases)
-            original_right_column_names.push_back(pr.first);
-
-        auto right_columns = storage->getRightSampleBlock().getColumnsWithTypeAndName();
-        std::tie(left_convert_actions, right_convert_actions) = analyzed_join->createConvertingActions(left_columns, right_columns, getContext());
-        return storage->getJoinLocked(analyzed_join, getContext(), original_right_column_names);
-    }
-
-    joined_plan = buildJoinedPlan(getContext(), getPreparedSets(), join_element, *analyzed_join, query_options);
-
-    const ColumnsWithTypeAndName & right_columns = joined_plan->getCurrentHeader()->getColumnsWithTypeAndName();
-    std::tie(left_convert_actions, right_convert_actions) = analyzed_join->createConvertingActions(left_columns, right_columns, getContext());
-    if (right_convert_actions)
-    {
-        auto converting_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(*right_convert_actions));
-        converting_step->setStepDescription("Convert joined columns");
-        joined_plan->addStep(std::move(converting_step));
-    }
-
-    JoinPtr join = chooseJoinAlgorithm(analyzed_join, left_columns, joined_plan, getContext());
-    return join;
 }
 
 ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendPrewhere(
@@ -1447,7 +728,7 @@ bool SelectQueryExpressionAnalyzer::appendWhere(ExpressionActionsChain & chain, 
     if (!select_query->where())
         return false;
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     getRootActions(select_query->where(), only_types, step.actions()->dag);
 
@@ -1470,7 +751,7 @@ bool SelectQueryExpressionAnalyzer::appendGroupBy(ExpressionActionsChain & chain
     if (!select_query->groupBy())
         return false;
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     ASTs asts = select_query->groupBy()->children;
     NameSet group_by_keys;
@@ -1514,7 +795,7 @@ void SelectQueryExpressionAnalyzer::appendAggregateFunctionsArguments(Expression
 {
     const auto * select_query = getAggregatingQuery();
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     for (const auto & desc : aggregate_descriptions)
         for (const auto & name : desc.argument_names)
@@ -1542,63 +823,6 @@ void SelectQueryExpressionAnalyzer::appendAggregateFunctionsArguments(Expression
     }
 }
 
-void SelectQueryExpressionAnalyzer::appendWindowFunctionsArguments(
-    ExpressionActionsChain & chain, bool /* only_types */)
-{
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(aggregated_columns);
-
-    // (1) Add actions for window functions and the columns they require.
-    // (2) Mark the columns that are really required. We have to mark them as
-    //     required because we finish the expression chain before processing the
-    //     window functions.
-    // The required columns are:
-    //  (a) window function arguments,
-    //  (b) the columns from PARTITION BY and ORDER BY.
-
-    // (1a) Actions for PARTITION BY and ORDER BY for windows defined in the
-    // WINDOW clause. The inline window definitions will be processed
-    // recursively together with (1b) as ASTFunction::window_definition.
-    if (getSelectQuery()->window())
-    {
-        getRootActionsNoMakeSet(getSelectQuery()->window(), step.actions()->dag);
-    }
-
-    for (const ASTPtr & ast : syntax->window_function_asts)
-    {
-        // (1b) Actions for function arguments, and also the inline window
-        // definitions (1a).
-        // Requiring a constant reference to a shared pointer to non-const AST
-        // doesn't really look sane, but the visitor does indeed require it.
-        getRootActionsNoMakeSet(ast->clone(), step.actions()->dag);
-    }
-
-    for (const auto & [_, w] : window_descriptions)
-    {
-        // (2b) Required function argument columns.
-        for (const auto & f : w.window_functions)
-        {
-            for (const auto & name : f.argument_names)
-            {
-                step.addRequiredOutput(name);
-            }
-        }
-
-        // (2a) Required PARTITION BY and ORDER BY columns.
-        for (const auto & c : w.full_sort_description)
-        {
-            step.addRequiredOutput(c.column_name);
-        }
-    }
-}
-
-void SelectQueryExpressionAnalyzer::appendExpressionsAfterWindowFunctions(ExpressionActionsChain & chain, bool /* only_types */)
-{
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_window);
-
-    for (const auto & expression : syntax->expressions_with_window_function)
-        getRootActionsForWindowFunctions(expression->clone(), true, step.actions()->dag);
-}
-
 void SelectQueryExpressionAnalyzer::appendGroupByModifiers(ActionsDAG & before_aggregation, ExpressionActionsChain & chain, bool /* only_types */)
 {
     const auto * select_query = getAggregatingQuery();
@@ -1621,25 +845,6 @@ void SelectQueryExpressionAnalyzer::appendGroupByModifiers(ActionsDAG & before_a
     step.required_output = std::move(required_output);
 
     step.actions()->dag = ActionsDAG::makeConvertingActions(source_columns, result_columns, ActionsDAG::MatchColumnsMode::Position, getContext());
-}
-
-void SelectQueryExpressionAnalyzer::appendSelectSkipWindowExpressions(ExpressionActionsChainSteps::Step & step, ASTPtr const & node)
-{
-    if (auto * function = node->as<ASTFunction>())
-    {
-        // Skip window function columns here -- they are calculated after
-        // other SELECT expressions by a special step.
-        // Also skipping lambda functions because they can't be explicitly evaluated.
-        if (function->isWindowFunction() || function->name == "lambda")
-            return;
-        if (function->computeAfterWindowFunctions())
-        {
-            for (auto & arg : function->arguments->children)
-                appendSelectSkipWindowExpressions(step, arg);
-            return;
-        }
-    }
-    step.addRequiredOutput(node->getColumnName());
 }
 
 bool SelectQueryExpressionAnalyzer::appendHaving(ExpressionActionsChain & chain, bool only_types)
@@ -1667,7 +872,7 @@ void SelectQueryExpressionAnalyzer::appendSelect(ExpressionActionsChain & chain,
     getRootActions(select_query->select(), only_types, step.actions()->dag);
 
     for (const auto & child : select_query->select()->children)
-        appendSelectSkipWindowExpressions(step, child);
+        step.addRequiredOutput(child->getColumnName());
 }
 
 ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendOrderBy(ExpressionActionsChain & chain, bool only_types)
@@ -2009,11 +1214,6 @@ ExpressionActionsPtr ExpressionAnalyzer::getConstActions(const ColumnsWithTypeAn
     return std::make_shared<ExpressionActions>(std::move(actions), ExpressionActionsSettings(getContext()));
 }
 
-std::unique_ptr<QueryPlan> SelectQueryExpressionAnalyzer::getJoinedPlan()
-{
-    return std::move(joined_plan);
-}
-
 ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::simpleSelectActions()
 {
     ExpressionActionsChain new_chain(getContext());
@@ -2035,7 +1235,6 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
     , second_stage(second_stage_)
     , from_aggregation_stage(from_aggregation_stage_)
     , need_aggregate(query_analyzer.hasAggregation())
-    , has_window(query_analyzer.hasWindow())
     , use_grouping_set_key(query_analyzer.useGroupingSetKey())
 {
     /// first_stage: Do I need to perform the first part of the pipeline - running on remote servers during distributed processing.
@@ -2154,14 +1353,6 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
 
         array_join = query_analyzer.appendArrayJoin(chain, before_array_join, only_types || !first_stage);
 
-        if (query_analyzer.hasTableJoin())
-        {
-            query_analyzer.appendJoinLeftKeys(chain, only_types || !first_stage);
-            before_join = chain.getLastActions();
-            join = query_analyzer.appendJoin(chain, converting_join_columns);
-            chain.addStep();
-        }
-
         if (query_analyzer.appendWhere(chain, only_types || !first_stage))
         {
             where_step_num = chain.steps.size() - 1;
@@ -2267,74 +1458,6 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
         /// If there is aggregation, we execute expressions in SELECT and ORDER BY on the initiating server, otherwise on the source servers.
         query_analyzer.appendSelect(chain, only_types || (need_aggregate ? !second_stage : !first_stage));
 
-        // Window functions are processed in a separate expression chain after
-        // the main SELECT, similar to what we do for aggregate functions.
-        if (has_window)
-        {
-            query_analyzer.makeWindowDescriptions(chain.getLastActions()->dag);
-
-            query_analyzer.appendWindowFunctionsArguments(chain, only_types || !first_stage);
-
-            // Build a list of output columns of the window step.
-            // 1) We need the columns that are the output of ExpressionActions.
-            for (const auto & x : chain.getLastActions()->dag.getNamesAndTypesList())
-            {
-                query_analyzer.columns_after_window.push_back(x);
-            }
-            // 2) We also have to manually add the output of the window function
-            // to the list of the output columns of the window step, because the
-            // window functions are not in the ExpressionActions.
-            for (const auto & [_, w] : query_analyzer.window_descriptions)
-            {
-                for (const auto & f : w.window_functions)
-                {
-                    query_analyzer.columns_after_window.push_back(
-                        {f.column_name, f.getResultType()});
-                }
-            }
-
-            // Here we need to set order by expression as required output to avoid
-            // their removal from the ActionsDAG.
-            const auto * select_query = query_analyzer.getSelectQuery();
-            if (select_query->orderBy())
-            {
-                for (auto & child : select_query->orderBy()->children)
-                {
-                    auto * ast = child->as<ASTOrderByElement>();
-                    ASTPtr order_expression = ast->children.at(0);
-                    if (auto * function = order_expression->as<ASTFunction>();
-                        function && (function->isWindowFunction() || function->computeAfterWindowFunctions()))
-                        continue;
-                    const String & column_name = order_expression->getColumnName();
-                    chain.getLastStep().addRequiredOutput(column_name);
-                }
-            }
-
-            before_window = chain.getLastActions();
-            finalize_chain(chain);
-
-            query_analyzer.appendExpressionsAfterWindowFunctions(chain, only_types || !first_stage);
-            for (const auto & x : chain.getLastActions()->dag.getNamesAndTypesList())
-            {
-                query_analyzer.columns_after_window.push_back(x);
-            }
-
-            auto & step = chain.lastStep(query_analyzer.columns_after_window);
-
-            // The output of this expression chain is the result of
-            // SELECT (before "final projection" i.e. renaming the columns), so
-            // we have to mark the expressions that are required in the output,
-            // again. We did it for the previous expression chain ("select without
-            // window functions") earlier, in appendSelect(). But that chain also
-            // produced the expressions required to calculate window functions.
-            // They are not needed in the final SELECT result. Knowing the correct
-            // list of columns is important when we apply SELECT DISTINCT later.
-            for (const auto & child : select_query->select()->children)
-            {
-                step.addRequiredOutput(child->getColumnName());
-            }
-        }
-
         selected_columns.clear();
         selected_columns.reserve(chain.getLastStep().required_output.size());
         for (const auto & it : chain.getLastStep().required_output)
@@ -2439,7 +1562,6 @@ std::string ExpressionAnalysisResult::dump() const
 
     ss << "need_aggregate " << need_aggregate << "\n";
     ss << "has_order_by " << has_order_by << "\n";
-    ss << "has_window " << has_window << "\n";
 
     if (before_array_join)
     {
@@ -2449,11 +1571,6 @@ std::string ExpressionAnalysisResult::dump() const
     if (array_join)
     {
         ss << "array_join " << "FIXME doesn't have dump" << "\n";
-    }
-
-    if (before_join)
-    {
-        ss << "before_join " << before_join->dag.dumpDAG() << "\n";
     }
 
     if (before_where)
@@ -2479,11 +1596,6 @@ std::string ExpressionAnalysisResult::dump() const
     if (before_having)
     {
         ss << "before_having " << before_having->dag.dumpDAG() << "\n";
-    }
-
-    if (before_window)
-    {
-        ss << "before_window " << before_window->dag.dumpDAG() << "\n";
     }
 
     if (before_order_by)
