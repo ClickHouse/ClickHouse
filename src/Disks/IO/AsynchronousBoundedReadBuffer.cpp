@@ -56,7 +56,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// Parks the CPU slot only if the prefetch is not finished yet.
 void waitForPrefetch(const std::future<IAsynchronousReader::Result> & future)
 {
     if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)

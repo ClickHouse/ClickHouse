@@ -456,7 +456,7 @@ bool CachedInMemoryReadBufferFromFile::canReadWithoutParking(size_t size)
     if (chunk && chunk->range.offset <= offset && offset < chunk->range.offset + chunk->range.size)
         return true;
 
-    /// The last block is consumed. Without the reset, `isContentCached` answers for that block and not for the next one.
+    /// While the working buffer is not empty, `isContentCached` answers only for the current block.
     resetWorkingBuffer();
     return isContentCached(offset, size);
 }

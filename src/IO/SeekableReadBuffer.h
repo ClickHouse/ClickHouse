@@ -131,8 +131,7 @@ public:
     /// Usually `offset` is equal to getPosition().
     virtual bool isContentCached([[maybe_unused]] size_t offset, [[maybe_unused]] size_t size) { return false; }
 
-    /// Whether the caller can keep its CPU slot during the next read of up to `size` bytes: the read does not wait for the
-    /// storage, or the buffer parks the slot itself. `false` if that is not known.
+    /// Whether the next read of up to `size` bytes does not wait for the storage, or parks the CPU slot itself. `false` if not known.
     virtual bool canReadWithoutParking(size_t /*size*/) { return false; }
 };
 
