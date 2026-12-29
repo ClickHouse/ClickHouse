@@ -1,38 +1,13 @@
-compact	1	0	1	2
-compact-columns	['a','c','k']
+0	Compact	1	0
+1	Wide	1	0
+attached	0	1	41	42	84	0	1
+attached	1	1	41	42	84	0	1
+attached	1	2	41	42	84	0	1
+cleared	0	1	0	1	2	99	100
+cleared	1	1	0	1	2	99	100
+cleared	1	2	0	1	2	99	100
+index	3
 1
-compact-stored	1	0	1	2
-wide	1	0	1
-wide	2	0	1
-wide-index	2
-wide-columns	['a','k']
-1
-wide-stored	1	0	1
-wide-stored	2	0	1
-renamed-dep	1	0	1
-1
-renamed-dep-copy	1	41	42
-1
-packed	1	0	1	Packed
-dynamic	1	\N	\N
-1
-dynamic-count	1
-json	1	0	\N
-1
-json-count	1
-marker	99	100
-marker-wide	99	100
-chain	1	0	1
-partition	1	0	1
-partition	2	0	1
-partition-index	2
-merged-pending	1
-merged	1	0	1
-merged	2	0	1
-merged-marker-stored	0
-merged-marker-pending	1
-merged-marker	1	\N	1
-merged-marker	2	\N	1
-merged-reused-name-pending	1
-merged-reused-name	1	0	1	7
-merged-reused-name	2	0	1	7
+pending	3
+merged	1	0	1	\N	1	0	1	7
+merged	2	0	1	\N	1	0	1	7
