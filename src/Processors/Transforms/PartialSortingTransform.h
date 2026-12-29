@@ -28,7 +28,7 @@ class TopKThresholdCollector
 public:
     TopKThresholdCollector(
         TopKThresholdTrackerPtr tracker_,
-        const SortColumnDescription & description_,
+        const SortColumnOrder & description_,
         size_t limit_,
         ColumnNumbers group_columns_ = {},
         UInt64 group_length_ = 0);
@@ -58,10 +58,10 @@ public:
     bool isBefore(const IColumn & sorted, const IColumn & boundary_) const { return compare(sorted, 0, boundary_, 0) < 0; }
 
 private:
-    int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
+    [[nodiscard]] int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
 
     const TopKThresholdTrackerPtr tracker;
-    const SortColumnDescription description;
+    const SortColumnOrder description;
     const size_t limit;
 
     /// Not on the cache line of `mutex`, which every `add` writes.
@@ -111,12 +111,15 @@ class PartialSortingTransform final : public ISimpleTransform
 {
 public:
     /// limit - if not 0, then you can sort each block not completely, but only `limit` first rows by order.
+    /// sorted_prefix_size - the input is already sorted by this many leading columns of the description.
     PartialSortingTransform(
         SharedHeader header_,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         UInt64 limit_ = 0,
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
-        TopKThresholdCollectorPtr threshold_collector_ = nullptr);
+        TopKThresholdCollectorPtr threshold_collector_ = nullptr,
+        bool with_ties_ = false,
+        size_t sorted_prefix_size_ = 0);
 
     String getName() const override { return "PartialSortingTransform"; }
 
@@ -133,9 +136,13 @@ protected:
     void transform(Chunk & chunk) override;
 
 private:
-    const SortDescription description;
-    SortDescriptionWithPositions description_with_positions;
+    const PositionalSortDescription description;
     const UInt64 limit;
+    /// also keep the rows equal to the last of the first limit rows
+    const bool with_ties;
+    /// the threshold filter compares bytes, which is not the order of a collation
+    const bool has_collation;
+    const size_t sorted_prefix_size;
     RowsBeforeStepCounterPtr read_rows;
 
     Columns sort_description_threshold_columns;

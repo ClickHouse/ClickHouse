@@ -88,7 +88,7 @@ INTO OUTFILE 'my_output_file.ndjson'"
 <Note>
 You don't have to stop here - you can use `clickhouse-local` to pull data from PostgreSQL and send it to [all types of output formats](/reference/formats/index).
 
-If ClickHouse can not determine the output type by the filename extension, or if you want to specifically choose a format, add the `FOMRAT` clause:
+If ClickHouse can not determine the output type by the filename extension, or if you want to specifically choose a format, add the `FORMAT` clause:
 
 ```bash
 ./clickhouse local -q "SELECT * FROM
