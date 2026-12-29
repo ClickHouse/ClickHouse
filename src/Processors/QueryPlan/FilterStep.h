@@ -47,6 +47,14 @@ public:
 
     [[nodiscard]] const ActionsDAG & getExpression() const { return actions_dag; }
     ActionsDAG & getExpression() { return actions_dag; }
+
+    /// Removes the conditions that use a join runtime filter. Returns whether there are no other conditions:
+    /// the caller replaces the step with an `ExpressionStep` then.
+    [[nodiscard]] bool removeJoinRuntimeFilterConditions()
+    {
+        return actions_dag.removeJoinRuntimeFilterConditions(filter_column_name, remove_filter_column);
+    }
+
     [[nodiscard]] const String & getFilterColumnName() const { return filter_column_name; }
     [[nodiscard]] bool removesFilterColumn() const { return remove_filter_column; }
 
