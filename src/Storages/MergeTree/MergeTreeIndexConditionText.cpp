@@ -30,6 +30,7 @@
 #include <Interpreters/TokenizerFactory.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
@@ -2313,11 +2314,40 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
     return true;
 }
 
+/// `assumeNotNull` returns the value stored under a NULL. For a missing key or path that is the default of the column. A function of
+/// this NULL can store another value for the rows than for a constant, for which it is not executed.
+static bool readsValueComputedUnderNull(const ActionsDAG & subdag)
+{
+    auto is_lookup = [](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "arrayElement")
+            return node.children.front()->type == ActionsDAG::ActionType::INPUT;
+        /// The default of an `Enum` type is its first value, the default of the column is 0.
+        return node.type == ActionsDAG::ActionType::INPUT && removeNullable(node.result_type)->isDefaultInsertTrivial();
+    };
+
+    return std::ranges::any_of(subdag.getNodes(), [&](const ActionsDAG::Node & node)
+    {
+        if (!QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node))
+            return false;
+
+        /// A lambda can compute the value in its body.
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.function_base->getName() != "assumeNotNull")
+            return true;
+
+        return !is_lookup(*node.children.front());
+    });
+}
+
 /// Whether the predicate of the sub-DAG may be true on the default value of its single input column,
 /// i.e. for a row with a missing map key or JSON path. Unknown if the predicate throws on the default value,
-/// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN.
+/// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN,
+/// or if `assumeNotNull` reads a value computed under a NULL.
 static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
 {
+    if (readsValueComputedUnderNull(subdag))
+        return true;
+
     const auto * input = subdag.getInputs().front();
     ActionsDAG::IntermediateExecutionResult default_input;
     default_input.emplace(input, ColumnWithTypeAndName(input->result_type->createColumnConstWithDefaultValue(1), input->result_type, input->result_name));
