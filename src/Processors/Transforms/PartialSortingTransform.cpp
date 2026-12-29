@@ -6,7 +6,6 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
-#include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
 #include <Common/iota.h>
@@ -146,7 +145,7 @@ ColumnPtr TopKThresholdCollector::getBoundary()
     return boundary;
 }
 
-void TopKThresholdCollector::removeValues()
+void TopKThresholdCollector::compactAndPublish()
 {
     ColumnPtr kept;
     PaddedPODArray<UInt32> kept_groups;
@@ -184,7 +183,7 @@ void TopKThresholdCollector::removeValues()
     }
     else
         values = IColumn::mutate(std::move(kept));
-    rows_after_remove = values->size();
+    rows_after_compaction = values->size();
 }
 
 void TopKThresholdCollector::add(const IColumn & sorted, const Block & sorted_block, const IColumn * last_boundary)
@@ -244,9 +243,9 @@ void TopKThresholdCollector::add(const IColumn & sorted, const Block & sorted_bl
     else
         values->insertRangeFrom(sorted, 0, rows);
 
-    bool has_new_boundary = values->size() - replaced_rows >= limit && values->size() >= rows_after_remove + limit;
-    if (has_new_boundary || replaced_rows >= std::max<size_t>(limit, 1024))
-        removeValues();
+    const bool can_publish = values->size() - replaced_rows >= limit && values->size() >= rows_after_compaction + limit;
+    if (can_publish || replaced_rows >= std::max<size_t>(limit, 1024))
+        compactAndPublish();
 
     failed = false;
 }

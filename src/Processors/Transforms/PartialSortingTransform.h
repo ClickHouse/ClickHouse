@@ -35,7 +35,7 @@ public:
 
     static bool isSupportedType(const IDataType & type);
 
-    /// The collector keeps up to twice `limit` values, and their row numbers are 32-bit.
+    /// Leave room in the 32-bit row numbers for another batch of values before compaction.
     static constexpr size_t max_limit = 1 << 30;
     /// The collector keeps this many row numbers for each group.
     static constexpr UInt64 max_group_length = 16;
@@ -51,11 +51,11 @@ public:
     /// `add` does nothing for a block whose first row is not before the boundary. A stream checks that against
     /// its own copy of the boundary, which it copies again when the version has changed, so the check of most
     /// blocks reads one atomic and writes no shared memory.
-    UInt64 getBoundaryVersion() const { return boundary_version.load(std::memory_order_relaxed); }
+    [[nodiscard]] UInt64 getBoundaryVersion() const { return boundary_version.load(std::memory_order_relaxed); }
     /// One row: the last published value, null before it.
-    ColumnPtr getBoundary();
+    [[nodiscard]] ColumnPtr getBoundary();
     /// Whether row 0 of `sorted` is before `boundary_` in the sort order.
-    bool isBefore(const IColumn & sorted, const IColumn & boundary_) const { return compare(sorted, 0, boundary_, 0) < 0; }
+    [[nodiscard]] bool isBefore(const IColumn & sorted, const IColumn & boundary_) const { return compare(sorted, 0, boundary_, 0) < 0; }
 
 private:
     [[nodiscard]] int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
@@ -68,18 +68,17 @@ private:
     alignas(64) std::atomic<UInt64> boundary_version{0};
 
     alignas(64) std::mutex mutex;
-    /// If `limit` values are left, removes the values after the first `limit` in sort order and publishes
-    /// the last value. Leaves the values unsorted. `add` calls it once per `limit` new values.
-    void removeValues() TSA_REQUIRES(mutex);
+    /// Discard replaced rows and keep the best `limit` values. Publish the boundary only if enough rows remain.
+    void compactAndPublish() TSA_REQUIRES(mutex);
 
-    /// Unsorted.
+    /// Values added since the last compaction need not be sorted.
     MutableColumnPtr values TSA_GUARDED_BY(mutex);
-    size_t rows_after_remove TSA_GUARDED_BY(mutex) = 0;
+    size_t rows_after_compaction TSA_GUARDED_BY(mutex) = 0;
     /// One row: the last published value, null before it.
     ColumnPtr boundary TSA_GUARDED_BY(mutex);
 
     /// The rest is for `LIMIT BY`. `values` then has the first `group_length` values of each group in sort
-    /// order, and the values they replaced, which `removeValues` removes.
+    /// order, and the values they replaced, until the next compaction.
     const ColumnNumbers group_columns;
     /// 0 without `LIMIT BY`.
     const UInt64 group_length;
@@ -88,7 +87,7 @@ private:
     /// replaces the last of those values if the group had `group_length` values.
     void addToGroup(const IColumn & source, size_t source_row, UInt32 group) TSA_REQUIRES(mutex);
     /// Returns `values` without the replaced values, and the group hash of each row. Forgets the groups.
-    ColumnPtr takeGroupValues(PaddedPODArray<UInt32> & groups) TSA_REQUIRES(mutex);
+    [[nodiscard]] ColumnPtr takeGroupValues(PaddedPODArray<UInt32> & groups) TSA_REQUIRES(mutex);
 
     /// The group hash of each row of `values`.
     PaddedPODArray<UInt32> value_groups TSA_GUARDED_BY(mutex);
