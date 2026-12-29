@@ -3371,8 +3371,13 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
     std::vector<DeterministicKeyDag> result;
 
-    for (const auto * key_node : dag.getOutputs())
+    for (const auto & node : dag.getNodes())
     {
+        /// Only an output is a key column. The order of the nodes gives the order of the atoms.
+        const auto * key_node = &node;
+        if (!std::ranges::contains(dag.getOutputs(), key_node))
+            continue;
+
         /// An input depends only on itself. Reject unrelated inputs before allocating traversal
         /// state, which otherwise adds one dependency walk per key column for every predicate.
         if (key_node->type == ActionsDAG::ActionType::INPUT && !projection_inputs.contains(key_node))
@@ -5565,8 +5570,14 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
     std::vector<KeyWrappingChain> result;
 
-    for (const auto * node : info.key_expr->getActionsDAG().getOutputs())
+    const auto & dag = info.key_expr->getActionsDAG();
+    for (const auto & dag_node : dag.getNodes())
     {
+        /// Only an output is a key column. The order of the nodes gives the order of the atoms.
+        const auto * node = &dag_node;
+        if (!std::ranges::contains(dag.getOutputs(), node))
+            continue;
+
         auto it = key_columns.find(node->result_name);
         if (it != key_columns.end())
         {
