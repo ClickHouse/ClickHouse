@@ -3600,6 +3600,7 @@ ColumnsDescription ReadFromFile::getColumnsStoredInFile() const
     auto format_settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
     format_settings.schema_inference_make_columns_nullable = 2;
     format_settings.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+    format_settings.schema_inference_hints.clear();
 
     /// An insert may be writing the file right now.
     const auto read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
