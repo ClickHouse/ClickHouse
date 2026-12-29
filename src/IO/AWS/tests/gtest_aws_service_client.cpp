@@ -59,7 +59,9 @@ public:
         if (requests >= script.size())
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "The script has no response for the request {}", requests + 1);
         headers_of_requests.push_back(request.headers);
-        return script[requests++]();
+        const size_t index = requests;
+        ++requests;
+        return script[index]();
     }
 
     void sleepBeforeRetry(std::chrono::milliseconds) const override
