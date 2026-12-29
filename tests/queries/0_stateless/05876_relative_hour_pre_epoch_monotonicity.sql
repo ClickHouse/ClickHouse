@@ -31,13 +31,14 @@ SELECT
     (SELECT count() FROM t_pk_119578 WHERE toRelativeHourNum(d) >= 20);
 DROP TABLE t_pk_119578;
 
-SELECT '-- 4. Date32 ORDER BY d (America/New_York)';
+SELECT '-- 4. Date32 ORDER BY d (America/New_York session time zone)';
 DROP TABLE IF EXISTS t_d32_119578;
 CREATE TABLE t_d32_119578 (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
 INSERT INTO t_d32_119578 VALUES ('1969-12-30'), ('1969-12-31'), ('1970-01-01'), ('1970-01-02');
 SELECT
-    (SELECT count() FROM t_d32_119578 WHERE toRelativeHourNum(d, 'America/New_York') <= 5),
-    (SELECT countIf(toRelativeHourNum(d, 'America/New_York') <= 5) FROM t_d32_119578);
+    (SELECT count() FROM t_d32_119578 WHERE toRelativeHourNum(d) = 10),
+    (SELECT countIf(toRelativeHourNum(d) = 10) FROM t_d32_119578)
+SETTINGS session_timezone = 'America/New_York';
 DROP TABLE t_d32_119578;
 
 SELECT '-- 5. ReplacingMergeTree ORDER BY toRelativeHourNum(d) keeps distinct pre-epoch keys';
@@ -57,3 +58,23 @@ SELECT
     (SELECT count() FROM t_dt_119578 WHERE d >= toDateTime('2025-01-01 05:00:00', 'UTC') SETTINGS force_primary_key = 1),
     (SELECT count() FROM t_dt_119578 WHERE d < toDateTime('2025-01-01 05:00:00', 'UTC') SETTINGS force_primary_key = 1);
 DROP TABLE t_dt_119578;
+
+SELECT '-- 7. Date ORDER BY toRelativeHourNum(d): the key is used for unbounded ranges after the epoch';
+DROP TABLE IF EXISTS t_date_119578;
+CREATE TABLE t_date_119578 (d Date) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
+INSERT INTO t_date_119578 SELECT toDate('2025-01-01') + number FROM numbers(50);
+SELECT
+    (SELECT count() FROM t_date_119578 WHERE d >= toDate('2025-02-15') SETTINGS force_primary_key = 1),
+    (SELECT count() FROM t_date_119578 WHERE d < toDate('2025-01-05') SETTINGS force_primary_key = 1)
+SETTINGS session_timezone = 'UTC';
+DROP TABLE t_date_119578;
+
+SELECT '-- 8. Fractional-hour offset (Asia/Kolkata): the same formula on both sides of the epoch, so the function is monotonic everywhere';
+DROP TABLE IF EXISTS t_kolkata_119578;
+CREATE TABLE t_kolkata_119578 (d DateTime64(3, 'Asia/Kolkata')) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
+INSERT INTO t_kolkata_119578 VALUES ('1969-12-31 20:00:00'), ('1970-01-01 10:00:00'), ('2025-01-01 00:00:00'), ('2025-01-01 05:00:00'), ('2025-01-02 00:00:00');
+SELECT
+    (SELECT count() FROM t_kolkata_119578 WHERE d >= toDateTime64('2025-01-01 05:00:00', 3, 'Asia/Kolkata') SETTINGS force_primary_key = 1),
+    (SELECT count() FROM t_kolkata_119578 WHERE d < toDateTime64('1970-01-02 00:00:00', 3, 'Asia/Kolkata') SETTINGS force_primary_key = 1),
+    (SELECT count() FROM t_kolkata_119578 WHERE d BETWEEN toDateTime64('1969-12-31 00:00:00', 3, 'Asia/Kolkata') AND toDateTime64('1970-01-01 12:00:00', 3, 'Asia/Kolkata') SETTINGS force_primary_key = 1);
+DROP TABLE t_kolkata_119578;

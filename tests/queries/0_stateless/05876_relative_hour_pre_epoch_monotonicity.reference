@@ -8,10 +8,14 @@
 4	1	3
 -- 3. ORDER BY d, condition on toRelativeHourNum(d)
 1	1	3
--- 4. Date32 ORDER BY d (America/New_York)
-2	2
+-- 4. Date32 ORDER BY d (America/New_York session time zone)
+1	1
 -- 5. ReplacingMergeTree ORDER BY toRelativeHourNum(d) keeps distinct pre-epoch keys
 1969-12-31 21:00:00	1
 1969-12-31 22:00:00	2
 -- 6. DateTime ORDER BY toRelativeHourNum(d): unsigned timestamps never cross the epoch, so the key is used for unbounded ranges
 2	1
+-- 7. Date ORDER BY toRelativeHourNum(d): the key is used for unbounded ranges after the epoch
+5	4
+-- 8. Fractional-hour offset (Asia/Kolkata): the same formula on both sides of the epoch, so the function is monotonic everywhere
+2	2	2

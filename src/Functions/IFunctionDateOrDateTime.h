@@ -127,15 +127,50 @@ public:
             if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
                 type_ptr = nullable_type->getNestedType().get();
 
-            /// The factor transformation may declare that it is constant on the whole domain of `DateTime`.
-            if constexpr (requires { Transform::FactorTransform::is_always_monotonic_for_date_time; })
-            {
-                if (Transform::FactorTransform::is_always_monotonic_for_date_time && checkAndGetDataType<DataTypeDateTime>(type_ptr))
-                    return { .is_monotonic = true, .is_always_monotonic = true };
-            }
-
             if (left.isNull() || right.isNull())
+            {
+                /// A non-decreasing factor is the same on an unbounded range if it is the same
+                /// on the range up to the end of the domain of the type.
+                if constexpr (requires { Transform::FactorTransform::is_non_decreasing; })
+                {
+                    if (Transform::FactorTransform::is_non_decreasing)
+                    {
+                        Field domain_min;
+                        Field domain_max;
+                        if (checkAndGetDataType<DataTypeDate>(type_ptr))
+                        {
+                            domain_min = UInt64(0);
+                            domain_max = UInt64(DATE_LUT_MAX_DAY_NUM);
+                        }
+                        else if (checkAndGetDataType<DataTypeDate32>(type_ptr))
+                        {
+                            domain_min = Int64(-DAYNUM_OFFSET_EPOCH);
+                            domain_max = Int64(DATE_LUT_MAX_EXTEND_DAY_NUM);
+                        }
+                        else if (checkAndGetDataType<DataTypeDateTime>(type_ptr))
+                        {
+                            domain_min = UInt64(0);
+                            domain_max = UInt64(std::numeric_limits<UInt32>::max());
+                        }
+                        else if (const auto * date_time64_type = checkAndGetDataType<DataTypeDateTime64>(type_ptr))
+                        {
+                            const UInt32 scale = date_time64_type->getScale();
+                            domain_min = DecimalField<DateTime64>(std::numeric_limits<Int64>::min(), scale);
+                            domain_max = DecimalField<DateTime64>(std::numeric_limits<Int64>::max(), scale);
+                        }
+                        else
+                            return is_not_monotonic;
+
+                        auto result = getMonotonicityForRange(type, left.isNull() ? domain_min : left, right.isNull() ? domain_max : right);
+                        /// The factor is constant on the whole domain of the type (for example, `DateTime` holds only
+                        /// unsigned timestamps, which are all after the epoch), so the function is always monotonic.
+                        if (result.is_monotonic && left.isNull() && right.isNull())
+                            result.is_always_monotonic = true;
+                        return result;
+                    }
+                }
                 return is_not_monotonic;
+            }
 
             /// `LowCardinality` and `Nullable` carry no time zone of their own.
             const DateLUTImpl * date_lut = &DateLUT::instance();
