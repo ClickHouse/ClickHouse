@@ -779,7 +779,7 @@ def test_thread_starts_on_grant(query, ready_rows):
     )
     victim = threading.Thread(
         target=run,
-        args=("victim", victim_id, f"{query} settings {settings}, max_threads=2, workload='victim'"),
+        args=("victim", victim_id, f"{query} settings {settings}, max_threads=2, max_threads_min_free_memory_per_thread=0, workload='victim'"),
     )
     try:
         competitor.start()
