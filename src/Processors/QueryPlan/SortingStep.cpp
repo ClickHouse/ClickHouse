@@ -367,7 +367,7 @@ void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, c
                 header,
                 limit_by_group_length,
                 0,
-                sort_prefix,
+                bindSortDescription(sort_prefix, *header),
                 limit_by_always_read_till_end,
                 limit_by_outer_limit,
                 limit_by_group_offset);
@@ -454,14 +454,13 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
 }
 
 static TopKThresholdCollectorPtr createThresholdCollector(
-    const TopKThresholdTrackerPtr & threshold_tracker, const Block & header, const SortDescription & sort_description, UInt64 limit)
+    const TopKThresholdTrackerPtr & threshold_tracker, const Block & header, const PositionalSortDescription & sort_description, UInt64 limit)
 {
     if (!threshold_tracker || !limit || limit > TopKThresholdCollector::max_limit)
         return nullptr;
 
     const auto & sort_column_description = sort_description.front();
-    const auto * sort_column = header.findByName(sort_column_description.column_name);
-    if (!sort_column || !TopKThresholdCollector::isSupportedType(*sort_column->type))
+    if (!TopKThresholdCollector::isSupportedType(*header.getByPosition(sort_column_description.column_number).type))
         return nullptr;
 
     /// Buffered chunks keep the source block's LowCardinality dictionaries, and a tighter threshold makes the sort buffer more of them.
@@ -473,7 +472,7 @@ static TopKThresholdCollectorPtr createThresholdCollector(
 }
 
 void SortingStep::finishSorting(
-    QueryPipelineBuilder & pipeline, const SortDescription & input_sort_desc, const SortDescription & result_sort_desc, const UInt64 limit_)
+    QueryPipelineBuilder & pipeline, const PositionalSortDescription & input_sort_desc, const PositionalSortDescription & result_sort_desc, const UInt64 limit_)
 {
     auto threshold_collector = createThresholdCollector(threshold_tracker, pipeline.getHeader(), result_sort_desc, limit_);
 
@@ -507,7 +506,7 @@ void SortingStep::finishSorting(
 }
 
 void SortingStep::mergingSorted(
-    QueryPipelineBuilder & pipeline, const SortDescription & result_sort_desc, const UInt64 limit_, const UInt64 read_ahead_limit)
+    QueryPipelineBuilder & pipeline, const PositionalSortDescription & result_sort_desc, const UInt64 limit_, const UInt64 read_ahead_limit)
 {
     /// If there are several streams, then we merge them into one
     if (pipeline.getNumStreams() > 1)
@@ -550,7 +549,7 @@ void SortingStep::mergingSorted(
             bool has_collation = std::ranges::any_of(result_sort_desc, [](const auto & column) { return column.collator != nullptr; });
             if (read_ahead_limit && !always_read_till_end && !has_collation && num_streams <= ReadInOrderReadAheadTracker::max_inputs)
                 read_ahead_tracker = std::make_shared<ReadInOrderReadAheadTracker>(
-                    num_streams, pipeline.getHeader(), result_sort_desc, read_ahead_limit, limit_ != 0);
+                    num_streams, result_sort_desc, read_ahead_limit, limit_ != 0);
 
             size_t next_input_index = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -593,7 +592,7 @@ void SortingStep::mergingSorted(
 }
 
 void SortingStep::mergeSorting(
-    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties)
+    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const PositionalSortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties)
 {
     bool increase_sort_description_compile_attempts = !sort_totals;
     const size_t num_streams = sort_totals ? 1 : pipeline.getNumStreams();
@@ -659,7 +658,7 @@ void SortingStep::mergeSorting(
 void SortingStep::fullSortStreams(
     QueryPipelineBuilder & pipeline,
     const Settings & sort_settings,
-    const SortDescription & result_sort_desc,
+    const PositionalSortDescription & result_sort_desc,
     const UInt64 limit_,
     const bool skip_partial_sort,
     TopKThresholdTrackerPtr threshold_tracker,
@@ -700,7 +699,7 @@ void SortingStep::fullSortStreams(
 
 /// With all-constant keys every row ties, so a merge drains its inputs one after another, and a fan-out
 /// that must push to all of its outputs before it consumes again cannot wait that out.
-static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, const SortDescription & description)
+static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, const PositionalSortDescription & description)
 {
     if (!sortDescriptionIsAllConstant(description, *pipeline.getSharedHeader()))
         return false;
@@ -712,7 +711,7 @@ static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, cons
     return false;
 }
 
-void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescription & result_sort_desc, const UInt64 limit_, QueryPipelineProcessorsCollector & collector, const bool skip_partial_sort)
+void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const PositionalSortDescription & result_sort_desc, const UInt64 limit_, QueryPipelineProcessorsCollector & collector, const bool skip_partial_sort)
 {
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
@@ -723,7 +722,7 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
         pipeline, sort_settings, result_sort_desc, with_ties ? limit_with_ties : limit_, skip_partial_sort, threshold_tracker,
         /*sort_totals=*/ false, with_ties);
 
-    addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
+    addPerStreamLimitByIfNeeded(pipeline, result_description);
 
     /// A fixed-shard-count scatter must keep one sorted stream per shard: the join above pairs the shards
     /// of its two sides positionally, and the thread count is a per-side budget, not a shared contract.
@@ -744,7 +743,7 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
             limit_,
             always_read_till_end);
         if (threshold_tracker && limit_)
-            transform->setTopKThresholdTracker(threshold_tracker, result_sort_desc.front().column_name, limit_);
+            transform->setTopKThresholdTracker(threshold_tracker, result_sort_desc.front().column_number, limit_);
 
         pipeline.addTransform(std::move(transform));
         merge_streams = collector.detachProcessors(static_cast<size_t>(SortingStage::MergeStreams));
@@ -773,11 +772,15 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// So we'll try to infer sorting to use only in case of Full sorting
     QueryPipelineProcessorsCollector collector(pipeline, this);
 
+    /// The transforms find the columns by position. None of the transforms added below changes the header.
+    const auto prefix_sort_desc = bindSortDescription(prefix_description, pipeline.getHeader());
+    const auto result_sort_desc = bindSortDescription(result_description, pipeline.getHeader());
+
     if (type == Type::MergingSorted)
     {
         addPerStreamLimitByIfNeeded(pipeline, result_description);
 
-        mergingSorted(pipeline, result_description, limit, limit);
+        mergingSorted(pipeline, result_sort_desc, limit, limit);
         if (dataflow_cache_updater)
             pipeline.addSimpleTransform([&](const SharedHeader & header)
                                         { return std::make_shared<RuntimeDataflowStatisticsCollector>(header, dataflow_cache_updater); });
@@ -795,7 +798,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         if (!need_finish_sorting)
             addPerStreamLimitByIfNeeded(pipeline, result_description);
 
-        mergingSorted(pipeline, prefix_description, (need_finish_sorting ? 0 : limit), limit);
+        mergingSorted(pipeline, prefix_sort_desc, (need_finish_sorting ? 0 : limit), limit);
 
         merge_streams = collector.detachProcessors(static_cast<size_t>(SortingStage::MergeStreams));
 
@@ -813,7 +816,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         }
 
         if (need_finish_sorting)
-            finishSorting(pipeline, prefix_description, result_description, limit);
+            finishSorting(pipeline, prefix_sort_desc, result_sort_desc, limit);
 
         if (dataflow_cache_updater)
             pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -831,7 +834,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         /// the selective per-shard merge consumers can deadlock (see `optimizeParallelFullSortingMergeJoin`).
         bool need_finish_sorting = (prefix_description.size() < result_description.size());
         if (need_finish_sorting)
-            finishSorting(pipeline, prefix_description, result_description, limit);
+            finishSorting(pipeline, prefix_sort_desc, result_sort_desc, limit);
 
         addPerStreamLimitByIfNeeded(pipeline, result_description);
 
@@ -843,7 +846,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         return;
     }
 
-    fullSort(pipeline, result_description, limit, collector);
+    fullSort(pipeline, result_sort_desc, limit, collector);
     if (dataflow_cache_updater)
         pipeline.addSimpleTransform([&](const SharedHeader & header)
                                     { return std::make_shared<RuntimeDataflowStatisticsCollector>(header, dataflow_cache_updater); });
