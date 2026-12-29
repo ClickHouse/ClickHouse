@@ -5,12 +5,16 @@ import requests
 
 from helpers.cluster import ClickHouseCluster
 from .prometheus_test_utils import (
+    WriteV2RequestBuilder,
+    assert_remote_write_v2_written_headers,
     extract_protobuf_from_remote_read_response,
     get_response_to_remote_read,
     get_response_to_remote_write,
+    get_response_to_remote_write_v2,
     remote_pb2,
     send_protobuf_to_remote_write,
     types_pb2,
+    write_v2_pb2,
 )
 
 
@@ -390,3 +394,89 @@ def test_fields_of_the_other_flavour_are_ignored():
         f"{TIMESTAMP_MS + 1000}\ttrue\tunknown\t0\t0\t2\t0\t0\t[]\t[]\t2.5\t0\t[(0,2.5)]\t[]\t[]\n"
     )
 
+
+def post_write_v2(write_request):
+    return get_response_to_remote_write_v2(node.ip_address, 9093, "/write", write_request)
+
+
+def test_remote_write_v2_stores_the_same_histograms_as_v1():
+    def histograms(pb2):
+        return [
+            pb2.Histogram(
+                count_int=15, zero_count_int=2, sum=12.5, schema=3, zero_threshold=0.001,
+                positive_spans=[pb2.BucketSpan(offset=-2, length=2), pb2.BucketSpan(offset=1, length=1)], positive_deltas=[3, -1, 1],
+                negative_spans=[pb2.BucketSpan(offset=0, length=1)], negative_deltas=[5],
+                timestamp=TIMESTAMP_MS,
+            ),
+            # The counter reset hint 3 is "gauge" in both versions.
+            pb2.Histogram(
+                count_float=5.75, zero_count_float=0.5, sum=3.25, zero_threshold=0.002,
+                positive_spans=[pb2.BucketSpan(offset=0, length=2)], positive_counts=[2.5, 2.5],
+                negative_spans=[pb2.BucketSpan(offset=1, length=1)], negative_counts=[0.25],
+                reset_hint=3, timestamp=TIMESTAMP_MS + 1000,
+            ),
+            pb2.Histogram(
+                count_int=9, zero_count_int=0, sum=4.2, schema=-53, custom_values=[0.1, 0.5, 1],
+                positive_spans=[pb2.BucketSpan(offset=0, length=3)], positive_deltas=[2, 1, 1],
+                timestamp=TIMESTAMP_MS + 2000,
+            ),
+        ]
+
+    send(make_write_request(({"__name__": "hist_sum"}, histograms(types_pb2))))
+    stored_from_v1 = read_histograms()
+    assert stored_from_v1.count("\n") == 3, stored_from_v1
+
+    node.query("DROP TABLE prometheus SYNC")
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
+    builder = WriteV2RequestBuilder()
+    builder.add_series(
+        {"__name__": "hist_sum"}, histograms=histograms(write_v2_pb2), metadata=("METRIC_TYPE_HISTOGRAM", "Sums", "")
+    )
+    response = post_write_v2(builder.request)
+    assert response.status_code == requests.codes.no_content, response.text
+    assert_remote_write_v2_written_headers(response, 0, histograms_written=3)
+    assert read_histograms() == stored_from_v1
+    # A native histogram is named like its family, whatever its name ends with.
+    assert node.query("SELECT metric_family FROM timeSeriesMetricFamilies(prometheus)") == "hist_sum\n"
+
+
+# The checks are the ones of remote-write 1.0, see `test_invalid_histograms_are_rejected`.
+def test_remote_write_v2_invalid_histogram_is_rejected():
+    bad_histogram = write_v2_pb2.Histogram(
+        count_int=1, sum=1, positive_spans=[write_v2_pb2.BucketSpan(offset=0, length=2)], positive_deltas=[1], timestamp=TIMESTAMP_MS
+    )
+    builder = WriteV2RequestBuilder()
+    builder.add_series({"__name__": "good_float"}, {TIMESTAMP_MS / 1000: 1.0})
+    builder.add_series({"__name__": "bad_hist"}, histograms=[bad_histogram])
+    response = post_write_v2(builder.request)
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "positive side: the spans need 2 buckets, but 1 buckets are given" in response.text, response.text
+    assert_remote_write_v2_written_headers(response, 0)
+    for table_function in ("timeSeriesTags", "timeSeriesSamples"):
+        assert node.query(f"SELECT count() FROM {table_function}(prometheus)") == "0\n"
+
+
+# A partial write gets the status 400, and the headers tell what is written.
+def test_remote_write_v2_table_of_an_older_version_drops_histograms():
+    node.query("DROP TABLE prometheus SYNC")
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries SETTINGS version = 11")
+    histogram = write_v2_pb2.Histogram(
+        count_int=1, sum=1, positive_spans=[write_v2_pb2.BucketSpan(offset=0, length=1)], positive_deltas=[1], timestamp=TIMESTAMP_MS
+    )
+    builder = WriteV2RequestBuilder()
+    builder.add_series({"__name__": "histograms_only"}, histograms=[histogram])
+    builder.add_series({"__name__": "both", "job": "api"}, histograms=[histogram])
+    builder.add_series({"__name__": "both", "job": "api"}, {TIMESTAMP_MS / 1000: 1.0})
+    builder.add_series({"__name__": "samples_only", "job": "api"}, {TIMESTAMP_MS / 1000: 2.0})
+
+    events_before = get_events()
+    response = post_write_v2(builder.request)
+    events_after = get_events()
+
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert_remote_write_v2_written_headers(response, 2, histograms_written=0)
+    assert count_samples() == 2
+    assert node.query("SELECT metric_name, tags['job'], length(samples) FROM prometheus ORDER BY metric_name") == "both\tapi\t1\nsamples_only\tapi\t1\n"
+    assert node.query("SELECT metric_name FROM timeSeriesTags(prometheus) ORDER BY metric_name") == "both\nsamples_only\n"
+    assert events_after["PrometheusRemoteWriteHistograms"] == events_before["PrometheusRemoteWriteHistograms"] + 2
+    assert events_after["PrometheusRemoteWriteDroppedHistograms"] == events_before["PrometheusRemoteWriteDroppedHistograms"] + 2
