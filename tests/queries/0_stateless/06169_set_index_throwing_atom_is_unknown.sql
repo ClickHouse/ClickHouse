@@ -2,9 +2,8 @@
 -- no-parallel-replicas: EXPLAIN indexes = 1 gains a per-node Granules block.
 
 -- https://github.com/ClickHouse/ClickHouse/issues/140923
--- A `set` index reads a condition that fails on its stored values (`gcd(0, 0)`, `toUInt32('')`) as unknown and still
--- prunes by the other conditions. 10 granules of 8 rows: granule g holds a = g % 5, b = a except NULL where a = 4,
--- and s = toString(a) except '' where a = 0.
+-- A `set` index treats a condition that throws on a stored value as unknown and still prunes by the
+-- other conditions. The filters guard against `gcd(0, 0)` and `toUInt32('')` when the query reads the rows.
 
 SET explain_query_plan_default = 'legacy';
 SET use_query_condition_cache = 0, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_skip_indexes_for_disjunctions = 0;
@@ -18,20 +17,26 @@ CREATE TABLE t_set_throwing_atom
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
 
-INSERT INTO t_set_throwing_atom SELECT number, intDiv(number, 8) % 5, if(intDiv(number, 8) % 5 = 4, NULL, intDiv(number, 8) % 5), if(intDiv(number, 8) % 5 = 0, '', toString(intDiv(number, 8) % 5)) FROM numbers(80);
+-- Each of the five values fills two granules of eight rows each.
+INSERT INTO t_set_throwing_atom
+WITH intDiv(number, 8) % 5 AS v
+SELECT number, v, if(v = 4, NULL, v), if(v = 0, '', toString(v))
+FROM numbers(80);
 OPTIMIZE TABLE t_set_throwing_atom FINAL;
 
--- Each filter: bulk, granule by granule, count. `-(a * a)` alone drops the 2 granules where a = 0.
+-- Check bulk pruning, per-granule pruning and the row count. The guard `-(a * a)` alone drops the two
+-- granules where `a = 0`.
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND gcd(a, a) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND gcd(a, a) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND gcd(a, a);
 
--- The failing condition under OR.
+-- The failing branch of `OR` must not rule out a match.
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND (gcd(a, a) = 3 OR a = 1) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND (gcd(a, a) = 3 OR a = 1) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND (gcd(a, a) = 3 OR a = 1);
 
--- The failing condition under NOT: in WHERE the NOT is pushed down onto the comparisons, inside `indexHint` it reaches the index as written.
+-- In `WHERE`, the analyzer pushes `NOT` down to the comparisons. Inside `indexHint`, the index receives
+-- the original `NOT` over the disjunction.
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3);
