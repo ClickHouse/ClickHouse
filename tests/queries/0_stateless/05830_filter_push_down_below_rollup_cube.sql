@@ -62,5 +62,8 @@ SELECT id, count() FROM t_rollup_filter PREWHERE blockSize() > 20 GROUP BY ROLLU
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 0 AND NOT isConstant(k) ORDER BY ALL;
 -- the filter sleeps 4 seconds for 40 groups and throws, a copy of k = 1 leaves 1 group
 SELECT k, count() FROM (SELECT number + 1 AS k FROM numbers(40)) GROUP BY ROLLUP(k) HAVING k + sleepEachRow(0.1) > 0 AND k = 1 ORDER BY ALL SETTINGS max_threads = 1, max_block_size = 1000, function_sleep_max_microseconds_per_block = 3000000; -- { serverError TOO_SLOW }
+-- the same for a default that the read computes for the parts without the column
+ALTER TABLE t_rollup_filter ADD COLUMN big_block UInt8 DEFAULT blockSize() > 20;
+SELECT id, sum(big_block) FROM t_rollup_filter GROUP BY ROLLUP(id) HAVING id = 4 ORDER BY ALL SETTINGS max_threads = 1;
 
 DROP TABLE t_rollup_filter;
