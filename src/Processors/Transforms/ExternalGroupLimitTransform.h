@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/Names.h>
+#include <Core/ColumnNumbers.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
@@ -27,8 +27,8 @@ class BufferingToFileSink;
 /// arrival rank falls into a window: `[m, m + n)` for `LIMIT n OFFSET m BY keys`, `[0, 1)` for `DISTINCT`.
 struct GroupLimitParams
 {
-    /// Key column names. `DISTINCT` treats an empty list as every column.
-    Names key_columns;
+    /// Positions of the key columns in the header. `DISTINCT` treats an empty list as every column.
+    ColumnNumbers key_columns;
     UInt64 group_offset = 0;
     /// Exclusive end of the kept window: the offset plus the length, saturated at the maximum `UInt64`.
     UInt64 group_limit_end = 1;

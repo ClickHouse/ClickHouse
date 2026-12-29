@@ -1,4 +1,4 @@
-SET max_threads = 1, max_block_size = 256, max_rows_to_group_by = 0, compile_aggregate_expressions = 0,
+SET max_threads = 1, max_block_size = 256, compile_aggregate_expressions = 0,
     optimize_aggregation_in_order = 0, group_by_two_level_threshold = 1000000, group_by_two_level_threshold_bytes = 0,
     query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1,
     query_plan_aggregation_having_prefilter = 0, exact_rows_before_limit = 0, log_queries = 1,
