@@ -897,31 +897,12 @@ public:
 
     /// Whether PREWHERE (present or moved from WHERE later) is applied after FINAL instead of during reading
     bool isPrewhereDeferredAfterFinal() const;
-    /// Whether all `parts` store the columns with these names as they are read: with the type of the table, and with no
-    /// mutation or masking policy that rewrites them on read. Otherwise the reader computes their values for all rows it reads.
     bool canReadColumnsAhead(const Names & column_names, const RangesInDataParts & parts) const;
     bool canReadPrewhereColumnsAhead(const RangesInDataParts & parts) const;
 
-    /// The deterministic conditions of the `WHERE` above a `FINAL` read, which it applies as PREWHERE to the key ranges
-    /// it reads without merging (see `optimize_move_to_prewhere_if_final_non_intersecting`). The conditions stay in the `WHERE`.
-    /// The read marks the chunks of these ranges with `PrefilteredChunkInfo` with `token`, so that the `WHERE` does not
-    /// evaluate the conditions again for them (see `FilterStep::setPrefilteredConditions`).
-    void setNonIntersectingFinalFilter(FilterDAGInfoPtr filter, UInt64 token);
-    UInt64 getNonIntersectingFinalFilterToken() const { return non_intersecting_final_filter_token; }
-
-    /// Mark all output chunks with `PrefilteredChunkInfo` with `token`: the read applies the conditions they stand for.
-    void setPrefilteredChunksToken(UInt64 token) { prefiltered_chunks_token = token; }
-
-    /// The row-level filter and PREWHERE for reading `columns_to_read` of the key ranges that this `FINAL` read reads without
-    /// merging, or nullopt if they are the same as for the other ranges. The row-level filter drops the rows that `FINAL` hides
-    /// (see `createNonIntersectingFinalEngineFilter`) after the row policy, and PREWHERE adds the non-intersecting `FINAL` filter.
-    /// They give the same columns as the filters of the other ranges.
-    struct NonIntersectingFinalFilters
-    {
-        FilterDAGInfoPtr row_level_filter;
-        PrewhereInfoPtr prewhere_info;
-    };
-    std::optional<NonIntersectingFinalFilters> makeNonIntersectingFinalFilters(const Names & columns_to_read, const RangesInDataParts & parts) const;
+    /// Conditions of the `WHERE` above a `FINAL` read, which the read applies as PREWHERE to the key ranges it reads without
+    /// merging (see `optimize_move_to_prewhere_if_final_non_intersecting`).
+    void setNonIntersectingFinalFilter(PrewhereInfoPtr filter) { non_intersecting_final_filter = std::move(filter); }
 
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
     const PrewhereInfoPtr & getDeferredPrewhereInfo() const { return deferred_prewhere_info; }
@@ -1030,15 +1011,11 @@ private:
     /// `05153_join_runtime_filters_index_analysis_modes`.
     VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> join_runtime_filters_for_index_analysis;
 
-    /// See `setNonIntersectingFinalFilter`
-    FilterDAGInfoPtr non_intersecting_final_filter;
-    UInt64 non_intersecting_final_filter_token = 0;
-    /// See `setPrefilteredChunksToken`
-    std::optional<UInt64> prefiltered_chunks_token;
-
     /// Row policy / prewhere deferred to after FINAL, if needed
     FilterDAGInfoPtr deferred_row_level_filter;
     PrewhereInfoPtr deferred_prewhere_info;
+    /// See `setNonIntersectingFinalFilter`
+    PrewhereInfoPtr non_intersecting_final_filter;
     bool skip_partition_pruning = false;
 
     LoggerPtr log;
@@ -1144,8 +1121,10 @@ private:
 
     bool isRowPolicyDeferredAfterFinal() const;
 
-    /// Whether the non-intersecting `FINAL` filter is set and can be used by this read.
     bool canUseNonIntersectingFinalFilter() const;
+    /// PREWHERE for the key ranges of a `FINAL` read that are read without merging: the one of the other ranges and
+    /// `non_intersecting_final_filter`. Returns nullptr if the filter cannot be applied to `parts`.
+    PrewhereInfoPtr makeNonIntersectingFinalPrewhere(const Names & columns_to_read, const RangesInDataParts & parts) const;
 
     Pipe spreadMarkRangesAmongStreamsFinal(
         RangesInDataParts && parts,

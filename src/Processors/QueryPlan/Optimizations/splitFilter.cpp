@@ -109,8 +109,6 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
             split_filter_output,
             remove_filter);
     new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-    /// The filter split after the move to PREWHERE stays above the read, so it keeps skipping the prefiltered conditions.
-    new_filter_step->copyPrefilteredConditions(*filter_step);
     filter_node.step = std::move(new_filter_step);
 
     auto expression_step = std::make_unique<ExpressionStep>(filter_node.step->getOutputHeader(), std::move(parts->second));

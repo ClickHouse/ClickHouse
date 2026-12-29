@@ -20,7 +20,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
-#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
@@ -34,7 +33,6 @@
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
-#include <Common/thread_local_rng.h>
 
 namespace DB
 {
@@ -48,8 +46,6 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_move_to_prewhere_if_final_non_intersecting;
     extern const SettingsBool optimize_prewhere_after_pushdown;
-    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
-    extern const SettingsBool short_circuit_function_evaluation_reorder_arguments;
     extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
 }
@@ -264,102 +260,49 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
-/// Whether the condition can be evaluated on rows that the conditions before it in the WHERE would drop: none of its
-/// functions can throw. The reader may evaluate several conditions of PREWHERE at once, so their order is not enough.
-static bool canBeEvaluatedOnMoreRows(const ActionsDAG::Node * condition)
+/// The conditions of the WHERE that a `FINAL` read applies as PREWHERE to the key ranges it reads without merging: a row of
+/// such a range has no other version, so filtering it before `FINAL` gives the same result. The WHERE keeps the conditions
+/// for the merged ranges and evaluates them again, so only cheap conditions are taken. They cannot throw either, so they
+/// may see the rows that other filters drop. Returns nullptr if there are no such conditions.
+static PrewhereInfoPtr buildNonIntersectingFinalFilter(
+    const ActionsDAG::Node & filter_node,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & moved_to_prewhere,
+    const Names & queried_columns,
+    const ColumnsDescription & table_columns)
 {
-    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{condition};
-    while (!stack.empty())
+    ActionsDAG::NodeRawConstPtrs conditions;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_node))
     {
-        const auto * node = stack.back();
-        stack.pop_back();
+        if (moved_to_prewhere.contains(atom) || !canBeMovedToTheFrontOfAndChain(atom))
+            continue;
 
-        if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
-            return false;
+        /// A condition on all queried columns saves no reading.
+        const auto columns = ActionsDAG::cloneSubDAG({atom}, /*remove_aliases=*/ false).getRequiredColumnsNames();
+        if (columns.empty() || columns.size() >= queried_columns.size())
+            continue;
 
-        if (node->type == ActionsDAG::ActionType::FUNCTION && !node->column)
-        {
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(node->children.size());
-            for (const auto * child : node->children)
-                arguments.push_back({child->result_type, child->column != nullptr});
-            if (node->function_base->canThrow(arguments) || node->function_base->hasObservableSideEffects())
-                return false;
-        }
-
-        stack.insert(stack.end(), node->children.begin(), node->children.end());
+        if (std::ranges::all_of(columns, [&](const auto & name) { return table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); }))
+            conditions.push_back(atom);
     }
-    return true;
-}
 
-/// The filter that a `FINAL` read applies as PREWHERE to the key ranges it reads without merging: the conjunction of
-/// `conditions` except the ones in `moved_to_prewhere`, which the PREWHERE of all ranges already has.
-/// The filter keeps all its inputs in the output, so it only drops rows and does not change the header of the read.
-/// Returns nullptr if there is nothing left to apply.
-static FilterDAGInfoPtr buildNonIntersectingFinalFilter(
-    const ListWithMemoryTracking<const ActionsDAG::Node *> & conditions,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & moved_to_prewhere)
-{
-    ActionsDAG::NodeRawConstPtrs remaining;
-    for (const auto * condition : conditions)
-        if (!moved_to_prewhere.contains(condition))
-            remaining.push_back(condition);
+    ColumnsWithTypeAndName condition_inputs;
+    visitNodesPostOrder(conditions, [&](const ActionsDAG::Node * node)
+    {
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            condition_inputs.emplace_back(nullptr, node->result_type, node->result_name);
+    });
 
-    if (remaining.empty())
+    /// The filter returns all columns it reads, so it only drops rows.
+    auto conjunction = ActionsDAG::createActionsForConjunction(std::move(conditions), condition_inputs);
+    if (!conjunction)
         return nullptr;
 
-    auto dag = ActionsDAG::cloneSubDAG(remaining, /*remove_aliases=*/ false);
-    const ActionsDAG::Node * filter_node = nullptr;
-    if (dag.getOutputs().size() == 1)
-    {
-        filter_node = dag.getOutputs().front();
-    }
-    else
-    {
-        FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
-        filter_node = &dag.addFunction(func_builder_and, dag.getOutputs(), {});
-    }
-
-    auto filter = std::make_shared<FilterDAGInfo>();
-    filter->column_name = filter_node->result_name;
-    /// A filter that is a column itself (`WHERE flag`) has to stay in the output.
-    filter->do_remove_column = filter_node->type != ActionsDAG::ActionType::INPUT;
-
-    auto & outputs = dag.getOutputs();
-    outputs.clear();
-    if (filter->do_remove_column)
-        outputs.push_back(filter_node);
-    for (const auto * input : dag.getInputs())
-        outputs.push_back(input);
-
-    filter->actions = std::move(dag);
+    auto filter = std::make_shared<PrewhereInfo>();
+    filter->prewhere_column_name = conjunction->dag.getOutputs()[conjunction->filter_pos]->result_name;
+    filter->remove_prewhere_column = conjunction->remove_filter;
+    filter->need_filter = true;
+    filter->prewhere_actions = std::move(conjunction->dag);
     return filter;
-}
-
-/// The names of the conditions that all rows read with `prewhere_info` passed: its filter column and the atoms of its AND chain.
-/// They come to the WHERE as columns, like `k % 2 = 0` in `WHERE k % 2 = 0 AND v % 3 != 0` after it is moved to PREWHERE.
-static NameSet getPrewhereConditionNames(const PrewhereInfo * prewhere_info)
-{
-    NameSet names;
-    if (!prewhere_info || !prewhere_info->need_filter)
-        return names;
-    const auto * filter_node = prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name);
-    if (!filter_node)
-        return names;
-    names.insert(filter_node->result_name);
-    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(filter_node))
-        names.insert(atom->result_name);
-    return names;
-}
-
-/// The hashes of the inputs of `dag` that are the columns of `condition_names`.
-static UnorderedSetWithMemoryTracking<UInt64> getConditionInputHashes(const ActionsDAG & dag, const NameSet & condition_names)
-{
-    UnorderedSetWithMemoryTracking<UInt64> hashes;
-    for (const auto * input : dag.getInputs())
-        if (condition_names.contains(input->result_name))
-            hashes.insert(input->getHash());
-    return hashes;
 }
 
 /// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
@@ -723,110 +666,21 @@ bool optimizePrewhere(
             top_k_filter_column = column;
     }
 
-    /// The conditions that a `FINAL` read can apply as PREWHERE to the key ranges it reads without merging. A row of such a range
-    /// has no other version, so any deterministic condition gives the same result before and after `FINAL`. They are collected
-    /// before the conditions on the sorting key are moved out of the filter below, and stay in the filter.
-    /// Not with stateful functions in the WHERE, like `runningDifference`: their results depend on the rows they see.
-    ListWithMemoryTracking<const ActionsDAG::Node *> non_intersecting_final_conditions;
-    if (is_final && read_from_merge_tree_step && settings[Setting::optimize_move_to_prewhere_if_final_non_intersecting]
-        && !filter_step->getExpression().hasStatefulFunctions())
-        non_intersecting_final_conditions = where_optimizer.optimize(filter_step->getExpression(),
-            filter_step->getFilterColumnName(),
-            source_step_with_filter->getContext(),
-            MergeTreeWhereOptimizer::FinalMode::NonIntersecting,
-            columns_read_before_filter).prewhere_nodes_list;
-
     auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
-        is_final ? MergeTreeWhereOptimizer::FinalMode::SortingKeyOnly : MergeTreeWhereOptimizer::FinalMode::None,
+        is_final,
         columns_read_before_filter,
         top_k_filter_column,
         existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
 
-    /// The WHERE evaluates a condition only on the rows that passed the conditions before it, e.g. `toUInt64(s) > 0` in
-    /// `WHERE s != 'bad' AND toUInt64(s) > 0`. Keep that: apply early the conditions in the order in which the WHERE evaluates
-    /// them, up to the first one that is not applied early on these ranges, or that can throw. The conditions moved to the
-    /// PREWHERE of all ranges are evaluated before all others. With `short_circuit_function_evaluation_reorder_arguments`, the
-    /// WHERE evaluates a cheap condition before the heavy ones in front of it, so that `v = 0` in
-    /// `WHERE startsWithCaseInsensitive(s, 'ab') AND v = 0` drops rows before the comparison of strings, and so does PREWHERE.
-    /// A condition that can throw is applied early only if it is the only condition, and there is no other PREWHERE.
-    if (!non_intersecting_final_conditions.empty())
-    {
-        const auto & filter_dag = filter_step->getExpression();
-        const auto * filter_node = &filter_dag.findInOutputs(filter_step->getFilterColumnName());
-        ActionsDAG::NodeRawConstPtrs atoms;
-        VectorWithMemoryTracking<const ActionsDAG::Node *> stack{filter_node};
-        while (!stack.empty())
-        {
-            const auto * node = stack.back();
-            stack.pop_back();
-            if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
-                stack.insert(stack.end(), node->children.rbegin(), node->children.rend());
-            else
-                atoms.push_back(node);
-        }
-
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> non_intersecting(non_intersecting_final_conditions.begin(), non_intersecting_final_conditions.end());
-        non_intersecting_final_conditions.clear();
-        const bool has_prewhere = existing_prewhere_info || !optimize_result.prewhere_nodes.empty();
-        const bool is_single_condition = atoms.size() == 1;
-        const NameSet existing_prewhere_conditions = getPrewhereConditionNames(existing_prewhere_info.get());
-        std::erase_if(atoms, [&](const ActionsDAG::Node * atom)
-        {
-            return optimize_result.prewhere_nodes.contains(atom)
-                || (atom->type == ActionsDAG::ActionType::INPUT && existing_prewhere_conditions.contains(atom->result_name));
-        });
-        atoms = getAndChainEvaluationOrder(
-            std::move(atoms), settings[Setting::short_circuit_function_evaluation], settings[Setting::short_circuit_function_evaluation_reorder_arguments]);
-        for (const auto * atom : atoms)
-        {
-            if (!non_intersecting.contains(atom) || ((!is_single_condition || has_prewhere) && !canBeEvaluatedOnMoreRows(atom)))
-                break;
-            /// A condition that shares a computation with another column of the WHERE, e.g. `notEmpty(extractAll(s, 'x'))`
-            /// in `SELECT length(extractAll(s, 'x')) ... WHERE notEmpty(extractAll(s, 'x'))`, or that is a part of a returned
-            /// conjunction, e.g. `a` in `SELECT (a AND b) AS f ... WHERE f AND c`, would compute it once more.
-            if (!isComputedOnlyForConjunction(filter_dag, atom, filter_node, atom != filter_node || filter_step->removesFilterColumn()))
-                break;
-            non_intersecting_final_conditions.push_back(atom);
-        }
-    }
-
-    /// The filter stays above the read, so a filter built by an earlier call is replaced only by a filter
-    /// built from the same or more conditions (see `optimize_prewhere_after_pushdown`).
-    /// The read marks the chunks of the non-intersecting ranges with a token, and the filter above it skips
-    /// the conditions they already passed for them.
-    std::optional<std::pair<UInt64, UnorderedSetWithMemoryTracking<UInt64>>> prefiltered_conditions;
-    if (!non_intersecting_final_conditions.empty())
-    {
-        if (auto filter = buildNonIntersectingFinalFilter(non_intersecting_final_conditions, optimize_result.prewhere_nodes))
-        {
-            const UInt64 token = thread_local_rng();
-            UnorderedSetWithMemoryTracking<UInt64> condition_hashes;
-            for (const auto * condition : non_intersecting_final_conditions)
-                if (!optimize_result.prewhere_nodes.contains(condition))
-                    condition_hashes.insert(condition->getHash());
-
-            read_from_merge_tree_step->setNonIntersectingFinalFilter(std::move(filter), token);
-            prefiltered_conditions.emplace(token, std::move(condition_hashes));
-        }
-    }
-
-    /// The columns of the conditions of PREWHERE are true for the rows of all ranges, so they do not stop the WHERE from
-    /// skipping the prefiltered conditions after them.
-    auto keep_filter_step = [&]
-    {
-        if (prefiltered_conditions)
-            filter_step->setPrefilteredConditions(prefiltered_conditions->first, std::move(prefiltered_conditions->second));
-        filter_step->addPrefilteredConditions(
-            getConditionInputHashes(filter_step->getExpression(), getPrewhereConditionNames(existing_prewhere_info.get())));
-    };
+    /// These conditions stay in the filter, so a later call builds a new filter from the same or more conditions.
+    if (is_final && read_from_merge_tree_step && settings[Setting::optimize_move_to_prewhere_if_final_non_intersecting])
+        if (auto filter = buildNonIntersectingFinalFilter(filter_root_node, optimize_result.prewhere_nodes, queried_columns, table_columns))
+            read_from_merge_tree_step->setNonIntersectingFinalFilter(std::move(filter));
 
     if (optimize_result.prewhere_nodes.empty())
-    {
-        keep_filter_step();
         return false;
-    }
 
     PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
     bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
@@ -846,10 +700,7 @@ bool optimizePrewhere(
         const bool removes_filter = filter_step->removesFilterColumn();
         auto pushed = filter_step->splitActionsForFilterPushDown(conditions, condition_inputs);
         if (!pushed)
-        {
-            keep_filter_step();
             return false;
-        }
 
         prewhere_info->need_filter = true;
         prewhere_info->prewhere_column_name = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
@@ -937,13 +788,6 @@ bool optimizePrewhere(
             std::move(remaining_expr),
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
-        /// Without new prefiltered conditions, the read keeps the filter of an earlier call, and the new step those of the old one.
-        if (prefiltered_conditions)
-            new_filter_step->setPrefilteredConditions(prefiltered_conditions->first, std::move(prefiltered_conditions->second));
-        else
-            new_filter_step->copyPrefilteredConditions(*filter_step);
-        new_filter_step->addPrefilteredConditions(
-            getConditionInputHashes(new_filter_step->getExpression(), getPrewhereConditionNames(prewhere_info.get())));
         new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
         new_step = std::move(new_filter_step);
     }

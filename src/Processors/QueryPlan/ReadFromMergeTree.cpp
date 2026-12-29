@@ -5,7 +5,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <base/arithmeticOverflow.h>
@@ -29,11 +28,10 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
-#include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
-#include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
+#include <Functions/logical.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -66,6 +64,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -405,9 +404,6 @@ namespace ProfileEvents
     extern const Event DistributedPlanWorkerPartsReceived;
     extern const Event DistributedPlanWorkerPartsScanned;
     extern const Event DistributedPlanWorkerPartsPruned;
-    extern const Event SelectedMarksFinalMerged;
-    extern const Event SelectedMarksFinalNonIntersecting;
-    extern const Event SelectedMarksFinalNonIntersectingWholeParts;
 }
 
 namespace DB
@@ -506,7 +502,6 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool apply_row_policy_after_final;
     extern const SettingsBool apply_prewhere_after_final;
-    extern const SettingsBool optimize_move_to_prewhere_if_final_non_intersecting;
     extern const SettingsBool defer_partition_pruning_after_final;
     extern const SettingsBool distributed_index_analysis_only_on_coordinator;
 }
@@ -3142,171 +3137,64 @@ std::optional<FilterDAGInfo> ReadFromMergeTree::getSamplingFilter() const
     return FilterDAGInfo{sampling.filter_expression->clone(), sampling.filter_function->getColumnName(), /*do_remove_column=*/false};
 }
 
-void ReadFromMergeTree::setNonIntersectingFinalFilter(FilterDAGInfoPtr filter, UInt64 token)
-{
-    non_intersecting_final_filter = std::move(filter);
-    non_intersecting_final_filter_token = token;
-
-    /// The filter is evaluated during reading, like PREWHERE, so its sets are built the same way (see `updatePrewhereInfo`).
-    if (non_intersecting_final_filter && indexes.has_value())
-        VirtualColumnUtils::buildSetsForDAGExcludingGlobalIn(non_intersecting_final_filter->actions, context);
-}
-
 bool ReadFromMergeTree::canUseNonIntersectingFinalFilter() const
 {
-    /// Set only for a `FINAL` read with `optimize_move_to_prewhere_if_final_non_intersecting`.
-    if (!non_intersecting_final_filter)
-        return false;
-
-    /// A row policy runs before the conditions of the query, so they cannot be applied before a deferred one.
-    if (deferred_row_level_filter || deferred_prewhere_info || isPrewhereDeferredAfterFinal())
-        return false;
-
-    /// `Graphite` rolls up rows of different keys, so its FINAL is not a filter even on the ranges without other versions.
-    if (data.merging_params.mode == MergeTreeData::MergingParams::Graphite)
-        return false;
-
-    /// These compose their own filters into PREWHERE, or read with filters that only they can reproduce.
-    if (is_parallel_reading_from_replicas || top_k_filter_info || vector_search_parameters || !index_read_tasks.empty())
-        return false;
-
-    /// The sampling filter is applied after reading, so the conditions would see the rows that it drops.
-    if (isQueryWithSampling())
-        return false;
-
-    /// The filter of the engine runs before PREWHERE on these ranges, so a stateful function in it would see fewer rows.
-    if (query_info.prewhere_info && query_info.prewhere_info->prewhere_actions.hasStatefulFunctions())
-        return false;
-
-    return true;
+    /// The conditions must not see the rows that a row policy applied after `FINAL` hides. The other kinds of reads change
+    /// PREWHERE themselves, and a stateful function in PREWHERE depends on the rows it sees.
+    return non_intersecting_final_filter && !deferred_row_level_filter
+        && !is_parallel_reading_from_replicas && !top_k_filter_info && !vector_search_parameters && index_read_tasks.empty()
+        && !(query_info.prewhere_info && query_info.prewhere_info->prewhere_actions.hasStatefulFunctions());
 }
 
-/// The conjunction of two filters over the same block, with the outputs of both except the filter columns they remove.
-static FilterDAGInfo combineFilters(FilterDAGInfo first, const FilterDAGInfo & second)
-{
-    FilterDAGInfo result;
-    result.actions = std::move(first.actions);
-    const auto * first_node = &result.actions.findInOutputs(first.column_name);
-
-    const auto second_outputs = addActionsOverSameBlock(result.actions, second.actions.clone());
-    const auto second_it = std::ranges::find_if(second_outputs, [&](const auto * node) { return node->result_name == second.column_name; });
-    if (second_it == second_outputs.end())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Filter column {} is not in the outputs of its actions", second.column_name);
-    const auto * second_node = *second_it;
-
-    auto & outputs = result.actions.getOutputs();
-    for (const auto * node : second_outputs)
-        if (std::ranges::find(outputs, node) == outputs.end())
-            outputs.push_back(node);
-
-    const bool same_node = first_node == second_node;
-    if (first.do_remove_column && !(same_node && !second.do_remove_column))
-        std::erase(outputs, first_node);
-    if (second.do_remove_column && !(same_node && !first.do_remove_column))
-        std::erase(outputs, second_node);
-
-    FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
-    const auto * and_node = &result.actions.addFunction(func_builder_and, {first_node, second_node}, {});
-    outputs.push_back(and_node);
-
-    result.column_name = and_node->result_name;
-    result.do_remove_column = true;
-    return result;
-}
-
-/// Whether the blocks have the same columns, possibly in a different order, with the same types and constness.
-static bool haveSameColumns(const Block & lhs, const Block & rhs)
-{
-    if (lhs.columns() != rhs.columns())
-        return false;
-
-    for (const auto & column : lhs)
-    {
-        const auto * other = rhs.findByName(column.name);
-        if (!other || !other->type->equals(*column.type))
-            return false;
-        if (isColumnConst(*column.column) != isColumnConst(*other->column))
-            return false;
-    }
-    return true;
-}
-
-std::optional<ReadFromMergeTree::NonIntersectingFinalFilters> ReadFromMergeTree::makeNonIntersectingFinalFilters(
-    const Names & columns_to_read, const RangesInDataParts & parts) const
+PrewhereInfoPtr ReadFromMergeTree::makeNonIntersectingFinalPrewhere(const Names & columns_to_read, const RangesInDataParts & parts) const
 {
     if (!canUseNonIntersectingFinalFilter())
-        return std::nullopt;
+        return nullptr;
 
-    /// The reader fills a column that a part lacks from its default expression, and converts a column of another type,
-    /// on the rows it reads before the filters run, which may throw on the rows that the other filters drop.
-    if (!canReadColumnsAhead(non_intersecting_final_filter->actions.getRequiredColumnsNames(), parts))
-        return std::nullopt;
+    /// The reader may compute a column that a part does not store as it is read before PREWHERE drops any rows, and that may throw.
+    /// A later optimization may also have replaced a condition and removed its column from the read.
+    const auto filter_columns = non_intersecting_final_filter->prewhere_actions.getRequiredColumnsNames();
+    if (!canReadColumnsAhead(filter_columns, parts)
+        || !std::ranges::all_of(filter_columns, [&](const auto & column) { return std::ranges::contains(columns_to_read, column); }))
+        return nullptr;
 
-    /// The filter can read only the columns of the read: after the plan optimizations a condition may use columns that are
-    /// not read anymore (e.g. a condition rewritten to use an index), then the WHERE above the read no longer needs them either.
-    const Block sample_block = storage_snapshot->getSampleBlockForColumns(columns_to_read);
-    for (const auto & column_name : non_intersecting_final_filter->actions.getRequiredColumnsNames())
-        if (!sample_block.has(column_name))
-            return std::nullopt;
+    auto filter = std::make_shared<PrewhereInfo>(non_intersecting_final_filter->clone());
+    if (!query_info.prewhere_info)
+        return filter;
 
-    NonIntersectingFinalFilters filters;
+    auto result = std::make_shared<PrewhereInfo>(query_info.prewhere_info->clone());
+    auto & dag = result->prewhere_actions;
+    const auto * prewhere_node = &dag.findInOutputs(result->prewhere_column_name);
+    const auto * filter_node = &filter->prewhere_actions.findInOutputs(filter->prewhere_column_name);
 
-    /// The rows that FINAL hides on these ranges are filtered out first, so that the conditions of the query see only
-    /// the rows they see after FINAL. The row policy keeps running before all other filters.
-    filters.row_level_filter = query_info.row_level_filter;
-    if (auto engine_filter = createNonIntersectingFinalEngineFilter(data.merging_params, sample_block, context))
-    {
-        filters.row_level_filter = std::make_shared<FilterDAGInfo>(query_info.row_level_filter
-            ? combineFilters(query_info.row_level_filter->clone(), *engine_filter)
-            : std::move(*engine_filter));
-    }
-
-    FilterDAGInfo prewhere_filter;
-    if (query_info.prewhere_info)
-    {
-        FilterDAGInfo key_filter;
-        key_filter.actions = query_info.prewhere_info->prewhere_actions.clone();
-        key_filter.column_name = query_info.prewhere_info->prewhere_column_name;
-        key_filter.do_remove_column = query_info.prewhere_info->remove_prewhere_column;
-        prewhere_filter = combineFilters(std::move(key_filter), *non_intersecting_final_filter);
-
-        /// PREWHERE returns the filter column that it keeps as a full column (see `SourceStepWithFilter::applyPrewhereActions`),
-        /// but in the conjunction it is not the filter column, so it would stay as computed, e.g. a constant.
-        if (!query_info.prewhere_info->remove_prewhere_column)
-        {
-            for (auto & output : prewhere_filter.actions.getOutputs())
-                if (output->result_name == query_info.prewhere_info->prewhere_column_name)
-                    output = &prewhere_filter.actions.materializeNode(*output);
-        }
-    }
+    /// The read must return the same columns as for the merged ranges. PREWHERE returns the filter column as a full column.
+    auto outputs = dag.getOutputs();
+    if (result->remove_prewhere_column)
+        std::erase(outputs, prewhere_node);
     else
+        std::ranges::replace(outputs, prewhere_node, &dag.materializeNode(*prewhere_node));
+
+    ActionsDAG::NodeMapping substitutions;
+    for (const auto * input : filter->prewhere_actions.getInputs())
     {
-        prewhere_filter = non_intersecting_final_filter->clone();
+        const auto it = std::ranges::find(dag.getInputs(), input->result_name, &ActionsDAG::Node::result_name);
+        if (it != dag.getInputs().end())
+            substitutions.emplace(input, *it);
+        else
+            outputs.push_back(input);
     }
+    if (const auto it = substitutions.find(filter_node); it != substitutions.end())
+        filter_node = it->second;
 
-    filters.prewhere_info = std::make_shared<PrewhereInfo>(std::move(prewhere_filter.actions), std::move(prewhere_filter.column_name));
-    filters.prewhere_info->remove_prewhere_column = prewhere_filter.do_remove_column;
-    filters.prewhere_info->need_filter = true;
+    dag.splice(std::move(filter->prewhere_actions), substitutions, std::move(outputs));
 
-    /// The filters must not change the columns of the read: these ranges are united with the merged ones.
-    /// A filter column that the query no longer reads (e.g. a condition rewritten to use an index) is consumed and dropped.
-    const Block expected_header = MergeTreeSelectProcessor::transformHeader(sample_block, query_info.row_level_filter, query_info.prewhere_info);
-    auto & prewhere_outputs = filters.prewhere_info->prewhere_actions.getOutputs();
-    std::erase_if(prewhere_outputs, [&](const auto * node)
-    {
-        return node->type == ActionsDAG::ActionType::INPUT && !expected_header.has(node->result_name)
-            && node->result_name != filters.prewhere_info->prewhere_column_name;
-    });
+    const auto & and_node = dag.addFunction(createInternalFunctionAndOverloadResolver(), {prewhere_node, filter_node}, {});
+    dag.getOutputs().push_back(&and_node);
 
-    const Block header = MergeTreeSelectProcessor::transformHeader(sample_block, filters.row_level_filter, filters.prewhere_info);
-    if (!haveSameColumns(header, expected_header))
-    {
-        LOG_TEST(log, "Not applying the filter of non-intersecting FINAL ranges: it changes the columns of the read from {} to {}",
-            expected_header.dumpNames(), header.dumpNames());
-        return std::nullopt;
-    }
-
-    return filters;
+    result->prewhere_column_name = and_node.result_name;
+    result->remove_prewhere_column = true;
+    result->need_filter = true;
+    return result;
 }
 
 Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
@@ -3315,48 +3203,31 @@ Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
     size_t num_streams,
     const Names & origin_column_names)
 {
-    bool filtered = false;
-    Pipe pipe = readNonIntersectingFinalWithEngineFilter(
+    return readNonIntersectingFinalWithEngineFilter(
         data.merging_params, origin_column_names, context,
         [&](const Names & columns)
         {
-            auto filters = makeNonIntersectingFinalFilters(columns, parts);
-            if (!filters)
-                return spreadMarkRangesAmongStreams(std::move(parts), index_build_context, num_streams, columns);
-
-            filtered = true;
-
-            MergeTreeReaderSettings non_intersecting_reader_settings = reader_settings;
-            /// FINAL never consults the query condition cache, and the filter of these ranges is not the filter of the whole read.
-            non_intersecting_reader_settings.use_query_condition_cache = false;
-            /// Patches are applied to the rows matched by their sorting key values, which must not be substituted,
-            /// as in `initializePipeline`.
-            non_intersecting_reader_settings.string_value_filters = MergeTreeSelectProcessor::getStringValueFilters(
-                filters->prewhere_info,
-                filters->row_level_filter,
-                mutations_snapshot && mutations_snapshot->hasPatchParts(),
-                context->getSettingsRef());
-
-            /// The read pools take the filters and the reader settings when they are created.
-            auto saved_row_level_filter = std::exchange(query_info.row_level_filter, filters->row_level_filter);
-            auto saved_prewhere_info = std::exchange(query_info.prewhere_info, filters->prewhere_info);
-            auto saved_reader_settings = std::exchange(reader_settings, std::move(non_intersecting_reader_settings));
+            /// The read pools take PREWHERE and the reader settings when they are created.
+            auto saved_prewhere_info = query_info.prewhere_info;
+            auto saved_reader_settings = reader_settings;
             SCOPE_EXIT({
-                query_info.row_level_filter = std::move(saved_row_level_filter);
                 query_info.prewhere_info = std::move(saved_prewhere_info);
                 reader_settings = std::move(saved_reader_settings);
             });
 
+            if (auto prewhere_info = makeNonIntersectingFinalPrewhere(columns, parts))
+            {
+                query_info.prewhere_info = std::move(prewhere_info);
+                reader_settings.read_ahead_prewhere_columns = canReadPrewhereColumnsAhead(parts);
+                reader_settings.string_value_filters = MergeTreeSelectProcessor::getStringValueFilters(
+                    query_info.prewhere_info,
+                    query_info.row_level_filter,
+                    mutations_snapshot && mutations_snapshot->hasPatchParts(),
+                    context->getSettingsRef());
+            }
+
             return spreadMarkRangesAmongStreams(std::move(parts), index_build_context, num_streams, columns);
         });
-
-    /// After the filter of the engine, which drops rows: the mark holds the number of rows of the chunk.
-    if (filtered && !pipe.empty())
-    {
-        pipe.addSimpleTransform([&](const SharedHeader & header)
-            { return std::make_shared<MarkPrefilteredChunksTransform>(header, non_intersecting_final_filter_token); });
-    }
-    return pipe;
 }
 
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
@@ -3484,11 +3355,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
             block_size.max_block_size_rows, enable_vertical_final, context, out_projection,
             read_lane_in_order, read_non_intersecting);
     }
-
-    /// Selected marks of each part, to tell how many of the marks read without merging belong to whole parts.
-    UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, size_t> selected_marks_by_part;
-    for (const auto & part : parts_with_ranges)
-        selected_marks_by_part[part.data_part.get()] += part.getMarksCount();
 
     for (size_t range_index = 0; range_index < parts_to_merge_ranges.size() - 1; ++range_index)
     {
@@ -3728,26 +3594,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
         }
 
         merging_pipes.emplace_back(Pipe::unitePipes(std::move(pipes)));
-    }
-
-    {
-        UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, size_t> non_intersecting_marks_by_part;
-        size_t non_intersecting_marks = 0;
-        for (const auto & part : non_intersecting_parts_by_primary_key)
-        {
-            const size_t marks = part.getMarksCount();
-            non_intersecting_marks += marks;
-            non_intersecting_marks_by_part[part.data_part.get()] += marks;
-        }
-
-        size_t non_intersecting_whole_parts_marks = 0;
-        for (const auto & [part, marks] : non_intersecting_marks_by_part)
-            if (part->info.level > 0 && marks == selected_marks_by_part.at(part))
-                non_intersecting_whole_parts_marks += marks;
-
-        ProfileEvents::increment(ProfileEvents::SelectedMarksFinalMerged, total_marks_to_read - non_intersecting_marks);
-        ProfileEvents::increment(ProfileEvents::SelectedMarksFinalNonIntersecting, non_intersecting_marks);
-        ProfileEvents::increment(ProfileEvents::SelectedMarksFinalNonIntersectingWholeParts, non_intersecting_whole_parts_marks);
     }
 
     if (!non_intersecting_parts_by_primary_key.empty())
@@ -4768,8 +4614,6 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
             VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, keepSetElementsForParallelReplicas(context));
         if (query_info.row_level_filter)
             VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, keepSetElementsForParallelReplicas(context));
-        if (non_intersecting_final_filter)
-            VirtualColumnUtils::buildSetsForDAG(non_intersecting_final_filter->actions, context, keepSetElementsForParallelReplicas(context));
     }
 }
 
@@ -6151,7 +5995,13 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     if (query_info_copy.prewhere_info)
         query_info_copy.prewhere_info = std::make_shared<PrewhereInfo>(query_info_copy.prewhere_info->clone());
     if (query_info_copy.row_level_filter)
-        query_info_copy.row_level_filter = std::make_shared<FilterDAGInfo>(query_info_copy.row_level_filter->clone());
+    {
+        auto row_level_filter_copy = std::make_shared<FilterDAGInfo>();
+        row_level_filter_copy->actions = query_info_copy.row_level_filter->actions.clone();
+        row_level_filter_copy->column_name = query_info_copy.row_level_filter->column_name;
+        row_level_filter_copy->do_remove_column = query_info_copy.row_level_filter->do_remove_column;
+        query_info_copy.row_level_filter = std::move(row_level_filter_copy);
+    }
 
     auto cloned_step = std::make_unique<ReadFromMergeTree>(
         prepared_parts,
@@ -6187,12 +6037,15 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     /// Filters deferred until after FINAL merging: losing them would apply the filter
     /// before deduplication and return rows a newer version should have replaced.
     if (deferred_row_level_filter)
-        cloned_step->deferred_row_level_filter = std::make_shared<FilterDAGInfo>(deferred_row_level_filter->clone());
+    {
+        auto deferred_row_level_filter_copy = std::make_shared<FilterDAGInfo>();
+        deferred_row_level_filter_copy->actions = deferred_row_level_filter->actions.clone();
+        deferred_row_level_filter_copy->column_name = deferred_row_level_filter->column_name;
+        deferred_row_level_filter_copy->do_remove_column = deferred_row_level_filter->do_remove_column;
+        cloned_step->deferred_row_level_filter = std::move(deferred_row_level_filter_copy);
+    }
     cloned_step->deferred_prewhere_info = deferred_prewhere_info;
-    if (non_intersecting_final_filter)
-        cloned_step->non_intersecting_final_filter = std::make_shared<FilterDAGInfo>(non_intersecting_final_filter->clone());
-    cloned_step->non_intersecting_final_filter_token = non_intersecting_final_filter_token;
-    cloned_step->prefiltered_chunks_token = prefiltered_chunks_token;
+    cloned_step->non_intersecting_final_filter = non_intersecting_final_filter;
     /// Carry over the TopK marker: without it the clone would use the unsalted query condition cache key.
     /// It is copied rather than set with `setTopKColumn`, which would fold the part-set salt into `condition_hash` again.
     cloned_step->top_k_filter_info = top_k_filter_info;
@@ -7714,12 +7567,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         });
     }
 
-    if (prefiltered_chunks_token && !pipe.empty())
-    {
-        pipe.addSimpleTransform([&](const SharedHeader & header)
-            { return std::make_shared<MarkPrefilteredChunksTransform>(header, *prefiltered_chunks_token); });
-    }
-
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
 
@@ -7878,16 +7725,9 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
     }
 
     if (canUseNonIntersectingFinalFilter())
-    {
         format_settings.out << prefix << "Filter of non-intersecting FINAL ranges column: "
-                            << QueryPlanFormat::formatColumnPretty(non_intersecting_final_filter->column_name, format_settings.pretty_names)
+                            << QueryPlanFormat::formatColumnPretty(non_intersecting_final_filter->prewhere_column_name, format_settings.pretty_names)
                             << '\n';
-        if (!format_settings.compact)
-        {
-            auto expression = std::make_shared<ExpressionActions>(non_intersecting_final_filter->actions.clone());
-            expression->describeActions(format_settings.out, prefix);
-        }
-    }
 
     if (virtual_row_conversion)
     {
@@ -7955,7 +7795,7 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
     }
 
     if (canUseNonIntersectingFinalFilter())
-        map.add("Filter of non-intersecting FINAL ranges column", non_intersecting_final_filter->column_name);
+        map.add("Filter of non-intersecting FINAL ranges column", non_intersecting_final_filter->prewhere_column_name);
 
     if (virtual_row_conversion)
         map.add("Virtual row conversions", virtual_row_conversion->toTree());
