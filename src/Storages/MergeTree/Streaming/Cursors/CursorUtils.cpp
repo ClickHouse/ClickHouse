@@ -35,12 +35,12 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
     if (!cursor)
         return merge_tree_cursor;
 
-    for (const auto & [partition_id, node] : *cursor)
+    for (const auto & [partition_id, _] : *cursor)
     {
         if (partition_id == STREAMING_CURSOR_TABLE_ID_KEY)
             continue;
 
-        const auto & partition_node = std::get<CursorTreeNodePtr>(node);
+        const auto & partition_node = cursor->getSubtree(partition_id);
         merge_tree_cursor[partition_id] = PartitionCursor{
             .block_number = partition_node->getValue("block_number"),
             .block_offset = partition_node->getValue("block_offset", -1),

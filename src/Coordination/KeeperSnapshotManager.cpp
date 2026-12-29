@@ -42,6 +42,8 @@
 #include <Common/thread_local_rng.h>
 
 #include <city.h>
+/// For `ZSTD_getCParams`.
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 namespace ProfileEvents
@@ -69,6 +71,7 @@ namespace CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 snapshot_load_read_ahead_chunks;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
+    extern const CoordinationSettingsUInt64 snapshot_zstd_window_log;
 }
 
 namespace
@@ -392,12 +395,15 @@ namespace
     constexpr size_t CHUNKED_SNAPSHOT_TRAILER_SIZE = sizeof(UInt64) + sizeof(UInt32);
     constexpr size_t CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES = 32_MiB;
 
+    /// The hash table of level 1 (2^14 entries) is too small to index a wide window.
+    constexpr unsigned SNAPSHOT_ZSTD_MIN_HASH_LOG = 16;
+
     /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
     /// data between two calls is an independent ZSTD frame. Does not own, finalize or sync `out`.
     class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
     {
     public:
-        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level)
+        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level, int window_log)
             : out(out_)
         {
             cctx.reset(ZSTD_createCCtx());
@@ -405,6 +411,13 @@ namespace
                 throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot create a ZSTD compression context");
             setParameter(ZSTD_c_compressionLevel, compression_level);
             setParameter(ZSTD_c_checksumFlag, 1);
+            if (window_log != 0)
+            {
+                /// Never narrower than the window of the level, which is 128 MiB at level 22.
+                const auto level_params = ZSTD_getCParams(compression_level, /*estimatedSrcSize=*/ 0, /*dictSize=*/ 0);
+                setParameter(ZSTD_c_windowLog, std::max(window_log, static_cast<int>(level_params.windowLog)));
+                setParameter(ZSTD_c_hashLog, static_cast<int>(std::max(level_params.hashLog, SNAPSHOT_ZSTD_MIN_HASH_LOG)));
+            }
         }
 
         /// Does nothing if nothing was written since the previous frame.
@@ -521,7 +534,8 @@ size_t KeeperStorageSnapshot::serializeChunked(
 {
     chassert(nodes_per_chunk > 0);
     const size_t out_begin = out.count();
-    ZstdFramesWriteBuffer frames(out, zstd_level);
+    const auto window_log = static_cast<int>(keeper_context->getCoordinationSettings()[CoordinationSetting::snapshot_zstd_window_log]);
+    ZstdFramesWriteBuffer frames(out, zstd_level, window_log);
 
     serializeSnapshotHeader(snapshot, frames, keeper_context);
     frames.endFrame();
@@ -1315,7 +1329,8 @@ std::vector<SnapshotFileInfoPtr> KeeperSnapshotManager::detachOutdatedSnapshotsI
             ++candidate;
             continue;
         }
-        auto to_remove = candidate++;
+        auto to_remove = candidate;
+        ++candidate;
         auto detached = detachSnapshotForRemoval(to_remove);
         retired_snapshots.insert(
             retired_snapshots.end(), std::make_move_iterator(detached.begin()), std::make_move_iterator(detached.end()));
@@ -2092,7 +2107,8 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 
     ++nodes_read;
     readVarUInt(out_path_size, *in);
-    chassert(out_path_size != 0);
+    if (out_path_size == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains an empty node path");
     return true;
 }
 
@@ -2175,6 +2191,11 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     readBinary(out_stats.mzxid, *in);
     int64_t ctime = 0;
     readBinary(ctime, *in);
+    if (!KeeperNodeStats::isValidCTime(ctime))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Node {} of the snapshot has ctime {}, which does not fit in {} bits",
+            path, ctime, 64 - KeeperNodeStats::NUM_FLAGS);
     out_stats.setCTime(ctime);
     readBinary(out_stats.mtime, *in);
     readBinary(out_stats.version, *in);
@@ -2227,12 +2248,27 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
         {
             int64_t ttl_ms = 0;
             readBinary(ttl_ms, *in);
+            if (ephemeral_owner != 0)
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA,
+                    "Node {} of the snapshot has both a TTL and an ephemeral owner ({})",
+                    path, ephemeral_owner);
             out_stats.makeTTL(ttl_ms);
         }
     }
 
+    /// A snapshot written by a release build can have a wrong, even negative, number of children.
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
-        out_stats.setNumChildren(num_children);
+        out_stats.num_children = num_children;
+
+    /// `//b` is accepted: a client can create it, as a child of the root.
+    if (!path.starts_with('/') || (path.size() > 1 && path.ends_with('/')))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot does not start with '/' or ends with '/'", path);
+    if (path == "/" && (out_stats.isEphemeral() || out_stats.isTTL()))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Root node {} of the snapshot has an ephemeral owner ({}) or a TTL ({})",
+            path, out_stats.getEphemeralOwner(), out_stats.getTTL());
 
     /// Refuse to load system nodes from snapshot.
     auto match_result = Coordination::matchPath(path, keeper_system_path);

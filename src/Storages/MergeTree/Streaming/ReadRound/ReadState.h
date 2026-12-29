@@ -21,7 +21,7 @@ struct ClassifiedPartitions;
 class ReadState
 {
 public:
-    explicit ReadState(const StreamSettings & stream_settings);
+    explicit ReadState(const StreamSettings & stream_settings_);
 
     void startReadRound(const ClassifiedPartitions & partitions);
     void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);
@@ -37,16 +37,19 @@ public:
     void keepCursorsOfAbsentPartitions(size_t subscriptions_count, size_t subscription_index);
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
-    [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
+    [[nodiscard]] int64_t calculateTimeToNextIdle() const;
+    [[nodiscard]] int64_t calculateTimeToNextProctimeWatermark() const;
     [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;
     [[nodiscard]] const std::map<std::string, PartitionCursor> & getPartitionCursors() const;
     [[nodiscard]] Field getPartitionWatermark(const std::string & partition) const;
     [[nodiscard]] Field getGlobalWatermark() const;
-    [[nodiscard]] bool isPartitionIdle(const std::string & partition, const StreamSettings & stream_settings) const;
+    [[nodiscard]] bool isPartitionIdle(const std::string & partition) const;
 
 private:
+    const StreamSettings stream_settings;
+
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;
     /// The read reports a cursor that must be valid for every replica of the table, and a partition absent from this
@@ -55,13 +58,14 @@ private:
     /// Only the positions in the partitions of this stream are kept, see `keepCursorsOfAbsentPartitions`.
     bool keep_cursors_of_absent_partitions = false;
 
-    /// Watermarks
+    /// Watermarks.
     std::map<std::string, Field> partition_watermarks;
     Field last_emitted_watermark;
 
-    /// Idle
+    /// Time.
     std::map<std::string, std::chrono::steady_clock::time_point> partition_last_read_time;
     std::optional<std::set<std::string>> last_round_active_partitions;
+    std::chrono::steady_clock::time_point last_round_start_time;
 };
 
 }
