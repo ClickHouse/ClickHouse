@@ -44,7 +44,9 @@ void ReadProgressCallback::setProcessListElement(QueryStatusPtr elem)
     {
         Progress total_rows_progress = {0, 0, rows_approx};
 
-        progress_callback(total_rows_progress);
+        if (!process_list_elem->isTotalToReadUnknown())
+            progress_callback(total_rows_progress);
+
         process_list_elem->updateProgressIn(total_rows_progress);
     }
 }
@@ -60,7 +62,12 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
     Progress value {read_rows, read_bytes, total_rows_approx.exchange(0), total_bytes.exchange(0)};
 
     if (progress_callback)
-        progress_callback(value);
+    {
+        if (process_list_elem && process_list_elem->isTotalToReadUnknown())
+            progress_callback(Progress{read_rows, read_bytes});
+        else
+            progress_callback(value);
+    }
 
     if (process_list_elem)
     {

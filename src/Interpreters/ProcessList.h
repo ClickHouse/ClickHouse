@@ -163,6 +163,9 @@ protected:
     /// even if the query itself is exempt (e.g. `SELECT (SELECT sum(x) FROM t)` reads only `system.one` on its own).
     std::atomic<bool> executed_non_exempt_scalar_subquery = false;
 
+    /// Whether the query never ends, so the total number of rows and bytes to read is left out of its progress.
+    std::atomic<bool> total_to_read_unknown = false;
+
     /// Used to externally check for the query time limits
     /// They are saved in the constructor to limit the overhead of each call to checkTimeLimit()
     ExecutionSpeedLimits limits;
@@ -329,6 +332,10 @@ public:
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }
     bool hasExecutedNonExemptScalarSubquery() const { return executed_non_exempt_scalar_subquery.load(std::memory_order_relaxed); }
+
+    /// A query that never ends has no total number of rows and bytes to read, so its progress reports none.
+    void markTotalToReadUnknown() { total_to_read_unknown.store(true, std::memory_order_relaxed); }
+    bool isTotalToReadUnknown() const { return total_to_read_unknown.load(std::memory_order_relaxed); }
 
     void throwProperExceptionIfNeeded(const UInt64 & max_execution_time_us, const UInt64 & elapsed_ns);
 

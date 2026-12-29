@@ -1368,6 +1368,9 @@ void Planner::buildPlanForQueryNode()
 
     if (hasUnboundedStream(query_plan))
     {
+        if (auto process_list_element = query_context->getProcessListElement())
+            process_list_element->markTotalToReadUnknown();
+
         buildStreamingPlan(
             query_plan,
             planner_context,
