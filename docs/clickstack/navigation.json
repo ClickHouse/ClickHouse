@@ -201,6 +201,7 @@
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
                     "clickstack/observability/integration-examples/jenkins",
+                    "clickstack/observability/integration-examples/buildkite",
                     "clickstack/observability/integration-examples/keycloak",
                     "clickstack/observability/integration-examples/modal",
                     "clickstack/observability/integration-examples/traefik",
