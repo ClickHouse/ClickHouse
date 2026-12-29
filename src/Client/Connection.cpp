@@ -779,9 +779,16 @@ void Connection::receiveHello()
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
         {
             Settings settings;
+            Strings unknown_names;
             /// A server of another version may send values that this version rejects.
-            settings.read(*in, /* skip_invalid_values= */ true);
+            size_t num_unknown = settings.read(*in, /* skip_invalid_values= */ true, &unknown_names);
             settings_from_server = settings.changes();
+            if (num_unknown)
+                LOG_WARNING(
+                    log_wrapper.get(),
+                    "This client doesn't recognize the following server settings: {}{}. They are applied on the server.",
+                    fmt::join(unknown_names, ", "),
+                    num_unknown > unknown_names.size() ? fmt::format(" and {} more", num_unknown - unknown_names.size()) : "");
         }
 
         server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
@@ -1343,6 +1350,8 @@ void Connection::sendQueryPlan(const QueryPlan & query_plan)
     }
     else
     {
+        /// The only write of a plan below the version of this server. The initiator has not optimized this plan, so only
+        /// the planner can make a step that an older peer cannot read. `serialize` throws `SUPPORT_IS_DISABLED` for it.
         const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
         writeVarUInt(Protocol::Client::QueryPlan, *out);
         query_plan.serialize(*out, choice);

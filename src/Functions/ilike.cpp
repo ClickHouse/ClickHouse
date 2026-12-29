@@ -25,7 +25,7 @@ ilike(haystack, pattern[, escape_character])
 -- haystack ILIKE pattern [ESCAPE 'escape_character']
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"haystack", "String in which the search is performed.", {"String", "FixedString"}},
+        {"haystack", "Value to match against the pattern. Converted to `String` as in [`like`](#like).", {"Any"}},
         {"pattern", "LIKE pattern to match against.", {"String"}},
         {"escape_character", "Optional single-character string to use as the escape character instead of `\\`. Default: `\\`.", {"String"}}
     };
