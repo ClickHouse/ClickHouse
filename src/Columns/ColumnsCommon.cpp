@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/HashTable/HashSet.h>
-#include <Common/TargetSpecific.h>
 #include <base/simd_intrinsics.h>
 #include <array>
 #include <bit>
@@ -89,33 +88,6 @@ size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_m
     return count;
 }
 
-DECLARE_X86_ICELAKE_SPECIFIC_CODE(
-inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
-{
-    while (first_end - first_begin >= 64)
-    {
-        UInt8x64 bytes;
-        SIMD::load(bytes, first_begin);
-        const auto mask = SIMD::nonZero(bytes);
-        /// A single `vpexpandb` here. Without AVX-512 VBMI2 it is compiled to a branch per lane.
-        const UInt8x64 expanded = __builtin_masked_expand_load(mask, second_begin, bytes);
-        SIMD::store(first_begin, expanded);
-
-        first_begin += 64;
-        second_begin += std::popcount(SIMD::bitMask<64>(mask));
-    }
-
-    for (/* empty */; first_begin < first_end; ++first_begin)
-    {
-        if (*first_begin)
-        {
-            *first_begin = *second_begin;
-            ++second_begin;
-        }
-    }
-}
-)
-
 /* For each 8-bit mask of non-zero bytes of the first filter, `combine_filters_expand_table` holds a byte shuffle control
  * that moves the next bytes of the second filter to the set positions. The control byte 0x80 yields zero for both
  * `pshufb` (high bit set) and `tbl` (index out of range), also after adding up to 8 to it.
@@ -186,27 +158,18 @@ void combineFiltersInPlace(IColumn::Filter & first, IColumn::FilterView second)
 {
     const auto * second_data = second.data();
 
-#if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_icelake))
-    {
-        TargetSpecific::x86_64_icelake::combineFiltersImpl(first.begin(), first.end(), second_data);
-    }
-    else
-#endif
-    {
 #if defined(__SSSE3__) || CH_SIMD_ARM
-        combineFiltersImpl(first.begin(), first.end(), second_data);
+    combineFiltersImpl(first.begin(), first.end(), second_data);
 #else
-        for (auto & val : first)
+    for (auto & val : first)
+    {
+        if (val)
         {
-            if (val)
-            {
-                val = *second_data;
-                ++second_data;
-            }
+            val = *second_data;
+            ++second_data;
         }
-#endif
     }
+#endif
 }
 
 VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, IColumn::SelectorView selector)
