@@ -5,6 +5,7 @@ min=50, 50-row probe	0
 chain default	0
 chain min=0	3
 key from a larger input below	2
+same, both filters on the larger input	1
 same, LEFT ANTI	2
 multi-key LEFT ANTI	1
 key from a larger right input below	1

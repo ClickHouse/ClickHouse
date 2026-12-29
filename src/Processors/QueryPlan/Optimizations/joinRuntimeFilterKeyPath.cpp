@@ -26,6 +26,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
 #include <array>
@@ -235,6 +236,7 @@ std::optional<NameSet> getColumnsBelowStep(
         return std::move(columns);
     };
 
+    /// A filter step that is not deterministic within the query stays above these steps as a whole.
     if (depends_on_its_block
         && (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step)
             || typeid_cast<const LimitByStep *>(step) || typeid_cast<const DistinctStep *>(step)))
@@ -274,12 +276,12 @@ std::optional<NameSet> getColumnsBelowStep(
 
 /// Whether a filter on `columns` of the output of `node`, pushed down into `node`, is applied to an input estimated above
 /// `join_runtime_filter_min_probe_rows`. `depends_on_its_block`: the filter step may also compute a function that is not
-/// deterministic within the query, which keeps the whole filter above an aggregation, DISTINCT and LIMIT BY.
-/// `rows_known`: the rows of `node` are those of the probe side or a join input, compared already. Below a step that changes
-/// the number of rows, the step the filter stays above is estimated instead.
+/// deterministic within the query. `rows_known`: the rows of `node` are compared already, as a join input.
 bool filterReachesInputAbove(
     QueryPlan::Node * node, NameSet columns, bool depends_on_its_block, bool rows_known, const QueryPlanOptimizationSettings & settings)
 {
+    checkStackSize();
+
     auto stays_above_node = [&] { return !rows_known && isEstimatedAbove(*node, settings); };
 
     while (true)

@@ -90,6 +90,10 @@ SET param__internal_join_table_stat_hints = '
 SELECT 'key from a larger input below' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
 FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JOIN key_path_s s ON p.y = s.y);
 
+-- The filter of the join below is applied to `key_path_p`, and one line lists the filters of a step.
+SELECT 'same, both filters on the larger input' AS label, countIf(explain LIKE '% from %.key_path_s)%' AND explain LIKE '% from %.key_path_b)%') AS placed
+FROM (EXPLAIN actions = 1, pretty = 1 SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JOIN key_path_s s ON p.y = s.y);
+
 SELECT 'same, LEFT ANTI' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
 FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x LEFT ANTI JOIN key_path_s s ON p.y = s.y);
 
