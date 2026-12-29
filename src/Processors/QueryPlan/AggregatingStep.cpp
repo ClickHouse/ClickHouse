@@ -40,6 +40,7 @@
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SettingsEnums.h>
@@ -350,15 +351,11 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// Top-K conversion set by the first optimization pass would be silent no-ops there. Drop them,
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
-    params.bucket_top_k = 0;
-    params.result_bucket_top_k = 0;
+    disableBucketTopK();
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
     params.top_k.reset();
-    /// The in-order pipeline has no two-level conversion to run the bucket-local Top-K in.
-    params.bucket_top_k = 0;
-    params.result_bucket_top_k = 0;
 }
 
 bool AggregatingStep::supportsDataflowStatisticsCollection() const
@@ -642,7 +639,9 @@ void AggregatingStep::buildRadixUniqExact(
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, stream++, key_position);
+        const size_t current_stream = stream;
+        ++stream;
+        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, current_stream, key_position);
     });
 
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
@@ -657,7 +656,10 @@ void AggregatingStep::buildRadixUniqExact(
 
         auto input = barrier->getInputs().begin();
         for (auto * port : ports)
-            connect(*port, *input++);
+        {
+            connect(*port, *input);
+            ++input;
+        }
 
         for (auto & output : barrier->getOutputs())
         {
@@ -803,11 +805,16 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     if (params.keys.empty())
         params.stats_collecting_params.disable();
 
+    /// The planner can add a top-K heap after `setAggregationHashTableCacheKeys`. A heap or a zero
+    /// freeze threshold prevents relearning, so keep their thaw verdicts separate from runs that
+    /// can learn a new set of frequent keys.
+    if (params.adaptiveMayRelearn() && params.stats_collecting_params.isCollectionAndUseEnabled())
+        params.stats_collecting_params.setKey(sipHash64(params.stats_collecting_params.key));
+
     const auto & src_header = pipeline.getSharedHeader();
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
-    chassert(final || !params.bucket_top_k);
-    chassert(final || !params.result_bucket_top_k);
+    chassert(final || !params.bucket_top_k.getLimit());
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
 
     if (use_uniq_exact_in_order)
@@ -1012,6 +1019,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             size_t counter = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 /// We want to merge aggregated data in batches of size
                 /// not greater than 'aggregation_in_order_max_block_bytes'.
                 /// So, we reduce 'max_bytes' value for aggregation in 'merge_threads' times.
@@ -1023,7 +1032,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
-                    counter++,
+                    current_variant,
                     limit_hint,
                     limit_hint_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
@@ -1064,7 +1073,10 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             /// which `considerEnablingParallelReplicas` sets from the plan the replicas will run.
             pipeline.addSimpleTransform(
                 [&](const SharedHeader &)
-                { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description, dataflow_cache_updater); });
+                {
+                    return std::make_shared<MergingAggregatedBucketTransform>(
+                        transform_params, memoryBoundMergingWillBeUsed(), required_sort_description, dataflow_cache_updater);
+                });
 
             if (memoryBoundMergingWillBeUsed())
             {
@@ -1132,11 +1144,13 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 return std::make_shared<AggregatingTransform>(
                     header,
                     transform_params,
                     many_data,
-                    counter++,
+                    current_variant,
                     new_merge_threads,
                     new_temporary_data_merge_threads,
                     should_produce_results_in_order_of_bucket_number,
@@ -1201,16 +1215,12 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
     }
     settings.out << prefix << "Skip merging: " << skip_merging << '\n';
 
-    /// The key of a `min` rank is inverted, so its top-K is descending by the key and ascending by the `min`.
-    const bool bucket_top_k_sort_ascending
-        = params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min;
-    if (params.bucket_top_k)
-        settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (bucket_top_k_sort_ascending ? " ascending" : " descending")
-                     << '\n';
-
-    if (params.result_bucket_top_k)
-        settings.out << prefix << "Bucket top-K by result: " << params.result_bucket_top_k
-                     << (params.result_bucket_top_k_direction == -1 ? " descending" : " ascending") << '\n';
+    const auto & top_k = params.bucket_top_k;
+    const auto * order = top_k.getDirection() > 0 ? " ascending" : " descending";
+    if (top_k.hasRank())
+        settings.out << prefix << "Bucket top-K: " << top_k.getLimit() << order << '\n';
+    if (top_k.usesResult())
+        settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << '\n';
 
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
@@ -1227,21 +1237,18 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Uniq exact in order", dumpSortDescription(uniq_exact_in_order));
         map.add("Uniq exact in layers", uniq_exact_in_order_disjoint_streams);
     }
-    if (params.bucket_top_k)
+    const auto & top_k = params.bucket_top_k;
+    const auto describe_top_k = [&]
     {
-        auto bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
-        bucket_top_k_map->add("Limit", params.bucket_top_k);
-        bucket_top_k_map->add(
-            "Ascending", params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min);
-        map.add("Bucket Top-K", std::move(bucket_top_k_map));
-    }
-    if (params.result_bucket_top_k)
-    {
-        auto result_bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
-        result_bucket_top_k_map->add("Limit", params.result_bucket_top_k);
-        result_bucket_top_k_map->add("Ascending", params.result_bucket_top_k_direction != -1);
-        map.add("Bucket Top-K By Result", std::move(result_bucket_top_k_map));
-    }
+        auto description = std::make_unique<JSONBuilder::JSONMap>();
+        description->add("Limit", top_k.getLimit());
+        description->add("Ascending", top_k.getDirection() > 0);
+        return description;
+    };
+    if (top_k.hasRank())
+        map.add("Bucket Top-K", describe_top_k());
+    if (top_k.usesResult())
+        map.add("Bucket Top-K By Result", describe_top_k());
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
         auto having_prefilter_map = std::make_unique<JSONBuilder::JSONMap>();
@@ -1449,8 +1456,10 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
 
         pipeline.addSimpleTransform([&](const SharedHeader & header)
         {
+            const size_t current_variant = counter;
+            ++counter;
             return std::make_shared<AggregatingTransform>(
-                header, transform_params, many_data, counter++, new_merge_threads, new_temporary_data_merge_threads);
+                header, transform_params, many_data, current_variant, new_merge_threads, new_temporary_data_merge_threads);
         });
     };
 
@@ -1677,9 +1686,9 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -1691,10 +1700,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
@@ -1928,7 +1937,7 @@ Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per
     constexpr Float64 buckets = 256;
     if (!params.selectsBestGroups(QueryPlanOptimizations::toUInt64Saturating(groups / buckets)))
         return groups;
-    return std::min(groups, buckets * Float64(std::max(params.bucket_top_k, params.result_bucket_top_k)));
+    return std::min(groups, buckets * Float64(params.bucket_top_k.getLimit()));
 }
 
 void AggregatingStep::setFinal(bool new_value)
@@ -1937,15 +1946,19 @@ void AggregatingStep::setFinal(bool new_value)
         return;
 
     final = new_value;
-    /// A partial aggregation has no final conversion to run the bucket-local Top-K in, and the adaptive merge prunes by
-    /// the counts that conversion produces.
+
+    /// A partial aggregation has no final conversion to produce the ranks that the merge prunes by.
     if (!final)
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+        disableBucketTopK();
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
+    updateOutputHeader();
+}
+
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+{
+    params.aggregates[aggregate].function = std::move(function);
+    params.aggregates[aggregate].argument_names = std::move(argument_names);
     updateOutputHeader();
 }
 

@@ -125,35 +125,13 @@ public:
     [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(
-        size_t n,
-        bool ascending,
-        size_t rank_index,
-        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None)
-    {
-        params.bucket_top_k = n;
-        params.bucket_top_k_ascending = ascending;
-        params.bucket_top_k_rank_index = rank_index;
-        params.bucket_top_k_extremum = extremum;
-    }
-
-    void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
-    {
-        params.result_bucket_top_k = n;
-        params.result_bucket_top_k_direction = direction;
-        params.result_bucket_top_k_nulls_direction = nulls_direction;
-        params.result_bucket_top_k_rank_index = rank_index;
-    }
+    void enableBucketTopK(const BucketTopK & selection) { params.bucket_top_k = selection; }
 
     /// An upper bound of the groups that this aggregation writes to its output on one node that has `groups` groups:
     /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
     [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
 
-    void disableBucketTopK()
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+    void disableBucketTopK() { params.bucket_top_k = {}; }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
@@ -266,6 +244,8 @@ public:
     [[nodiscard]] bool getFinal() const noexcept { return final; }
     void setFinal(bool new_value);
     void setProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
+    /// Replaces the function and the arguments of one aggregate; the name and the type of its result column stay.
+    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
     void rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys);
     [[nodiscard]] size_t getMaxBlockSize() const noexcept { return max_block_size; }
