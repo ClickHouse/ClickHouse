@@ -1607,8 +1607,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
         }
         if (!admitted)
         {
-            IColumn::Filter new_key_rows;
-            if (hasWaitingRows() || !canFilterKnownKeys() || findNewKeyRows(waiting.clauses.front(), new_key_rows))
+            if (hasWaitingRows() || !canFilterKnownKeys() || findNewKeyRows(waiting.clauses.front(), nullptr))
                 return AddBlockResult::Refused;
             countRowsDroppedBeforeStore(block.rows() + dropped_rows);
             return accepted_or_stop(limitReached());
@@ -2796,7 +2795,7 @@ HashJoin::RoundPlan HashJoin::refreshEstimate()
     return plan;
 }
 
-size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter & new_key_rows) const
+size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter * new_key_rows) const
 {
     /// A refused insert can leave the two-level offsets stale. Keep every row for replay.
     const size_t rows = keys.join_mask_column.getSize();
@@ -2814,7 +2813,8 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter &
     /// In batches, so that the match words stay in the cache until they are read.
     constexpr size_t batch_rows = 8192;
     PaddedPODArray<UInt64> words(std::min(rows, batch_rows));
-    new_key_rows.resize(rows);
+    if (new_key_rows)
+        new_key_rows->resize_exact(rows);
     size_t new_rows = 0;
     for (size_t first = 0; first < rows; first += batch_rows)
     {
@@ -2826,11 +2826,13 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter &
              .enable_prefetch = enable_prefetch,
              .base = first,
              .words = words.data()});
+        UInt8 * const marks = new_key_rows ? new_key_rows->data() + first : nullptr;
         for (size_t i = 0; i < size; ++i)
         {
-            const size_t row = first + i;
-            new_key_rows[row] = !words[i] && !(skip && skip[row]);
-            new_rows += new_key_rows[row];
+            const bool is_new = !words[i] && !(skip && skip[first + i]);
+            if (marks)
+                marks[i] = is_new;
+            new_rows += is_new;
         }
     }
     return new_rows;
@@ -2861,8 +2863,11 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys)
         && known == state.rows_taken.load(std::memory_order_relaxed))
         return true;
 
+    /// Without room for the filter and the filtered columns, drop the block only if it has no new key.
+    /// A filtered `String` or array column can take three times its bytes while it grows.
+    const bool can_filter = block.rows() + 3 * block.bytes() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
     IColumn::Filter new_key_rows;
-    const size_t unknown_rows = findNewKeyRows(keys, new_key_rows);
+    const size_t unknown_rows = findNewKeyRows(keys, can_filter ? &new_key_rows : nullptr);
     /// When most rows are new, keep the input in place. Copying every column for one known row
     /// can exceed the query limit even when the original columns are already in memory.
     if (unknown_rows == block.rows() || (unknown_rows > block.rows() / 2 && !parameters->getSizeLimits().max_bytes))
@@ -2872,6 +2877,12 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys)
     {
         countRowsDroppedBeforeStore(block.rows());
         return false;
+    }
+    if (!can_filter)
+    {
+        /// Do not let such blocks pile up until the next regular round.
+        state.round_requested.store(true, std::memory_order_relaxed);
+        return true;
     }
     for (auto & column : block)
         column.column = column.column->filter(new_key_rows, unknown_rows);

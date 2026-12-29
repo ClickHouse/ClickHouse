@@ -1081,9 +1081,9 @@ private:
     /// Releases the block and its charge. Call only when no row refers to it.
     void dropStoredBlock(StoredBlocksList::iterator stored);
 
-    /// Counts the rows whose key the first table lacks, and marks them in `new_key_rows`. Rows that the inserts skip do not
-    /// count. After a refused or interrupted round every row counts, and none is marked. Call while no insert runs.
-    size_t findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter & new_key_rows) const;
+    /// Counts the rows whose key the first table lacks, and marks them in `new_key_rows` unless it is null. Rows that the
+    /// inserts skip do not count. After a refused or interrupted round every row counts, and none is marked. Call while no insert runs.
+    size_t findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter * new_key_rows) const;
     bool canFilterKnownKeys() const;
     /// Drops the rows whose keys the first table holds, when a probe is likely to pay. Returns false when no row remains.
     bool dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys);
