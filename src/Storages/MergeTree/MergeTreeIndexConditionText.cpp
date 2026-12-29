@@ -1579,6 +1579,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
+    /// An index on an array stores individual elements, while `LIKE` and `ILIKE` match the whole array
+    /// converted to `String`. An index on `JSONAllValues` can still provide a hint for a JSON path below.
+    if (has_index_column && (function_name == "like" || function_name == "ilike")
+        && isArray(removeLowCardinalityAndNullable(index_column_node.getDAGNode()->result_type)))
+        return false;
+
     bool candidate_for_exact_mode = true;
     bool is_map_element_value = false;
     /// The plan does not preprocess a map element, so a preprocessor index does not look up a default needle:

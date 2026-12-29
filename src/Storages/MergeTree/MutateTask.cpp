@@ -3752,9 +3752,7 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
 
-        auto read_settings = ctx->context->getReadSettings();
-        setMergeCachePolicy(read_settings, *ctx->data->getSettings());
-        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(std::move(read_settings));
+        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(getMutationReadSettings(ctx->context, *ctx->data->getSettings()));
 
         const auto & indexes = build_text_index_transform->getIndexes();
 
