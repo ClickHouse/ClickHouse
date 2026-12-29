@@ -629,7 +629,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             directories.clear();
             std::mutex directories_mutex;
 
-            auto list_shard = [&](const std::string & prefix, std::optional<std::string> start_after, bool stop_at_alphabet)
+            auto list_shard = [&](const std::string & prefix, const std::optional<std::string> & start_after, bool stop_at_alphabet)
             {
                 std::vector<DirectoryObject> shard;
                 for (auto iterator = object_storage->iterate(prefix, 0, /*with_tags=*/ false, start_after); iterator->isValid(); iterator->next())
@@ -722,7 +722,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
         for (size_t i = 0; i < directories.size(); ++i)
         {
             if (scheduled_shards < listing_shards.size() && shard_every && i % shard_every == 0)
-                runner.enqueueAndKeepTrack([&, name_prefix = listing_shards[scheduled_shards++]] { list_files_shard(name_prefix); });
+            {
+                runner.enqueueAndKeepTrack([&, name_prefix = listing_shards[scheduled_shards]] { list_files_shard(name_prefix); });
+                ++scheduled_shards;
+            }
 
             auto & directory = directories[i];
 
