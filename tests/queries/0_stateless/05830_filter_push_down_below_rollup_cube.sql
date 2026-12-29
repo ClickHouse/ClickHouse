@@ -6,7 +6,7 @@ SET query_plan_filter_push_down = 1;
 SET query_plan_merge_filters = 1;
 
 DROP TABLE IF EXISTS t_rollup_filter;
-CREATE TABLE t_rollup_filter (id UInt32, k UInt32, f Nullable(Float64), v UInt64) ENGINE = MergeTree ORDER BY (id, k);
+CREATE TABLE t_rollup_filter (id UInt32, k UInt32, f Nullable(Float64), v UInt64) ENGINE = MergeTree ORDER BY (id, k) SETTINGS index_granularity = 1;
 -- the real groups id = 0 and k = 0 have the same key value as the subtotal rows
 INSERT INTO t_rollup_filter SELECT number % 10, number % 3, if(number % 2 = 0, -0., 0.), number FROM numbers(60);
 
@@ -56,6 +56,8 @@ SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d 
 SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY ROLLUP(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
 -- a copy leaves 1 row in the block, and blockSize() - 1 is a zero divisor
 SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY ROLLUP(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
+-- with a copy the read skips granules, and blockSize in the prewhere sees a block of a few rows
+SELECT id, count() FROM t_rollup_filter PREWHERE blockSize() > 20 GROUP BY ROLLUP(id) HAVING id = 4 ORDER BY ALL SETTINGS max_threads = 1;
 -- below the aggregation the key is a constant, above it the key is a full column
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 0 AND NOT isConstant(k) ORDER BY ALL;
 -- the filter sleeps 4 seconds for 40 groups and throws, a copy of k = 1 leaves 1 group
