@@ -1607,7 +1607,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
         }
         if (!admitted)
         {
-            if (hasWaitingRows() || !canFilterKnownKeys() || findNewKeyRows(waiting.clauses.front(), nullptr))
+            const auto & keys = waiting.clauses.front();
+            if (hasWaitingRows() || !canFilterKnownKeys() || !hasRoomToFindNewKeys(keys) || findNewKeyRows(keys, nullptr))
                 return AddBlockResult::Refused;
             countRowsDroppedBeforeStore(block.rows() + dropped_rows);
             return accepted_or_stop(limitReached());
@@ -2795,6 +2796,14 @@ HashJoin::RoundPlan HashJoin::refreshEstimate()
     return plan;
 }
 
+bool HashJoin::hasRoomToFindNewKeys(const JoinOnKeyColumns & keys) const
+{
+    /// Without an `ON` filter the lookup takes no more than the insert. The merged filter adds a byte per row.
+    /// Ask for twice that, to leave room for the smaller buffers.
+    return keys.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue
+        || 2 * keys.join_mask_column.getSize() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
+}
+
 size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter * new_key_rows) const
 {
     /// A refused insert can leave the two-level offsets stale. Keep every row for replay.
@@ -2865,15 +2874,17 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys)
 
     /// Without room for the filter and the filtered columns, drop the block only if it has no new key.
     /// A filtered `String` or array column can take three times its bytes while it grows.
-    const bool can_filter = block.rows() + 3 * block.bytes() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
+    const bool can_look_up = hasRoomToFindNewKeys(keys);
+    const bool can_filter = can_look_up
+        && block.rows() + 3 * block.bytes() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
     IColumn::Filter new_key_rows;
-    const size_t unknown_rows = findNewKeyRows(keys, can_filter ? &new_key_rows : nullptr);
+    const size_t unknown_rows = can_look_up ? findNewKeyRows(keys, can_filter ? &new_key_rows : nullptr) : 0;
     /// When most rows are new, keep the input in place. Copying every column for one known row
     /// can exceed the query limit even when the original columns are already in memory.
     if (unknown_rows == block.rows() || (unknown_rows > block.rows() / 2 && !parameters->getSizeLimits().max_bytes))
         return true;
 
-    if (!unknown_rows)
+    if (can_look_up && !unknown_rows)
     {
         countRowsDroppedBeforeStore(block.rows());
         return false;
