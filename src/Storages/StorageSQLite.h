@@ -36,6 +36,7 @@ public:
         bool generated_columns_reclassification_pending_);
 
     std::string getName() const override { return "SQLite"; }
+    bool copyHasOwnData() const override { return false; }
 
     static VirtualColumnsDescription createVirtuals();
 

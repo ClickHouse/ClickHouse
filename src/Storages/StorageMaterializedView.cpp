@@ -267,17 +267,6 @@ namespace
         table_expr.stream_settings = stream_settings;
         table_expr.children.push_back(stream_settings);
     }
-
-    /// Whether a copy of `table` made from its CREATE query has its own rows, apart from the rows of `table`.
-    bool copyHasItsOwnRows(StoragePtr table)
-    {
-        table = unwrapStorageProxy(table);
-        /// A copy of a materialized view without TO gets its own inner table. A copy of a refreshable one also refreshes itself.
-        if (const auto * view = dynamic_cast<const StorageMaterializedView *>(table.get());
-            view && view->hasInnerTable() && !view->isRefreshable())
-            table = unwrapStorageProxy(view->tryGetTargetTable());
-        return !table || !(table->isExternalDatabase() || table->readsFromOtherTables() || table->isView());
-    }
 }
 
 StorageMaterializedView::StorageMaterializedView(
@@ -559,15 +548,26 @@ StorageMaterializedView::StorageMaterializedView(
     /// A context with a parent table means that a refresh creates this view, as the copy of its target.
     if (!fixed_uuid && is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable())
     {
-        if (auto target = tryGetTargetTable(); target && !copyHasItsOwnRows(target))
+        auto target = unwrapStorageProxy(tryGetTargetTable());
+
+        if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Refreshable materialized view without APPEND cannot have another refreshable materialized view ({}) as its target: "
+                "the target's own refresh would overwrite the result or add rows to it. Use another target, for example a MergeTree table",
+                target->getStorageID().getNameForLogs());
+
+        if (target && !target->copyHasOwnData())
         {
             /// The view is not registered yet, so nothing else would drop the inner table created above.
-            StorageMaterializedView::dropInnerTableIfAny(/*sync=*/ false, local_context);
+            /// `dropInnerTableIfAny` would also drop a table with the name of the temporary table of a refresh.
+            if (has_inner_table && !expectsExistingState(mode))
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table_id,
+                                                       /*sync=*/ false, /*ignore_sync_setting=*/ true);
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
-                "they are kept in another table or in an external database. "
+                "they are kept in another table, in an external database or in Keeper. "
                 "Use APPEND, or a table engine that stores its own data, for example MergeTree",
-                unwrapStorageProxy(target)->getName());
+                target->getName());
         }
     }
 }
@@ -1452,6 +1452,15 @@ void StorageMaterializedView::shutdown(bool)
 bool StorageMaterializedView::canCreateOrDropOtherTables() const
 {
     return refresher && refresher->canCreateOrDropOtherTables();
+}
+
+bool StorageMaterializedView::copyHasOwnData() const
+{
+    /// A copy of a view with `TO` writes to the same table.
+    if (!has_inner_table)
+        return false;
+    auto inner_table = tryGetTargetTable();
+    return !inner_table || inner_table->copyHasOwnData();
 }
 
 StoragePtr StorageMaterializedView::getTargetTable() const

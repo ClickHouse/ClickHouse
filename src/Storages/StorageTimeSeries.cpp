@@ -382,6 +382,18 @@ bool StorageTimeSeries::hasTarget(ViewTarget::Kind target_kind) const
 }
 
 
+bool StorageTimeSeries::copyHasOwnData() const
+{
+    /// A copy gets its own inner tables, but it writes to the same external ones.
+    return std::ranges::all_of(targets, [&](const Target & target)
+    {
+        if (!target.is_inner_table)
+            return false;
+        auto inner_table = tryGetTargetTable(target.kind, getContext());
+        return !inner_table || inner_table->copyHasOwnData();
+    });
+}
+
 StoragePtr StorageTimeSeries::getTargetTable(ViewTarget::Kind target_kind, const ContextPtr & local_context) const
 {
     return getTargetTableImpl(target_kind, local_context, /* throw_if_not_found = */ true);

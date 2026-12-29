@@ -43,6 +43,7 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
     std::string getName() const override;
+    bool copyHasOwnData() const override { return false; }
 private:
     BridgeHelperPtr bridge_helper;
     std::string remote_database_name;

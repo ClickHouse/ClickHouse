@@ -25,6 +25,7 @@ public:
         const String & primary_key_);
 
     std::string getName() const override { return "Redis"; }
+    bool copyHasOwnData() const override { return false; }
 
     static VirtualColumnsDescription createVirtuals();
 
