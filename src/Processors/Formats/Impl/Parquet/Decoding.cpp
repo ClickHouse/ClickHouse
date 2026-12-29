@@ -6,6 +6,7 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <bit>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
@@ -303,6 +304,24 @@ static void unpackBitPacked(const char * __restrict data, size_t pos, size_t n, 
         out[i] = static_cast<T>((load(data + (pos >> 3)) >> (pos & 7)) & mask);
 
     const char * block = data + (pos >> 3);
+
+    if constexpr (W == 1 && sizeof(T) == 1)
+    {
+        /// Explicit vector code: whether the compiler vectorizes the loop below for single bits depends on its version.
+        constexpr UInt8x32 bit_of_lane = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+        for (; i + 32 <= n; i += 32, block += 4)
+        {
+            UInt8VectorType<4> bytes;
+            SIMD::load(bytes, block);
+            const UInt8x32 byte_of_lane = __builtin_shufflevector(bytes, bytes,
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+            SIMD::store(out + i, UInt8x32(__builtin_elementwise_min(UInt8x32(byte_of_lane & bit_of_lane), UInt8x32{} + 1)));
+        }
+    }
+
     for (; i + 8 <= n; i += 8, block += W)
     {
         [&]<size_t... J>(std::index_sequence<J...>)
