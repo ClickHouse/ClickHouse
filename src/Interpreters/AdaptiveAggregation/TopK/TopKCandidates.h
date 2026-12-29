@@ -51,7 +51,7 @@ public:
         {
             for (size_t i = limit - 1; i < top.size(); ++i)
                 discard(top[i]);
-            top.resize(limit);
+            top.erase(top.begin() + limit, top.end());
             overflow = false;
         }
         top[limit - 1] = candidate;
