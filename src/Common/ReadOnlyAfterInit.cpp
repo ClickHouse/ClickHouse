@@ -3,6 +3,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/FramePointers.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/SignalHandlers.h>
 #include <Common/StackTrace.h>
 #include <Common/SymbolIndex.h>
 #include <Common/ThreadPool.h>
@@ -186,7 +187,7 @@ bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucont
     Event & event = events[index];
     event.address = address;
     event.thread_id = getThreadId();
-    const StackTrace stack_trace(context);
+    const StackTrace stack_trace = captureStackTraceInSignalHandler(context);
     event.first_frame = stack_trace.getOffset();
     event.num_frames = stack_trace.getSize();
     event.frames = stack_trace.getFramePointers();
@@ -297,7 +298,7 @@ struct ReadOnlyAfterInitMonitor::Impl
                 "`programs/ro_after_init_variables.txt`. The write was allowed. Stack trace of the writer:\n{}",
                 variable,
                 event.thread_id,
-                StackTrace::toString(event.frames.data(), event.first_frame, event.num_frames));
+                event.num_frames ? StackTrace::toString(event.frames.data(), event.first_frame, event.num_frames) : "<not available>");
         }
 
         if (!overflow_reported && num_events.load(std::memory_order_relaxed) > max_events)
