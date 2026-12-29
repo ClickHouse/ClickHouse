@@ -543,7 +543,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                 /*content_offset_ = */ std::nullopt,
                 /*content_size_in_bytes_ = */ std::nullopt,
                 std::move(equality_ids),
-                /*sort_order_id = */ std::nullopt,
+                sort_order_id,
                 record_count,
                 file_size_in_bytes);
         }
