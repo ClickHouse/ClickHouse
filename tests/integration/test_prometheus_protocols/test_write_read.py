@@ -3,17 +3,25 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry, wait_condition
 from .prometheus_test_utils import (
+    WRITE_V1_CONTENT_TYPE,
+    WRITE_V2_CONTENT_TYPE,
+    WriteV2RequestBuilder,
+    assert_no_remote_write_v2_written_headers,
+    assert_remote_write_v2_written_headers,
     compress_remote_write_request,
     convert_read_request_to_protobuf,
     convert_time_series_to_protobuf,
+    convert_time_series_to_write_v2_protobuf,
     execute_query_via_http_api,
     extract_protobuf_from_remote_read_response,
     get_response_to_remote_read,
     get_response_to_remote_write,
+    get_response_to_remote_write_v2,
     receive_protobuf_from_remote_read,
     remote_pb2,
     send_protobuf_to_remote_write,
     types_pb2,
+    write_v2_pb2,
 )
 import hashlib
 import json
@@ -29,6 +37,7 @@ from pathlib import Path
 # the float samples. Prometheus exposes a native histogram about itself (`prometheus_http_request_duration_seconds`). Native histograms
 # with custom buckets never arrive this way: Prometheus 3.7 and later don't send them over remote-write 1.0 (see test_native_histograms.py
 # for hand-crafted ones).
+# The same Prometheus sends the same data once more, over remote-write 2.0, to the table `prometheus_v2`.
 
 cluster = ClickHouseCluster(__file__)
 
@@ -40,6 +49,7 @@ node = cluster.add_instance(
     prometheus_writer_native_histograms=True,
     with_prometheus_reader=True,
     handle_prometheus_remote_write=(9093, "/write"),
+    handle_prometheus_remote_write_v2=(9093, "/write_v2"),
     handle_prometheus_remote_read=(9093, "/read"),
 )
 
@@ -122,7 +132,8 @@ def start_cluster():
     try:
         cluster.start()
         node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
-        # Open the remote-write listener after its destination exists. Earlier connection failures are retryable;
+        node.query("CREATE TABLE prometheus_v2 ENGINE=TimeSeries")
+        # Open the remote-write listener after its destinations exist. Earlier connection failures are retryable;
         # an `UNKNOWN_TABLE` response (HTTP 404) makes Prometheus drop the request and permanently increment its
         # failed-sample and failed-histogram counters, which `test_nothing_is_lost` checks.
         node.copy_file_to_container(
@@ -274,11 +285,13 @@ def test_remote_write_unsupported_content_type():
     time_series = [({"__name__": "text_data"}, {1724117000: 1.0})]
     protobuf = convert_time_series_to_protobuf(time_series)
 
-    response = get_response_to_remote_write(
-        node.ip_address, 9093, "/write", protobuf, content_type="text/plain"
-    )
-    assert response.status_code == requests.codes.unsupported_media_type
-    assert "Content-Type" in response.text
+    for content_type in ("text/plain", "application/x-protobuf;proto=io.prometheus.write.v3.Request"):
+        response = get_response_to_remote_write(
+            node.ip_address, 9093, "/write", protobuf, content_type=content_type
+        )
+        assert response.status_code == requests.codes.unsupported_media_type
+        assert "Content-Type" in response.text
+        assert_no_remote_write_v2_written_headers(response)
 
 
 def post_undecodable_body(path, content_encoding):
@@ -323,7 +336,7 @@ def test_remote_write_truncated_request(content_encoding):
         },
     )
     assert response.status_code == requests.codes.bad_request, response.text
-    assert "Cannot parse WriteRequest" in response.text
+    assert "Cannot parse the request body" in response.text
     assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'truncated_data'") == "0\n"
 
 
@@ -354,35 +367,48 @@ def test_remote_write_truncated_zstd_frame(end):
 def test_remote_write_invalid_utf8():
     """Text that isn't valid UTF-8 (here "°C" in Latin-1) is stored as it is, like Prometheus does,
     instead of failing the whole request."""
-    metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
-    write_request = convert_time_series_to_protobuf([({"__name__": metric_name, "temperature": "~C"}, {1724117000: 1.0})])
-    write_request.metadata.append(
+    v1_metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
+    v1_request = convert_time_series_to_protobuf([({"__name__": v1_metric_name, "temperature": "~C"}, {1724117000: 1.0})])
+    v1_request.metadata.append(
         types_pb2.MetricMetadata(
-            metric_family_name=metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
+            metric_family_name=v1_metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
         )
     )
-    # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
-    serialized = write_request.SerializeToString()
-    assert serialized.count(b"~C") == 3
-    response = requests.post(
-        f"http://{node.ip_address}:9093/write",
-        data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
-        headers={
-            "Content-Encoding": "snappy",
-            "Content-Type": "application/x-protobuf",
-            "User-Agent": requests.utils.default_user_agent(),
-            "X-Prometheus-Remote-Write-Version": "0.1.0",
-        },
+    v2_metric_name = f"invalid_utf8_v2_{uuid.uuid4().hex}"
+    v2_builder = WriteV2RequestBuilder()
+    v2_builder.add_series(
+        {"__name__": v2_metric_name, "temperature": "~C"}, {1724117000: 1.0}, metadata=("METRIC_TYPE_GAUGE", "~C", "~C")
     )
-    assert response.status_code == requests.codes.no_content, response.text
-    assert (
-        node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
-        == "B043\n"
-    )
-    assert (
-        node.query(f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'")
-        == "B043\tB043\n"
-    )
+
+    # A remote-write 2.0 request has the text once, in its symbols.
+    for metric_name, write_request, content_type, text_count in [
+        (v1_metric_name, v1_request, "application/x-protobuf", 3),
+        (v2_metric_name, v2_builder.request, WRITE_V2_CONTENT_TYPE, 1),
+    ]:
+        # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
+        serialized = write_request.SerializeToString()
+        assert serialized.count(b"~C") == text_count
+        response = requests.post(
+            f"http://{node.ip_address}:9093/write",
+            data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
+            headers={
+                "Content-Encoding": "snappy",
+                "Content-Type": content_type,
+                "User-Agent": requests.utils.default_user_agent(),
+                "X-Prometheus-Remote-Write-Version": "0.1.0",
+            },
+        )
+        assert response.status_code == requests.codes.no_content, response.text
+        assert (
+            node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
+            == "B043\n"
+        )
+        assert (
+            node.query(
+                f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'"
+            )
+            == "B043\tB043\n"
+        )
 
 
 def test_remote_read_undecodable_body():
@@ -399,6 +425,213 @@ def test_remote_read_undecodable_body():
     )
     assert response.status_code == requests.codes.bad_request, response.text
     assert "Cannot decode the request body" in response.text
+
+
+def post_write_v2(protobuf, path="/write", content_encoding="snappy"):
+    return get_response_to_remote_write_v2(
+        node.ip_address, 9093, path, protobuf, content_encoding=content_encoding
+    )
+
+
+# The stored rows of the metrics whose names start with `prefix`, with the prefix removed.
+# The column `type` joins the time series with their metric families.
+def read_stored(prefix):
+    time_series = node.query(
+        f"SELECT replaceOne(metric_name, '{prefix}', ''), replaceAll(toString(tags), '{prefix}', ''), toString(samples), type "
+        f"FROM prometheus WHERE startsWith(metric_name, '{prefix}') ORDER BY ALL"
+    )
+    metric_families = node.query(
+        f"SELECT replaceOne(metric_family, '{prefix}', ''), type, unit, help "
+        f"FROM timeSeriesMetricFamilies(prometheus) WHERE startsWith(metric_family, '{prefix}') ORDER BY ALL"
+    )
+    return time_series, metric_families
+
+
+# Start timestamps and an empty metadata change nothing.
+def test_remote_write_v2_writes_the_same_as_v1():
+    timestamp = 1724118000
+    v1_prefix = f"rw1_{uuid.uuid4().hex}_"
+    v2_prefix = f"rw2_{uuid.uuid4().hex}_"
+
+    def time_series(prefix):
+        return [
+            ({"__name__": prefix + "up", "job": "test"}, {timestamp: 1.0, timestamp + 1: 2.0}),
+            # A classic histogram of the family `duration`.
+            ({"__name__": prefix + "duration_bucket", "le": "+Inf"}, {timestamp: 4.0}),
+            ({"__name__": prefix + "duration_sum"}, {timestamp: 2.5}),
+            ({"__name__": prefix + "no_metadata"}, {timestamp: 3.0}),
+            # A summary whose family name ends like a suffix.
+            ({"__name__": prefix + "calls_count", "quantile": "0.9"}, {timestamp: 0.5}),
+            ({"__name__": prefix + "calls_count_sum"}, {timestamp: 5.0}),
+            ({"__name__": prefix + "calls_count_count"}, {timestamp: 10.0}),
+        ]
+
+    v1_request = convert_time_series_to_protobuf(time_series(v1_prefix))
+    v1_request.metadata.add(
+        type=types_pb2.MetricMetadata.GAUGE, metric_family_name=v1_prefix + "up", help="Whether the target is up"
+    )
+    v1_request.metadata.add(
+        type=types_pb2.MetricMetadata.HISTOGRAM,
+        metric_family_name=v1_prefix + "duration",
+        help="Duration of requests",
+        unit="seconds",
+    )
+    v1_request.metadata.add(
+        type=types_pb2.MetricMetadata.SUMMARY, metric_family_name=v1_prefix + "calls_count", help="Count of calls"
+    )
+    send_protobuf_to_remote_write(
+        node.ip_address, 9093, "/write", v1_request, headers={"Content-Type": WRITE_V1_CONTENT_TYPE}
+    )
+
+    builder = WriteV2RequestBuilder()
+    histogram_metadata = ("METRIC_TYPE_HISTOGRAM", "Duration of requests", "seconds")
+    summary_metadata = ("METRIC_TYPE_SUMMARY", "Count of calls", "")
+    metadata = [("METRIC_TYPE_GAUGE", "Whether the target is up", ""), histogram_metadata, histogram_metadata, None]
+    metadata += [summary_metadata] * 3
+    for (labels, samples), series_metadata in zip(time_series(v2_prefix), metadata):
+        builder.add_series(labels, samples, metadata=series_metadata)
+    for sample in builder.request.timeseries[0].samples:
+        sample.start_timestamp = (timestamp - 60) * 1000
+    response = post_write_v2(builder.request, content_encoding="zstd")
+    assert response.status_code == requests.codes.no_content, response.text
+    assert_remote_write_v2_written_headers(response, 8)
+
+    stored_v1 = read_stored(v1_prefix)
+    assert stored_v1[0].count("\n") == 7 and stored_v1[1].count("\n") == 3, stored_v1
+    assert read_stored(v2_prefix) == stored_v1
+
+
+# Prometheus sends an exemplar in a time series without samples. Such a time series names no metric family:
+# only the samples tell whether a histogram is a native one.
+def test_remote_write_v2_time_series_without_samples():
+    timestamp = 1724118100
+    prefix = f"rw2_{uuid.uuid4().hex}_"
+    builder = WriteV2RequestBuilder()
+    exemplar = write_v2_pb2.Exemplar(
+        labels_refs=[builder.ref("trace_id"), builder.ref("abc")], value=1.0, timestamp=timestamp * 1000
+    )
+    builder.add_series({"__name__": prefix + "with_samples"}, {timestamp: 1.0}).exemplars.append(exemplar)
+    builder.add_series(
+        {"__name__": prefix + "requests_bucket", "le": "1"},
+        metadata=("METRIC_TYPE_HISTOGRAM", "Number of requests", ""),
+    ).exemplars.append(exemplar)
+    builder.add_series({"__name__": prefix + "nothing"})
+
+    response = post_write_v2(builder.request)
+    # The exemplars are dropped, and a partial write gets the status 400.
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Dropped 2 exemplars" in response.text, response.text
+    assert_remote_write_v2_written_headers(response, 1)
+    assert (
+        node.query(f"SELECT metric_name FROM timeSeriesTags(prometheus) WHERE startsWith(metric_name, '{prefix}')")
+        == f"{prefix}with_samples\n"
+    )
+    assert read_stored(prefix)[1] == ""
+
+
+# Nothing of an invalid request is written.
+def test_remote_write_v2_rejects_invalid_requests():
+    timestamp = 1724118200
+
+    def odd_number_of_labels_refs(builder, series):
+        series.labels_refs.append(builder.ref("job"))
+
+    def unknown_symbol_of_a_label(builder, series):
+        series.labels_refs.extend([builder.ref("job"), len(builder.request.symbols)])
+
+    def unknown_symbol_of_the_help(builder, series):
+        series.metadata.help_ref = len(builder.request.symbols)
+
+    def first_symbol_is_not_empty(builder, series):
+        builder.request.symbols[0] = "not empty"
+
+    def no_metric_name(builder, series):
+        del series.labels_refs[:]
+        series.labels_refs.extend([builder.ref("job"), builder.ref("test")])
+
+    def empty_label_name(builder, series):
+        series.labels_refs.extend([0, builder.ref("value")])
+
+    def two_values_of_a_label(builder, series):
+        series.labels_refs.extend([builder.ref("job"), builder.ref("a"), builder.ref("job"), builder.ref("b")])
+
+    # The table rejects the last two requests during the insert. A failed insert can leave a part of a request written,
+    # so its response has no headers with the written counts.
+    cases = [
+        (odd_number_of_labels_refs, "odd number of `labels_refs`", True),
+        (unknown_symbol_of_a_label, "refers to the symbol", True),
+        (unknown_symbol_of_the_help, "refers to the symbol", True),
+        (first_symbol_is_not_empty, "must start with an empty string", True),
+        (no_metric_name, "Metric name is missing", True),
+        (empty_label_name, "Tag name must not be empty", False),
+        (two_values_of_a_label, "two tags with the same name", False),
+    ]
+    for make_invalid, expected_error, rejected_before_insert in cases:
+        prefix = f"rw2_{uuid.uuid4().hex}_"
+        builder = WriteV2RequestBuilder()
+        builder.add_series(
+            {"__name__": prefix + "valid"}, {timestamp: 1.0}, metadata=("METRIC_TYPE_GAUGE", "Valid help", "")
+        )
+        make_invalid(builder, builder.add_series({"__name__": prefix + "invalid"}, {timestamp: 2.0}))
+        # An asynchronous insert would fail the requests of the real Prometheus which are flushed with this one.
+        response = post_write_v2(builder.request, path="/write?async_insert=0")
+        assert response.status_code == requests.codes.bad_request, (make_invalid.__name__, response.text)
+        assert expected_error in response.text, (make_invalid.__name__, response.text)
+        if rejected_before_insert:
+            assert_remote_write_v2_written_headers(response, 0)
+        else:
+            assert_no_remote_write_v2_written_headers(response)
+        assert read_stored(prefix) == ("", ""), make_invalid.__name__
+
+
+# A request of the other version is not an empty request.
+def test_remote_write_wrong_schema():
+    v1_request = convert_time_series_to_protobuf(
+        [({"__name__": "rw1_as_rw2"}, {1724118380: 1.0})]
+    )
+    response = post_write_v2(v1_request)
+    assert response.status_code == requests.codes.bad_request
+    assert "is not a message `io.prometheus.write.v2.Request`" in response.text
+
+    v2_request = convert_time_series_to_write_v2_protobuf(
+        [({"__name__": "rw2_as_rw1"}, {1724118385: 1.0})]
+    )
+    response = get_response_to_remote_write(
+        node.ip_address,
+        9093,
+        "/write",
+        v2_request,
+    )
+    assert response.status_code == requests.codes.bad_request
+    assert "is not a message `prometheus.WriteRequest`" in response.text
+
+    response = post_write_v2(write_v2_pb2.Request())
+    assert response.status_code == requests.codes.no_content, response.text
+    assert_remote_write_v2_written_headers(response, 0)
+
+
+# A timed-out request can still be written later.
+def test_remote_write_v2_async_insert_timeout_omits_written_headers():
+    start_time = 1724118850
+    metric_name = "rw2_async_timeout"
+    protobuf = convert_time_series_to_write_v2_protobuf(
+        [({"__name__": metric_name}, {start_time: 1.0})]
+    )
+    response = post_write_v2(
+        protobuf,
+        path="/write?async_insert=1&wait_for_async_insert_timeout=0"
+        "&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_max_ms=3000",
+    )
+    assert response.status_code == requests.codes.service_unavailable
+    assert_no_remote_write_v2_written_headers(response)
+    assert_eq_with_retry(
+        node,
+        "SELECT count() FROM timeSeriesData(prometheus) "
+        "WHERE id IN (SELECT id FROM timeSeriesTags(prometheus) "
+        f"WHERE metric_name = '{metric_name}')",
+        "1",
+        retry_count=60,
+    )
 
 
 def get_scalar_from_prometheus_writer(query):
@@ -499,6 +732,23 @@ def test_remote_read_matches_prometheus():
     num_histograms = sum(len(histograms) for (_, histograms), _ in canonical.values())
     print(f"Remote-read digest {digest[:16]}: {len(canonical)} series, {num_floats} float samples, {num_histograms} histograms")
     assert num_floats > 0 and num_histograms > 0
+
+
+def test_remote_write_v2_from_prometheus():
+    assert_eq_with_retry(
+        node, "SELECT sum(length(histograms)) > 0 FROM timeSeriesSamples(prometheus_v2)", "1", retry_count=120
+    )
+    # Prometheus sends each of its queues on its own, so a new time series reaches one of the tables first.
+    scraped = "SELECT metric_name, tags FROM timeSeriesTags({}) WHERE tags['job'] = 'prometheus'"
+    for table, other_table in (("prometheus", "prometheus_v2"), ("prometheus_v2", "prometheus")):
+        assert_eq_with_retry(
+            node,
+            f"SELECT count() FROM ({scraped.format(table)} EXCEPT {scraped.format(other_table)})",
+            "0",
+            retry_count=60,
+        )
+    # Prometheus sends an empty metadata by default.
+    assert node.query("SELECT count() FROM timeSeriesMetricFamilies(prometheus_v2)") == "0\n"
 
 
 def test_nothing_is_lost():

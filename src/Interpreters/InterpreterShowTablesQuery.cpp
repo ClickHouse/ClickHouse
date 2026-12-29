@@ -8,12 +8,12 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterShowTablesQuery.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Storages/ColumnsDescription.h>
-#include <Common/Macros.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 
@@ -23,6 +23,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int SYNTAX_ERROR;
 }
 
@@ -92,9 +93,14 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        auto cluster_name_expanded = getContext()->getMacros()->expand(query.cluster_str);
+        /// The rewritten query is logged before its access checks, so it must not contain a macro that the user cannot read.
+        auto cluster_name_expanded = tryExpandReadableMacros(query.cluster_str, getContext());
+        if (!cluster_name_expanded)
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges. To use a macro that is not in the server setting `public_macros` in `SHOW CLUSTER`, "
+                "it's necessary to have the grant SELECT(macro, substitution) ON system.macros and no row policy on it");
 
-        rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
+        rewritten_query << " WHERE cluster = " << DB::quote << *cluster_name_expanded;
 
         /// (*)
         rewritten_query << " ORDER BY cluster, shard_num, replica_num, host_name, host_address, port";
@@ -198,6 +204,9 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
     }
     else
         rewritten_query << "database = " << DB::quote << database;
+
+    if (query.views)
+        rewritten_query << (query.materialized ? " AND engine = 'MaterializedView'" : " AND engine IN ('View', 'MaterializedView')");
 
     if (query.has_like)
         rewritten_query

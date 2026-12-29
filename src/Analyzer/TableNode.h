@@ -130,6 +130,19 @@ public:
         pinned_column_names = std::move(pinned_column_names_value);
     }
 
+    /// Returns true if the node reads the working table of a recursive CTE, whose contents
+    /// change on every step of the recursion
+    [[nodiscard]] bool isRecursiveCTETable() const
+    {
+        return is_recursive_cte_table;
+    }
+
+    /// Mark the node as reading the working table of a recursive CTE
+    void setIsRecursiveCTETable(bool value)
+    {
+        is_recursive_cte_table = value;
+    }
+
     /// Return true if table node has table expression modifiers, false otherwise
     [[nodiscard]] bool hasTableExpressionModifiers() const
     {
@@ -209,6 +222,7 @@ private:
     std::string temporary_table_name;
     IdentifierPartQuote temporary_table_name_quote = IdentifierPartQuote::Unquoted;
     Names pinned_column_names;
+    bool is_recursive_cte_table = false;
     MaterializedCTEPtr materialized_cte;
     /// Hash of the substituted inner query if `storage` is a parameterized view, see `isEqualImpl`.
     std::optional<IASTHash> parameterized_view_query_hash;

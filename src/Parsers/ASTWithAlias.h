@@ -52,6 +52,7 @@ public:
     void appendColumnNameWithoutAlias(WriteBuffer & ostr) const final;
     String getAliasOrColumnName() const override { return alias.empty() ? getColumnName() : alias; }
     String tryGetAlias() const override { return alias; }
+    bool hasAlias() const override { return !tryGetAlias().empty() || parametrised_alias; }
 
     /// The quote flag is always updated together with the alias string.
     void setAlias(const String & to) override

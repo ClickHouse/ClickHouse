@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -139,6 +140,19 @@ BlockIO InterpreterUpdateQuery::execute()
             deletes_via_row_exists = true;
     }
 
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const ASTs expressions = InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+        update_query.assignments->children, update_query.predicate, row_exists_column_kind);
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        expressions,
+        StorageID(update_query.getDatabase(), update_query.getTable()),
+        table_for_access && update_query.cluster.empty()
+            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+            : StorageMetadataHandle{},
+        getContext());
+    const bool may_read_any_column = mayReadAnyColumn(expressions, getContext());
+
     auto make_required_access = [&](const String & database_name, const String & table_name)
     {
         AccessRightsElements access;
@@ -146,6 +160,10 @@ BlockIO InterpreterUpdateQuery::execute()
             access.emplace_back(AccessType::ALTER_DELETE, database_name, table_name);
         if (updates_columns)
             access.emplace_back(AccessType::ALTER_UPDATE, database_name, table_name);
+        if (!columns_read.empty())
+            access.emplace_back(AccessType::SELECT, database_name, table_name, columns_read);
+        if (may_read_any_column)
+            access.emplace_back(AccessType::SELECT, database_name, table_name);
         return access;
     };
 

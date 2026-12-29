@@ -39,6 +39,8 @@ void AnalysisTableExpressionData::ensureColumnMembershipSetsArePopulated() const
     column_identifier_first_parts.reserve(column_names_and_types.size());
     for (const auto & column_name_and_type : column_names_and_types)
     {
+        if (isHiddenColumnName(column_name_and_type.name))
+            continue;
         column_names.insert(column_name_and_type.name);
         Identifier column_name_identifier(column_name_and_type.name);
         column_identifier_first_parts.insert(column_name_identifier.at(0));
@@ -114,6 +116,9 @@ AnalysisTableExpressionData::tryMatchColumnOrSubcolumnStandard(const IdentifierN
             return verified;
         for (const auto & canonical : it->second)
         {
+            /// Generated names of duplicate subquery columns are not visible to identifiers.
+            if (isHiddenColumnName(canonical))
+                continue;
             /// A pinned column matches only an all-double-quoted (exact) reference.
             if (any_part_foldable && pinned_column_names.contains(canonical))
                 continue;

@@ -111,6 +111,8 @@ private:
     /// From the resolved (canonicalized) names.
     [[nodiscard]] AccessRightsElements getRequiredAccess(RenameType type, const RenameDescriptions & descriptions) const;
 
+    AccessRightsElements getRequiredAccessForDictionaries(const String & default_database, bool assume_dictionary_if_missing) const;
+
     ASTPtr query_ptr;
     bool renamed_instead_of_exchange{false};
     bool skip_access_check{false};

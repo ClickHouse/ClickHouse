@@ -59,7 +59,7 @@ struct ScopeAliases
         }
     }
 
-    QueryTreeNodePtr * find(IdentifierLookup lookup, FindOption find_option, NameMatchMode name_match_mode)
+    QueryTreeNodePtr * find(const IdentifierLookup & lookup, FindOption find_option, NameMatchMode name_match_mode)
     {
         auto & alias_map = getAliasMap(lookup.lookup_context);
 
@@ -99,7 +99,7 @@ struct ScopeAliases
         return &it->second;
     }
 
-    [[nodiscard]] const QueryTreeNodePtr * find(IdentifierLookup lookup, FindOption find_option, NameMatchMode name_match_mode) const
+    [[nodiscard]] const QueryTreeNodePtr * find(const IdentifierLookup & lookup, FindOption find_option, NameMatchMode name_match_mode) const
     {
         return const_cast<ScopeAliases *>(this)->find(lookup, find_option, name_match_mode);
     }

@@ -261,6 +261,7 @@ QueryTreeNodePtr TableNode::cloneImpl() const
     result_table_node->temporary_table_name = temporary_table_name;
     result_table_node->temporary_table_name_quote = temporary_table_name_quote;
     result_table_node->pinned_column_names = pinned_column_names;
+    result_table_node->is_recursive_cte_table = is_recursive_cte_table;
 
     result_table_node->materialized_cte = materialized_cte;
 
