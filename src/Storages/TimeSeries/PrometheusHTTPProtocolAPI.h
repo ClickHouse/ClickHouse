@@ -10,12 +10,16 @@
 #include <Parsers/IAST_fwd.h>
 #include <IO/WriteBuffer.h>
 
+#include <base/Decimal.h>
+
 #include <functional>
+#include <optional>
 
 namespace DB
 {
 class StorageTimeSeries;
 class PrometheusQueryTree;
+struct StorageInMemoryMetadata;
 enum class PrometheusQueryResultType;
 
 /// Helper class to support the query and metadata endpoints of the Prometheus HTTP API.
@@ -101,15 +105,32 @@ public:
 private:
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
 
-    /// Parses the `match[]` instant selectors and the optional `start` and `end` bounds of the metadata endpoints
-    /// and makes a call of the table function `timeSeriesSelector` reading the series matched by any of the selectors:
-    /// `return_columns` chooses what the table function returns, `tag_name` is its argument for `ReturnColumns::TagValue`.
-    ASTPtr makeTimeSeriesSelector(
-        const Strings & match_params,
+    /// A time range with optional bounds, which are expressed with the decimal scale `time_scale`.
+    struct TimeRange
+    {
+        std::optional<DateTime64> start_time;
+        std::optional<DateTime64> end_time;
+        UInt32 time_scale = 0;
+    };
+
+    /// Parses the optional `start` and `end` parameters of a metadata endpoint the same way as on the query endpoints,
+    /// with the scale of the timestamps of the TimeSeries table.
+    static TimeRange parseTimeRange(
         const String & start_param,
         const String & end_param,
+        const StorageInMemoryMetadata & time_series_metadata,
+        UInt64 time_series_version);
+
+    /// Parses the `match[]` instant selectors and makes a call of the table function `timeSeriesSelector` reading
+    /// the series matched by any of the selectors in `time_range`. `return_columns` chooses what the table function
+    /// returns, `tag_name` is its argument for `ReturnColumns::TagValue`, and `store_tags_in_context` makes it register
+    /// the tags of the series for `timeSeriesIdToGroup`.
+    ASTPtr makeTimeSeriesSelector(
+        const Strings & match_params,
+        const TimeRange & time_range,
         ReturnColumns return_columns,
-        const String & tag_name = {});
+        const String & tag_name = {},
+        bool store_tags_in_context = false);
 
     /// Executes a generated SQL query and writes its result to the response; every endpoint uses it.
     /// `write_header` is called once, after the first non-empty block is pulled, so an exception thrown before that

@@ -89,16 +89,17 @@ public:
     /// Array(Tuple(<name1> Nullable(T1), <name2> Nullable(T2))) for a pair of numbers.
     static DataTypePtr createResultType(const Strings & tuple_element_names)
     {
-        return createResultType(make_intrusive<DataTypeNumber<T1>>(), tuple_element_names);
+        return createResultType(make_intrusive<DataTypeNumber<T1>>(), make_intrusive<DataTypeNumber<T2>>(), tuple_element_names);
     }
 
-    /// Array(Tuple(<name1> Nullable(first_element_type), <name2> Nullable(T2))) for a pair which first element keeps
-    /// the data type of an argument (e.g. DateTime64 with its scale).
-    static DataTypePtr createResultType(const DataTypePtr & first_element_type, const Strings & tuple_element_names)
+    /// Array(Tuple(<name1> Nullable(first_element_type), <name2> Nullable(second_element_type))) for a pair with
+    /// an element keeping the data type of an argument (e.g. DateTime64 with its scale).
+    static DataTypePtr createResultType(
+        const DataTypePtr & first_element_type, const DataTypePtr & second_element_type, const Strings & tuple_element_names)
     {
         DataTypes element_types{
             make_intrusive<DataTypeNullable>(first_element_type),
-            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<T2>>())};
+            make_intrusive<DataTypeNullable>(second_element_type)};
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), tuple_element_names));
     }
 

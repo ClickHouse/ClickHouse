@@ -102,7 +102,7 @@ SELECT timeSeriesLastToGrid(start_ts, end_ts, step_seconds, window_seconds)(time
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, TimeseriesLastReturnKind::Value>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ false, /* return_value = */ true>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },
@@ -199,7 +199,7 @@ SELECT timeSeriesTimestampOfLastToGrid(start_ts, end_ts, step_seconds, window_se
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, TimeseriesLastReturnKind::Timestamp>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ true, /* return_value = */ false>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },
@@ -307,7 +307,7 @@ SELECT last_samples.timestamp AS last_timestamps, last_samples.value AS last_val
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, TimeseriesLastReturnKind::Sample>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ true, /* return_value = */ true>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },

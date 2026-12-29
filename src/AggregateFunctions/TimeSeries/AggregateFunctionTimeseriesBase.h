@@ -698,7 +698,8 @@ private:
         else if constexpr (std::is_same_v<ResultType, std::pair<TimestampType, ValueType>>)
         {
             /// The timestamp of a returned sample has the type of the timestamp argument too.
-            return ResultWriter::createResultType(getTimestampArgumentType(argument_types_), Traits::getResultTupleElementNames());
+            return ResultWriter::createResultType(
+                getTimestampArgumentType(argument_types_), make_intrusive<DataTypeNumber<ValueType>>(), Traits::getResultTupleElementNames());
         }
         else if constexpr (requires { Traits::getResultTupleElementNames(); })
             return ResultWriter::createResultType(Traits::getResultTupleElementNames());
