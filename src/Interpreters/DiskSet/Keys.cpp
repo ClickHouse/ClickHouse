@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstring>
 #include <optional>
+#include <span>
 
 
 namespace DB
@@ -222,7 +223,7 @@ void orPart(Key * __restrict keys, size_t rows, size_t bits, size_t shift, Part 
 /// `encodeFixedSizeKeys` describes.
 template <typename Key>
 typename ColumnVector<Key>::MutablePtr encodeFixedSizeKeysByParts(
-    const ColumnRawPtrs & columns, const std::vector<std::optional<NullMapView>> & null_maps, const Sizes & key_sizes, size_t rows, size_t key_bits)
+    const ColumnRawPtrs & columns, std::span<const UInt8 * const> null_maps, const Sizes & key_sizes, size_t rows, size_t key_bits)
 {
     auto keys = ColumnVector<Key>::create(rows, Key(0));
     Key * data = keys->getData().data();
@@ -231,7 +232,7 @@ typename ColumnVector<Key>::MutablePtr encodeFixedSizeKeysByParts(
     {
         const char * column_data = columns[i]->getRawData().data();
         const size_t size = key_sizes[i];
-        const UInt8 * nulls = null_maps[i] ? null_maps[i]->data() : nullptr;
+        const UInt8 * nulls = null_maps[i];
         if (nulls)
         {
             shift -= 1;
@@ -289,7 +290,7 @@ template <typename Key>
 ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
 {
     ColumnRawPtrs value_columns(key_columns.size());
-    std::vector<std::optional<NullMapView>> null_maps(key_columns.size());
+    std::vector<const UInt8 *> null_maps(key_columns.size());
     size_t key_bits = 0;
     for (size_t i = 0; i < key_columns.size(); ++i)
     {
@@ -297,7 +298,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(key_columns[i]))
         {
             value_columns[i] = &nullable->getNestedColumn();
-            null_maps[i] = nullable->getNullMapData();
+            null_maps[i] = nullable->getNullMapRawDataOrZeros();
             ++key_bits;
         }
         key_bits += 8 * key_sizes[i];
@@ -344,7 +345,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     if constexpr (std::endian::native == std::endian::little)
     {
         typename ColumnVector<Key>::MutablePtr keys;
-        if (std::ranges::none_of(null_maps, [](const std::optional<NullMapView> & map) { return map.has_value(); }))
+        if (std::ranges::all_of(null_maps, [](const UInt8 * map) { return !map; }))
             keys = encodeFixedSizeKeysByBytes<Key>(value_columns, key_sizes, rows, key_bits);
         else if (std::ranges::all_of(key_sizes, [](size_t size) { return size <= sizeof(UInt64); }))
             keys = encodeFixedSizeKeysByParts<Key>(value_columns, null_maps, key_sizes, rows, key_bits);
@@ -379,19 +380,19 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     {
         const char * column_data = value_columns[i]->getRawData().data();
         const size_t size = key_sizes[i];
-        std::optional<NullMapView> column_null_map = null_maps[i];
+        const UInt8 * column_null_map = null_maps[i];
 
         /// With `transform_null_in`, `NULL` is a value that sorts after the other values of its column, as in
         /// `ORDER BY`: a nullable column starts with a bit that is set for `NULL`, whose value bits are zero.
         /// Any nonzero flag of the null map means `NULL`, so the bit takes its test, not its byte.
         if (column_null_map)
-            add_part(1, [&](size_t row) { return Key((*column_null_map)[row] != 0); });
+            add_part(1, [&](size_t row) { return Key(column_null_map[row] != 0); });
 
         callWithOrderedBits<Key>(*value_columns[i], size, [&](const auto & bits)
         {
             add_part(8 * size, [&](size_t row)
             {
-                if (column_null_map && (*column_null_map)[row])
+                if (column_null_map && column_null_map[row])
                     return Key(0);
                 return bits.encode(column_data + row * size);
             });

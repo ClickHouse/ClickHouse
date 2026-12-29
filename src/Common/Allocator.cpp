@@ -119,7 +119,7 @@ void checkSize(size_t size)
 /// Constant is chosen almost arbitrarily, what I observed is 128KB is too small, 1MB is almost indistinguishable from 64MB and 1GB is too large.
 extern const size_t POPULATE_THRESHOLD = std::max(Int64{16 * 1024 * 1024}, ::getPageSize());
 
-void populatePages([[maybe_unused]] void * buf, [[maybe_unused]] size_t len)
+void populatePages(void * buf, size_t len)
 {
 #if defined(MADV_POPULATE_WRITE)
     if (!is_supported_by_kernel) [[unlikely]]
@@ -130,6 +130,8 @@ void populatePages([[maybe_unused]] void * buf, [[maybe_unused]] size_t len)
     const uintptr_t begin = reinterpret_cast<uintptr_t>(buf) / page_size * page_size;
     const uintptr_t end = reinterpret_cast<uintptr_t>(buf) + len;
     ::madvise(reinterpret_cast<void *>(begin), end - begin, MADV_POPULATE_WRITE);
+#else
+    UNUSED(buf, len);
 #endif
 }
 

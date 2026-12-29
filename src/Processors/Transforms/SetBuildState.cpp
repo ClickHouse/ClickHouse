@@ -1,9 +1,13 @@
 #include <Processors/Transforms/SetBuildState.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
+
+#include <chrono>
 
 
 namespace ProfileEvents
@@ -101,10 +105,13 @@ void SetBuildState::setException(std::exception_ptr exception)
     if (!promise_to_build)
         return;
 
-    /// set_exception can also throw
     try
     {
-        promise_to_build->set_exception(exception);
+        /// Cancellation abandons this task's build so another task can retry it.
+        if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+            promise_to_build->set_value(nullptr);
+        else
+            promise_to_build->set_exception(exception);
         promise_to_build.reset();
     }
     catch (...)
@@ -143,6 +150,8 @@ void SetBuildState::findInCacheOrPromiseToBuild()
     {
         try
         {
+            /// A cancelled task must not take over an abandoned build.
+            CurrentThread::checkIfNotCancelled();
             auto from_cache = prepared_sets_cache->findOrPromiseToBuild(set_and_key->key);
             if (from_cache.index() == 0)
             {
@@ -153,7 +162,12 @@ void SetBuildState::findInCacheOrPromiseToBuild()
             {
                 LOG_TRACE(log, "Waiting for set to be built by another thread, key: {}", set_and_key->key);
                 SharedSet set_built_by_another_thread = std::move(std::get<1>(from_cache));
+                while (set_built_by_another_thread.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+                    CurrentThread::checkIfNotCancelled();
                 const SetPtr & ready_set = set_built_by_another_thread.get();
+
+                /// The set may have become ready after this task was cancelled.
+                CurrentThread::checkIfNotCancelled();
                 if (!ready_set)
                 {
                     LOG_TRACE(log, "Failed to use set from cache, key: {}", set_and_key->key);

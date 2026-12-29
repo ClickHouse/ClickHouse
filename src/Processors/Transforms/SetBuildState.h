@@ -52,7 +52,7 @@ public:
     /// Returns false when the build is abandoned instead.
     [[nodiscard]] bool completeSet(const std::function<void()> & finish_set);
 
-    /// Gives the exception of a failed build to the threads that wait for the set in the cache.
+    /// Gives waiting tasks the build exception, or lets them retry if this task was cancelled.
     void setException(std::exception_ptr exception);
 
     /// Logs how the subquery ended: the set from the cache, the keys of the set and the rows of the external

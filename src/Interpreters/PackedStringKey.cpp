@@ -1,7 +1,12 @@
+#include <array>
 #include <cstddef>
+#include <Columns/ColumnString.h>
 #include <Interpreters/PackedStringKey.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#include <base/simd.h>
+
+#if CH_SIMD_ARM || defined(__AVX2__)
 #    include <Common/SipHashStringsImpl.h>
 
 #    include <algorithm>
@@ -13,7 +18,7 @@
 namespace DB
 {
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 
 namespace
 {
@@ -133,7 +138,7 @@ void PackedStringKey::buildRange(
     const UInt8 * skip,
     SipHashKey hash_key)
 {
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
     static constexpr UInt8 no_skip[chunk_rows]{};
     for (size_t chunk_begin = begin; chunk_begin < end; chunk_begin += chunk_rows)
         buildChunk(
@@ -163,7 +168,7 @@ void PackedStringKey::buildLongRows(
     UInt128 * __restrict keys,
     SipHashKey hash_key)
 {
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
     size_t first = 0;
     while (first < num_rows)
     {
@@ -192,6 +197,18 @@ void PackedStringKey::buildLongRows(
         keys[j] = build(chars + offsets[ssize_t(row) - 1], offsets[row] - offsets[ssize_t(row) - 1], hash_key);
     }
 #endif
+}
+
+void RuntimeBloomFilterHash::ofPackedStrings(const ColumnString & column, size_t begin, size_t count, UInt64 * hashes)
+{
+    chassert(count <= max_packed_strings);
+
+    /// The first `count` keys are written before they are read.
+    std::array<UInt128, max_packed_strings> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    const char * chars = reinterpret_cast<const char *>(column.getChars().data());
+    PackedStringKey::buildRange(chars, column.getOffsets().data(), begin, begin + count, keys.data(), nullptr);
+    for (size_t i = 0; i < count; ++i)
+        hashes[i] = ofPackedString(keys[i]);
 }
 
 }

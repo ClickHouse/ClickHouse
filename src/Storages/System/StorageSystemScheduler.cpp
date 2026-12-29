@@ -14,6 +14,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
+#include <Common/Scheduler/Nodes/SpaceShared/AllocationRateLimit.h>
 #include <Interpreters/Context.h>
 
 
@@ -31,7 +32,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"type", make_intrusive<DataTypeString>(), "Type of a scheduling node."},
         {"weight", make_intrusive<DataTypeFloat64>(), "Weight of a node, used by a parent node of `fair` type."},
         {"priority", make_intrusive<DataTypeInt64>(), "Priority of a node, used by a parent node of 'priority' type (Lower value means higher priority)."},
-        {"precedence", make_intrusive<DataTypeInt64>(), "Precedence of a node, used by space-shared (memory) parent nodes to order admission and eviction (Lower value means higher precedence)."},
+        {"precedence", make_intrusive<DataTypeInt64>(), "Precedence of a node, used by space-shared parent nodes (memory reservations and query slots) to order admission and eviction (Lower value means higher precedence)."},
 
         // ITimeSharedNode
         {"is_active", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
@@ -94,21 +95,21 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For `inflight_limit` nodes only. Upper limit for inflight_requests leading to constraint violation."
         },
         {"max_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
-            "For `inflight_limit` nodes only. Upper limit for inflight_cost leading to constraint violation."
+            "For `inflight_limit` nodes, upper limit for inflight_cost leading to constraint violation. For `allocation_limit` nodes, upper limit for `allocated`."
         },
 
         // ThrottlerConstraint
         {"max_speed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
-            "For `bandwidth_limit` nodes only. Upper limit for bandwidth in tokens per second."
+            "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Upper limit for speed in tokens per second (queries per second for a `QUERY` resource)."
         },
         {"max_burst", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
-            "For `bandwidth_limit` nodes only. Upper limit for tokens available in token-bucket throttler."
+            "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Upper limit for tokens available in token-bucket throttler."
         },
         {"throttling_us", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
-            "For `bandwidth_limit` nodes only. Total number of microseconds this node was in throttling state."
+            "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Total number of microseconds this node was in throttling state."
         },
         {"tokens", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
-            "For `bandwidth_limit` nodes only. Number of tokens currently available in token-bucket throttler."
+            "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Number of tokens currently available in token-bucket throttler."
         },
 
         // ISpaceSharedNode
@@ -171,12 +172,18 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
     context->getResourceManager()->forEachNode([&] (const String & resource, const String & path, ISchedulerNode * node)
     {
         size_t i = 0;
-        res_columns[i++]->insert(resource);
-        res_columns[i++]->insert(path);
-        res_columns[i++]->insert(node->getTypeName());
-        res_columns[i++]->insert(node->info.weight);
-        res_columns[i++]->insert(node->info.priority.value);
-        res_columns[i++]->insert(node->info.precedence.value);
+        res_columns[i]->insert(resource);
+        ++i;
+        res_columns[i]->insert(path);
+        ++i;
+        res_columns[i]->insert(node->getTypeName());
+        ++i;
+        res_columns[i]->insert(node->info.weight);
+        ++i;
+        res_columns[i]->insert(node->info.priority.value);
+        ++i;
+        res_columns[i]->insert(node->info.precedence.value);
+        ++i;
 
         Field is_active;
         Field active_children;
@@ -259,6 +266,12 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
             throttling_us = ptr->getThrottlingDuration().count() / 1000;
             tokens = ptr->getTokens();
         }
+        if (auto * ptr = dynamic_cast<AllocationRateLimit *>(node))
+        {
+            std::tie(max_speed, max_burst) = ptr->getParams();
+            throttling_us = ptr->getThrottlingDuration().count() / 1000;
+            tokens = ptr->getTokens();
+        }
         if (auto * ptr = dynamic_cast<ISpaceSharedNode *>(node))
         {
             allocated = ptr->allocated;
@@ -275,52 +288,94 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
             spills = ptr->spills;
         }
         if (auto * ptr = dynamic_cast<AllocationLimit *>(node))
+        {
+            max_cost = ptr->getLimit();
             soft_limit = ptr->getSoftLimit();
+        }
         if (auto * ptr = dynamic_cast<AllocationQueue *>(node))
         {
             rejects = ptr->getRejects();
             pending = ptr->getPending();
         }
 
-        res_columns[i++]->insert(is_active);
-        res_columns[i++]->insert(active_children);
-        res_columns[i++]->insert(dequeued_requests);
-        res_columns[i++]->insert(canceled_requests);
-        res_columns[i++]->insert(rejected_requests);
-        res_columns[i++]->insert(dequeued_cost);
-        res_columns[i++]->insert(canceled_cost);
-        res_columns[i++]->insert(rejected_cost);
-        res_columns[i++]->insert(busy_periods);
-        res_columns[i++]->insert(throughput);
-        res_columns[i++]->insert(vruntime);
-        res_columns[i++]->insert(system_vruntime);
-        res_columns[i++]->insert(queue_length);
-        res_columns[i++]->insert(queue_cost);
-        res_columns[i++]->insert(budget);
-        res_columns[i++]->insert(is_satisfied);
-        res_columns[i++]->insert(inflight_requests);
-        res_columns[i++]->insert(inflight_cost);
-        res_columns[i++]->insert(max_requests);
-        res_columns[i++]->insert(max_cost);
-        res_columns[i++]->insert(max_speed);
-        res_columns[i++]->insert(max_burst);
-        res_columns[i++]->insert(throttling_us);
-        res_columns[i++]->insert(tokens);
-        res_columns[i++]->insert(allocated);
-        res_columns[i++]->insert(reclaimable);
-        res_columns[i++]->insert(reclaiming);
-        res_columns[i++]->insert(allocations);
-        res_columns[i++]->insert(updates);
-        res_columns[i++]->insert(increases);
-        res_columns[i++]->insert(decreases);
-        res_columns[i++]->insert(admits);
-        res_columns[i++]->insert(removes);
-        res_columns[i++]->insert(killers);
-        res_columns[i++]->insert(victims);
-        res_columns[i++]->insert(spills);
-        res_columns[i++]->insert(soft_limit);
-        res_columns[i++]->insert(rejects);
-        res_columns[i++]->insert(pending);
+        res_columns[i]->insert(is_active);
+        ++i;
+        res_columns[i]->insert(active_children);
+        ++i;
+        res_columns[i]->insert(dequeued_requests);
+        ++i;
+        res_columns[i]->insert(canceled_requests);
+        ++i;
+        res_columns[i]->insert(rejected_requests);
+        ++i;
+        res_columns[i]->insert(dequeued_cost);
+        ++i;
+        res_columns[i]->insert(canceled_cost);
+        ++i;
+        res_columns[i]->insert(rejected_cost);
+        ++i;
+        res_columns[i]->insert(busy_periods);
+        ++i;
+        res_columns[i]->insert(throughput);
+        ++i;
+        res_columns[i]->insert(vruntime);
+        ++i;
+        res_columns[i]->insert(system_vruntime);
+        ++i;
+        res_columns[i]->insert(queue_length);
+        ++i;
+        res_columns[i]->insert(queue_cost);
+        ++i;
+        res_columns[i]->insert(budget);
+        ++i;
+        res_columns[i]->insert(is_satisfied);
+        ++i;
+        res_columns[i]->insert(inflight_requests);
+        ++i;
+        res_columns[i]->insert(inflight_cost);
+        ++i;
+        res_columns[i]->insert(max_requests);
+        ++i;
+        res_columns[i]->insert(max_cost);
+        ++i;
+        res_columns[i]->insert(max_speed);
+        ++i;
+        res_columns[i]->insert(max_burst);
+        ++i;
+        res_columns[i]->insert(throttling_us);
+        ++i;
+        res_columns[i]->insert(tokens);
+        ++i;
+        res_columns[i]->insert(allocated);
+        ++i;
+        res_columns[i]->insert(reclaimable);
+        ++i;
+        res_columns[i]->insert(reclaiming);
+        ++i;
+        res_columns[i]->insert(allocations);
+        ++i;
+        res_columns[i]->insert(updates);
+        ++i;
+        res_columns[i]->insert(increases);
+        ++i;
+        res_columns[i]->insert(decreases);
+        ++i;
+        res_columns[i]->insert(admits);
+        ++i;
+        res_columns[i]->insert(removes);
+        ++i;
+        res_columns[i]->insert(killers);
+        ++i;
+        res_columns[i]->insert(victims);
+        ++i;
+        res_columns[i]->insert(spills);
+        ++i;
+        res_columns[i]->insert(soft_limit);
+        ++i;
+        res_columns[i]->insert(rejects);
+        ++i;
+        res_columns[i]->insert(pending);
+        ++i;
     });
 }
 
