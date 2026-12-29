@@ -7,15 +7,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-query_id="${CLICKHOUSE_DATABASE}_insert"
-
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE src (k UInt64) ENGINE = MergeTree ORDER BY k;
     CREATE TABLE dst (k UInt64) ENGINE = MergeTree ORDER BY k;
 "
 
 # The view reads from the server of the script, so a request to it means that the view is being processed.
-python3 - "${CLICKHOUSE_URL}" "${query_id}" <<'EOF'
+python3 - "${CLICKHOUSE_URL}" "${CLICKHOUSE_DATABASE}" <<'EOF'
 import socket
 import struct
 import sys
@@ -52,40 +50,60 @@ class Server(HTTPServer):
         sys.exit('The view did not request the URL')
 
 
-clickhouse_url, query_id = sys.argv[1:]
+clickhouse_url, database = sys.argv[1:]
 url = urllib.parse.urlsplit(clickhouse_url)
 
-with Server(('127.0.0.1', 0), Handler) as server, socket.create_connection((url.hostname, url.port)) as client:
+queries = {
+    'insert': ('INSERT INTO src SELECT 1', {'max_threads': 1}),
+    # The result is written directly to the response, 3 seconds after the start, when the progress has already failed.
+    'returning': (
+        'INSERT INTO src RETURNING (SELECT k + sleepEachRow(3) FROM src) SELECT 1',
+        {
+            'max_threads': 2,
+            'parallel_view_processing': 1,
+            'output_format_parallel_formatting': 0,
+            'http_response_buffer_size': 0,
+            'http_wait_end_of_query': 0,
+        }),
+}
+
+with Server(('127.0.0.1', 0), Handler) as server:
     view = f'''
         CREATE MATERIALIZED VIEW mv TO dst AS
         SELECT k FROM src CROSS JOIN url('http://127.0.0.1:{server.server_port}/', 'CSV', 'x UInt64')'''
     urllib.request.urlopen(clickhouse_url, data=view.encode(), timeout=60).close()
 
-    params = url.query + '&' + urllib.parse.urlencode({
-        'query_id': query_id,
-        'materialized_views_ignore_errors': 1,
-        'send_progress_in_http_headers': 1,
-        'parallel_replicas_for_cluster_engines': 0,
-        'max_threads': 1,
-        'log_queries': 1,
-        'log_queries_min_query_duration_ms': 0,
-    })
-    query = 'INSERT INTO src SELECT 1'
-    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-    client.sendall(
-        f'POST {url.path or "/"}?{params} HTTP/1.1\r\nHost: {url.hostname}\r\nContent-Length: {len(query)}\r\n\r\n{query}'.encode())
-    while not server.answered:
-        server.handle_request()
+    for name, (query, settings) in queries.items():
+        params = url.query + '&' + urllib.parse.urlencode({
+            'query_id': f'{database}_{name}',
+            'materialized_views_ignore_errors': 1,
+            'send_progress_in_http_headers': 1,
+            'parallel_replicas_for_cluster_engines': 0,
+            'log_queries': 1,
+            'log_queries_min_query_duration_ms': 0,
+            **settings,
+        })
+        server.answered = False
+        with socket.create_connection((url.hostname, url.port)) as client:
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            client.sendall(
+                f'POST {url.path or "/"}?{params} HTTP/1.1\r\nHost: {url.hostname}\r\nContent-Length: {len(query)}\r\n\r\n{query}'.encode())
+            while not server.answered:
+                server.handle_request()
 EOF
 
-while clickhouse_test_time_left
+for name in insert returning
 do
-    $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
-    result=$($CLICKHOUSE_CLIENT --query "
-        SELECT type != 'QueryFinish', errorCodeToName(exception_code) FROM system.query_log
-        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${query_id}' AND type != 'QueryStart'") || break
-    [[ -n $result ]] && echo "$result" && break
-    sleep 0.2
+    while clickhouse_test_time_left
+    do
+        $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
+        result=$($CLICKHOUSE_CLIENT --query "
+            SELECT '${name}', type != 'QueryFinish', errorCodeToName(exception_code) FROM system.query_log
+            WHERE event_date >= yesterday() AND current_database = currentDatabase()
+                AND query_id = '${CLICKHOUSE_DATABASE}_${name}' AND type != 'QueryStart'") || break 2
+        [[ -n $result ]] && echo "$result" && break
+        sleep 0.2
+    done
 done
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE mv, src, dst"
