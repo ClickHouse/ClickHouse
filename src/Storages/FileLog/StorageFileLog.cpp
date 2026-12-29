@@ -243,10 +243,12 @@ StorageFileLog::StorageFileLog(
         }
 
         loadMetaFiles(expectsExistingState(mode));
-        loadPath();
 
+        /// Must exist before `loadPath`, which it retries if it throws at the server start.
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
+
+        loadPath();
     }
     catch (...)
     {
@@ -296,6 +298,12 @@ void StorageFileLog::loadMetaFiles(bool attach)
 
 void StorageFileLog::loadPath()
 {
+    /// Readers must not see the files of an attempt that failed half-way.
+    SCOPE_EXIT({
+        if (!path_loaded)
+            unloadPath();
+    });
+
     loadFiles();
 
     chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
@@ -308,6 +316,63 @@ void StorageFileLog::loadPath()
             read_files.emplace(inode, meta.file_name);
         directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
     }
+
+    path_loaded = true;
+}
+
+void StorageFileLog::unloadPath()
+{
+    path_loaded = false;
+    directory_watch.reset();
+    file_infos.context_by_name.clear();
+    file_infos.file_names.clear();
+}
+
+bool StorageFileLog::tryLoadPath()
+{
+    try
+    {
+        std::lock_guard lock(file_infos_mutex);
+        /// A direct SELECT still reads the files of the old directory.
+        if (running_streams)
+            return false;
+
+        if (path_loaded)
+        {
+            LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
+
+            /// The files of the new directory are new, also those with the inode of an old one: offsets are stored by inode.
+            for (const auto & [inode, meta] : file_infos.meta_by_inode)
+                disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+            file_infos.meta_by_inode.clear();
+            unloadPath();
+        }
+
+        loadPath();
+
+        /// Without the watch, nothing would tell that this directory is deleted or changed.
+        if (directory_watch)
+        {
+            if (auto error = directory_watch->getErrorAndReset(); error.has_error)
+            {
+                unloadPath();
+                throw Exception(ErrorCodes::IO_SETUP_ERROR, "{}", error.error_msg);
+            }
+        }
+    }
+    catch (...)
+    {
+        /// The path is missing, which is in the log already.
+        if (getCurrentExceptionCode() == ErrorCodes::BAD_ARGUMENTS)
+            LOG_DEBUG(log, "Will retry: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        else
+            tryLogCurrentException(log, "Cannot load the files of the table, will retry");
+        return false;
+    }
+
+    LOG_INFO(log, "Found {}, reading it", path);
+    milliseconds_to_wait = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds();
+    return true;
 }
 
 std::optional<StorageFileLog::DirectoryIdentity> StorageFileLog::getDirectoryIdentity(const String & directory)
@@ -333,35 +398,6 @@ bool StorageFileLog::isDirectoryReplaced() const
 #endif
 }
 
-void StorageFileLog::reloadReplacedDirectory()
-{
-    std::lock_guard lock(file_infos_mutex);
-    if (running_streams || !isDirectoryReplaced())
-        return;
-
-    LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
-
-    listed_directory = {};
-
-    /// The files of the new directory are new, also those with the inode of an old one: offsets are stored by inode.
-    for (const auto & [inode, meta] : file_infos.meta_by_inode)
-        disk->removeFileIfExists(getFullMetaPath(meta.file_name));
-
-    file_infos = {};
-    scope_guard forget_partial_load([&]
-    {
-        file_infos = {};
-        listed_directory = {};
-    });
-
-    loadPath();
-    if (auto error = directory_watch->getErrorAndReset(); error.has_error || isDirectoryReplaced())
-        throw Exception(ErrorCodes::IO_SETUP_ERROR, "Cannot watch directory {}, will retry. {}",
-            directory_watch->getPath(), error.has_error ? error.error_msg : "It was replaced again");
-
-    forget_partial_load.release();
-}
-
 void StorageFileLog::loadFiles()
 {
     auto absolute_path = std::filesystem::absolute(path);
@@ -381,6 +417,7 @@ void StorageFileLog::loadFiles()
     else
     {
         path_is_directory = true;
+        file_name_matcher.reset();
         if (std::filesystem::is_directory(absolute_path))
         {
             root_data_path = absolute_path;
@@ -896,8 +933,23 @@ size_t StorageFileLog::getTableDependentCount() const
     return DatabaseCatalog::instance().getDependentViews(table_id).size();
 }
 
+void StorageFileLog::increaseWaitTime()
+{
+    if (milliseconds_to_wait
+        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
+        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+}
+
 void StorageFileLog::threadFunc()
 {
+    if ((!path_loaded || isDirectoryReplaced()) && !tryLoadPath())
+    {
+        increaseWaitTime();
+        if (!task->stream_cancelled)
+            task->holder->scheduleAfter(milliseconds_to_wait);
+        return;
+    }
+
     bool reschedule = false;
     try
     {
@@ -913,23 +965,19 @@ void StorageFileLog::threadFunc()
             // Keep streaming as long as there are attached views and streaming is not cancelled
             while (!task->stream_cancelled)
             {
-                if (!checkDependencies(table_id))
+                if (!checkDependencies(table_id) || isDirectoryReplaced())
                 {
-                    /// For this case, we can not wait for watch thread to wake up
+                    /// For this case, we can not wait for watch thread to wake up. The next round loads a replaced directory.
                     reschedule = true;
                     break;
                 }
-
-                reloadReplacedDirectory();
 
                 LOG_DEBUG(log, "Started streaming to {} attached views", dependencies_count);
 
                 if (streamToViews())
                 {
                     LOG_TRACE(log, "Stream stalled. Reschedule.");
-                    if (milliseconds_to_wait
-                        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
-                        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+                    increaseWaitTime();
                     break;
                 }
 
@@ -946,8 +994,6 @@ void StorageFileLog::threadFunc()
                 }
             }
         }
-        else
-            reloadReplacedDirectory();
     }
     catch (...)
     {
@@ -965,9 +1011,6 @@ void StorageFileLog::threadFunc()
 
             if (!getTableDependentCount() || reschedule || has_files_to_reopen)
                 task->holder->scheduleAfter(milliseconds_to_wait);
-            else if (!listed_directory)
-                /// The load of a new directory failed. Events of the old one must not repeat it at once.
-                task->holder->scheduleAfter(path_check_interval);
             else
             {
                 /// No event tells that `path` leads to another directory now, so it is also checked from time to time.
@@ -1245,7 +1288,7 @@ Optional parameters:
 
 The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them.
 
-A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
+A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it. Since version 27.1, a table whose file or directory does not exist when the server starts waits for it, and starts reading once it appears. A file that is found at that moment and that the table has read before continues from its saved offset.
 
 On Linux, since version 27.1, a table notices when the path of its directory leads to another directory. This happens when the directory is deleted or renamed and then created again, or when a symlink in the path is switched. The table checks the path about every `poll_directory_watch_events_backoff_max`. It reads all files of the new directory from the start, even a file that it has already read.
 
@@ -1589,6 +1632,17 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot reset table {} while a SELECT query reads from it", getStorageID().getNameForLogs());
 
         updateFileInfos();
+
+        /// The path is not found yet, so there are only the saved offsets of the files to forget.
+        if (!path_loaded && !file_name)
+        {
+            for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            {
+                disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+                LOG_INFO(log, "File {} will be read from offset 0", meta.file_name);
+            }
+            file_infos.meta_by_inode.clear();
+        }
 
         struct Target
         {

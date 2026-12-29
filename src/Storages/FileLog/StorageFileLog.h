@@ -214,13 +214,21 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
+    /// Written under `file_infos_mutex`, like `directory_watch` and `listed_directory`. The background task, their only writer
+    /// after the constructor, reads them without the mutex.
+    bool path_loaded = false;
+
     using DirectoryIdentity = std::pair<dev_t, ino_t>;
 
-    /// The directory whose files are in `file_infos`, empty if its load failed. After the constructor only the background
-    /// task writes it and `directory_watch`, under `file_infos_mutex`, so the task reads them without the mutex.
+    /// The directory that `loadFiles` has listed.
     std::optional<DirectoryIdentity> listed_directory;
 
+    /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
     void loadPath();
+    /// Back to the state of a table that waits for its path: only the offsets stay.
+    void unloadPath();
+    /// Also loads the directory that replaced the listed one.
+    bool tryLoadPath();
 
     void loadFiles();
 
@@ -230,14 +238,13 @@ private:
     /// `path` leads to another directory than the one that was listed and is watched.
     bool isDirectoryReplaced() const;
 
-    void reloadReplacedDirectory();
-
     void loadMetaFiles(bool attach);
 
     /// The directory watcher reports when the file is removed, renamed or replaced (not a change of a symlink's target).
     bool isTrackedByDirectoryEvents(const String & file_name) const;
 
     void threadFunc();
+    void increaseWaitTime();
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;
