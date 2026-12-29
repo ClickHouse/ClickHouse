@@ -1,3 +1,4 @@
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/StackTrace.h>
 
 #include <base/FnTraits.h>
@@ -179,6 +180,10 @@ std::string signalToErrorMessage(int sig, const siginfo_t & info, const ucontext
         std::string_view access = getFaultMemoryAccessType(sig, info, context);
         if (access.empty())
             access = "<not available>";
+        if (DB::isReadOnlyAfterInitAddress(info.si_addr))
+            return fmt::format(
+                "Memory corruption: a write to a global variable that is read-only after startup. Address: {}. Access: {}. {}",
+                address, access, message);
         return fmt::format("Address: {}. Access: {}. {}", address, access, message);
     }
 

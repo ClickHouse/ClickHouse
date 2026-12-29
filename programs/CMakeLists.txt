@@ -199,6 +199,13 @@ if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE
     set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/text_alignment.ld")
 endif ()
 
+# Collect the global variables that are written only during startup into a section that the server makes
+# read-only when the startup is finished (see `ro_after_init.ld`).
+if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
+    target_link_options (clickhouse PRIVATE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/ro_after_init.ld")
+    set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ro_after_init.ld")
+endif ()
+
 if (ENABLE_CLICKHOUSE_KEEPER)
     clickhouse_target_link_split_lib(clickhouse keeper)
 endif()
