@@ -2002,7 +2002,7 @@ Pipe ReadFromMergeTree::readByLayers(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/ 0,
                     /*max_dynamic_subcolumns*/ std::nullopt,
@@ -2980,7 +2980,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/0,
                     /*max_dynamic_subcolumns=*/ std::nullopt,
