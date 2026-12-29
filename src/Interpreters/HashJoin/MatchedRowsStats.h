@@ -161,7 +161,7 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
     }
     else if constexpr (source == LeftMatchedSource::DefaultRowMarkers)
     {
-        if (added_columns.additional_filter_expression)
+        if (added_columns.mixed_condition)
             return added_columns.matched_left_rows;
 
         /// The markers live in LazyOutput::row_refs, which gets allocated and filled only
