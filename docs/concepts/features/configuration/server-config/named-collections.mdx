@@ -10,7 +10,7 @@ used to configure integrations with external sources. You can use named collecti
 dictionaries, tables, table functions, and object storage.
 
 <Note>
-In ClickHouse Cloud, named collections are secure named collections: their purpose is to store secrets, such as the credentials of external sources. Once stored, the values aren't visible to any user, including the user who created the collection: `system.named_collections` shows `[HIDDEN]` in place of each value.
+In ClickHouse Cloud, named collections are designed to store secrets, such as the credentials of external sources. Once stored, the values aren't visible to any user, including the user who created the collection: `system.named_collections` shows `[HIDDEN]` in place of each value.
 
 DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. Enablement is per service: every new service starts with DDL-created named collections disabled, even if other services in the same organization already have them enabled, so contact Support for each service that needs them. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
 
