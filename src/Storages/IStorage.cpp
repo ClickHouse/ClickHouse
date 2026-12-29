@@ -1,4 +1,5 @@
 #include <Storages/IStorage.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
@@ -57,6 +58,17 @@ IStorage::IStorage(StorageID storage_id_, std::unique_ptr<StorageInMemoryMetadat
         metadata.set(std::move(metadata_));
     else
         metadata.set(std::make_unique<StorageInMemoryMetadata>());
+}
+
+void IStorage::checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context)
+{
+    if (!table->readsFromOtherTables() && !table->isView())
+        return;
+
+    const auto metadata = table->getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    IdentifierResolver::checkAccessToTableMetadata(
+        table, table->getStorageID(), std::make_shared<StorageSnapshot>(*table, metadata), query_context);
+    table->checkAccessToReadSources(query_context);
 }
 
 [[noreturn]] void IStorage::throwLockTimedOut(const RWLock & rwlock, RWLockImpl::Type type, const Poco::Timespan & acquire_timeout) const

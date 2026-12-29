@@ -1076,6 +1076,10 @@ private:
 
 protected:
     [[nodiscard]] const PartitionedWriteAccessCheck & getPartitionedWriteAccessCheck() const { return partitioned_write_access_check; }
+
+    /// `checkAccessToReadSources` for a table that this table reads. A user who cannot read that table is denied on it, as in
+    /// a direct read of it: its sources are not told.
+    static void checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context);
 };
 
 }

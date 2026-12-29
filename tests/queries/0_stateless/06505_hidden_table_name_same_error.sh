@@ -34,9 +34,9 @@ all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_
 
 function cleanup()
 {
-    # A user cannot be dropped while it is the definer of a view.
+    # Before the users: a user cannot be dropped while it is the definer of a view.
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'DROP TABLE IF EXISTS ' || name || ';' FROM system.tables WHERE database = currentDatabase()" | ${CLICKHOUSE_CLIENT}
     ${CLICKHOUSE_CLIENT} -mq "
-        DROP VIEW IF EXISTS $own.definer_secret;
         DROP DATABASE IF EXISTS $hid;
         DROP DATABASE IF EXISTS $remote_db;
         DROP DATABASE IF EXISTS $lake_db;
@@ -411,7 +411,20 @@ do
         echo "$(code "$(answers "$u_none" "$template" "$hid")"): $template"
     done
 done
+# The shard would sort the strings '10', '2' of the temporary table. With parallel replicas it leaves GROUP BY and DISTINCT to the
+# initiator, unless the setting forbids that.
 current_database="$own"
+settings="&prefer_localhost_replica=1&distributed_group_by_no_merge=1&session_id=${u}_strings"
+echo "$(code "$(answers "$u_none" "CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])" "$hid")"): CREATE TEMPORARY TABLE"
+echo "$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$u_none$settings" -d "SELECT x FROM $own.dist_current" | sort | paste -sd ' '): SELECT x FROM $own.dist_current"
+errors=""
+for template in "SELECT x FROM $own.dist_current ORDER BY x" "SELECT x FROM $own.dist_current GROUP BY x" "SELECT DISTINCT x FROM $own.dist_current"
+do
+    answer=$(answers "$u_none" "$template" "$hid")
+    echo "$(code "$answer"): $template"
+    errors+="$answer"
+done
+echo "errors with the internal name of the temporary table: $(grep -c '_tmp_' <<< "$errors")"
 settings=""
 
 for settings in "" "&ignore_on_cluster_for_replicated_database=1"

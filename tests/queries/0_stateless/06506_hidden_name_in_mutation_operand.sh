@@ -16,6 +16,7 @@ user="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 function cleanup()
 {
     ${CLICKHOUSE_CLIENT} -mq "
+        DROP TABLE IF EXISTS $t;
         DROP DATABASE IF EXISTS $t;
         DROP USER IF EXISTS $user;
     "

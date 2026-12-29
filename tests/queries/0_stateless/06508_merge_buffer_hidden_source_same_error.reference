@@ -144,6 +144,34 @@ SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$'): 1
 SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$') ORDER BY x: 1
 -- The read is denied on the matched table itself
 SELECT ON default.{table}. (ACCESS_DENIED) 
+-- The read is denied on the table behind a Buffer or an Alias
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+-- A user who can read that table is denied on its source
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 -- Tables that the user can read
 1	[1] 
 1	[1] 1	[1] 
@@ -168,6 +196,7 @@ dist_type_hid_absent: (UNKNOWN_TABLE)
 merge_buffer_nodb_mt: 0 
 dist_nodb_mt: (UNKNOWN_DATABASE)
 dist_type_nodb_mt: (UNKNOWN_DATABASE)
+nested_buffer_hid_mt: 1 
 1	[1] 1	[1] 
 merge_hid: 3 
 merge_nodb: Code: 81. Database {db} does not exist. (UNKNOWN_DATABASE) 

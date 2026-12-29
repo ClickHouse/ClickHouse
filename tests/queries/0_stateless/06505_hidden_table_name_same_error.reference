@@ -130,6 +130,12 @@ ok: CREATE TEMPORARY TABLE
 7: SELECT x FROM default.dist_current
 7: SELECT x FROM default.dist_current ORDER BY x
 7: SELECT DISTINCT x FROM default.dist_current
+ok: CREATE TEMPORARY TABLE
+10 2: SELECT x FROM default.dist_current
+INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current ORDER BY x
+INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current GROUP BY x
+INCOMPATIBLE_COLUMNS: SELECT DISTINCT x FROM default.dist_current
+errors with the internal name of the temporary table: 0
 -- ON CLUSTER and a Replicated database 
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost

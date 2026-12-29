@@ -22,13 +22,9 @@ u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
-    # A user cannot be dropped while it is the definer of a view.
+    # Before the users: a user cannot be dropped while it is the definer of a view.
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'DROP TABLE IF EXISTS ' || name || ';' FROM system.tables WHERE database = currentDatabase()" | ${CLICKHOUSE_CLIENT}
     ${CLICKHOUSE_CLIENT} -mq "
-        DROP VIEW IF EXISTS $own.mv_hid_mt;
-        DROP VIEW IF EXISTS $own.mv_hid_mem;
-        DROP VIEW IF EXISTS $own.mv_hid_log;
-        DROP VIEW IF EXISTS $own.mv_hid_absent;
-        DROP VIEW IF EXISTS $own.mv_nodb_mt;
         DROP DATABASE IF EXISTS $lazy;
         DROP DATABASE IF EXISTS $hid;
         DROP USER IF EXISTS $u_none, $u_full, $u_show, $u_view, $u_plain;
@@ -65,6 +61,7 @@ do
     ${CLICKHOUSE_CLIENT} -mq "
         CREATE TABLE $own.buffer_$name $columns $engine;
         CREATE TABLE $lazy.buffer_$name $columns $engine;
+        CREATE TABLE $own.nested_buffer_$name $columns ENGINE = Buffer($own, buffer_$name, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
         CREATE TABLE $own.alias_$name ENGINE = Alias($own, buffer_$name);
         CREATE TABLE $own.merge_buffer_$name $columns ENGINE = Merge('$own', '^buffer_$name\$');
         CREATE TABLE $own.dist_$name $columns ENGINE = Distributed(test_shard_localhost, $db, $table);
@@ -72,6 +69,8 @@ do
         CREATE TABLE $own.dist_two_$name $columns ENGINE = Distributed(test_cluster_two_shards_localhost, $db, $table);
         GRANT SHOW TABLES ON $own.buffer_$name TO $u_show;
         GRANT SELECT ON $own.merge_buffer_$name TO $u_show;
+        GRANT SELECT ON $own.nested_buffer_$name TO $u_show;
+        GRANT SELECT ON $own.alias_$name TO $u_show;
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
     " 2>&1
 done
@@ -105,7 +104,9 @@ function run()
         | tr '\n' ' '
 }
 
-# same TEMPLATE PREFIX NAME...: one answer for all the tables, or the different ones.
+reader="$u_none"
+
+# same TEMPLATE PREFIX NAME...: one answer of $reader for all the tables, or the different ones.
 function same()
 {
     local template=$1 prefix=$2 name
@@ -113,7 +114,7 @@ function same()
     echo "$template"
     for name in "$@"
     do
-        run "$u_none" "${template//%T/$prefix$name}"
+        run "$reader" "${template//%T/$prefix$name}"
         echo
     done | uniq -c | sed -E 's/^ *[0-9]+/   /; s/ +$//'
 }
@@ -227,6 +228,27 @@ do
     echo
 done | uniq
 
+echo "-- The read is denied on the table behind a Buffer or an Alias"
+reader="$u_show"
+for prefix in nested_buffer_ alias_
+do
+    for template in \
+        "SELECT x FROM %T" \
+        "SELECT x FROM %T PREWHERE x" \
+        "SELECT arr.size0 FROM %T" \
+        "SELECT * FROM %T SAMPLE 1 / 2" \
+        "EXPLAIN SELECT x FROM %T" \
+        "EXPLAIN QUERY TREE SELECT x FROM %T"
+    do
+        # shellcheck disable=SC2086
+        same "$template" $prefix $buffers
+    done
+done
+reader="$u_none"
+echo "-- A user who can read that table is denied on its source"
+# shellcheck disable=SC2086
+same "SELECT x FROM %T" nested_buffer_ $buffers
+
 echo "-- Tables that the user can read"
 run "$u_none" "SELECT * FROM merge(currentDatabase(), '^plain\$') PREWHERE x"
 echo
@@ -244,6 +266,7 @@ do
     echo "dist_$name: $(run "$u_full" "SELECT count() FROM dist_$name SETTINGS prefer_localhost_replica = 1" | grep -o -E '^[0-9]+|\([A-Z_]+\)')"
     echo "dist_type_$name: $(run "$u_full" "SELECT x FROM dist_type_$name ORDER BY x SETTINGS prefer_localhost_replica = 1" | grep -o -E '^[0-9]+|\([A-Z_]+\)')"
 done
+echo "nested_buffer_hid_mt: $(run "$u_full" "SELECT count() FROM nested_buffer_hid_mt")"
 run "$u_full" "SELECT * FROM loop(buffer_hid_mt) LIMIT 2"
 echo
 echo "merge_hid: $(run "$u_full" "SELECT count() FROM merge_hid")"

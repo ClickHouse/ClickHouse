@@ -277,7 +277,7 @@ void StorageBuffer::checkAccessToReadSources(const ContextPtr & query_context) c
         return;
     query_context->getAccess()->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
     if (auto destination = getDestinationTable())
-        destination->checkAccessToReadSources(query_context);
+        checkAccessToReadSourcesOf(destination, query_context);
 }
 
 

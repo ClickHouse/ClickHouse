@@ -64,6 +64,7 @@ function cleanup()
     wait $catalog_pid 2>/dev/null
     rm -f "$port_file" "$requests_file"
     ${CLICKHOUSE_CLIENT} -mq "
+        DROP TABLE IF EXISTS dist;
         DROP DATABASE IF EXISTS $lake;
         DROP DATABASE IF EXISTS $hid;
         DROP USER IF EXISTS $u_none, $u_show;

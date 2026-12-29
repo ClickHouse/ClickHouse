@@ -121,7 +121,7 @@ void StorageAlias::checkAccessToReadSources(const ContextPtr & query_context) co
     if (!query_context->getAccess()->isTableVisible(target_database, target_table))
         return;
     if (auto target = tryGetTargetTable())
-        target->checkAccessToReadSources(query_context);
+        checkAccessToReadSourcesOf(target, query_context);
 }
 
 void StorageAlias::checkTargetGrantedIfAlias(
