@@ -29,7 +29,20 @@ par_or	1
 par_distinct_keys	1
 amac_all_inner	1
 amac_few_rows_per_value	25080	288646410	31380520
-amac_rows	3000
+amac_rows	few_rows_per_value	3000
+amac_rows	all_inner	0
+amac_rows	any_inner	0
+amac_rows	all_left	0
+amac_rows	any_left	0
+amac_rows	semi_left	0
+amac_rows	anti_left	0
+amac_rows	all_right	0
+amac_rows	any_right	0
+amac_rows	semi_right	0
+amac_rows	anti_right	0
+amac_rows	all_full	0
+amac_rows	asof	0
+amac_rows	asof_left	0
 mem_parallel	4000	3998000	6000
 mem_asof	2000	1999000	4996
 mem_parallel_packed	4000	3998000	6000

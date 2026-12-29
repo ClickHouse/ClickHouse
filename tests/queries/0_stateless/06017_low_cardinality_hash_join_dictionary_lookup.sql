@@ -95,16 +95,36 @@ SELECT 'par_mixed_on', (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_lc AS l 
 SELECT 'par_or',       (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_lc AS l ALL INNER JOIN lcd_r_lc AS r ON l.k = r.k OR l.v = r.w) = (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_pl AS l ALL INNER JOIN lcd_r_pl AS r ON l.k = r.k OR l.v = r.w);
 SELECT 'par_distinct_keys', (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_hc_lc AS l ALL INNER JOIN lcd_r_lc AS r USING (k)) = (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_hc_pl AS l ALL INNER JOIN lcd_r_pl AS r USING (k));
 
--- F: with AMAC, the probe looks a key up once per dictionary value from 32 rows per value. The left rows below have 10 per value,
--- so AMAC probes all 3,000 of them.
-SELECT 'amac_all_inner', (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_lc ALL INNER JOIN lcd_r_lc USING (k)) = (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_pl ALL INNER JOIN lcd_r_pl USING (k)) SETTINGS enable_amac_in_hash_join = 'on';
-SELECT 'amac_few_rows_per_value', count(), sum(v), sum(w) FROM (SELECT * FROM lcd_l_lc WHERE v >= 10000) ALL INNER JOIN lcd_r_lc USING (k)
-SETTINGS enable_amac_in_hash_join = 'on', enable_join_runtime_filters = 0, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0,
-    log_comment = 'dictionary lookup amac rows';
+-- F: with AMAC, the probe looks a key up once per dictionary value from 32 rows per value.
+SET enable_amac_in_hash_join = 'on', enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SELECT 'amac_all_inner', (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_lc ALL INNER JOIN lcd_r_lc USING (k)) = (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_pl ALL INNER JOIN lcd_r_pl USING (k));
+-- 10 rows per value: AMAC probes all 3,000 left rows.
+SELECT 'amac_few_rows_per_value', count(), sum(v), sum(w) FROM (SELECT * FROM lcd_l_lc WHERE v >= 10000) ALL INNER JOIN lcd_r_lc USING (k) SETTINGS log_comment = 'dictionary lookup|few_rows_per_value';
+-- 1,000 rows per value: AMAC probes no row, so every join kind uses the search by dictionary.
+DROP TABLE IF EXISTS lcd_two_keys;
+CREATE TABLE lcd_two_keys (s LowCardinality(String), t UInt32, v UInt64) ENGINE = Memory;
+INSERT INTO lcd_two_keys SELECT toString(number % 2 * 35), number, number FROM numbers(2000);
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ALL INNER JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|all_inner';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ANY INNER JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|any_inner';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ALL LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|all_left';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ANY LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|any_left';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l SEMI LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|semi_left';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ANTI LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|anti_left';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ALL RIGHT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|all_right';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ANY RIGHT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|any_right';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l SEMI RIGHT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|semi_right';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ANTI RIGHT JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|anti_right';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ALL FULL JOIN lcd_asof_r_lc AS r ON l.s = r.s FORMAT Null SETTINGS log_comment = 'dictionary lookup|all_full';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ASOF JOIN lcd_asof_r_lc AS r ON l.s = r.s AND l.t >= r.t FORMAT Null SETTINGS log_comment = 'dictionary lookup|asof';
+SELECT sum(l.v), sum(r.w) FROM lcd_two_keys AS l ASOF LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s AND l.t >= r.t FORMAT Null SETTINGS log_comment = 'dictionary lookup|asof_left';
 SYSTEM FLUSH LOGS query_log;
-SELECT 'amac_rows', ProfileEvents['JoinProbeAmacRows'] FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'dictionary lookup amac rows';
+SELECT 'amac_rows', splitByChar('|', log_comment)[2], ProfileEvents['JoinProbeAmacRows'] FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'dictionary lookup|%'
+ORDER BY event_time_microseconds;
+SET enable_amac_in_hash_join = 'off';
 
+DROP TABLE lcd_two_keys;
 DROP TABLE lcd_l_lc;
 DROP TABLE lcd_r_lc;
 DROP TABLE lcd_l_pl;
