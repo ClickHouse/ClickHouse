@@ -271,9 +271,8 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
 
     result.pipe = Pipe::unitePipes(std::move(pipes));
 
-    const bool is_bounded_read = !stream_settings.subscribe_for_updates;
     if (stream_settings.time)
-        result.pipe.addTransform(std::make_shared<CalibrateWatermarksProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1, state.getGlobalWatermark(), state.isSourceIdle(), is_bounded_read));
+        result.pipe.addTransform(std::make_shared<CalibrateWatermarksProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1, state.getGlobalWatermark(), state.isSourceIdle(), /*ended_input_is_idle_=*/false));
     else
         result.pipe.addTransform(std::make_shared<ResizeProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1));
 
