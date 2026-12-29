@@ -11,10 +11,6 @@
 #include <optional>
 #include <Columns/ColumnsCommon.h>
 
-#if USE_X86_64_MULTITARGET_CODE
-#include <immintrin.h>
-#endif
-
 
 namespace DB
 {
@@ -96,17 +92,17 @@ size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_m
 DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
-    constexpr size_t AVX512_VEC_SIZE_IN_BYTES = 64;
-
-    while (static_cast<size_t>(first_end - first_begin) >= AVX512_VEC_SIZE_IN_BYTES)
+    while (first_end - first_begin >= 64)
     {
-        UInt64 mask = bytes64MaskToBits64Mask(first_begin);
-        __m512i src = _mm512_loadu_si512(reinterpret_cast<void *>(first_begin));
-        __m512i dst = _mm512_mask_expandloadu_epi8(src, static_cast<__mmask64>(mask), reinterpret_cast<const void *>(second_begin));
-        _mm512_storeu_si512(reinterpret_cast<void *>(first_begin), dst);
+        UInt8x64 bytes;
+        SIMD::load(bytes, first_begin);
+        const auto mask = SIMD::nonZero(bytes);
+        /// A single `vpexpandb` here. Without AVX-512 VBMI2 it is compiled to a branch per lane.
+        const UInt8x64 expanded = __builtin_masked_expand_load(mask, second_begin, bytes);
+        SIMD::store(first_begin, expanded);
 
-        first_begin += AVX512_VEC_SIZE_IN_BYTES;
-        second_begin += std::popcount(mask);
+        first_begin += 64;
+        second_begin += std::popcount(SIMD::bitMask<64>(mask));
     }
 
     for (/* empty */; first_begin < first_end; ++first_begin)
