@@ -5698,8 +5698,25 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
                     /// next_node is the non-constant child of cur_node, so next_node->result_type
                     /// is the child's output type, which is the input type to cur_node's function.
+                    /// Bind the constant argument, so that, for example, the monotonicity of
+                    /// `toRelativeHourNum(d, 'America/New_York')` is checked in its own time zone,
+                    /// not in the time zone of the type of `d` or of the session.
                     if (is_valid_chain)
-                        is_valid_chain = allow_key_function(*cur_node->function_base, *next_node->result_type);
+                    {
+                        FunctionBasePtr func_with_const_arg = cur_node->function_base;
+                        if (cur_node->children.size() == 2)
+                        {
+                            const bool left_is_const = cur_node->children[0]->column != nullptr;
+                            const auto * const_child = left_is_const ? cur_node->children[0] : cur_node->children[1];
+                            ColumnWithTypeAndName const_arg{
+                                const_child->result_type->createColumnConst(0, (*const_child->column)[0]), const_child->result_type, ""};
+                            func_with_const_arg = std::make_shared<FunctionWithOptionalConstArg>(
+                                cur_node->function_base,
+                                const_arg,
+                                left_is_const ? FunctionWithOptionalConstArg::Kind::LEFT_CONST : FunctionWithOptionalConstArg::Kind::RIGHT_CONST);
+                        }
+                        is_valid_chain = allow_key_function(*func_with_const_arg, *next_node->result_type);
+                    }
 
                     cur_node = next_node;
                 }

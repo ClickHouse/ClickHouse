@@ -19,3 +19,15 @@
 5	4
 -- 8. Fractional-hour offset (Asia/Kolkata): the same formula on both sides of the epoch, so the function is monotonic everywhere
 2	2	2
+-- 9. Date32 in UTC: the values at the starts of days do not decrease across the epoch, so the key is used
+5	3	2
+-- 10. Date in Europe/Berlin, ORDER BY d: the values at the starts of days do not decrease, so granules across the epoch are pruned
+22
+23
+47
+71
+1
+Granules: 2/4
+-- 11. An explicit time zone argument of the key expression is used for its monotonicity
+2	4	4
+4	4	4

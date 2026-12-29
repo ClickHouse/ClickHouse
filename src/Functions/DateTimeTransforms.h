@@ -3075,10 +3075,41 @@ struct ToRelativeHourNumEpochSideTransform
         return time_zone.toRelativeHourNum(static_cast<DateLUTImpl::Time>(-1)) > time_zone.toRelativeHourNum(static_cast<DateLUTImpl::Time>(0));
     }
 
+    /// For a date the function takes its value at the start of the day, so it sees only the starts of days
+    /// and decreases across the epoch only if the last day starting before the epoch gives a greater value
+    /// than the first day starting at or after it. This is the case in time zones west of UTC,
+    /// but not in UTC or east of it, where the jump is at most as large as the gap between the starts of the days.
+    /// `min_day` is the first day of the domain of the argument type.
+    static bool hasDateEpochDiscontinuity(const DateLUTImpl & time_zone, Int64 min_day)
+    {
+        if (!hasEpochDiscontinuity(time_zone))
+            return false;
+
+        Int64 first_day_after_epoch = static_cast<Int64>(time_zone.toDayNum(static_cast<DateLUTImpl::Time>(0)));
+        if (time_zone.toDate(ExtendedDayNum(static_cast<Int32>(first_day_after_epoch))) < 0)
+            ++first_day_after_epoch;
+        const Int64 last_day_before_epoch = first_day_after_epoch - 1;
+        if (last_day_before_epoch < min_day)
+            return false;
+
+        /// The same clamping as in `ToRelativeHourNumImpl`.
+        auto value = [&](Int64 day)
+        {
+            return std::max<Int64>(0, time_zone.toRelativeHourNum(ExtendedDayNum(static_cast<Int32>(day))));
+        };
+        return value(last_day_before_epoch) > value(first_day_after_epoch);
+    }
+
     static UInt16 execute(Int64 t, const DateLUTImpl & time_zone) { return t >= 0 || !hasEpochDiscontinuity(time_zone); }
     static UInt16 execute(UInt32, const DateLUTImpl &) { return 1; }
-    static UInt16 execute(Int32 d, const DateLUTImpl & time_zone) { return execute(static_cast<Int64>(time_zone.toDate(ExtendedDayNum(d))), time_zone); }
-    static UInt16 execute(UInt16 d, const DateLUTImpl & time_zone) { return execute(static_cast<Int64>(time_zone.toDate(ExtendedDayNum(d))), time_zone); }
+    static UInt16 execute(Int32 d, const DateLUTImpl & time_zone)
+    {
+        return time_zone.toDate(ExtendedDayNum(d)) >= 0 || !hasDateEpochDiscontinuity(time_zone, -DAYNUM_OFFSET_EPOCH);
+    }
+    static UInt16 execute(UInt16 d, const DateLUTImpl & time_zone)
+    {
+        return time_zone.toDate(ExtendedDayNum(d)) >= 0 || !hasDateEpochDiscontinuity(time_zone, 0);
+    }
 };
 
 template <ResultPrecision precision_>
