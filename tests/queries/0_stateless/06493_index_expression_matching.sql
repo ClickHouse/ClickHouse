@@ -46,6 +46,21 @@ SELECT hasAnyTokens(arrayFilter(x -> NOT empty(x), arr), ['foo']) FROM t_match_n
 SELECT count() FROM t_match_not WHERE hasAnyTokens(arrayFilter(x -> NOT empty(x), arr), ['foo bar']) SETTINGS force_data_skipping_indices = 'i';
 DROP TABLE t_match_not;
 
+-- The same for a lambda in the primary key.
+DROP TABLE IF EXISTS t_match_key_lambda;
+CREATE TABLE t_match_key_lambda (arr Array(String)) ENGINE = MergeTree ORDER BY xxHash64(arrayFilter(x -> NOT empty(x), arr)) SETTINGS index_granularity = 1;
+INSERT INTO t_match_key_lambda SELECT [toString(number)] FROM numbers(100);
+SELECT count() FROM t_match_key_lambda WHERE arrayFilter(x -> notEmpty(x), arr) = ['42'] SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
+DROP TABLE t_match_key_lambda;
+
+-- The normalized expression of a text index is computed in the time zone of the index, not of the query.
+DROP TABLE IF EXISTS t_match_tz;
+CREATE TABLE t_match_tz (s String, INDEX i if(s = '', toString(toDateTime(0)), s) TYPE text(tokenizer = 'array')) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_tz VALUES ('');
+SELECT count() FROM t_match_tz WHERE if(s = '', toString(toDateTime(0)), s) = '1970-01-01 09:00:00'
+    SETTINGS session_timezone = 'Asia/Tokyo', optimize_empty_string_comparisons = 1;
+DROP TABLE t_match_tz;
+
 DROP TABLE IF EXISTS t_match_json;
 CREATE TABLE t_match_json
 (

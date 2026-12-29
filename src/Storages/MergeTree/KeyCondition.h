@@ -824,7 +824,7 @@ private:
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
     /// The classes of the key nodes for the matching by structure.
-    static KeyStructure makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+    static KeyStructure makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns, const ContextPtr & context);
 
     /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
     /// a `moduloLegacy` of a partition key.

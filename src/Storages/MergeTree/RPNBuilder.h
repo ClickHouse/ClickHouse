@@ -50,6 +50,10 @@ NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
   */
 String getKeyNodeNameForIndexAnalysis(const ActionsDAG::Node & node, const ContextPtr & context);
 
+/// The body of a lambda as the name of the lambda has it (after `cloneDAGWithInversionPushDown`), so that the bodies are compared
+/// by structure in the same form, see `ActionsDAGStructuralClasses::Options::normalize_lambda_body`.
+ActionsDAG normalizeLambdaBodyForIndexAnalysis(const ActionsDAG::Node & body, const ContextPtr & context);
+
 /** RPNBuilderTreeNode is wrapper around an ActionsDAG node.
   * It defines unified interface for index analysis.
   */

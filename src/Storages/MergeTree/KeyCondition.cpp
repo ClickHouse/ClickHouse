@@ -1999,13 +1999,17 @@ Block KeyCondition::getBlockWithConstants(
     return result;
 }
 
-KeyCondition::KeyStructure KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+KeyCondition::KeyStructure KeyCondition::makeKeyStructure(
+    const ExpressionActions & key_expr, const ColumnIndices & key_columns, const ContextPtr & context)
 {
     KeyStructure result;
     const auto & key_dag = key_expr.getActionsDAG();
     /// Old partition keys use `moduloLegacy` where the predicate uses `modulo`.
-    result.classes = std::make_unique<ActionsDAGStructuralClasses>(
-        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
+    result.classes = std::make_unique<ActionsDAGStructuralClasses>(ActionsDAGStructuralClasses::Options{
+        .function_substitutions = {{"modulo", "moduloLegacy"}},
+        .compare_function_state = false,
+        .match_inputs_by_name = true,
+        .normalize_lambda_body = [context](const ActionsDAG::Node & body) { return normalizeLambdaBodyForIndexAnalysis(body, context); }});
     result.classes->addNodes(key_dag);
     /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
@@ -2128,7 +2132,7 @@ KeyCondition::KeyCondition(
         || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_structure = makeKeyStructure(*key_expr_, key_columns),
+        .key_structure = makeKeyStructure(*key_expr_, key_columns, context),
         .require_matching_names = !match_by_structure,
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};

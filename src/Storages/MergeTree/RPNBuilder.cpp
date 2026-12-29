@@ -564,6 +564,11 @@ String getKeyNodeNameForIndexAnalysis(const ActionsDAG::Node & node, const Conte
     return std::move(out.str());
 }
 
+ActionsDAG normalizeLambdaBodyForIndexAnalysis(const ActionsDAG::Node & body, const ContextPtr & context)
+{
+    return std::move(*ActionsDAGWithInversionPushDown(&body, context, /*boolean_context=*/ false).dag);
+}
+
 RPNBuilderTreeNode::RPNBuilderTreeNode(const ActionsDAG::Node * dag_node_, const ContextPtr & query_context_)
     : WithContext(query_context_)
     , dag_node(dag_node_)
@@ -597,15 +602,10 @@ bool IndexExpressionMatcher::matches(const ActionsDAG::Node & output, std::strin
     if (key->type == ActionsDAG::ActionType::INPUT)
         return false;
 
-    /// The name of a lambda has its body after `cloneDAGWithInversionPushDown` (see `appendLambdaColumnName`), so compare such bodies.
-    auto normalize_lambda_body = [&](const ActionsDAG::Node & body)
-    {
-        return std::move(*ActionsDAGWithInversionPushDown(&body, context, /*boolean_context=*/ false).dag);
-    };
     return ActionsDAGStructuralClasses::areEquivalent(
         *key, *node,
         {.function_substitutions = {}, .compare_function_state = false, .match_inputs_by_name = true,
-         .normalize_lambda_body = normalize_lambda_body});
+         .normalize_lambda_body = [&](const ActionsDAG::Node & body) { return normalizeLambdaBodyForIndexAnalysis(body, context); }});
 }
 
 std::string RPNBuilderTreeNode::getColumnName() const

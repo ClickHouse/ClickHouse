@@ -12,6 +12,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/Logger.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -3106,6 +3107,8 @@ ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index
         return {};
 
     /// The query optimizer rewrites comparisons of `String` with `''` but leaves those of `Enum` intact.
+    /// The time zone is the one of the index expression (see `IndexDescription`), not of the query that loads the index.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     const auto context = Context::getGlobalContextInstance();
     auto dag = analyzeExpressionToActionsDAG(
         expression, index.expression->getRequiredColumnsWithTypes(), context,
