@@ -5,12 +5,13 @@
 -- so the `databases`, `tables` and `columns` fields of `system.query_log` used to lose the tables
 -- read by the subquery. The access info is now reconstructed from the analyzed query tree.
 -- The client keeps the comment preceding a query in its text, so the queries are matched with a leading `%`.
+-- Only the presence of a cache hit is checked: the same cache entry can be looked up more than once
+-- per query (for example, by query-based parallel replicas, or when the plan of a `UNION` is built twice).
 
 SET enable_analyzer = 1;
 
--- The subquery query result cache is not used with plan-based parallel replicas
--- (https://github.com/ClickHouse/ClickHouse/issues/131463), and with query-based parallel replicas
--- the `QueryCacheHits` of the replicas are added to the profile events of the initial query.
+-- The subquery query result cache is not used with plan-based parallel replicas:
+-- https://github.com/ClickHouse/ClickHouse/issues/131463
 SET enable_parallel_replicas = 0;
 
 SYSTEM CLEAR QUERY CACHE;
@@ -35,7 +36,7 @@ SELECT sum(x) FROM (SELECT x FROM t_subquery_access SETTINGS use_query_cache = t
 SYSTEM FLUSH LOGS query_log;
 
 -- Both runs must report the database, table and column read by the subquery
-SELECT ProfileEvents['QueryCacheHits'] AS hits,
+SELECT ProfileEvents['QueryCacheHits'] > 0 AS hit,
        has(databases, currentDatabase()) AS database_ok,
        has(tables, currentDatabase() || '.t_subquery_access') AS table_ok,
        has(columns, currentDatabase() || '.t_subquery_access.x') AS column_ok
@@ -54,7 +55,7 @@ SELECT count() FROM (SELECT x FROM t_subquery_access JOIN (SELECT y FROM t_subqu
 
 SYSTEM FLUSH LOGS query_log;
 
-SELECT ProfileEvents['QueryCacheHits'] AS hits,
+SELECT ProfileEvents['QueryCacheHits'] > 0 AS hit,
        has(tables, currentDatabase() || '.t_subquery_access') AS table_ok,
        has(tables, currentDatabase() || '.t_subquery_access_joined') AS joined_table_ok
 FROM system.query_log
@@ -72,7 +73,7 @@ SELECT sum(x) FROM (SELECT x FROM t_subquery_access UNION ALL SELECT y FROM t_su
 
 SYSTEM FLUSH LOGS query_log;
 
-SELECT ProfileEvents['QueryCacheHits'] AS hits,
+SELECT ProfileEvents['QueryCacheHits'] > 0 AS hit,
        has(columns, currentDatabase() || '.t_subquery_access.x') AS column_ok,
        has(columns, currentDatabase() || '.t_subquery_access_joined.y') AS joined_column_ok
 FROM system.query_log
@@ -97,7 +98,7 @@ SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(4)) UNION
 
 SYSTEM FLUSH LOGS query_log;
 
-SELECT ProfileEvents['QueryCacheHits'] AS hits,
+SELECT ProfileEvents['QueryCacheHits'] > 0 AS hit,
        has(tables, currentDatabase() || '.t_subquery_access') AS table_ok
 FROM system.query_log
 WHERE type = 'QueryFinish'
