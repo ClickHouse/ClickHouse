@@ -121,7 +121,8 @@ public:
 
     static UInt64 getInode(const String & file_name);
 
-    void openFilesAndSetPos();
+    /// Returns false if the directory was replaced meanwhile: the opened files can be the ones of the new directory.
+    bool openFilesAndSetPos();
 
     /// Used in FileLogSource when finish generating all blocks.
     /// Each stream responsible for close its files and store meta.

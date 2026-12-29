@@ -140,7 +140,7 @@ private:
         file_log.updateFileInfos();
 
         /// No files to parse, or `file_infos` is about a replaced directory: the background task loads the new one.
-        if (file_log.file_infos.file_names.empty() || file_log.isDirectoryReplaced())
+        if (file_log.file_infos.file_names.empty() || file_log.isDirectoryReplaced() || !file_log.openFilesAndSetPos())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
             return Pipe(
@@ -150,9 +150,6 @@ private:
         auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
-
-        /// Each stream responsible for closing it's files and store meta
-        file_log.openFilesAndSetPos();
 
         Pipes pipes;
         pipes.reserve(max_streams_number);
@@ -715,7 +712,7 @@ bool StorageFileLog::isTrackedByDirectoryEvents(const String & file_name) const
     return directory_watch && !FS::isSymlinkNoThrow(getFullDataPath(file_name));
 }
 
-void StorageFileLog::openFilesAndSetPos()
+bool StorageFileLog::openFilesAndSetPos()
 {
     bool any_open_failed = false;
     for (const auto & file : file_infos.file_names)
@@ -816,6 +813,7 @@ void StorageFileLog::openFilesAndSetPos()
     }
     has_files_to_reopen = any_open_failed;
     serialize();
+    return !isDirectoryReplaced();
 }
 
 void StorageFileLog::closeFilesAndStoreMeta(size_t start, size_t end)
@@ -1096,7 +1094,12 @@ bool StorageFileLog::streamToViews()
 
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
-    openFilesAndSetPos();
+    if (!openFilesAndSetPos())
+    {
+        /// Nothing was written yet. The next round loads the new directory.
+        block_io.resetPipeline(/*cancel=*/ true);
+        return false;
+    }
 
     Pipes pipes;
     pipes.reserve(max_streams_number);

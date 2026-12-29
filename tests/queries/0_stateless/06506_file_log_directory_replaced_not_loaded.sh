@@ -31,10 +31,16 @@ function select_directly()
 }
 
 # A background task that has not run yet would load the new directory at once.
-for _ in {1..300}; do
-    [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.background_schedule_pool WHERE database = currentDatabase() AND startsWith(table, 'fl_') AND delayed") == 2 ]] && break
-    sleep 0.1
-done
+function wait_for_first_round()
+{
+    for _ in {1..600}; do
+        [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.background_schedule_pool WHERE database = currentDatabase() AND startsWith(table, 'fl_') AND delayed") == 2 ]] && return
+        sleep 0.1
+    done
+    echo "Timeout: the first round of the background tasks is not over"
+    exit 1
+}
+wait_for_first_round
 
 for t in reset select; do
     mv "$dir/$t" "$dir/$t.old"
@@ -43,11 +49,14 @@ for t in reset select; do
 done
 
 select_directly select
+$CLICKHOUSE_CLIENT -q "SELECT 'rows read before the load', count() FROM dst"
+$CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset FILE 'f.log' TO END" 2>&1 | grep -o 'its files are not loaded yet' | uniq
+
 # A RESET of all files starts the load at once.
+$CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset"
 $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_select"
 for _ in {1..100}; do
     error=$($CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset FILE 'f.log' TO END" 2>&1) && error= && break
-    $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset"
     sleep 0.2
 done
 [[ -n $error ]] && echo "The position was not reset: $error"
