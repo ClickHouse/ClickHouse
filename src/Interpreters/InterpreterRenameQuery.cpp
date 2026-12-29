@@ -307,6 +307,15 @@ ASTPtr withLoadedQuery(ASTPtr definition, const IStorage & table, const ContextP
     return definition;
 }
 
+/// A stored definition is parsed without limits: a session with higher parser limits than the server's can create one.
+ContextPtr withoutParserLimits(const ContextPtr & context)
+{
+    auto res = Context::createCopy(context);
+    res->setSetting("max_parser_depth", UInt64(0));
+    res->setSetting("max_parser_backtracks", UInt64(0));
+    return res;
+}
+
 /// Temporary views belong to their sessions and keep their definitions.
 Databases getDatabasesWithViewsToRename()
 {
@@ -320,8 +329,8 @@ Databases getDatabasesWithViewsToRename()
 class ViewDefinitionsRenaming
 {
 public:
-    ViewDefinitionsRenaming(String old_database_name_, String new_database_name_, ContextPtr context_)
-        : old_database_name(std::move(old_database_name_)), new_database_name(std::move(new_database_name_)), context(std::move(context_))
+    ViewDefinitionsRenaming(String old_database_name_, String new_database_name_, const ContextPtr & context_)
+        : old_database_name(std::move(old_database_name_)), new_database_name(std::move(new_database_name_)), context(withoutParserLimits(context_))
     {
     }
 
@@ -344,6 +353,10 @@ private:
 
     /// Returns the renamed copy of `definition`, or null if the rename does not change it.
     ASTPtr rename(const ASTPtr & definition, const QualifiedTableName & name, std::set<QualifiedTableName> * tables_to_check) const;
+
+    /// Both return null if the table is gone.
+    [[nodiscard]] ASTPtr readDefinition(const IDatabase & database, const String & metadata_path) const;
+    [[nodiscard]] ASTPtr tryGetDefinition(const IDatabase & database, const String & table_name) const;
 
     std::vector<View> scan(std::set<QualifiedTableName> & tables_to_check) const;
     void checkDetachedTables() const;
@@ -376,6 +389,34 @@ ASTPtr ViewDefinitionsRenaming::rename(
     return renamed;
 }
 
+ASTPtr ViewDefinitionsRenaming::readDefinition(const IDatabase & database, const String & metadata_path) const
+{
+    auto disk = database.getDisk();
+    try
+    {
+        return DatabaseOnDisk::parseQueryFromMetadata(
+            getLogger("InterpreterRenameQuery"), context, disk, metadata_path, /*throw_on_error=*/ false);
+    }
+    catch (const Exception & e)
+    {
+        /// A concurrent RENAME or DROP of the table removes its metadata file.
+        if (!disk->existsFile(metadata_path))
+            return nullptr;
+        /// The user may have no right to know that the table exists.
+        throw Exception(e.code(), "Cannot rename database {} to {}, because the definition of a table cannot be read",
+            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name));
+    }
+}
+
+ASTPtr ViewDefinitionsRenaming::tryGetDefinition(const IDatabase & database, const String & table_name) const
+{
+    if (auto definition = database.tryGetCreateTableQuery(table_name, context))
+        return definition;
+    /// The database gives no definition that exceeds the parser limits of the server.
+    auto metadata_path = database.getObjectMetadataPath(table_name);
+    return metadata_path.empty() ? nullptr : readDefinition(database, metadata_path);
+}
+
 std::vector<ViewDefinitionsRenaming::View> ViewDefinitionsRenaming::scan(std::set<QualifiedTableName> & tables_to_check) const
 {
     std::vector<View> res;
@@ -388,7 +429,7 @@ std::vector<ViewDefinitionsRenaming::View> ViewDefinitionsRenaming::scan(std::se
                 continue;
 
             QualifiedTableName name{database_name, it->name()};
-            auto definition = database->tryGetCreateTableQuery(name.table, context);
+            auto definition = tryGetDefinition(*database, name.table);
             if (definition && rename(withLoadedQuery(definition, *table, context), name, &tables_to_check))
                 res.push_back({database, name, table, nullptr});
         }
@@ -431,27 +472,9 @@ void ViewDefinitionsRenaming::checkDetachedTables() const
                         backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), timeout.count());
             }
 
-            ASTPtr definition;
-            if (dynamic_cast<const DatabaseOnDisk *>(database.get()))
-            {
-                auto disk = database->getDisk();
-                try
-                {
-                    /// Parsed with the database's parser limits, as `getCreateTableQuery` parses an attached table.
-                    definition = DatabaseOnDisk::parseQueryFromMetadata(
-                        getLogger("InterpreterRenameQuery"), context->getGlobalContext(), disk, it->metadataPath(), /*throw_on_error=*/ false);
-                }
-                catch (const Exception & e)
-                {
-                    /// A concurrent RENAME or DROP of the table removes its metadata file.
-                    if (disk->existsFile(it->metadataPath()))
-                        throw Exception(e.code(),
-                            "Cannot rename database {} to {}, because the definition of a detached table cannot be read",
-                            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name));
-                }
-            }
-            else
-                definition = database->tryGetCreateTableQuery(it->table(), context);
+            const auto metadata_path = it->metadataPath();
+            auto definition = metadata_path.empty() ? database->tryGetCreateTableQuery(it->table(), context)
+                                                    : readDefinition(*database, metadata_path);
             if (!definition)
                 continue;
 
@@ -528,7 +551,9 @@ void ViewDefinitionsRenaming::stage()
     for (auto & view : views)
     {
         /// Read again: the scan may have read it before it was guarded.
-        auto stored = view.owner->getCreateTableQuery(view.name.table, context);
+        auto stored = tryGetDefinition(*view.owner, view.name.table);
+        if (!stored)
+            continue;
         auto definition = withLoadedQuery(stored->clone(), *view.table, context);
         view.definition = rename(definition, view.name, nullptr);
         if (!view.definition)
@@ -558,7 +583,7 @@ void ViewDefinitionsRenaming::stage()
         for (const auto & inner_table : getAttachedInnerTables(*view.table, context))
         {
             auto inner_table_name = inner_table->getStorageID().table_name;
-            auto inner_definition = view.owner->tryGetCreateTableQuery(inner_table_name, context);
+            auto inner_definition = tryGetDefinition(*view.owner, inner_table_name);
             if (inner_definition && rename(inner_definition, {view.name.database, inner_table_name}, nullptr))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Cannot rename database {} to {}, because the inner table {} of {} refers to it. Drop or rewrite it before renaming",

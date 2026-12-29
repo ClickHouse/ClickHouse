@@ -55,6 +55,7 @@ public:
 
     String getTableDataPath(const String & table_name) const override;
     String getTableDataPath(const ASTCreateQuery & query) const override;
+    String getObjectMetadataPath(const String & table_name) const override;
 
     UUID getUUID() const override;
     UUID tryGetTableUUID(const String & table_name) const override;

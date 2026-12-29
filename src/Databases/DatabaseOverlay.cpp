@@ -310,6 +310,14 @@ String DatabaseOverlay::getTableDataPath(const String & table_name) const
     return result;
 }
 
+String DatabaseOverlay::getObjectMetadataPath(const String & table_name) const
+{
+    for (const auto & db : databases)
+        if (auto path = db->getObjectMetadataPath(table_name); !path.empty())
+            return path;
+    return {};
+}
+
 String DatabaseOverlay::getTableDataPath(const ASTCreateQuery & query) const
 {
     String result;

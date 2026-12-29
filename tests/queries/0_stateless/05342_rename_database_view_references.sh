@@ -187,6 +187,36 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP DATABASE IF EXISTS ${EXT} SYNC;
 "
 
+echo "-- parser limits of the server below the depth of a view"
+DEEP="$(printf 'abs(%.0s' {1..500})x$(printf ')%.0s' {1..500})"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE DATABASE ${SRC} ENGINE = Atomic;
+    CREATE DATABASE ${EXT} ENGINE = Atomic;
+    CREATE TABLE ${SRC}.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${EXT}.target (y UInt64) ENGINE = MergeTree ORDER BY y;
+"
+${CLICKHOUSE_CLIENT} --max_parser_depth 10000 --max_ast_depth 10000 -q "
+    CREATE VIEW ${EXT}.deep_v (y UInt64) AS SELECT ${DEEP} AS y FROM ${SRC}.t;
+    CREATE MATERIALIZED VIEW ${EXT}.deep_mv TO ${EXT}.target (y UInt64) AS SELECT ${DEEP} AS y FROM ${SRC}.t;
+    CREATE VIEW ${EXT}.deep_detached (y UInt64) AS SELECT ${DEEP} AS y FROM ${EXT}.target;
+    DETACH TABLE ${EXT}.deep_detached;
+"
+${CLICKHOUSE_CLIENT} -q "
+    RENAME DATABASE ${SRC} TO ${DST};
+    INSERT INTO ${DST}.t VALUES (1);
+    SELECT * FROM ${EXT}.deep_v;
+    SELECT * FROM ${EXT}.target;
+    DETACH TABLE ${EXT}.deep_v;
+"
+# The stored definition of the detached view has the new name.
+${CLICKHOUSE_CLIENT} -q "RENAME DATABASE ${DST} TO ${SRC}" 2>&1 | grep -o -m1 "detached table ${EXT}.deep_v refers to it" | sed "s/${EXT}/ext/"
+
+${CLICKHOUSE_CLIENT} -q "
+    DROP DATABASE IF EXISTS ${SRC} SYNC;
+    DROP DATABASE IF EXISTS ${DST} SYNC;
+    DROP DATABASE IF EXISTS ${EXT} SYNC;
+"
+
 echo "-- a table name of a SQL function, bound when the view is attached"
 # The stored definitions keep the name `allowed` without a database.
 ${CLICKHOUSE_CLIENT} -q "

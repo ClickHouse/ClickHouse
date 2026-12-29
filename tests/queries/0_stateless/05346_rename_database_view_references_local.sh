@@ -28,6 +28,21 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -m -q "
 "
 rm -rf "${LOCAL_DIR}"
 
+echo "-- clickhouse-local, a view in the default (Overlay) database that is deeper than the default parser limits"
+DEEP="$(printf 'abs(%.0s' {1..500})x$(printf ')%.0s' {1..500})"
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -m -q "
+    CREATE DATABASE a ENGINE = Atomic;
+    CREATE TABLE a.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO a.t VALUES (1);
+    SET max_parser_depth = 10000, max_ast_depth = 10000;
+    CREATE VIEW default.v (y UInt64) AS SELECT ${DEEP} AS y FROM a.t;
+    RENAME DATABASE a TO b;
+    SELECT * FROM default.v;
+    DETACH TABLE default.v;
+    RENAME DATABASE b TO c;
+" 2>&1 | grep -o -E "^1$|detached table default.v refers to it"
+rm -rf "${LOCAL_DIR}"
+
 echo "-- table function arguments that the rename cannot rewrite"
 # Each refusal names the first affected view, so dropping it shows the next one. Any other error is printed as is.
 # The selector views declare their columns, so creating them does not parse the PromQL selector (no ANTLR4 in the fast-test build).
