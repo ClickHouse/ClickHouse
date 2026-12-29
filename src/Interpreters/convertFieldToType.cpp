@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -879,13 +880,23 @@ bool hasEnum(const IDataType * type)
     return false;
 }
 
+bool hasDefaultPathTypeInTree(const IDataType * type)
+{
+    return type && anyInTypeTree(*type, [](const IDataType & t)
+    {
+        const auto * obj = typeid_cast<const DataTypeObject *>(&t);
+        return obj && obj->hasDefaultPathType();
+    });
+}
+
 /// The hint for an element of a composite constant converted by an exact caller, which gets no hint from
 /// `compositeSourceHint`. An `Enum` element is stored as its number, so it needs its type to be converted by name
 /// (to a `String`, for example). Other elements keep their hint only if it equals the target type, so an already typed
 /// element stays as it is. `UInt8` equals `Bool`, but its value still needs normalizing.
 const IDataType * elementHint(const DataTypePtr & hint_type, const DataTypePtr & element_type)
 {
-    if (hasEnum(hint_type.get()) || (hint_type->equals(*element_type) && isBool(hint_type) == isBool(element_type)))
+    if (hasEnum(hint_type.get()) || isObject(hint_type) || hasDefaultPathTypeInTree(hint_type.get())
+        || (hint_type->equals(*element_type) && isBool(hint_type) == isBool(element_type)))
         return hint_type.get();
     return nullptr;
 }
@@ -1647,6 +1658,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertFieldToTypeImpl(
                 enum_from_type->castToName(src), type, nullptr, format_settings, strict, convert_inexact_floats);
 
+        if (src.getType() != Field::Types::String && hasDefaultPathTypeInTree(from_type_hint))
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Cannot implicitly convert {} to {} in IN or VALUES section; use an explicit CAST",
+                from_type_hint->getName(),
+                type.getName());
+
         return applyVisitor(FieldVisitorToString(), src);
     }
     else if (const DataTypeArray * type_array = typeid_cast<const DataTypeArray *>(&type))
@@ -1990,7 +2008,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return src;
 
         /// Create temporary column and check if we can insert this field to the variant.
-        /// If we can insert, no need to convert anything.
+        /// If we can insert, no need to convert anything — unless `DEFAULT PATH TYPE` appears
+        /// anywhere in the source or matched alternative type tree, in which case the per-alternative
+        /// loop below must validate the `Object` schema boundary.
         auto col = type_variant->createColumn();
         if (col->tryInsert(src))
         {
@@ -1998,21 +2018,24 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
             const auto discriminator = assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0);
             const auto & alternative = type_variant->getVariant(discriminator);
-            const WhichDataType which_alternative(removeLowCardinality(alternative));
-            if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
-                || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
-                return src;
-
-            Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
-            /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
-            if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
+            if (!hasDefaultPathTypeInTree(alternative.get()) && !hasDefaultPathTypeInTree(from_type_hint))
             {
-                const Int64 seconds = converted.safeGet<Int64>();
-                if (strict && !seconds_representable_as_datetime(seconds))
-                    return {};
-                return seconds_to_datetime(seconds);
+                const WhichDataType which_alternative(removeLowCardinality(alternative));
+                if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                    || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                    return src;
+
+                Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
+                /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
+                if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
+                {
+                    const Int64 seconds = converted.safeGet<Int64>();
+                    if (strict && !seconds_representable_as_datetime(seconds))
+                        return {};
+                    return seconds_to_datetime(seconds);
+                }
+                return converted;
             }
-            return converted;
         }
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
@@ -2055,6 +2078,16 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (isDynamic(type))
     {
+        /// An untyped `Field` cannot carry `DEFAULT PATH TYPE` metadata (directly or inside
+        /// containers) into `Dynamic`; fail closed instead of silently losing per-path types.
+        if (hasDefaultPathTypeInTree(from_type_hint))
+        {
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Cannot implicitly convert {} to {} in IN or VALUES section; use an explicit CAST",
+                from_type_hint->getName(),
+                type.getName());
+        }
         /// We can insert any field to Dynamic column.
         return src;
     }
@@ -2062,49 +2095,26 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         if (src.getType() == Field::Types::Object)
         {
-            const auto & default_path_type = type_object->getDefaultPathType();
-            if (!default_path_type)
+            if (!type_object->hasDefaultPathType() && !hasDefaultPathTypeInTree(from_type_hint))
                 return src; /// Already in needed type.
 
             const auto * from_object = typeid_cast<const DataTypeObject *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
-            const IDataType * from_dpt_hint = (from_object && from_object->getDefaultPathType())
-                ? from_object->getDefaultPathType().get()
-                : nullptr;
-            const auto values_type = DataTypeObject::getDefaultPathValuesType(default_path_type);
-            const auto & typed_paths = type_object->getTypedPaths();
-            const bool partial_match = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
-
-            Object result;
-            for (const auto & [path, value_field] : src.safeGet<Object>())
+            if (from_object && from_object->equalsIgnoringSharedTypedPaths(*type_object))
             {
-                if (typed_paths.contains(path))
-                {
-                    result[path] = value_field;
-                    continue;
-                }
-                if (type_object->shouldSkipPath(path, partial_match) || value_field.isNull())
-                    continue;
-
-                /// A path typed in the source but not in the target holds a value of its source typed path type,
-                /// not of the source default path type.
-                const IDataType * path_hint = from_dpt_hint;
-                if (from_object)
-                {
-                    if (auto it = from_object->getTypedPaths().find(path); it != from_object->getTypedPaths().end())
-                        path_hint = it->second.get();
-                }
-
-                Field converted = tryConvertFieldToType(
-                    value_field, *values_type, path_hint, format_settings, strict, convert_inexact_floats);
-                if (converted.isNull())
-                {
-                    if (format_settings.json.type_json_skip_invalid_typed_paths)
-                        continue;
-                    return {};
-                }
-                result[path] = std::move(converted);
+                const auto & from_typed = from_object->getTypedPaths();
+                const auto & to_typed = type_object->getTypedPaths();
+                if (std::all_of(
+                        from_typed.begin(),
+                        from_typed.end(),
+                        [&](const auto & entry) { return entry.second->getName() == to_typed.at(entry.first)->getName(); }))
+                    return src;
             }
-            return result;
+
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Cannot implicitly convert {} to {} in IN or VALUES section; use an explicit CAST or a JSON string literal",
+                from_type_hint ? from_type_hint->getName() : String(src.getTypeName()),
+                type_object->getName());
         }
 
         /// TODO: add conversion from Map/Tuple to Object.

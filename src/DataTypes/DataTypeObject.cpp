@@ -2,7 +2,6 @@
 #include <ranges>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
@@ -81,20 +80,59 @@ String DataTypeObject::getCombinedSubcolumnName(const String & key)
     return String(1, COMBINED_SUBCOLUMN_PREFIX) + backQuote(key);
 }
 
-/// `DEFAULT PATH TYPE` cannot be or contain `Nothing`, `Dynamic`, `Variant`, `Object`,
-/// `AggregateFunction`, `SimpleAggregateFunction`, or empty `Tuple()`.
-static bool isDisallowedDefaultPathTypeNode(const IDataType & type)
+/// Check if `type` (recursively) is supported as `DEFAULT PATH TYPE`.
+/// Explicitly allowlisted so unsupported types (e.g. `Decimal`, `DateTime`, `DateTime64`,
+/// `Time`, `Time64`, wide integers > 64-bit, `Dynamic`, `Variant`, `Object`, `Map`,
+/// named/empty `Tuple`, `Nothing`, `AggregateFunction`, `SimpleAggregateFunction`, `QBit`,
+/// `BFloat16`) fail closed with `BAD_ARGUMENTS` at type creation time.
+static bool isAllowedDefaultPathType(const IDataType & type)
 {
     if (type.hasDynamicStructure())
-        return true;
-    auto type_id = type.getTypeId();
-    if (type_id == TypeIndex::Nothing || type_id == TypeIndex::Variant || type_id == TypeIndex::Dynamic
-        || type_id == TypeIndex::Object || type_id == TypeIndex::AggregateFunction
-        || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName()) != nullptr)
-        return true;
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
-        return tuple->getElements().empty();
-    return false;
+        return false;
+    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName()) != nullptr)
+        return false;
+
+    switch (type.getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::UInt16:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::Int8:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Int64:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64:
+        case TypeIndex::String:
+        case TypeIndex::FixedString:
+        case TypeIndex::UUID:
+        case TypeIndex::IPv4:
+        case TypeIndex::IPv6:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::Enum8:
+        case TypeIndex::Enum16:
+            return true;
+        case TypeIndex::Nullable:
+            return isAllowedDefaultPathType(*assert_cast<const DataTypeNullable &>(type).getNestedType());
+        case TypeIndex::LowCardinality:
+            return isAllowedDefaultPathType(*assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
+        case TypeIndex::Array:
+            return isAllowedDefaultPathType(*assert_cast<const DataTypeArray &>(type).getNestedType());
+        case TypeIndex::Tuple:
+        {
+            const auto & tuple = assert_cast<const DataTypeTuple &>(type);
+            if (tuple.getElements().empty() || tuple.hasExplicitNames())
+                return false;
+            return std::all_of(
+                tuple.getElements().begin(),
+                tuple.getElements().end(),
+                [](const DataTypePtr & elem) { return isAllowedDefaultPathType(*elem); });
+        }
+        default:
+            return false;
+    }
 }
 
 static void checkDefaultPathType(const DataTypePtr & default_path_type, DataTypeObject::SchemaFormat schema_format)
@@ -102,21 +140,12 @@ static void checkDefaultPathType(const DataTypePtr & default_path_type, DataType
     if (!default_path_type)
         return;
 
-    if (anyInTypeTree(*default_path_type, isDisallowedDefaultPathTypeNode))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "DEFAULT PATH TYPE {} is not allowed in {} type: Nothing, Dynamic, Variant, Object, AggregateFunction, SimpleAggregateFunction, empty Tuple() and types containing them are not supported",
-            default_path_type->getName(), magic_enum::enum_name(schema_format));
-
-    auto inner_type = removeLowCardinality(removeNullableOrLowCardinalityNullable(default_path_type));
-    if (inner_type->getTypeId() == TypeIndex::Map)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "DEFAULT PATH TYPE {} is not allowed in {} type: Map is not supported as DEFAULT PATH TYPE",
-            default_path_type->getName(), magic_enum::enum_name(schema_format));
-    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(inner_type.get());
-        tuple_type && tuple_type->hasExplicitNames())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "DEFAULT PATH TYPE {} is not allowed in {} type: named Tuple is not supported as DEFAULT PATH TYPE",
-            default_path_type->getName(), magic_enum::enum_name(schema_format));
+    if (!isAllowedDefaultPathType(*default_path_type))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "DEFAULT PATH TYPE {} is not supported in {} type; supported types are Bool, Int8..Int64, UInt8..UInt64, Float32, Float64, String, FixedString, UUID, IPv4, IPv6, Date, Date32, Enum8, Enum16, and Nullable, LowCardinality, Array, and non-empty unnamed Tuple over them",
+            default_path_type->getName(),
+            magic_enum::enum_name(schema_format));
 }
 
 DataTypeObject::DataTypeObject(
@@ -1557,7 +1586,7 @@ Where the parameters in the syntax above are defined as:
 | `max_dynamic_types`         | An optional parameter between `0` and `254` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
 | `some.path TypeName`        | An optional type hint for particular path in the JSON. Such paths will be always stored as sub-columns with specified type.                                                                                                                                                                                                                                                                                                                                                                                  |               |
 | `SHARED some.path TypeName` | A type hint whose path is stored in a MergeTree part together with the other `SHARED` paths of the column, in a constant number of files, instead of files of its own. See [`SHARED` typed paths](#shared-typed-paths). |
-| `DEFAULT PATH TYPE DefaultTypeName` | An optional type that is applied to every non-typed path (a path without an explicit `some.path TypeName` hint). During insert, each value of a non-typed path is coerced/validated against this type (a value that doesn't conform fails the insert, unless `type_json_skip_invalid_typed_paths` is enabled), and is stored with this type instead of its natural JSON type. `Nullable(X)` and `LowCardinality(Nullable(X))` are allowed; `Nothing`, `Dynamic`, `Variant`, `Object`, `AggregateFunction`, `SimpleAggregateFunction`, empty `Tuple()` (and types containing them), as well as top-level `Map` and named `Tuple`, are not allowed as `DEFAULT PATH TYPE`. |               |
+| `DEFAULT PATH TYPE DefaultTypeName` | An optional type that is applied to every non-typed path (a path without an explicit `some.path TypeName` hint). During insert, each value of a non-typed path is coerced/validated against this type (a value that doesn't conform fails the insert, unless `type_json_skip_invalid_typed_paths` is enabled), and is stored with this type instead of its natural JSON type. Supported types are `Bool`, `Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, `Float64`, `String`, `FixedString`, `UUID`, `IPv4`, `IPv6`, `Date`, `Date32`, `Enum8`, `Enum16`, as well as `Nullable`, `LowCardinality`, `Array`, and non-empty unnamed `Tuple` over them. Other types (such as `Decimal`, `DateTime`, `DateTime64`, `Time`, `Time64`, wide integers over 64 bits, `BFloat16`, `QBit`, `Nothing`, `Dynamic`, `Variant`, `Object`, `Map`, named/empty `Tuple`, `AggregateFunction`, `SimpleAggregateFunction`) are rejected with `BAD_ARGUMENTS`. |               |
 | `SKIP path.to.skip`         | An optional hint for particular path that should be skipped during JSON parsing. Such paths will never be stored in the JSON column. If specified path is a nested JSON object, the whole nested object will be skipped.                                                                                                                                                                                                                                                                                     |               |
 | `SKIP REGEXP 'path_regexp'` | An optional hint with a regular expression that is used to skip paths during JSON parsing. All paths that match this regular expression will never be stored in the JSON column.                                                                                                                                                                                                                                                                                                                             |               |
 

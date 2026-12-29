@@ -3,16 +3,11 @@
 #include <Common/NaNUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 #include <Common/iota.h>
 #include <Common/re2.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/Serializations/SerializationDynamic.h>
-#include <DataTypes/Serializations/SerializationNullable.h>
-#include <DataTypes/Serializations/SerializationObject.h>
 #include <Interpreters/castColumn.h>
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/JSONExtractTree.h>
 #include <Formats/SchemaInferenceUtils.h>
@@ -3934,479 +3929,6 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_types);
 }
 
-/// Destination-aware JSON text serializer for `CAST(... AS JSON(...))` when `DEFAULT PATH TYPE` is
-/// involved. Tracks the destination target down through nested `JSON`, `Tuple`, `Map`, `Array`,
-/// `Nullable`, `LowCardinality`, `Variant`, and `Dynamic` containers so per-leaf Decimal quoting and
-/// ISO vs Simple `DateTime` formatting depend solely on each leaf's own target type without perturbing
-/// sibling paths (e.g. a sibling `Decimal` typed path never turns an untyped `Dynamic` sibling into
-/// `String`, and a sibling `DateTime` typed path never turns a `String`-targeted sibling into ISO).
-struct TargetAwareJSONSerializer
-{
-    struct Target
-    {
-        /// When non-null, object-like keys are flattened into `object` under `prefix`.
-        const DataTypeObject * object = nullptr;
-        String prefix;
-        /// When `object == nullptr`, direct target type (or nullptr for untyped `Dynamic`).
-        DataTypePtr type;
-        /// True when a container or flattened subpath is captured verbatim as raw JSON text (e.g. `a String`).
-        bool raw_capture = false;
-
-        [[nodiscard]] DataTypePtr effectiveType() const { return object ? object->getDefaultPathType() : type; }
-    };
-
-    /// 2x2 prebuilt settings matrix: `[quote_decimals][iso_datetime]`.
-    FormatSettings settings[2][2];
-    bool try_infer_datetimes = false;
-    bool any_iso_emitted = false;
-    /// Keeps every cached `DataTypePtr` alive alongside its default serialization for O(1) lookup.
-    UnorderedMapWithMemoryTracking<const IDataType *, std::pair<DataTypePtr, SerializationPtr>> serializations_cache;
-
-    TargetAwareJSONSerializer(const FormatSettings & base_settings, bool try_infer_datetimes_)
-        : try_infer_datetimes(try_infer_datetimes_)
-    {
-        for (size_t q = 0; q < 2; ++q)
-        {
-            for (size_t iso = 0; iso < 2; ++iso)
-            {
-                settings[q][iso] = base_settings;
-                settings[q][iso].json.quote_decimals = (q == 1);
-                settings[q][iso].date_time_output_format = (iso == 1)
-                    ? FormatSettings::DateTimeOutputFormat::ISO
-                    : FormatSettings::DateTimeOutputFormat::Simple;
-            }
-        }
-    }
-
-    static bool mayContainDecimalOrDateTime(const DataTypePtr & type)
-    {
-        return anyInTypeTree(*type, [](const IDataType & t)
-        {
-            if (isDecimal(t) || isDateTimeOrDateTime64(t) || isDynamic(t))
-                return true;
-            const auto * obj = typeid_cast<const DataTypeObject *>(&t);
-            return obj && !obj->hasDefaultPathType();
-        });
-    }
-
-    static bool isDynamicOrPlainObject(const IDataType & t)
-    {
-        if (isDynamic(t))
-            return true;
-        const auto * obj = typeid_cast<const DataTypeObject *>(&t);
-        return obj && !obj->hasDefaultPathType();
-    }
-
-    const SerializationPtr & getSerialization(const DataTypePtr & type)
-    {
-        auto it = serializations_cache.find(type.get());
-        if (it == serializations_cache.end())
-            it = serializations_cache.emplace(type.get(), std::make_pair(type, type->getDefaultSerialization())).first;
-        return it->second.second;
-    }
-
-    static Target bindToType(const DataTypePtr & dst_type)
-    {
-        if (!dst_type)
-            return {};
-        const DataTypePtr unwrapped = removeNullable(removeLowCardinality(dst_type));
-        if (const auto * dst_obj = typeid_cast<const DataTypeObject *>(unwrapped.get()))
-            return {dst_obj, {}, nullptr};
-        if (isDynamic(unwrapped))
-            return {};
-        return {nullptr, {}, dst_type};
-    }
-
-    static Target descendKey(const Target & target, std::string_view key)
-    {
-        checkStackSize();
-        if (target.raw_capture)
-            return target;
-        if (target.object)
-        {
-            String full_path = target.prefix.empty() ? String(key) : target.prefix + "." + String(key);
-            const auto & typed = target.object->getTypedPaths();
-            if (auto it = typed.find(full_path); it != typed.end())
-                return bindToType(it->second);
-
-            /// If `key` itself contains dots (e.g. flattened source path `"a.b"` cast into a nested
-            /// typed path `a JSON(...)` / `a Tuple(...)` / `a Map(...)`), descend into that typed parent.
-            for (size_t pos = full_path.find('.'); pos != String::npos; pos = full_path.find('.', pos + 1))
-            {
-                if (auto it = typed.find(full_path.substr(0, pos)); it != typed.end())
-                    return descendKey(bindToType(it->second), std::string_view(full_path).substr(pos + 1));
-            }
-
-            return {target.object, std::move(full_path), nullptr};
-        }
-
-        if (!target.type)
-            return {};
-
-        const DataTypePtr unwrapped = removeNullable(removeLowCardinality(target.type));
-        if (const auto * dst_obj = typeid_cast<const DataTypeObject *>(unwrapped.get()))
-            return descendKey({dst_obj, {}, nullptr}, key);
-        if (const auto * dst_tuple = typeid_cast<const DataTypeTuple *>(unwrapped.get()))
-        {
-            if (auto pos = dst_tuple->tryGetPositionByName(key))
-                return bindToType(dst_tuple->getElement(*pos));
-            return {};
-        }
-        if (const auto * dst_map = typeid_cast<const DataTypeMap *>(unwrapped.get()))
-            return bindToType(dst_map->getValueType());
-        if (isDynamic(unwrapped))
-            return {};
-        if (const auto * dst_variant = typeid_cast<const DataTypeVariant *>(unwrapped.get()))
-        {
-            DataTypePtr unique_object_alt;
-            for (const auto & alt : dst_variant->getVariants())
-            {
-                const auto alt_u = removeNullable(removeLowCardinality(alt));
-                if (typeid_cast<const DataTypeObject *>(alt_u.get())
-                    || (typeid_cast<const DataTypeTuple *>(alt_u.get()) && assert_cast<const DataTypeTuple &>(*alt_u).hasExplicitNames())
-                    || typeid_cast<const DataTypeMap *>(alt_u.get()))
-                {
-                    if (unique_object_alt)
-                        return {};
-                    unique_object_alt = alt;
-                }
-            }
-            if (unique_object_alt)
-                return descendKey(bindToType(unique_object_alt), key);
-            return {};
-        }
-        /// Non-container scalar destination (e.g. `a String` capturing `{"b":...}` verbatim): keep default formatting.
-        return {nullptr, {}, nullptr, /*raw_capture=*/true};
-    }
-
-    static std::optional<Target> descendSequenceElement(const Target & target, size_t index)
-    {
-        if (target.raw_capture)
-            return std::nullopt;
-        const DataTypePtr eff = target.effectiveType();
-        if (!eff)
-            return Target{};
-
-        const DataTypePtr unwrapped = removeNullable(removeLowCardinality(eff));
-        if (const auto * dst_arr = typeid_cast<const DataTypeArray *>(unwrapped.get()))
-            return bindToType(dst_arr->getNestedType());
-        if (const auto * dst_tuple = typeid_cast<const DataTypeTuple *>(unwrapped.get()))
-        {
-            if (index < dst_tuple->getElements().size())
-                return bindToType(dst_tuple->getElement(index));
-            return Target{};
-        }
-        if (isDynamic(unwrapped))
-            return Target{};
-        if (const auto * dst_variant = typeid_cast<const DataTypeVariant *>(unwrapped.get()))
-        {
-            DataTypePtr unique_seq_alt;
-            for (const auto & alt : dst_variant->getVariants())
-            {
-                const auto alt_u = removeNullable(removeLowCardinality(alt));
-                if (isArray(alt_u) || isTuple(alt_u))
-                {
-                    if (unique_seq_alt)
-                        return Target{};
-                    unique_seq_alt = alt;
-                }
-            }
-            if (unique_seq_alt)
-                return descendSequenceElement(bindToType(unique_seq_alt), index);
-            return Target{};
-        }
-        /// Scalar destination (e.g. `String` capturing the raw JSON array text verbatim): do not recurse.
-        return std::nullopt;
-    }
-
-    static bool isObjectTargetScalarCapture(const Target & target)
-    {
-        if (target.raw_capture)
-            return true;
-        if (target.object || !target.type)
-            return false;
-        const DataTypePtr unwrapped = removeNullable(removeLowCardinality(target.type));
-        return !typeid_cast<const DataTypeObject *>(unwrapped.get())
-            && !typeid_cast<const DataTypeTuple *>(unwrapped.get())
-            && !typeid_cast<const DataTypeMap *>(unwrapped.get())
-            && !isDynamic(unwrapped)
-            && !isVariant(unwrapped);
-    }
-
-    const FormatSettings & selectLeafSettings(const IDataType & src_leaf_type, const Target & target)
-    {
-        if (target.raw_capture)
-            return settings[0][0];
-
-        bool quote_dec = false;
-        bool use_iso = false;
-
-        if (isDecimal(src_leaf_type))
-        {
-            if (const DataTypePtr eff = target.effectiveType())
-            {
-                const DataTypePtr unwrapped = removeNullable(removeLowCardinality(eff));
-                if (isDecimal(unwrapped) || isStringOrFixedString(unwrapped))
-                {
-                    quote_dec = true;
-                }
-                else if (const auto * var = typeid_cast<const DataTypeVariant *>(unwrapped.get()))
-                {
-                    quote_dec = anyInTypeTree(*var, [](const IDataType & t) { return isDecimal(t); })
-                        || std::all_of(var->getVariants().begin(), var->getVariants().end(), [](const DataTypePtr & alt)
-                        {
-                            const auto u = removeNullable(removeLowCardinality(alt));
-                            return isStringOrFixedString(u);
-                        });
-                }
-            }
-        }
-        else if (isDateTimeOrDateTime64(src_leaf_type))
-        {
-            const DataTypePtr eff = target.effectiveType();
-            if (!eff)
-                use_iso = try_infer_datetimes;
-            else if (anyInTypeTree(*eff, [](const IDataType & t) { return isDateTimeOrDateTime64(t); }))
-                use_iso = true;
-            else if (try_infer_datetimes && anyInTypeTree(*eff, isDynamicOrPlainObject))
-                use_iso = true;
-        }
-
-        any_iso_emitted |= use_iso;
-        return settings[quote_dec ? 1 : 0][use_iso ? 1 : 0];
-    }
-
-    void serializeBinaryEncodedDynamic(std::string_view encoded, const Target & target, WriteBuffer & ostr)
-    {
-        checkStackSize();
-        ReadBufferFromMemory buf(encoded);
-        auto val_type = decodeDataType(buf);
-        if (isNothing(val_type))
-        {
-            SerializationNullable::serializeNullJSON(ostr);
-            return;
-        }
-        if (!mayContainDecimalOrDateTime(val_type))
-        {
-            SerializationDynamic::serializeBinaryEncodedValueTextJSON(encoded, ostr, settings[0][0], false, 0);
-            return;
-        }
-        auto tmp_col = val_type->createColumn();
-        val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
-        serializeValue(*tmp_col, 0, val_type, target, ostr);
-    }
-
-    void serializeValue(const IColumn & column, size_t row_num, const DataTypePtr & src_type, const Target & target, WriteBuffer & ostr)
-    {
-        checkStackSize();
-
-        if (const auto * col_const = typeid_cast<const ColumnConst *>(&column))
-        {
-            serializeValue(col_const->getDataColumn(), 0, src_type, target, ostr);
-            return;
-        }
-
-        if (const auto * col_lc = typeid_cast<const ColumnLowCardinality *>(&column))
-        {
-            serializeValue(
-                *col_lc->getDictionary().getNestedColumn(),
-                col_lc->getIndexAt(row_num),
-                removeLowCardinality(src_type),
-                target,
-                ostr);
-            return;
-        }
-
-        if (const auto * col_null = typeid_cast<const ColumnNullable *>(&column))
-        {
-            if (col_null->isNullAt(row_num))
-            {
-                SerializationNullable::serializeNullJSON(ostr);
-                return;
-            }
-            serializeValue(col_null->getNestedColumn(), row_num, removeNullable(src_type), target, ostr);
-            return;
-        }
-
-        if (const auto * col_dyn = typeid_cast<const ColumnDynamic *>(&column))
-        {
-            const auto & var_col = col_dyn->getVariantColumn();
-            const auto discr = var_col.globalDiscriminatorAt(row_num);
-            if (discr == ColumnVariant::NULL_DISCRIMINATOR)
-            {
-                SerializationNullable::serializeNullJSON(ostr);
-                return;
-            }
-            const size_t offset = var_col.offsetAt(row_num);
-            if (discr == col_dyn->getSharedVariantDiscriminator())
-            {
-                serializeBinaryEncodedDynamic(col_dyn->getSharedVariant().getDataAt(offset), target, ostr);
-                return;
-            }
-            const auto & variants = assert_cast<const DataTypeVariant &>(*col_dyn->getVariantInfo().variant_type).getVariants();
-            serializeValue(var_col.getVariantByGlobalDiscriminator(discr), offset, variants[discr], target, ostr);
-            return;
-        }
-
-        if (const auto * col_var = typeid_cast<const ColumnVariant *>(&column))
-        {
-            const auto discr = col_var->globalDiscriminatorAt(row_num);
-            if (discr == ColumnVariant::NULL_DISCRIMINATOR)
-            {
-                SerializationNullable::serializeNullJSON(ostr);
-                return;
-            }
-            const auto & variants = assert_cast<const DataTypeVariant &>(*src_type).getVariants();
-            serializeValue(col_var->getVariantByGlobalDiscriminator(discr), col_var->offsetAt(row_num), variants[discr], target, ostr);
-            return;
-        }
-
-        if (!mayContainDecimalOrDateTime(src_type))
-        {
-            getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-            return;
-        }
-
-        if (typeid_cast<const DataTypeObject *>(src_type.get()))
-        {
-            const auto & ser = getSerialization(src_type);
-            if (isObjectTargetScalarCapture(target))
-            {
-                ser->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                return;
-            }
-            const auto * obj_ser = dynamic_cast<const SerializationObject *>(ser.get());
-            if (!obj_ser)
-            {
-                ser->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                return;
-            }
-            obj_ser->serializeTextJSONWithValueCallback(
-                column, row_num, ostr, settings[0][0],
-                [&](std::string_view path, const DataTypePtr & val_type, const IColumn * val_col, size_t val_row, std::string_view shared_bin, WriteBuffer & out)
-                {
-                    Target sub_target = descendKey(target, path);
-                    if (val_col)
-                        serializeValue(*val_col, val_row, val_type, sub_target, out);
-                    else
-                        serializeBinaryEncodedDynamic(shared_bin, sub_target, out);
-                });
-            return;
-        }
-
-        if (const auto * arr_type = typeid_cast<const DataTypeArray *>(src_type.get()))
-        {
-            const auto & col_arr = assert_cast<const ColumnArray &>(column);
-            const auto offsets = col_arr.getOffsets();
-            const size_t start = offsets[static_cast<ssize_t>(row_num) - 1];
-            const size_t end = offsets[row_num];
-            const auto elem_target = descendSequenceElement(target, 0);
-            if (!elem_target)
-            {
-                getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                return;
-            }
-            const auto & nested_col = col_arr.getData();
-            const auto & elem_src_type = arr_type->getNestedType();
-            const DataTypePtr eff = target.effectiveType();
-            const DataTypePtr eff_unwrapped = eff ? removeNullable(removeLowCardinality(eff)) : nullptr;
-            const bool varies_by_index = eff_unwrapped && (isTuple(eff_unwrapped) || isVariant(eff_unwrapped));
-            writeChar('[', ostr);
-            for (size_t i = start; i < end; ++i)
-            {
-                if (i != start)
-                    writeChar(',', ostr);
-                const Target t = varies_by_index ? *descendSequenceElement(target, i - start) : *elem_target;
-                serializeValue(nested_col, i, elem_src_type, t, ostr);
-            }
-            writeChar(']', ostr);
-            return;
-        }
-
-        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(src_type.get()))
-        {
-            const auto & col_tuple = assert_cast<const ColumnTuple &>(column);
-            const auto & elem_types = tuple_type->getElements();
-            const auto & elem_names = tuple_type->getElementNames();
-            if (settings[0][0].json.write_named_tuples_as_objects && tuple_type->hasExplicitNames())
-            {
-                if (isObjectTargetScalarCapture(target))
-                {
-                    getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                    return;
-                }
-                writeChar('{', ostr);
-                bool first = true;
-                for (size_t i = 0; i < elem_types.size(); ++i)
-                {
-                    const auto & elem_col = col_tuple.getColumn(i);
-                    if (settings[0][0].json.skip_null_value_in_named_tuples && elem_col.isNullAt(row_num))
-                        continue;
-                    if (!first)
-                        writeChar(',', ostr);
-                    writeJSONString(elem_names[i], ostr, settings[0][0]);
-                    writeChar(':', ostr);
-                    serializeValue(elem_col, row_num, elem_types[i], descendKey(target, elem_names[i]), ostr);
-                    first = false;
-                }
-                writeChar('}', ostr);
-            }
-            else
-            {
-                if (!descendSequenceElement(target, 0))
-                {
-                    getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                    return;
-                }
-                writeChar('[', ostr);
-                for (size_t i = 0; i < elem_types.size(); ++i)
-                {
-                    if (i != 0)
-                        writeChar(',', ostr);
-                    serializeValue(col_tuple.getColumn(i), row_num, elem_types[i], *descendSequenceElement(target, i), ostr);
-                }
-                writeChar(']', ostr);
-            }
-            return;
-        }
-
-        if (const auto * map_type = typeid_cast<const DataTypeMap *>(src_type.get()))
-        {
-            if (settings[0][0].json.write_map_as_array_of_tuples || isObjectTargetScalarCapture(target))
-            {
-                getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, settings[0][0]);
-                return;
-            }
-            const auto & col_map = assert_cast<const ColumnMap &>(column);
-            const auto & nested_array = col_map.getNestedColumn();
-            const auto & nested_tuple = col_map.getNestedData();
-            const auto & keys_col = nested_tuple.getColumn(0);
-            const auto & values_col = nested_tuple.getColumn(1);
-            const auto offsets = nested_array.getOffsets();
-            const size_t start = offsets[static_cast<ssize_t>(row_num) - 1];
-            const size_t end = offsets[row_num];
-            const auto & key_ser = getSerialization(map_type->getKeyType());
-            const auto & value_type = map_type->getValueType();
-
-            writeChar('{', ostr);
-            for (size_t i = start; i < end; ++i)
-            {
-                if (i != start)
-                    writeChar(',', ostr);
-                WriteBufferFromOwnString key_buf;
-                key_ser->serializeText(keys_col, i, key_buf, settings[0][0]);
-                writeJSONString(key_buf.str(), ostr, settings[0][0]);
-                writeChar(':', ostr);
-                serializeValue(values_col, i, value_type, descendKey(target, key_buf.str()), ostr);
-            }
-            writeChar('}', ostr);
-            return;
-        }
-
-        getSerialization(src_type)->serializeTextJSON(column, row_num, ostr, selectLeafSettings(*src_type, target));
-    }
-};
-
 /// Format+parse fallback for Object->Object conversion (existing approach).
 ColumnPtr convertObjectViaFormatParse(
     ColumnsWithTypeAndName & arguments,
@@ -4421,52 +3943,220 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
+
+    const auto & to_object = assert_cast<const DataTypeObject &>(*result_type);
+    const auto * from_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
+    const bool involves_default_path_type = (from_object && from_object->hasDefaultPathType()) || to_object.hasDefaultPathType();
+
+    /// Preserve unchanged explicit typed paths (and `DateTime`->`DateTime` explicit typed paths outside
+    /// `accurateCastOrNull`) directly instead of round-tripping them through wall-clock/unquoted JSON
+    /// text, so `Decimal` precision and `DateTime` instants (including DST fall-back, timezone changes,
+    /// and `Nullable` stripping) are preserved across `CAST`s involving `DEFAULT PATH TYPE`.
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> preserved_typed_paths;
+    DataTypePtr serialize_type = arguments[0].type;
+    ColumnPtr serialize_column = arguments[0].column;
+
+    if (involves_default_path_type && from_object)
+    {
+        format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+
+        const ColumnPtr full_src_col = arguments[0].column->convertToFullColumnIfConst();
+        const auto & src_object_col = assert_cast<const ColumnObject &>(*full_src_col);
+        const auto & src_typed_cols = src_object_col.getTypedPaths();
+        const auto & from_typed_types = from_object->getTypedPaths();
+        const auto & to_typed_types = to_object.getTypedPaths();
+        const bool partial_match = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
+
+        IColumn::Filter not_null;
+        size_t not_null_rows = input_rows_count;
+        bool not_null_initialized = false;
+        auto init_not_null = [&]()
+        {
+            if (not_null_initialized)
+                return;
+            not_null_initialized = true;
+            if (nullable_source)
+            {
+                if (const auto null_map = nullable_source->tryGetNullMapData();
+                    null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
+                {
+                    not_null.resize(input_rows_count);
+                    for (size_t row = 0; row < input_rows_count; ++row)
+                        not_null[row] = !(*null_map)[row];
+                    not_null_rows = countBytesInFilter(not_null);
+                }
+            }
+        };
+
+        FunctionConvertSettingsPtr instant_convert_settings;
+        for (const auto & [path, from_tp] : from_typed_types)
+        {
+            auto to_it = to_typed_types.find(path);
+            if (to_it == to_typed_types.end() || to_object.shouldSkipPath(path, partial_match))
+                continue;
+
+            const auto & to_tp = to_it->second;
+            if (from_tp->equals(*to_tp) && from_tp->getName() == to_tp->getName())
+            {
+                preserved_typed_paths.emplace(path, src_typed_cols.at(path));
+            }
+            else if (cast_type != CastType::accurateOrNull
+                && isDateTimeToDateTimeConversion(from_tp, to_tp))
+            {
+                init_not_null();
+                const bool has_source_nulls = not_null_rows != input_rows_count;
+                ColumnPtr path_col = src_typed_cols.at(path);
+                if (has_source_nulls)
+                    path_col = path_col->filter(not_null, not_null_rows);
+
+                const bool nullable_mismatch = hasNullableMismatchForCast(from_tp, to_tp);
+                const bool can_strip_nullable = nullable_mismatch
+                    && strippedNullsGetTrivialDefaults(from_tp, to_tp)
+                    && (format_settings.null_as_default
+                        || (format_settings.json.type_json_skip_null_typed_paths
+                            && !hasNullableMismatchForCast(removeNullableOrLowCardinalityNullable(from_tp), to_tp)));
+
+                ColumnPtr cast_col;
+                if (nullable_mismatch && !can_strip_nullable)
+                {
+                    cast_col = convertTypedColumnToTyped(
+                        path_col, from_tp, to_tp, not_null_rows, format_settings,
+                        /*skip_on_failure=*/format_settings.json.type_json_skip_invalid_typed_paths);
+                }
+                else
+                {
+                    if (!instant_convert_settings)
+                    {
+                        auto overflow_behavior = format_settings.throwOnDateTimeOverflow()
+                            ? FormatSettings::DateTimeOverflowBehavior::Throw
+                            : FormatSettings::DateTimeOverflowBehavior::Saturate;
+                        instant_convert_settings = std::make_shared<const FunctionConvertSettings>(
+                            cast_settings, overflow_behavior, format_settings.date_time_input_format, /*cast_keep_nullable_=*/false);
+                    }
+                    ColumnPtr src_col = path_col;
+                    DataTypePtr src_type = from_tp;
+                    if (nullable_mismatch)
+                    {
+                        if (auto stripped = removeNullableForCast(src_col, src_type, to_tp))
+                        {
+                            src_col = std::move(stripped->first);
+                            src_type = std::move(stripped->second);
+                        }
+                    }
+                    cast_col = castColumnWithSettings({src_col, src_type, ""}, to_tp, instant_convert_settings, CastType::nonAccurate);
+                }
+
+                if (has_source_nulls)
+                {
+                    auto expanded = IColumn::mutate(std::move(cast_col));
+                    expanded->expand(not_null, /*inverted=*/false);
+                    cast_col = std::move(expanded);
+                }
+                preserved_typed_paths.emplace(path, std::move(cast_col));
+            }
+        }
+
+        if (!preserved_typed_paths.empty())
+        {
+            DataTypeObject::TypedPathsMap remaining_typed_types;
+            std::unordered_set<String> remaining_shared_typed_paths;
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> remaining_typed_cols;
+            for (const auto & [path, from_tp] : from_typed_types)
+            {
+                if (preserved_typed_paths.contains(path))
+                    continue;
+                remaining_typed_types.emplace(path, from_tp);
+                remaining_typed_cols.emplace(path, src_typed_cols.at(path));
+                if (from_object->getSharedTypedPaths().contains(path))
+                    remaining_shared_typed_paths.insert(path);
+            }
+
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> src_dynamic_cols;
+            src_dynamic_cols.reserve(src_object_col.getDynamicPaths().size());
+            for (const auto & [path, col] : src_object_col.getDynamicPaths())
+                src_dynamic_cols.emplace(path, col);
+
+            serialize_type = make_intrusive<DataTypeObject>(
+                from_object->getSchemaFormat(),
+                std::move(remaining_typed_types),
+                from_object->getPathsToSkip(),
+                from_object->getPathRegexpsToSkip(),
+                from_object->getMaxDynamicPaths(),
+                from_object->getMaxDynamicTypes(),
+                std::move(remaining_shared_typed_paths),
+                from_object->getDefaultPathType());
+
+            serialize_column = ColumnObject::create(
+                remaining_typed_cols,
+                src_dynamic_cols,
+                src_object_col.getSharedDataNestedColumn().getPtr(),
+                src_object_col.getMaxDynamicPaths(),
+                src_object_col.getMaxDynamicPathsUpperBound(),
+                src_object_col.getGlobalMaxDynamicPaths(),
+                src_object_col.getMaxDynamicTypes(),
+                src_object_col.getStatistics(),
+                src_object_col.getDefaultPathType(),
+                src_object_col.getDynamicStructureId());
+        }
+    }
+
+    auto serialization = serialize_type->getDefaultSerialization();
+    for (size_t i = 0; i < input_rows_count; ++i)
+    {
+        serialization->serializeTextJSON(*serialize_column, i, write_buffer, format_settings);
+        write_helper.finishRow();
+    }
+    write_helper.finalize();
+
     /// The text holds stored values, not user input, so a date/time is read back in its type's zone, and the text
     /// is parsed with the settings it was written with, not with those an input format reader parses strings with.
     FunctionConvertSettings parse_settings = cast_settings;
     parse_settings.format_settings.session_time_zone = nullptr;
     parse_settings.reader_format_settings.reset();
 
-    const auto & dst_object = assert_cast<const DataTypeObject &>(*result_type);
-    auto has_default_path_type = [](const IDataType & t)
-    {
-        const auto * obj = typeid_cast<const DataTypeObject *>(&t);
-        return obj && obj->hasDefaultPathType();
-    };
-    const bool involves_default_path_type = anyInTypeTree(*arguments[0].type, has_default_path_type)
-        || anyInTypeTree(*result_type, has_default_path_type);
-
-    if (involves_default_path_type && TargetAwareJSONSerializer::mayContainDecimalOrDateTime(arguments[0].type))
-    {
-        TargetAwareJSONSerializer target_serializer(format_settings, parse_settings.format_settings.try_infer_datetimes);
-        const TargetAwareJSONSerializer::Target root_target{&dst_object, {}, nullptr};
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            target_serializer.serializeValue(*arguments[0].column, i, arguments[0].type, root_target, write_buffer);
-            write_helper.finishRow();
-        }
-        if (target_serializer.any_iso_emitted)
-            parse_settings.format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
-    }
-    else
-    {
-        if (involves_default_path_type)
-            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
-        auto serialization = arguments[0].type->getDefaultSerialization();
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            serialization->serializeTextJSON(*arguments[0].column, i, write_buffer, format_settings);
-            write_helper.finishRow();
-        }
-    }
-    write_helper.finalize();
-
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
-    if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(
-            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings);
+    ColumnPtr parsed_result = (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
+        ? ConvertImplGenericFromString<false>::execute(
+            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings)
+        : ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 
-    return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
+    if (preserved_typed_paths.empty())
+        return parsed_result;
+
+    const ColumnNullable * parsed_nullable = checkAndGetColumn<ColumnNullable>(parsed_result.get());
+    const auto & parsed_obj = assert_cast<const ColumnObject &>(
+        parsed_nullable ? parsed_nullable->getNestedColumn() : *parsed_result);
+
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> dst_typed_cols;
+    dst_typed_cols.reserve(parsed_obj.getTypedPaths().size());
+    for (const auto & [path, col] : parsed_obj.getTypedPaths())
+    {
+        if (auto it = preserved_typed_paths.find(path); it != preserved_typed_paths.end())
+            dst_typed_cols.emplace(path, it->second);
+        else
+            dst_typed_cols.emplace(path, col);
+    }
+
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> dst_dynamic_cols;
+    dst_dynamic_cols.reserve(parsed_obj.getDynamicPaths().size());
+    for (const auto & [path, col] : parsed_obj.getDynamicPaths())
+        dst_dynamic_cols.emplace(path, col);
+
+    ColumnPtr rebuilt = ColumnObject::create(
+        dst_typed_cols,
+        dst_dynamic_cols,
+        parsed_obj.getSharedDataNestedColumn().getPtr(),
+        parsed_obj.getMaxDynamicPaths(),
+        parsed_obj.getMaxDynamicPathsUpperBound(),
+        parsed_obj.getGlobalMaxDynamicPaths(),
+        parsed_obj.getMaxDynamicTypes(),
+        parsed_obj.getStatistics(),
+        parsed_obj.getDefaultPathType(),
+        parsed_obj.getDynamicStructureId());
+
+    if (parsed_nullable)
+        return ColumnNullable::create(rebuilt, parsed_nullable->tryGetNullMapColumnPtr());
+    return rebuilt;
 }
 
 } /// anonymous namespace

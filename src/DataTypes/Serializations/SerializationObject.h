@@ -120,23 +120,6 @@ public:
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
 
-    /// Callback used by `CAST(... AS JSON(...))` to serialize each path's value with destination-aware settings.
-    /// For binary-encoded shared data of plain `JSON`, `val_col` is nullptr and `shared_binary_value` holds the encoded bytes.
-    using PathValueJSONSerializer = std::function<void(
-        std::string_view path,
-        const DataTypePtr & val_type,
-        const IColumn * val_col,
-        size_t val_row,
-        std::string_view shared_binary_value,
-        WriteBuffer & ostr)>;
-
-    virtual void serializeTextJSONWithValueCallback(
-        const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
-        const PathValueJSONSerializer & /*value_serializer*/) const
-    {
-        serializeTextJSON(column, row_num, ostr, settings);
-    }
-
     virtual void deserializeObject(IColumn & column, std::string_view object, const FormatSettings & settings) const = 0;
 
     static void restoreColumnObject(ColumnObject & column_object, size_t prev_size);

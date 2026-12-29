@@ -5,9 +5,10 @@
 select toTypeName(CAST('{}' as JSON(DEFAULT PATH TYPE Int64)));
 select toTypeName(CAST('{}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String, d UInt32)));
 
--- DEFAULT PATH TYPE rejects Nothing, Nullable(Nothing), Dynamic, Variant, JSON/Object, AggregateFunction,
--- SimpleAggregateFunction, empty Tuple(), Map and named Tuple; a duplicated DEFAULT PATH TYPE argument is also rejected.
--- Nullable(X), LowCardinality(Nullable(X)) and non-empty unnamed Tuple are allowed.
+-- DEFAULT PATH TYPE rejects unsupported types (including Nothing, Dynamic, Variant, JSON/Object,
+-- AggregateFunction, SimpleAggregateFunction, Map, named/empty Tuple, Decimal, DateTime, DateTime64,
+-- Time, Time64, wide integers > 64-bit, BFloat16); a duplicated DEFAULT PATH TYPE argument is also rejected.
+-- Basic scalars, Nullable(X), LowCardinality(Nullable(X)), Array, and non-empty unnamed Tuple are allowed.
 create table bad1 (j JSON(DEFAULT PATH TYPE String, DEFAULT PATH TYPE Int64)) engine=Memory; -- {serverError BAD_ARGUMENTS}
 create table bad2 (j JSON(DEFAULT PATH TYPE Nullable(Nothing))) engine=Memory; -- {serverError BAD_ARGUMENTS}
 create table bad3 (j JSON(DEFAULT PATH TYPE Dynamic)) engine=Memory; -- {serverError BAD_ARGUMENTS}
@@ -20,11 +21,21 @@ create table bad9 (j JSON(DEFAULT PATH TYPE Tuple())) engine=Memory; -- {serverE
 create table bad10 (j JSON(DEFAULT PATH TYPE Array(Tuple()))) engine=Memory; -- {serverError BAD_ARGUMENTS}
 create table bad11 (j JSON(DEFAULT PATH TYPE AggregateFunction(sum, UInt64))) engine=Memory; -- {serverError BAD_ARGUMENTS}
 create table bad12 (j JSON(DEFAULT PATH TYPE SimpleAggregateFunction(sum, UInt64))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad13 (j JSON(DEFAULT PATH TYPE Decimal(20, 2))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad14 (j JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad15 (j JSON(DEFAULT PATH TYPE DateTime64(3, 'UTC'))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad16 (j JSON(DEFAULT PATH TYPE Int128)) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad17 (j JSON(DEFAULT PATH TYPE UInt256)) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad18 (j JSON(DEFAULT PATH TYPE BFloat16)) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad19 (j JSON(DEFAULT PATH TYPE Array(Decimal(10, 2)))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad20 (j JSON(DEFAULT PATH TYPE Array(Map(String, Int64)))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad21 (j JSON(DEFAULT PATH TYPE Array(Tuple(x Int64)))) engine=Memory; -- {serverError BAD_ARGUMENTS}
+create table bad22 (j JSON(DEFAULT PATH TYPE Nullable(DateTime('UTC')))) engine=Memory; -- {serverError BAD_ARGUMENTS}
 select CAST('{}' AS JSON(DEFAULT PATH TYPE Nothing)); -- {serverError BAD_ARGUMENTS}
--- Nested Nullable, LowCardinality and parametric types are fine.
+-- Nested Nullable, LowCardinality and basic scalar types are fine.
 select j, toTypeName(j.a) from (select CAST('{"a":[1,null]}' AS JSON(DEFAULT PATH TYPE Array(Nullable(UInt32)))) as j);
 select j, toTypeName(j.a) from (select CAST('{"a":"x"}' AS JSON(DEFAULT PATH TYPE LowCardinality(String))) as j);
-select j, j.a, toTypeName(j.a) from (select CAST('{"a":"2020-01-02 03:04:05"}' AS JSON(DEFAULT PATH TYPE DateTime('UTC'))) as j);
+select j, j.a, toTypeName(j.a) from (select CAST('{"a":"2020-01-02"}' AS JSON(DEFAULT PATH TYPE Date32)) as j);
 
 -- A typed path literally named `default` is still a typed path, not the modifier.
 select j, j.default, toTypeName(j), toTypeName(j.default), toTypeName(j.x) from (select CAST('{"default":7,"x":8}' AS JSON(default UInt8)) as j);
@@ -198,10 +209,10 @@ drop table test_combined;
 -- The combined subcolumn keeps T exactly (not a JSON-inferred type).
 select toString(j.@b), dynamicType(j.@b) from (select CAST('{"b":[1,2]}' AS JSON(DEFAULT PATH TYPE Array(Int64))) as j);
 select j.@b, dynamicType(j.@b) from (select CAST('{"b":18446744073709551615}' AS JSON(DEFAULT PATH TYPE UInt64)) as j);
-select j.@b, dynamicType(j.@b) from (select CAST('{"b":"2020-01-02 03:04:05"}' AS JSON(DEFAULT PATH TYPE DateTime('UTC'))) as j);
+select j.@b, dynamicType(j.@b) from (select CAST('{"b":"2020-01-02"}' AS JSON(DEFAULT PATH TYPE Date32)) as j);
 drop table if exists test_combined_type;
-create table test_combined_type (a JSON(DEFAULT PATH TYPE Array(Int64)), u JSON(DEFAULT PATH TYPE UInt64), d JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=Memory;
-insert into test_combined_type values ('{"b":[1,2]}', '{"b":18446744073709551615}', '{"b":"2020-01-02 03:04:05"}');
+create table test_combined_type (a JSON(DEFAULT PATH TYPE Array(Int64)), u JSON(DEFAULT PATH TYPE UInt64), d JSON(DEFAULT PATH TYPE Date32)) engine=Memory;
+insert into test_combined_type values ('{"b":[1,2]}', '{"b":18446744073709551615}', '{"b":"2020-01-02"}');
 select toString(a.@b), dynamicType(a.@b), u.@b, dynamicType(u.@b), d.@b, dynamicType(d.@b) from test_combined_type;
 drop table test_combined_type;
 
@@ -376,12 +387,6 @@ create table test_tuple_dpt (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH
 insert into test_tuple_dpt values (1, '{"a":[1,"x"]}'), (2, '{"a":[null,"y"]}'), (3, '{}');
 select id, j.a, j.a.:`Tuple(Nullable(Int64), String)`.1, j.a.:`Tuple(Nullable(Int64), String)`.`1`.null from test_tuple_dpt order by id;
 drop table test_tuple_dpt;
--- Adding SKIP or changing max_dynamic_paths must preserve full Decimal precision.
-select j.a, x.a, y.a, j.a = x.a, j.a = y.a from (select CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as j, CAST(j as JSON(DEFAULT PATH TYPE Decimal(20, 2), SKIP ignored)) as x, CAST(j as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(20, 2))) as y);
--- DateTime / DateTime64 CAST must preserve exact UTC instant across timezones, DST fall-back, and user date_time format settings.
-select j.a = x.a from (select CAST('{"a":"2024-05-06 01:02:03"}' as JSON(DEFAULT PATH TYPE DateTime('UTC'))) as j, CAST(j as JSON(DEFAULT PATH TYPE DateTime('UTC'), SKIP ignored)) as x) settings date_time_output_format = 'iso', date_time_input_format = 'basic';
-select toUnixTimestamp(j.a) = toUnixTimestamp(x.a), toTypeName(x.a) from (select CAST('{"a":"2024-05-06 00:00:00"}' as JSON(DEFAULT PATH TYPE DateTime('UTC'))) as j, CAST(j as JSON(DEFAULT PATH TYPE DateTime('Asia/Shanghai'))) as x);
-select toUnixTimestamp(j.a) = toUnixTimestamp(x.a) from (select CAST('{"a":1699164000}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as j, CAST(j as JSON(DEFAULT PATH TYPE DateTime('America/New_York'), SKIP ignored)) as x);
 -- LowCardinality(Nullable(String)) Compact part advanced shared data with empty granule (no extra DictionaryKeysPrefix mark).
 drop table if exists test_dpt_lc_empty_granule;
 create table test_dpt_lc_empty_granule (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE LowCardinality(Nullable(String)))) engine = MergeTree order by id settings index_granularity = 2, object_shared_data_serialization_version = 'advanced', object_shared_data_serialization_version_for_zero_level_parts = 'map', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
@@ -412,13 +417,19 @@ select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":173061
 -- Same-default-path-type placement cast for Nullable and non-trivial Enum defaults.
 select CAST(j as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Nullable(Int64))), CAST(j as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Nullable(Int64))) from (select CAST(s as JSON(max_dynamic_paths=10, DEFAULT PATH TYPE Nullable(Int64))) as j from values('s String', ('{"a":1}'), ('{"b":2}'), ('{"a":0,"b":3}'), ('{}')));
 select CAST(j as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Enum8('x'=1, 'y'=2))) from (select CAST(s as JSON(max_dynamic_paths=10, DEFAULT PATH TYPE Enum8('x'=1, 'y'=2))) as j from values('s String', ('{"a":"y"}'), ('{"b":"y"}'), ('{"a":"x","b":"x"}')));
--- Removing DEFAULT PATH TYPE must preserve explicit DateTime instants and Decimal precision, and plain JSON inference matches upstream.
+-- Removing or adding DEFAULT PATH TYPE preserves explicit DateTime instants and Decimal precision (including Decimal128/38, Nullable(JSON), and accurateCastOrNull),
+-- while non-preserved DateTime -> String sibling conversions keep Simple formatting.
 select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE String, a DateTime('America/New_York'))) as j, CAST(j as JSON(a DateTime('America/New_York'))) as x);
 select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE String, a DateTime('UTC'))) as j, CAST(j as JSON(a DateTime('Asia/Shanghai'))) as x);
-select toUnixTimestamp(CAST(x.a as DateTime('UTC'))) from (select CAST(CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as JSON) as x);
-select x.a from (select CAST(CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as JSON) as x) settings input_format_try_infer_datetimes = 0;
+select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":1730615400}' as JSON(a DateTime('America/New_York'))) as j, CAST(j as JSON(DEFAULT PATH TYPE String, a DateTime('America/New_York'))) as x);
 select j.a, x.a, j.a = x.a from (select CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE String, a Decimal(20, 2))) as j, CAST(j as JSON(a Decimal(20, 2))) as x);
-select CAST(CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as JSON(DEFAULT PATH TYPE String)).a;
+select j.a, x.a, j.a = x.a from (select CAST('{"a":"999999999999999999999999999999999999.99"}' as JSON(DEFAULT PATH TYPE String, a Decimal(38, 2))) as j, CAST(j as JSON(DEFAULT PATH TYPE String, a Decimal(38, 2), SKIP ignored)) as x);
+select toUnixTimestamp(accurateCastOrNull(CAST('{"a":1730615400,"b":"42"}' as JSON(DEFAULT PATH TYPE String, a DateTime('America/New_York'))), 'JSON(DEFAULT PATH TYPE Int64, a DateTime(\'America/New_York\'))').a), accurateCastOrNull(CAST('{"a":1730615400,"b":"bad"}' as JSON(DEFAULT PATH TYPE String, a DateTime('America/New_York'))), 'JSON(DEFAULT PATH TYPE Int64, a DateTime(\'America/New_York\'))') is null;
+select j.a, j.b from (select CAST(CAST('{"a":"2020-01-01 08:00:00","b":"2020-01-01 08:00:00"}' as JSON(a DateTime('Asia/Shanghai'), b DateTime('Asia/Shanghai'))) as JSON(a DateTime('Asia/Shanghai'), DEFAULT PATH TYPE String)) as j);
+select j is null, toUnixTimestamp(j.a) from (select CAST(if(number = 0, NULL, CAST('{"a":1730615400,"b":"x"}' as JSON(DEFAULT PATH TYPE String, a DateTime('UTC')))) as Nullable(JSON(DEFAULT PATH TYPE String, a DateTime('Asia/Shanghai')))) as j from numbers(2));
+select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE String, a Nullable(DateTime('UTC')))) as j, CAST(j as JSON(DEFAULT PATH TYPE String, a DateTime('Asia/Shanghai'))) as x);
+select toUnixTimestamp(j.a), toUnixTimestamp(x.a) from (select CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE String, a Nullable(DateTime('UTC')))) as j, CAST(j as JSON(DEFAULT PATH TYPE String, a DateTime('Asia/Shanghai'))) as x) settings input_format_null_as_default = 0, type_json_skip_null_typed_paths = 0;
+select arrayMap(t -> toUnixTimestamp(t), x.a) from (select CAST(CAST('{"a":[1730615400]}' as JSON(DEFAULT PATH TYPE String, a Array(Nullable(DateTime('UTC'))))) as JSON(DEFAULT PATH TYPE String, a Array(DateTime('Asia/Shanghai')))) as x);
 -- Flattened duplicate paths where the first occurrence is default(T) or skipped invalid must behave identically across max_dynamic_paths=0 and 1.
 select CAST('{"a.b":0,"a":{"b":1}}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) settings type_json_skip_duplicated_paths = 1;
 select CAST('{"a.b":0,"a":{"b":1}}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) settings type_json_skip_duplicated_paths = 1;
@@ -427,81 +438,68 @@ select CAST('{"a.b":0,"c":7,"a":{"b":1}}' as JSON(max_dynamic_paths=1, DEFAULT P
 select CAST('{"a.b":"bad","a":{"b":1}}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) settings type_json_skip_duplicated_paths = 1, type_json_skip_invalid_typed_paths = 1;
 select CAST('{"a.b":"bad","a":{"b":1}}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) settings type_json_skip_duplicated_paths = 0, type_json_skip_invalid_typed_paths = 1; -- { serverError INCORRECT_DATA }
 select CAST(s as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) from values('s String', ('{"a.b":5}'), ('{"a.b":"bad","a":{"b":1}}')) settings type_json_skip_duplicated_paths = 1, type_json_skip_invalid_typed_paths = 1;
--- Direct same-default-path-type conversion promotes shared paths when max_dynamic_paths increases or SKIP frees a slot (matching format+parse).
+-- Same-default-path-type conversion promotes shared paths when max_dynamic_paths increases or SKIP frees a slot.
 select toString(x), JSONDynamicPaths(x), JSONSharedDataPaths(x) from (select CAST(CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt64)) as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)) as x);
 select toString(x), JSONDynamicPaths(x), JSONSharedDataPaths(x) from (select CAST(CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)) as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64, SKIP a)) as x);
--- VALUES expression evaluation without template deduction must delegate JSON conversions to column cast (preserving source path types, SKIP, and skip_invalid_typed_paths).
-drop table if exists test_values_dt;
-create table test_values_dt (j JSON(a DateTime('UTC'))) engine=Memory;
-insert into test_values_dt settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"1970-01-02"}' as JSON(a Date32)));
-select j from test_values_dt;
-drop table test_values_dt;
-drop table if exists test_values_dpt_skip;
-create table test_values_dpt_skip (j JSON(DEFAULT PATH TYPE Int64, SKIP a)) engine=Memory;
-insert into test_values_dpt_skip settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"bad","b":1}' as JSON));
-select j from test_values_dpt_skip;
-drop table test_values_dpt_skip;
-drop table if exists test_values_dpt_skip_invalid;
-create table test_values_dpt_skip_invalid (j JSON(DEFAULT PATH TYPE Int64)) engine=Memory;
-insert into test_values_dpt_skip_invalid settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0, type_json_skip_invalid_typed_paths=1 values (CAST('{"a":"bad","b":2}' as JSON));
-select j from test_values_dpt_skip_invalid;
-drop table test_values_dpt_skip_invalid;
-drop table if exists test_values_dpt_cast;
-create table test_values_dpt_cast (j JSON(DEFAULT PATH TYPE String)) engine=Memory;
-insert into test_values_dpt_cast settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":1}' as JSON));
-select j from test_values_dpt_cast;
-drop table test_values_dpt_cast;
 -- Subcolumn reads of non-Nullable DEFAULT PATH TYPE with string_serialization_version = 'with_size_stream' and nested version propagation.
 drop table if exists test_dpt_with_size_stream;
 create table test_dpt_with_size_stream (id UInt64, js JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), jt JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Tuple(Nullable(Int64), String))) engine=MergeTree order by id settings min_bytes_for_wide_part=0, string_serialization_version='with_size_stream', propagate_types_serialization_versions_to_nested_types=1, object_shared_data_buckets_for_wide_part=1, object_shared_data_buckets_for_compact_part=1;
 insert into test_dpt_with_size_stream values (1, '{"a":"hello","b":"world"}', '{"a":[1,"x"],"b":[2,"y"]}'), (2, '{}', '{}');
 select id, js.a, js.b, jt.a, jt.b from test_dpt_with_size_stream order by id;
 drop table test_dpt_with_size_stream;
--- values() table function must apply schema-aware JSON conversion (coercion, range checking, Bool normalization, SKIP, skip_invalid_typed_paths, and nested containers) across both dynamic and shared paths.
-select j, j.a, j.b from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String)', CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1)));
-select j, j.a, j.b from values('j JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String)', CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1)));
-select j from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)', CAST('{"a":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
-select j from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)', CAST('{"a":1,"b":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
-select j from values('j JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt8)', CAST('{"a":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
-select j, j.a, j.b, CAST(j.a as UInt8), CAST(j.b as UInt8) from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)', CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)));
-select j, j.a, j.b, CAST(j.a as UInt8), CAST(j.b as UInt8) from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)', CAST('{"a":2,"b":0}' as JSON(max_dynamic_paths=1)));
-select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP a)', CAST('{"a":"bad","b":1}' as JSON));
-select j from values('j JSON(DEFAULT PATH TYPE Int64)', CAST('{"a":"bad","b":2}' as JSON)) settings type_json_skip_invalid_typed_paths = 1;
-select j from values('j JSON(a DateTime(\'UTC\'))', CAST('{"a":"1970-01-02"}' as JSON(a Date32)));
-select id, j from values('id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String)', (1, CAST('{"a":1,"b":2}' as JSON)));
-select arr from values('arr Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', [CAST('{"a":1,"b":2}' as JSON)]);
-select arr from values('arr Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))', [CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))]); -- { serverError INCORRECT_DATA }
+-- values() and VALUES expression evaluation: JSON string literals and same-schema JSON(DEFAULT PATH TYPE ...) values work,
+-- while cross-schema implicit Object conversions involving DEFAULT PATH TYPE fail closed with TYPE_MISMATCH (use explicit CAST).
+select j, j.a, j.b from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)', '{"a":1,"b":2}');
+select j, j.a, j.b from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)', CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)));
+select j, toUInt8(j.a) from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)', CAST('{"a":true}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)));
+select arr from values('arr Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))', [CAST('{"a":true}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))]);
+select v, variantType(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), String)', 'hello', CAST('{"a":true}' as JSON(DEFAULT PATH TYPE Bool)));
+select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'^a$\')', '{"a":{"b":1},"c":2}');
+select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', '{"a":{"b":1},"ab":2}') settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
+select j from values('j JSON(DEFAULT PATH TYPE Int64)', CAST('{"a":1}' as JSON)); -- { serverError TYPE_MISMATCH }
+select j from values('j JSON(DEFAULT PATH TYPE Bool)', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))); -- { serverError TYPE_MISMATCH }
+select j from values('j JSON(DEFAULT PATH TYPE UInt8)', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))); -- { serverError TYPE_MISMATCH }
 select j from values('j JSON(DEFAULT PATH TYPE UInt8)', 1); -- { serverError TYPE_MISMATCH }
-select j from values('j JSON(DEFAULT PATH TYPE String)', CAST(CAST('{"a":1}' as JSON) as Dynamic));
-select j from values('j JSON(DEFAULT PATH TYPE UInt8)', CAST(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)) as Dynamic)); -- { serverError INCORRECT_DATA }
-select v from values('v Variant(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), UInt8)', CAST('{"a":1,"b":2}' as JSON), 5);
-select v from values('v Variant(JSON(DEFAULT PATH TYPE UInt8), UInt8)', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))); -- { serverError TYPE_MISMATCH }
-select m from values('m Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', map('k', CAST('{"a":1,"b":2}' as JSON)));
-select m from values('m Map(String, JSON(DEFAULT PATH TYPE UInt8))', map('k', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))); -- { serverError INCORRECT_DATA }
-select t from values('t Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', (1, CAST('{"a":1,"b":2}' as JSON)));
--- Variant containing nested JSON containers must apply schema-aware conversion and Bool normalization.
-select arrayMap(x -> (toUInt8(x.a), toUInt8(x.b)), variantElement(v, 'Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')) from values('v Variant(Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', [CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))]);
-select toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))'), 2).a), toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))'), 2).b) from values('v Variant(Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', (1, CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))));
-select toUInt8(variantElement(v, 'Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')['k'].a), toUInt8(variantElement(v, 'Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')['k'].b) from values('v Variant(Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', map('k', CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))));
-select v from values('v Variant(Array(JSON(DEFAULT PATH TYPE UInt8)), UInt8)', [CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))]); -- { serverError TYPE_MISMATCH }
-select variantType(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE UInt8)), Array(JSON(DEFAULT PATH TYPE UInt64)))', [CAST('{"a":1}' as JSON(DEFAULT PATH TYPE UInt64))]) settings allow_suspicious_variant_types = 1;
-select v, variantType(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), String)', 'hello', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8)));
--- Dynamic target preserves JSON(DEFAULT PATH TYPE ...) schema.
-select d, dynamicType(d) from values('d Dynamic', CAST('{"a":true}' as JSON(DEFAULT PATH TYPE Bool)));
--- INSERT VALUES with expression template deduction disabled preserves dynamic-path types (e.g. Date32) and Variant(Array(JSON)) Bool normalization.
-drop table if exists test_dpt_values_dyn;
-create table test_dpt_values_dyn (j JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=Memory;
-insert into test_dpt_values_dyn settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST(CAST('{"a":"2024-01-01"}' as JSON(a Date32)) as JSON));
-select j from test_dpt_values_dyn;
-drop table test_dpt_values_dyn;
-drop table if exists test_dpt_values_var;
-create table test_dpt_values_var (v Variant(Array(JSON(DEFAULT PATH TYPE Bool)), UInt8)) engine=Memory;
-insert into test_dpt_values_var settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values ([CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))]);
-select arrayMap(x -> toUInt8(x.a), variantElement(v, 'Array(JSON(DEFAULT PATH TYPE Bool))')) from test_dpt_values_var;
-drop table test_dpt_values_var;
--- Field-only callers such as groupArrayInsertAt reject out-of-range DEFAULT PATH TYPE values.
-select groupArrayInsertAt(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))(CAST('{"a":1}' as JSON(DEFAULT PATH TYPE UInt8)), 1); -- { serverError CANNOT_CONVERT_TYPE }
--- replaceNestedTypesInPair preserves DEFAULT PATH TYPE across JOIN bool-key normalization and UNION ALL timezone adoption.
+select j from values('j JSON', CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))); -- { serverError TYPE_MISMATCH }
+select d from values('d Dynamic', CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))); -- { serverError TYPE_MISMATCH }
+select arr from values('arr Array(JSON(DEFAULT PATH TYPE Int64))', [CAST('{"a":1}' as JSON)]); -- { serverError TYPE_MISMATCH }
+select v from values('v Variant(JSON(DEFAULT PATH TYPE Bool), UInt8)', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))); -- { serverError TYPE_MISMATCH }
+select v from values('v Variant(JSON, UInt8)', CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))); -- { serverError TYPE_MISMATCH }
+select CAST('{"a":1}' as JSON(DEFAULT PATH TYPE Int64)) IN (CAST('{"a":1}' as JSON)); -- { serverError TYPE_MISMATCH }
+select CAST('{"a":"2024-01-01"}' as JSON) IN (CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))); -- { serverError TYPE_MISMATCH }
+select [CAST('{"a":"2024-01-01"}' as JSON)] IN ([CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))]); -- { serverError TYPE_MISMATCH }
+select d from values('d Dynamic', [CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))]); -- { serverError TYPE_MISMATCH }
+select a from values('a Array(JSON)', [CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Variant(JSON(DEFAULT PATH TYPE Date), String))]); -- { serverError TYPE_MISMATCH }
+select v from values('v Variant(Array(JSON(DEFAULT PATH TYPE Bool)), String)', [CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))]); -- { serverError TYPE_MISMATCH }
+select v from values('v Variant(JSON, String)', CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date))); -- { serverError TYPE_MISMATCH }
+select a from values('a Array(JSON)', [CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Dynamic)]); -- { serverError TYPE_MISMATCH }
+select a from values('a Array(JSON)', [CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Dynamic(max_types=0))]); -- { serverError TYPE_MISMATCH }
+select [CAST('{"a":"2024-01-01"}' as JSON)] IN ([CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Variant(JSON(DEFAULT PATH TYPE Date), String))]); -- { serverError TYPE_MISMATCH }
+select v, variantType(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE Bool)), String)', [CAST('{"a":true}' as JSON(DEFAULT PATH TYPE Bool))]);
+select groupArrayInsertAt(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))(CAST('{"a":1}' as JSON(DEFAULT PATH TYPE UInt8)), 1); -- { serverError TYPE_MISMATCH }
+select groupArrayInsertAt('{"a":{"b":1},"c":2}')(CAST('{"c":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
+-- INSERT VALUES: default template deduction runs CAST, while disabled template deduction accepts JSON strings/same schema and fails closed on cross-schema Object.
+drop table if exists test_dpt_values_insert;
+create table test_dpt_values_insert (j JSON(DEFAULT PATH TYPE String)) engine=Memory;
+insert into test_dpt_values_insert values (CAST('{"a":1}' as JSON));
+insert into test_dpt_values_insert settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (concat('{"b":', '2}')), (CAST('{"c":"3"}' as JSON(DEFAULT PATH TYPE String)));
+insert into test_dpt_values_insert settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"d":4}' as JSON)); -- { error TYPE_MISMATCH }
+select j from test_dpt_values_insert order by toString(j);
+drop table test_dpt_values_insert;
+drop table if exists test_dpt_values_plain_dyn;
+create table test_dpt_values_plain_dyn (j JSON) engine=Memory;
+insert into test_dpt_values_plain_dyn settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Dynamic)); -- { error TYPE_MISMATCH }
+drop table test_dpt_values_plain_dyn;
+drop table if exists test_dpt_values_arr_dyn;
+create table test_dpt_values_arr_dyn (a Array(JSON)) engine=Memory;
+insert into test_dpt_values_arr_dyn settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values ([CAST(CAST('{"a":"2024-01-01"}' as JSON(DEFAULT PATH TYPE Date)) as Dynamic)]); -- { error TYPE_MISMATCH }
+drop table test_dpt_values_arr_dyn;
+drop table if exists test_dpt_values_nullable;
+create table test_dpt_values_nullable (j Nullable(JSON(DEFAULT PATH TYPE Int64))) engine=Memory;
+insert into test_dpt_values_nullable settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (NULL), (CAST(NULL as Nullable(String)));
+select j, j is null from test_dpt_values_nullable;
+drop table test_dpt_values_nullable;
+-- replaceNestedTypesInPair preserves DEFAULT PATH TYPE across JOIN bool-key normalization.
 drop table if exists test_dpt_join_bool1;
 drop table if exists test_dpt_join_bool2;
 create table test_dpt_join_bool1 (j JSON(a Bool, DEFAULT PATH TYPE UInt8)) engine=Memory;
@@ -511,79 +509,6 @@ insert into test_dpt_join_bool2 values ('{"a":1,"b":1}'), ('{"a":2,"b":1}');
 select l.j, r.j from test_dpt_join_bool1 as l join test_dpt_join_bool2 as r on l.j = r.j;
 drop table test_dpt_join_bool1;
 drop table test_dpt_join_bool2;
--- Variant with String sorting before Tuple(..., JSON) must pick Tuple(..., JSON), and non-Object scalar into Variant(JSON, String, UInt64) must pick UInt64.
-select variantType(v), toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool))'), 2).a) from values('v Variant(String, Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool)))', (1, CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))));
-select v, variantType(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), String, UInt64)', toUInt16(5));
--- Non-Object INSERT VALUES preserves Bool literal tags into String columns.
-drop table if exists test_dpt_values_bool_str;
-create table test_dpt_values_bool_str (s String) engine=Memory;
-insert into test_dpt_values_bool_str settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (true), (false);
-select s from test_dpt_values_bool_str order by s;
-drop table test_dpt_values_bool_str;
--- SKIP REGEXP honors type_json_use_partial_match_to_skip_paths_by_regexp = 0 in values() and anchors in Field-only callers.
-select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64))) settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
-select groupArrayInsertAt(CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64)))(CAST('{"a":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
--- Variant selection prefers lossless JSON alternatives (direct, nested in Array, and shared data) instead of rounding integers to Float64 or clamping 2 to Bool.
-select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Float64), JSON(DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64))) settings allow_suspicious_variant_types = 1;
-select variantType(v), toString(v) from values('v Variant(JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Float64), JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64))) settings allow_suspicious_variant_types = 1;
-select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Float64), JSON(DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(max_dynamic_paths=0))) settings allow_suspicious_variant_types = 1;
-select variantType(v), toString(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE Float64)), Array(JSON(DEFAULT PATH TYPE UInt64)))', [CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64))]) settings allow_suspicious_variant_types = 1;
-select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), JSON(DEFAULT PATH TYPE UInt16))', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))) settings allow_suspicious_variant_types = 1;
-select j from values('j JSON(DEFAULT PATH TYPE Float64)', CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64)));
--- Strict Variant selection rejects precision-losing plain JSON inference (e.g. Decimal -> Float64) in favor of an exact Decimal alternative, including INSERT VALUES without template deduction and shared data paths.
-drop table if exists test_dpt_values_var_dec;
-create table test_dpt_values_var_dec (v Variant(JSON, JSON(DEFAULT PATH TYPE Decimal(21, 2)))) engine=Memory settings allow_suspicious_variant_types = 1;
-insert into test_dpt_values_var_dec settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))));
-select variantType(v), toString(v) from test_dpt_values_var_dec;
-drop table test_dpt_values_var_dec;
-drop table if exists test_dpt_values_var_dec_shared;
-create table test_dpt_values_var_dec_shared (v Variant(JSON(max_dynamic_paths=0), JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(21, 2)))) engine=Memory settings allow_suspicious_variant_types = 1;
-insert into test_dpt_values_var_dec_shared settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"12345678901234567.89"}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(20, 2))));
-select variantType(v), toString(v) from test_dpt_values_var_dec_shared;
-drop table test_dpt_values_var_dec_shared;
-select variantType(v), toString(v) from values('v Variant(JSON, UInt8)', CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))));
--- Ordinary Variant alternatives (such as String in Variant(String, UInt8)) stay reachable for JSON and Array(JSON) sources.
-select variantType(v) from values('v Variant(String, UInt8)', CAST('{"a":1}' as JSON));
-select variantType(v) from values('v Variant(String, UInt8)', [CAST('{"a":1}' as JSON)]);
--- Nested DEFAULT PATH TYPE Decimal widening preserves exact precision in CAST (direct nested JSON and Array(JSON)).
-select j.a.b, x.a.b, j.a.b = x.a.b from (select CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as j, CAST(j as JSON(a JSON(DEFAULT PATH TYPE Decimal(21, 2)))) as x);
-select j.a[1].b, x.a[1].b, j.a[1].b = x.a[1].b from (select CAST('{"a":[{"b":"12345678901234567.89"}]}' as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(20, 2))))) as j, CAST(j as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(21, 2))))) as x);
--- Unrelated nested DEFAULT PATH TYPE String does not perturb top-level Dynamic Decimal inference or DateTime instant preservation.
-select dynamicType(CAST(CAST('{"b":"12.34"}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as JSON(x JSON(DEFAULT PATH TYPE String))).b);
-select toUnixTimestamp(CAST(CAST('{"t":"2024-01-01 00:00:00"}' as JSON(DEFAULT PATH TYPE DateTime('Asia/Tokyo'))) as JSON(x JSON(DEFAULT PATH TYPE String))).t::DateTime('UTC')) = toUnixTimestamp(CAST('2024-01-01 00:00:00' as DateTime('Asia/Tokyo')));
--- Strict Variant selection validates flattened descendants of nested JSON paths and selects the exact alternative in INSERT VALUES without template deduction.
-drop table if exists test_dpt_values_var_nested_dec;
-create table test_dpt_values_var_nested_dec (v Variant(JSON, JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE Decimal(20, 2))))) engine=Memory settings allow_suspicious_variant_types = 1;
-insert into test_dpt_values_var_nested_dec settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))));
-select variantType(v), toString(v) from test_dpt_values_var_nested_dec;
-drop table test_dpt_values_var_nested_dec;
--- values() parses a plain JSON string value into a DEFAULT PATH TYPE DateTime instead of reading it as a number.
-select j from values('j JSON(DEFAULT PATH TYPE DateTime(\'UTC\'))', CAST('{"a":"2024-01-01"}' as JSON));
--- Variant selection honors SKIP and typed paths of JSON alternatives.
-select variantType(v), toString(v) from values('v Variant(JSON(SKIP a), JSON(a UInt8))', CAST('{"a":0}' as JSON(a UInt16))) settings allow_suspicious_variant_types = 1;
--- INSERT VALUES without template deduction: a typed NULL into Nullable(JSON(DEFAULT PATH TYPE ...)) is NULL.
-drop table if exists test_dpt_values_nullable;
-create table test_dpt_values_nullable (j Nullable(JSON(DEFAULT PATH TYPE Int64))) engine=Memory;
-insert into test_dpt_values_nullable settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST(NULL as Nullable(Int32)));
-select j, j is null from test_dpt_values_nullable;
-drop table test_dpt_values_nullable;
--- INSERT VALUES without template deduction: String expressions stay String in Variant(String, JSON) and in a Variant
--- inside a type with dynamic structure (no `cast_string_to_variant_use_inference`).
-drop table if exists test_dpt_values_var_str;
-create table test_dpt_values_var_str (v Variant(String, JSON)) engine=Memory;
-insert into test_dpt_values_var_str settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (concat('{', '"a":1}')), (concat('NU', 'LL'));
-select v, variantType(v) from test_dpt_values_var_str order by toString(v);
-drop table test_dpt_values_var_str;
-drop table if exists test_dpt_values_tuple_var_str;
-create table test_dpt_values_tuple_var_str (t Tuple(Variant(String, UInt64), Dynamic)) engine=Memory;
-insert into test_dpt_values_tuple_var_str settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (tuple(concat('1', ''), 2));
-select t, variantType(t.1), dynamicType(t.2) from test_dpt_values_tuple_var_str;
-drop table test_dpt_values_tuple_var_str;
--- INSERT VALUES without template deduction: a Bool literal is still rejected for the Date element of Tuple(Date, Dynamic).
-drop table if exists test_dpt_values_tuple_bool;
-create table test_dpt_values_tuple_bool (t Tuple(Date, Dynamic)) engine=Memory;
-insert into test_dpt_values_tuple_bool settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values ((true, 1)); -- { error TYPE_MISMATCH }
-drop table test_dpt_values_tuple_bool;
 -- Parquet variant: reading into a top-level JSON with DEFAULT PATH TYPE is not supported yet, while nested ones are
 -- decoded as plain JSON and cast, so their values are validated.
 insert into function file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet') select '{"a":{"b":1}}'::JSON::Dynamic as v1, '{"a":{"b":"str"}}'::JSON::Dynamic as v2 settings engine_file_truncate_on_insert = 1, output_format_parquet_use_custom_encoder = 1;
@@ -591,30 +516,6 @@ select v1 from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parque
 select v1, toTypeName(v1.a.b) from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet', 'v1 JSON(a JSON(DEFAULT PATH TYPE Int64))') settings input_format_parquet_use_native_reader_v3 = 1;
 select v2 from file(concat(currentDatabase(), '_05338_variant.parquet'), 'Parquet', 'v2 JSON(a JSON(DEFAULT PATH TYPE Int64))') settings input_format_parquet_use_native_reader_v3 = 1; -- { serverError INCORRECT_DATA }
 -- Type hints on DEFAULT PATH TYPE resolve aliases and whitespace-equivalent spellings, preserving nested subcolumns.
-select j.a.:`Decimal(10,2)`, toTypeName(j.a.:`Decimal(10,2)`) from (select CAST('{"a":1.25}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as j);
 select j.a.:`INTEGER`, j.a.:`Nullable(INTEGER)`, toTypeName(j.a.:`INTEGER`) from (select CAST('{"a":42}' as JSON(DEFAULT PATH TYPE Int32)) as j);
 select j.a.:`Tuple(Int64,String)`, j.a.:`Tuple(Int64,String)`.1, j.a.:`Tuple(Int64,String)`.2 from (select CAST('{"a":[7,"ok"]}' as JSON(DEFAULT PATH TYPE Tuple(Int64, String))) as j);
--- DataTypeObject::shouldSkipPath matches ancestor prefixes of SKIP REGEXP just like the parser and CAST.
-select groupArrayInsertAt(CAST('{"a":{"b":1},"c":2}' as JSON))(CAST('{"c":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
-select groupArrayInsertAt(CAST('{"a":{"b":"bad"},"c":2}' as JSON))(CAST('{"c":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
-select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', CAST('{"a":{"b":1},"ab":2}' as JSON)) settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
--- Per-path round-trip formatting: DateTime -> String stays Simple even when a sibling typed path is DateTime,
--- Decimal -> Dynamic stays Float64 even when a sibling typed path is Decimal, and nested/Array/Dynamic/Tuple cases preserve precision & instants.
-select j.a, j.b from (select CAST(CAST('{"a":"2020-01-01 08:00:00","b":"2020-01-01 08:00:00"}' as JSON(a DateTime('Asia/Shanghai'), b DateTime('Asia/Shanghai'))) as JSON(a DateTime('Asia/Shanghai'), DEFAULT PATH TYPE String)) as j);
-select j.a, dynamicType(j.b), j.b from (select CAST(CAST('{"a":"12345678901234567.89","b":"2.5"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as JSON(a Decimal(20, 2))) as j);
-select CAST(CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as JSON(`a.b` Decimal(20, 2))).a.b;
-select CAST(CAST('{"a":["12345678901234567.89"]}' as JSON(DEFAULT PATH TYPE Array(Decimal(20, 2)))) as JSON(DEFAULT PATH TYPE Array(String))).a;
-select toUnixTimestamp(CAST(CAST('{"a":1730615400}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as JSON(a Dynamic)).a::DateTime('UTC'));
-select toUnixTimestamp(CAST(CAST('{"a":{"b":"2024-01-01 00:00:00"}}' as JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE DateTime('Asia/Tokyo')))) as JSON(a JSON)).a.b::DateTime('UTC')) = toUnixTimestamp(CAST('2024-01-01 00:00:00' as DateTime('Asia/Tokyo')));
-select CAST(CAST(tuple(toDecimal128('12345678901234567.89', 2)) as Tuple(a Decimal(20, 2))) as JSON(DEFAULT PATH TYPE String)).a;
--- Recursive destination-aware formatting preserves per-leaf target types across nested JSON, Tuple, Map, Array(JSON), and Variant(Float64, String).
-select j.a.b, dynamicType(j.a.c), j.a.c from (select CAST(CAST('{"a":{"b":"12345678901234567.89","c":"2.5"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as JSON(`a.b` Decimal(20, 2))) as j);
-select j.a.b, j.a.c from (select CAST(CAST('{"a":{"b":"2020-01-01 08:00:00","c":"2020-01-01 08:00:00"}}' as JSON(a JSON(b DateTime('Asia/Shanghai'), c DateTime('Asia/Shanghai')))) as JSON(`a.b` DateTime('Asia/Shanghai'), DEFAULT PATH TYPE String)) as j);
-select j.a.b, dynamicType(j.a.c), j.a.c from (select CAST(CAST('{"a":{"b":"12345678901234567.89","c":"2.5"}}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))) as JSON(a JSON(b Decimal(20, 2)))) as j);
-select j.a[1].b, dynamicType(j.a[1].c), j.a[1].c from (select CAST(CAST('{"a":[{"b":"12345678901234567.89","c":"2.5"}]}' as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(20, 2))))) as JSON(a Array(JSON(b Decimal(20, 2))))) as j);
-select j.b, dynamicType(j.c), j.c from (select CAST(CAST(tuple(toDecimal128('12345678901234567.89', 2), toDecimal128('2.50', 2)) as Tuple(b Decimal(20, 2), c Decimal(10, 2))) as JSON(b Decimal(20, 2), x JSON(DEFAULT PATH TYPE String))) as j);
-select j.b, dynamicType(j.c), j.c from (select CAST(map('b', toDecimal128('12345678901234567.89', 2), 'c', toDecimal128('2.50', 2)) as JSON(b Decimal(20, 2), x JSON(DEFAULT PATH TYPE String))) as j);
-select variantType(j.a), j.a from (select CAST(CAST('{"a":"2.5"}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as JSON(a Variant(Float64, String))) as j);
-select CAST(CAST('{"a":{"b":"2020-01-01 08:00:00"}}' as JSON(DEFAULT PATH TYPE DateTime('Asia/Shanghai'))) as JSON(a String)).a;
-select CAST(CAST('{"a":[["12345678901234567.89"]]}' as JSON(DEFAULT PATH TYPE Array(Array(Decimal(20, 2))))) as JSON(a Array(Array(Decimal(20, 2))))).a;
-select CAST(CAST('{"a":["12345678901234567.89","2.5"]}' as JSON(DEFAULT PATH TYPE Array(Decimal(20, 2)))) as JSON(a Variant(Tuple(Decimal(20, 2), Float64), Int64))).a;
+select j.a.:`FixedString( 4 )`, toTypeName(j.a.:`FixedString( 4 )`) from (select CAST('{"a":"abcd"}' as JSON(DEFAULT PATH TYPE FixedString(4))) as j);

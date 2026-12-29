@@ -117,9 +117,7 @@ void writeJSONKey(std::string_view key, WriteBuffer & ostr, const FormatSettings
 }
 
 template <typename Parser>
-void SerializationJSON<Parser>::serializeTextImpl(
-    const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
-    bool pretty, size_t indent, const PathValueJSONSerializer * value_serializer) const
+void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty, size_t indent) const
 {
     const auto & column_object = assert_cast<const ColumnObject &>(column);
 
@@ -244,18 +242,7 @@ void SerializationJSON<Parser>::serializeTextImpl(
         }
 
         /// Serialize value of current path.
-        if (value_serializer)
-        {
-            if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
-                (*value_serializer)(path_info.path, typed_paths_types.at(String(path_info.path)), path_info.column.get(), path_info.row, {}, ostr);
-            else if (default_path_type)
-                (*value_serializer)(path_info.path, default_path_values_type, path_info.column.get(), path_info.row, {}, ostr);
-            else if (path_info.type == ColumnObject::SortedPathsIterator::PathType::SHARED_DATA)
-                (*value_serializer)(path_info.path, nullptr, nullptr, 0, it.getCurrentSharedDataValue(), ostr);
-            else
-                (*value_serializer)(path_info.path, dynamic_type, path_info.column.get(), path_info.row, {}, ostr);
-        }
-        else if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
+        if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
         {
             if (pretty)
                 typed_paths_serializations.at(String(path_info.path))->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
@@ -408,14 +395,6 @@ template <typename Parser>
 void SerializationJSON<Parser>::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
 {
     serializeTextImpl(column, row_num, ostr, settings, true, indent);
-}
-
-template <typename Parser>
-void SerializationJSON<Parser>::serializeTextJSONWithValueCallback(
-    const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings,
-    const PathValueJSONSerializer & value_serializer) const
-{
-    serializeTextImpl(column, row_num, ostr, settings, false, 0, &value_serializer);
 }
 
 template <typename Parser>
