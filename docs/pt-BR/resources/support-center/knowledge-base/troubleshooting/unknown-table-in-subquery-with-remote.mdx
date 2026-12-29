@@ -1,0 +1,123 @@
+---
+title: 'Como resolver erros UNKNOWN_DATABASE ou UNKNOWN_TABLE em subconsultas e junções com remote e remoteSecure'
+sidebarTitle: 'UNKNOWN_TABLE em subconsultas com remote'
+slug: /resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote
+description: 'Uma subconsulta ou um JOIN em uma consulta que lê de remote ou remoteSecure é executado no servidor remoto, onde a sua tabela local não existe. GLOBAL IN e GLOBAL JOIN enviam os dados locais junto com a consulta.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting']
+keywords: ['remote', 'remoteSecure', 'UNKNOWN_TABLE', 'UNKNOWN_DATABASE', 'GLOBAL IN', 'GLOBAL JOIN', 'distributed subqueries', 'prefer_global_in_and_join']
+---
+
+Quando a cláusula `FROM` de uma consulta lê da função de tabela [`remote` ou `remoteSecure`](/pt-BR/reference/functions/table-functions/remote), o ClickHouse envia a consulta ao servidor remoto junto com as subconsultas `IN` e as tabelas usadas em junções, e o servidor remoto as executa. Uma tabela que existe apenas no servidor em que você inicia a consulta é desconhecida para o servidor remoto e, por isso, a consulta falha com `UNKNOWN_DATABASE` ou `UNKNOWN_TABLE`. Use `GLOBAL IN` ou `GLOBAL JOIN` em vez disso: assim, o próprio servidor local executa a subconsulta e envia o resultado ao servidor remoto junto com a consulta.
+
+## Exemplo {#example}
+
+O servidor remoto tem uma tabela de pedidos:
+
+```sql
+CREATE DATABASE shop;
+
+CREATE TABLE shop.orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO shop.orders VALUES (1, 10, 25.00), (2, 20, 13.50), (3, 10, 8.75), (4, 30, 99.99);
+```
+
+O servidor local, onde você executa as consultas, tem uma lista de clientes que o servidor remoto não tem:
+
+```sql
+CREATE DATABASE crm;
+
+CREATE TABLE crm.vip_customers
+(
+    customer_id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO crm.vip_customers VALUES (10, 'Alice'), (30, 'Bob');
+```
+
+Filtrar a tabela remota pela tabela local resulta em falha:
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+Code: 81. DB::Exception: Received from remote.example.com:9440. DB::Exception: Database crm does not exist. (UNKNOWN_DATABASE)
+```
+
+`Received from` indica que o erro foi lançado pelo servidor remoto: ele recebeu a subconsulta como parte da consulta e não tem o banco de dados `crm`. Se o servidor remoto tiver um banco de dados com esse nome, mas não a tabela, o erro será `UNKNOWN_TABLE` (`Unknown table expression identifier 'crm.vip_customers'`). Um `JOIN` comum com `crm.vip_customers` falha da mesma forma.
+
+## Use `GLOBAL IN` {#use-global-in}
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id GLOBAL IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─amount─┐
+1. │        1 │          10 │     25 │
+2. │        3 │          10 │   8.75 │
+3. │        4 │          30 │  99.99 │
+   └──────────┴─────────────┴────────┘
+```
+
+## Use `GLOBAL JOIN` {#use-global-join}
+
+```sql
+SELECT o.order_id, v.name, o.amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password') AS o
+GLOBAL INNER JOIN crm.vip_customers AS v ON o.customer_id = v.customer_id
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬─name──┬─amount─┐
+1. │        1 │ Alice │     25 │
+2. │        3 │ Alice │   8.75 │
+3. │        4 │ Bob   │  99.99 │
+   └──────────┴───────┴────────┘
+```
+
+Mantenha a tabela local no lado direito de uma junção `INNER` ou `LEFT`: nesses tipos de junção, o lado direito é o que o servidor local calcula e envia.
+
+## Como o `GLOBAL` funciona e qual é o seu custo {#how-global-works-and-what-it-costs}
+
+Com `GLOBAL IN` ou `GLOBAL JOIN`, o servidor que recebeu sua consulta primeiro executa a subconsulta (ou lê a tabela da junção), coloca o resultado em uma tabela temporária na memória e envia essa tabela temporária ao servidor remoto junto com a consulta. O servidor remoto usa os dados transmitidos no lugar da tabela que ele não possui.
+
+Os dados trafegam pela rede a cada consulta, portanto mantenha esse volume pequeno:
+
+* Selecione apenas as colunas necessárias e filtre as linhas na subconsulta.
+* O resultado não é desduplicado. Adicione `DISTINCT` à subconsulta de um `GLOBAL IN` quando a coluna tiver muitos valores repetidos.
+* [`max_rows_in_set`](/pt-BR/reference/settings/session-settings/max-rows#max_rows_in_set) e [`max_bytes_in_set`](/pt-BR/reference/settings/session-settings/max-bytes#max_bytes_in_set) limitam a quantidade de dados que uma subconsulta `GLOBAL IN` pode produzir.
+
+Se a tabela for grande e você precisar dela com frequência, crie uma cópia dela no servidor remoto e use um `IN` ou `JOIN` comum.
+
+## Configurações relacionadas {#related-settings}
+
+* [`prefer_global_in_and_join`](/pt-BR/reference/settings/session-settings/prefer#prefer_global_in_and_join), quando definida como `1`, substitui `IN` e `JOIN` por `GLOBAL IN` e `GLOBAL JOIN` nessas consultas. Use-a quando não for possível alterar o texto da consulta.
+* [`distributed_product_mode`](/pt-BR/reference/settings/session-settings/distributed#distributed_product_mode) não ajuda neste caso. Ela controla subconsultas que leem tabelas `Distributed` e não se aplica à função de tabela `remote`.
+
+As mesmas regras valem para consultas que leem de uma tabela [`Distributed`](/pt-BR/reference/engines/table-engines/special/distributed): uma tabela usada em uma subconsulta `IN` comum ou em um `JOIN` deve existir em todos os shards.
+
+## Páginas relacionadas {#related-pages}
+
+* [Subconsultas distribuídas](/pt-BR/reference/statements/in#distributed-subqueries)
+* [`JOIN` distribuído](/pt-BR/reference/statements/select/join#distributed-join)
+* [Funções de tabela `remote` e `remoteSecure`](/pt-BR/reference/functions/table-functions/remote)

@@ -1,0 +1,5 @@
+log_comment	stats_collected	pr_used
+06051_read_12_streams_0	1	0
+06051_read_12_streams_1	0	0
+06051_read_4_streams_0	1	0
+06051_read_4_streams_1	0	1

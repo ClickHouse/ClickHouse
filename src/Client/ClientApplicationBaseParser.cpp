@@ -1,5 +1,6 @@
 #include <Client/ClientApplicationBase.h>
 #include <Client/ClientApplicationBaseParser.h>
+#include <base/pathToString.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -271,7 +272,7 @@ void ClientApplicationBase::parseAndCheckOptions(
             std::error_code ec;
             if (token.contains(' '))
                 option = "query";
-            else if (std::filesystem::is_regular_file(std::filesystem::path{token}, ec))
+            else if (std::filesystem::is_regular_file(pathFromString(token), ec))
                 option = "queries-file";
             else if (token.contains('/') || token.contains('.'))
                 /// The argument looks like a file path (contains `/` or `.`) but doesn't exist on disk.

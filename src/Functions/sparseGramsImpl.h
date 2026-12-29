@@ -220,9 +220,9 @@ public:
         };
 
         FunctionArgumentDescriptors optional_args{
-            {"min_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
-            {"max_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
-            {"min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
+            {"min_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+            {"max_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+            {"min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
         };
 
         validateFunctionArguments(func, arguments, mandatory_args, optional_args);

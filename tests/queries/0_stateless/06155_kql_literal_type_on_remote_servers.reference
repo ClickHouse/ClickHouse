@@ -1,0 +1,13 @@
+-- a Distributed table --
+6664	20000
+\N	6668
+false	6668
+true	6664
+true	false	10	-295	-500000
+true	false	10	-295	-500000
+-- parallel replicas --
+3332	10000
+\N	0	33
+false	0	0
+true	34	0
+true	false	10	-295	-500000

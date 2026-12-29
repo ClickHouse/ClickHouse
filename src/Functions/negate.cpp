@@ -95,6 +95,8 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameNegate>
                     left_is_type_min = (left.safeGet<Int128>() == std::numeric_limits<Int128>::min());
                 else if (left.getType() == Field::Types::Int256)
                     left_is_type_min = (left.safeGet<Int256>() == std::numeric_limits<Int256>::min());
+                else if (left.getType() == Field::Types::Int512)
+                    left_is_type_min = (left.safeGet<Int512>() == std::numeric_limits<Int512>::min());
 
                 if (left_is_type_min)
                     return {};
@@ -140,6 +142,7 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameNegate>
                 case Field::Types::UInt64: return f.safeGet<UInt64>() > UInt64(1) << 63;
                 case Field::Types::UInt128: return f.safeGet<UInt128>() > UInt128(1) << 127;
                 case Field::Types::UInt256: return f.safeGet<UInt256>() > UInt256(1) << 255;
+                case Field::Types::UInt512: return f.safeGet<UInt512>() > UInt512(1) << 511;
                 default: break;
             }
             if (f.isPositiveInfinity())

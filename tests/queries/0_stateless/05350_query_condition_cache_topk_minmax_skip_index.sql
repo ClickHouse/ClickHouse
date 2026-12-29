@@ -21,6 +21,8 @@ SET max_rows_to_read = 0, max_rows_to_read_leaf = 0;
 SET max_threads = 1;
 SET max_block_size = 1000;
 SET allow_suspicious_low_cardinality_types = 1;
+-- A descending primary key moves the top rows of the sort columns from the first granule to the last one.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
 

@@ -1,3 +1,4 @@
+#include <Core/DistributedExecutionFormats.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -49,7 +50,7 @@ AdaptiveSetRuntimeFilter
 makePartial(UInt64 from, UInt64 to, bool track_key_range = false, const RuntimeFilterGeometry & geometry = testGeometry())
 {
     AdaptiveSetRuntimeFilter filter(
-        std::make_shared<DataTypeUInt64>(), geometry,
+        make_intrusive<DataTypeUInt64>(), geometry,
         /*distinct_keys_hint_=*/std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/false);
     filter.boundExactSetByKeyBytes();
@@ -67,7 +68,7 @@ String makePartialBlob(UInt64 from, UInt64 to, bool track_key_range = false, con
     auto filter = makePartial(from, to, track_key_range, geometry);
 
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision());
     return out.str();
 }
 
@@ -99,9 +100,10 @@ struct TestPipeline
             MergeRuntimeFiltersTransform::Mode::RegisterUnion,
             "test_filter",
             "test_key",
-            std::make_shared<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt64>(),
             geometry,
             lookup,
+            DistributedExecutionFormatsVersion{}.nativeRevision(),
             /*num_forward_destinations_=*/1,
             max_received_state_bytes);
         if (enable_index_analysis)
@@ -133,7 +135,7 @@ ColumnWithTypeAndName probeColumn(UInt64 from, UInt64 to)
     auto column = ColumnUInt64::create();
     for (UInt64 i = from; i < to; ++i)
         column->insertValue(i);
-    return ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeUInt64>(), "probe");
+    return ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeUInt64>(), "probe");
 }
 
 std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
@@ -290,9 +292,10 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
         MergeRuntimeFiltersTransform::Mode::ForwardUnion,
         "test_filter",
         /*filter_key_=*/"",
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         testGeometry(),
         /*filter_lookup_=*/nullptr,
+        DistributedExecutionFormatsVersion{}.nativeRevision(),
         /*num_forward_destinations_=*/1,
         max_received_state_bytes);
 
@@ -318,7 +321,7 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
 AdaptiveSetRuntimeFilter deserializeBlob(const String & blob)
 {
     ReadBufferFromString in(blob);
-    return AdaptiveSetRuntimeFilter::deserialize(in, std::make_shared<DataTypeUInt64>(), testGeometry());
+    return AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), testGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
 }
 
 }

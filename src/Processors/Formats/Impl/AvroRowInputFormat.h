@@ -17,6 +17,8 @@
 #include <Schema.hh>
 #include <ValidSchema.hh>
 
+#include <variant>
+
 namespace DB
 {
 
@@ -54,14 +56,14 @@ public:
     /// No field of the file is read into them.
     AvroDeserializer(
         const Block & header,
-        avro::ValidSchema schema,
+        const avro::ValidSchema & schema,
         bool allow_missing_fields,
         bool null_as_default_,
         const FormatSettings & settings_,
         const NameSet & absent_columns_ = {},
         const NameSet & absent_columns_without_default = {},
         const ColumnMapper * column_mapper = nullptr);
-    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
+    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
 
     /// Not movable: stored closures capture `this` and references into `symbolic_skip_fn_map`.
     AvroDeserializer(const AvroDeserializer &) = delete;
@@ -83,6 +85,8 @@ private:
 
     struct Action
     {
+        using NestedFieldAction = std::variant<DeserializeFn, SkipFn>;
+
         enum Type {Noop, Deserialize, Skip, Record, Union, Nested};
         Type type;
         /// Deserialize
@@ -94,7 +98,7 @@ private:
         VectorWithMemoryTracking<Action> actions;
         /// For flattened Nested column
         VectorWithMemoryTracking<size_t> nested_column_indexes;
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        VectorWithMemoryTracking<NestedFieldAction> nested_field_actions;
 
 
         Action() : type(Noop) {}
@@ -102,18 +106,18 @@ private:
         Action(int target_column_idx_, DeserializeFn deserialize_fn_)
             : type(Deserialize)
             , target_column_idx(target_column_idx_)
-            , deserialize_fn(deserialize_fn_) {}
+            , deserialize_fn(std::move(deserialize_fn_)) {}
 
         explicit Action(SkipFn skip_fn_)
             : type(Skip)
             , target_column_idx(0)
-            , skip_fn(skip_fn_) {}
+            , skip_fn(std::move(skip_fn_)) {}
 
-        Action(const VectorWithMemoryTracking<size_t> & nested_column_indexes_, const VectorWithMemoryTracking<DeserializeFn> & nested_deserializers_)
+        Action(VectorWithMemoryTracking<size_t> nested_column_indexes_, VectorWithMemoryTracking<NestedFieldAction> nested_field_actions_)
             : type(Nested)
             , target_column_idx(0)
-            , nested_column_indexes(nested_column_indexes_)
-            , nested_deserializers(nested_deserializers_) {}
+            , nested_column_indexes(std::move(nested_column_indexes_))
+            , nested_field_actions(std::move(nested_field_actions_)) {}
 
         static Action recordAction(const VectorWithMemoryTracking<Action> & field_actions) { return Action(Type::Record, field_actions); }
 
@@ -148,7 +152,7 @@ private:
         Action(Type type_, VectorWithMemoryTracking<Action> actions_)
             : type(type_)
             , target_column_idx(0)
-            , actions(actions_) {}
+            , actions(std::move(actions_)) {}
 
         void deserializeNested(MutableColumns & columns, avro::Decoder & decoder, RowReadExtension & ext) const;
     };
@@ -239,6 +243,8 @@ public:
     AvroSchemaReader(ReadBuffer & in_, bool confluent_, const FormatSettings & format_settings_);
 
     NamesAndTypesList readSchema() override;
+
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
     /// If `allow_nullable_tuple_type` is false, a union [null, record] is converted to a plain
     /// Tuple instead of Nullable(Tuple). Schema inference passes
