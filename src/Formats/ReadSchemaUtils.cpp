@@ -70,7 +70,6 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
     return res;
 }
 
-/// Whether the columns that are in the column list of an `INSERT` go in the order of that list. The other columns are ignored.
 static bool followInsertList(const Names & columns, const Names & insert_columns)
 {
     UnorderedMapWithMemoryTracking<String, size_t> positions;
@@ -710,7 +709,7 @@ try
             auto metadata = storage->getInMemoryMetadataPtr(context, false);
             auto names_in_storage = metadata->getColumns().getNamesOfPhysical();
             auto ordered_list = getOrderedColumnsList(names_and_types, names_in_storage);
-            /// The `INSERT` matches the columns by position with its list. If the file has the order of the list and the table does not, keep it.
+            /// The `SELECT` is matched with the column list of the `INSERT` by position, not by name.
             const auto & insert_columns = context->getInsertionTableColumnNames();
             const bool keep_file_order = insert_columns && !followInsertList(names_in_storage, *insert_columns)
                 && followInsertList(names_and_types.getNames(), *insert_columns);
