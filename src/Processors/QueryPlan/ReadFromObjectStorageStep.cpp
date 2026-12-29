@@ -543,8 +543,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (deferred_object_split)
         deferred_object_split->rows_to_read_total = rows_to_read_total;
 
-    /// These reads may need nothing but the footer of a file. A filter also returns rows of the files that it does not prune:
-    /// one stream keeps their order (see `input_format_parquet_preserve_order`), and replicas keep an even share of the files.
+    /// A filter also returns rows of the files that it does not prune: one stream keeps their order
+    /// (see `input_format_parquet_preserve_order`), and replicas keep an even share of the files.
     const bool may_read_only_footers = count_in_one_chunk || format_filter_info->min_max_from_statistics
         || (format_filter_info->filter_actions_dag && reads_all_objects && num_streams > 1);
 

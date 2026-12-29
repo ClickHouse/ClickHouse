@@ -158,7 +158,6 @@ public:
         ReadersAheadPtr readers_ahead_ = nullptr,
         /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
         RowsToReadTotalPtr rows_to_read_total_ = nullptr,
-        /// See `footerReadAheadDepth`.
         bool may_read_only_footers_ = false);
 
     ~StorageObjectStorageSource() override;
@@ -406,7 +405,6 @@ protected:
     /// `readers_ahead_per_source` times higher if the readers read footers ahead.
     /// Returns false if no reader may be created ahead now.
     bool createReaderAhead();
-    /// Calls `createReaderAhead` up to `readers_ahead_per_source` times.
     void createReadersAhead();
     /// Takes the first of the readers created ahead that has a file. Waits for it to be created.
     /// Returns an empty holder if there is none.

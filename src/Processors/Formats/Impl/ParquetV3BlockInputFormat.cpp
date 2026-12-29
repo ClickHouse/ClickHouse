@@ -206,7 +206,6 @@ void ParquetV3BlockInputFormat::prefetch()
         }
         else if (!prefetched_count)
         {
-            /// Several footers are read ahead at once, so the tail is no longer than the longest footer read so far.
             const size_t max_footer_bytes = getSharedResourcesExt().max_footer_bytes.load(std::memory_order_relaxed);
             prefetched_count = readCount(std::max<size_t>(max_footer_bytes, 64 << 10));
         }
