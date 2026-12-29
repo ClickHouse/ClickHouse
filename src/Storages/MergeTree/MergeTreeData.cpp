@@ -6926,6 +6926,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         local_context->checkMergeTreeSettingsConstraints(
             *settings_from_storage, alter_effective_settings->changesFrom(*settings_from_storage));
 
+    /// Only a changed policy is checked, so a table that already has it can still be altered otherwise.
+    const auto & new_disk = (*alter_effective_settings)[MergeTreeSetting::disk];
+    const auto new_effective_storage_policy = new_disk.changed
+        ? local_context->getStoragePolicyFromDisk(new_disk)
+        : local_context->getStoragePolicy((*alter_effective_settings)[MergeTreeSetting::storage_policy]);
+    if (new_effective_storage_policy != getStoragePolicy())
+    {
+        for (const auto & disk : new_effective_storage_policy->getDisks())
+            DiskFromAST::checkDiskSourceAccess(disk, local_context);
+    }
+
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
 
     /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
