@@ -211,9 +211,13 @@ class Handler(BaseHTTPRequestHandler):
                 state["storage_after_expiry"].append(
                     {"method": self.command, "path": self.path, "token": token}
                 )
-        # Allow cleanup after the injected failure so the counter measures only the two in-flight parts.
-        abort = multipart_data and self.command == "DELETE" and state["refresh_result"] == "catalog_error"
-        if expired and not abort and (token == GCS_TOKEN_A or state["refresh_result"] == "rejected"):
+            # Iceberg deletes the uncommitted file after aborting the upload. Allow both without another refresh.
+            cleanup = (
+                self.command == "DELETE"
+                and state["refresh_result"] == "catalog_error"
+                and any(part["key"] == url.path for part in state["parts"])
+            )
+        if expired and not cleanup and (token == GCS_TOKEN_A or state["refresh_result"] == "rejected"):
             if self.command == "HEAD":
                 # Some storage endpoints return only the status, with no challenge or XML.
                 self.reply(401, b"")
