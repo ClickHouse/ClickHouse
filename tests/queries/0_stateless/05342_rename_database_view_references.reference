@@ -72,3 +72,4 @@ detached table ext.deep_v refers to it
 -- a table name of a SQL function, bound when the view is attached
 ext_v	1
 src_v	2
+HAVE_DEPENDENT_OBJECTS

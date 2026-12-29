@@ -91,7 +91,8 @@ public:
         bool validate_new_create_query) override;
 
     bool canAlterTableDefinition() const override { return !isReadOnly(); }
-    void alterTableDefinition(ContextPtr context, const StorageID & table_id, const CreateQueryModifier & modifier) override;
+    void alterTableDefinition(
+        ContextPtr context, const StorageID & table_id, const CreateQueryModifier & modifier, const ASTPtr & loaded_definition) override;
 
     Strings getNamesOfPermanentlyDetachedTables() const override
     {
@@ -153,12 +154,13 @@ protected:
         const String & statement,
         ContextPtr query_context);
 
+    /// `loaded_definition` is null for `alterTable`.
     void alterTableImpl(
         ContextPtr local_context,
         const StorageID & table_id,
         const CreateQueryModifier & modifier,
         bool validate_new_create_query,
-        bool rewrite_definition);
+        const ASTPtr & loaded_definition);
 
     Strings permanently_detached_tables TSA_GUARDED_BY(mutex);
 

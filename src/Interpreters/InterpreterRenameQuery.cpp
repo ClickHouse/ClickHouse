@@ -610,7 +610,7 @@ void ViewDefinitionsRenaming::commit()
         /// The dependencies of the definition are resolved against the database of the view, not the current one.
         auto view_context = Context::createCopy(context);
         view_context->setCurrentDatabase(view.owner->getDatabaseName());
-        view.owner->alterTableDefinition(view_context, view.table->getStorageID(), modifier);
+        view.owner->alterTableDefinition(view_context, view.table->getStorageID(), modifier, view.definition);
     }
 }
 

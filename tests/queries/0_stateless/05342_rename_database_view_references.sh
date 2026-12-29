@@ -245,6 +245,9 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT 'ext_v', x FROM ${EXT}.ext_v;
     SELECT 'src_v', x FROM ${EXT}.src_v;
 "
+# The views protect the tables they read, and only those.
+${CLICKHOUSE_CLIENT} --check_referential_table_dependencies 1 -q "DROP TABLE ${DST}.allowed" 2>&1 | grep -o -m1 "HAVE_DEPENDENT_OBJECTS"
+${CLICKHOUSE_CLIENT} --check_referential_table_dependencies 1 -q "DROP VIEW ${EXT}.ext_v; DROP TABLE ${EXT}.allowed"
 
 ${CLICKHOUSE_CLIENT} -q "
     DROP FUNCTION IF EXISTS ${CLICKHOUSE_DATABASE}_is_allowed;

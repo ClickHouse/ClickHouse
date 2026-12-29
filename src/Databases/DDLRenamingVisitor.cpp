@@ -698,6 +698,10 @@ namespace
         const auto & arguments = function.arguments->children;
         if (function.name == "timeSeriesSelector")
             return timeSeriesSelectorNamesDatabase(arguments, database);
+        /// These split the whole name of their only argument, so the quoted `` `db.t` `` is a table of `db` too.
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[0].get());
+            identifier && arguments.size() == 1 && (function.name == "loop" || function.name == "dictionary"))
+            return identifier->name().starts_with(database + ".");
         const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), &LocalTableFunction::name);
         if (form == std::end(local_table_functions))
             return false;

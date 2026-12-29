@@ -243,7 +243,8 @@ void IDatabase::alterTable(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: alterTable() is not supported", getEngineName());
 }
 
-void IDatabase::alterTableDefinition(ContextPtr /*context*/, const StorageID & /*table_id*/, const CreateQueryModifier & /*modifier*/)
+void IDatabase::alterTableDefinition(
+    ContextPtr /*context*/, const StorageID & /*table_id*/, const CreateQueryModifier & /*modifier*/, const ASTPtr & /*loaded_definition*/)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: alterTableDefinition() is not supported", getEngineName());
 }

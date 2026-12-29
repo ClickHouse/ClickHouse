@@ -51,11 +51,14 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     CREATE DATABASE ext ENGINE = Atomic;
     CREATE TABLE f.t (x UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO f.t VALUES (1);
+    CREATE DICTIONARY f.d (x UInt64) PRIMARY KEY x SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
     CREATE VIEW f.p AS SELECT {n:UInt64} AS x;
     CREATE TABLE f.ts ENGINE = TimeSeries;
     CREATE VIEW ext.index_v AS SELECT x FROM loop(mergeTreeIndex(f, t)) LIMIT 1;
     CREATE VIEW ext.loop_v AS SELECT * FROM loop('f', 't') LIMIT 1;
     CREATE VIEW ext.qualified_loop_v AS SELECT * FROM loop(f.t) LIMIT 1;
+    CREATE VIEW ext.quoted_dictionary_v AS SELECT * FROM dictionary(\`f.d\`);
+    CREATE VIEW ext.quoted_loop_v AS SELECT * FROM loop(\`f.t\`) LIMIT 1;
     CREATE VIEW ext.remote_loop_v (x UInt64) AS SELECT x FROM remote('127.0.0.2', (SELECT 'ext' FROM loop('f', 't') LIMIT 1), 't');
     CREATE VIEW ext.ts_literal_v AS SELECT count() AS n FROM timeSeriesSamples('f.ts');
     CREATE VIEW ext.ts_selector_named_qualified_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(selector = 'm', table = 'f.ts');
@@ -71,6 +74,10 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     DROP VIEW ext.loop_v;
     RENAME DATABASE f TO g;
     DROP VIEW ext.qualified_loop_v;
+    RENAME DATABASE f TO g;
+    DROP VIEW ext.quoted_dictionary_v;
+    RENAME DATABASE f TO g;
+    DROP VIEW ext.quoted_loop_v;
     RENAME DATABASE f TO g;
     DROP VIEW ext.remote_loop_v;
     RENAME DATABASE f TO g;

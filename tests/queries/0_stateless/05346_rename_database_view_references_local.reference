@@ -11,6 +11,8 @@ detached table default.v refers to it
 index_v: NOT_IMPLEMENTED
 loop_v: NOT_IMPLEMENTED
 qualified_loop_v: NOT_IMPLEMENTED
+quoted_dictionary_v: NOT_IMPLEMENTED
+quoted_loop_v: NOT_IMPLEMENTED
 remote_loop_v: NOT_IMPLEMENTED
 ts_literal_v: NOT_IMPLEMENTED
 ts_selector_named_qualified_v: NOT_IMPLEMENTED

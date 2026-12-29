@@ -383,13 +383,14 @@ bool DatabaseOverlay::canAlterTableDefinition() const
     return std::ranges::any_of(databases, [](const DatabasePtr & db) { return !db->isReadOnly() && db->canAlterTableDefinition(); });
 }
 
-void DatabaseOverlay::alterTableDefinition(ContextPtr local_context, const StorageID & table_id, const CreateQueryModifier & modifier)
+void DatabaseOverlay::alterTableDefinition(
+    ContextPtr local_context, const StorageID & table_id, const CreateQueryModifier & modifier, const ASTPtr & loaded_definition)
 {
     for (auto & db : databases)
     {
         if (!db->isReadOnly() && db->isTableExist(table_id.table_name, local_context))
         {
-            db->alterTableDefinition(local_context, table_id, modifier);
+            db->alterTableDefinition(local_context, table_id, modifier, loaded_definition);
             return;
         }
     }
