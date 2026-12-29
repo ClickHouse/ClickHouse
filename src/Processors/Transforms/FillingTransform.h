@@ -101,6 +101,8 @@ private:
     FillingRow filling_row; /// Current row, which is used to fill gaps.
     FillingRow next_row; /// Row to which we need to generate filling rows.
     bool filling_row_inserted = false;
+    /// Whether the current sorting prefix group already has a row in the output.
+    bool group_has_rows = false;
 
     using Positions = VectorWithMemoryTracking<size_t>;
     Positions fill_column_positions;
