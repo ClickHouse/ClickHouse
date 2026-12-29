@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Common/Exception.h>
@@ -43,7 +44,7 @@ TEST(RuntimeFilterBloomSizing, SentFilterIsNotSizedAboveTheCap)
     constexpr UInt64 default_bytes = 512 * 1024;
     constexpr UInt64 cap = 4 * 1024 * 1024;
     /// The most keys that `bytes` hold at half fill with three hash functions.
-    const auto keys_at_half_fill = [](UInt64 bytes) { return static_cast<UInt64>(static_cast<double>(bytes) * 8 * std::log(2.0) / 3); };
+    const auto keys_at_half_fill = [](UInt64 bytes) { return static_cast<UInt64>(static_cast<double>(bytes) * 8 * std::numbers::ln2 / 3); };
 
     EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(1000, 3, default_bytes, 0.7), default_bytes);
     EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(keys_at_half_fill(cap), 3, default_bytes, 0.7), cap);
