@@ -1,0 +1,12 @@
+lzo_matched_column_copied_by_a_match	Nullable(Int64)
+good	0
+lzo_matched_column_copied_by_a_match	Nullable(Int64)
+good_far	0
+control	0
+truncated_length INCORRECT_DATA
+huge_length INCORRECT_DATA
+far_match INCORRECT_DATA
+far_long_match INCORRECT_DATA
+near_match INCORRECT_DATA
+truncated_literals INCORRECT_DATA
+truncated_marker INCORRECT_DATA

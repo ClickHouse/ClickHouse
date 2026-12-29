@@ -23,7 +23,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    return std::make_shared<const Block>(Block{{ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x"}});
+    return std::make_shared<const Block>(Block{{ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x"}});
 }
 
 QueryPlanStepPtr makeLimit(const SharedHeader & header)
@@ -62,7 +62,7 @@ TEST(PlanWalk, StepsBuiltOutsideOfQueryEmptyTheWalk)
     onThreadWithoutGroup([&](const auto &)
     {
         const auto header = makeHeader();
-        plan.addStep(std::make_unique<ReadNothingStep>(header));
+        plan.addStep(ReadNothingStep::create(header));
         plan.addStep(makeLimit(header));
     });
 
@@ -85,7 +85,7 @@ TEST(PlanWalk, StepBuiltOutsideOfQueryBelowTheRootEmptiesTheWalk)
     onThreadWithoutGroup([&](const auto & with_group)
     {
         const auto header = makeHeader();
-        plan.addStep(std::make_unique<ReadNothingStep>(header));
+        plan.addStep(ReadNothingStep::create(header));
         plan.addStep(with_group([&] { return makeLimit(header); }));
     });
 
