@@ -9,11 +9,13 @@
 #include <IO/ReadBuffer.h>
 #include <IO/ReadSettings.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
+#include <Storages/Elasticsearch/ElasticsearchSliceReader.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/logger_useful.h>
 
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -31,6 +33,15 @@ struct ElasticsearchSourceFilter
 
     Kind kind = Kind::All;
     Strings includes;
+};
+
+struct ElasticsearchVersion
+{
+    UInt64 major = 0;
+    UInt64 minor = 0;
+
+    /// The server can refuse to return its version.
+    [[nodiscard]] bool isKnown() const { return major != 0; }
 };
 
 class ElasticsearchTransport
@@ -63,35 +74,49 @@ private:
     ConnectionTimeouts timeouts;
 };
 
-class ElasticsearchClient
+struct ElasticsearchSlice
+{
+    size_t slice_number;
+    size_t max_num_of_slices;
+};
+
+class ElasticsearchReadSession
 {
 public:
-    ElasticsearchClient(
+    ElasticsearchReadSession(
         std::shared_ptr<const ElasticsearchTransport> transport_,
         String index_,
         String query_,
         ElasticsearchSourceFilter source_filter_,
         const ElasticsearchSettings & es_settings,
-        FormatSettings format_settings_);
+        FormatSettings format_settings_,
+        size_t num_sources_);
 
-    ElasticsearchClient(const ElasticsearchClient &) = delete;
-    ElasticsearchClient & operator=(const ElasticsearchClient &) = delete;
+    ElasticsearchReadSession(const ElasticsearchReadSession &) = delete;
+    ElasticsearchReadSession & operator=(const ElasticsearchReadSession &) = delete;
 
-    ~ElasticsearchClient();
+    ~ElasticsearchReadSession();
 
-    std::unique_ptr<ElasticsearchSearchResponse> searchIndex(const ElasticsearchHitColumns & hit_columns);
+    std::optional<ElasticsearchSlice> nextSlice();
 
-    void finishPage(const ElasticsearchSearchResponse & response);
+    std::unique_ptr<ElasticsearchSearchResponse> searchIndex(const ElasticsearchHitColumns & hit_columns, const Poco::JSON::Array::Ptr & last_sort_values);
 
     [[nodiscard]] size_t pageSize() const { return page_size; }
+
+    void updatePointInTime(const String & pit_id_);
+
+    std::span<const std::string_view> getSortKeys() const { return sort_keys; }
 
 private:
     void setPointInTime();
 
     void deletePointInTime();
 
-    std::span<const std::string_view> chooseSortKeys() const;
+    std::span<const std::string_view> chooseSortKeys();
 
+    const ElasticsearchVersion & getElasticsearchVersion();
+
+    std::mutex mutex;
     std::shared_ptr<const ElasticsearchTransport> transport;
     String index;
     String query;
@@ -100,9 +125,12 @@ private:
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
-    Poco::JSON::Array::Ptr last_sort_values;
     std::span<const std::string_view> sort_keys;
     FormatSettings format_settings;
+    std::optional<ElasticsearchVersion> elasticsearch_version;
+    size_t num_sources = 0;
+    size_t max_num_of_slices = 0;
+    size_t next_slice = 0;
     LoggerPtr log;
 };
 }

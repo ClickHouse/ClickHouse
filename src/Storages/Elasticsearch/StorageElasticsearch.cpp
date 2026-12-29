@@ -24,9 +24,10 @@
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
+#include <Storages/Elasticsearch/ElasticsearchSliceReader.h>
 #include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
-#include <Storages/Elasticsearch/ElasticsearchClient.h>
+#include <Storages/Elasticsearch/ElasticsearchReadSession.h>
 #include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 
 #include <Processors/ISource.h>
@@ -67,6 +68,7 @@ namespace Setting
 {
     extern const SettingsBool elasticsearch_filter_pushdown;
     extern const SettingsBool enable_elasticsearch;
+    extern const SettingsInt64 elasticsearch_max_streams;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool parallelize_output_from_storages;
 }
@@ -120,17 +122,17 @@ class ElasticsearchSource : public ISource
 {
 public:
     ElasticsearchSource(
-        std::shared_ptr<ElasticsearchClient> client_,
+        std::shared_ptr<ElasticsearchReadSession> session_,
         SharedHeader sample_block,
         const String & json_column_name)
         : ISource(sample_block)
-        , client(std::move(client_))
     {
         hit_columns.index_pos = sample_block->findPositionByName("_index");
         hit_columns.id_pos = sample_block->findPositionByName("_id");
         hit_columns.source_pos = sample_block->findPositionByName(json_column_name);
         if (hit_columns.source_pos)
             hit_columns.source_serialization = sample_block->getByPosition(*hit_columns.source_pos).type->getDefaultSerialization();
+        reader.emplace(std::move(session_));
     }
 
     String getName() const override { return "ElasticsearchSource"; }
@@ -138,30 +140,21 @@ public:
 private:
     Chunk generate() override
     {
-        if (!has_data)
+        if (reader->isFinished())
             return {};
 
         MutableColumns columns = getPort().getHeader().cloneEmptyColumns();
 
-        auto response = client->searchIndex(hit_columns);
-        while (response->readHit(columns))
-        {
-        }
-        client->finishPage(*response);
+        size_t read_rows = reader->readPage(columns, hit_columns);
 
-        size_t num_rows = response->hitsRead();
-        if (num_rows < client->pageSize())
-            has_data = false;
-
-        if (num_rows == 0)
+        if (read_rows == 0)
             return {};
 
-        return Chunk(std::move(columns), num_rows);
+        return Chunk(std::move(columns), read_rows);
     }
 
-    bool has_data = true;
     ElasticsearchHitColumns hit_columns;
-    std::shared_ptr<ElasticsearchClient> client;
+    std::optional<ElasticsearchSliceReader> reader;
 };
 
 class ReadFromElasticsearch : public SourceStepWithFilter
@@ -215,21 +208,24 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
     if (!pushed_filter.empty())
         query = fmt::format(R"({{"bool":{{"must":[{}],"filter":{}}}}})", es_config.query, pushed_filter);
 
+    const size_t resize_to = std::min<size_t>(max_num_streams, build_settings.max_threads);
+    size_t num_streams = std::max<size_t>(1, resize_to);
+    if (auto setting_number_of_streams = settings[Setting::elasticsearch_max_streams])
+        num_streams = std::min<size_t>(resize_to, setting_number_of_streams);
+
     auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
-    auto client = std::make_shared<ElasticsearchClient>(
-        std::move(transport), es_config.index, std::move(query), source_filter, es_settings, getFormatSettings(context));
-    auto source = std::make_shared<ElasticsearchSource>(std::move(client), source_header, json_column_name);
+    auto session = std::make_shared<ElasticsearchReadSession>(
+        std::move(transport), es_config.index, std::move(query), source_filter, es_settings, getFormatSettings(context), num_streams);
 
-    source->setStorageLimits(query_info.storage_limits);
-
-    Pipe pipe(std::move(source));
-
-    size_t output_ports = pipe.numOutputPorts();
-    const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
-
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
-    if (parallelize_output && output_ports > 0 && output_ports < resize_to)
-        pipe.resize(resize_to);
+    Pipes pipes;
+    pipes.reserve(num_streams);
+    for (size_t i = 0; i < num_streams; ++i)
+    {
+        auto source = std::make_shared<ElasticsearchSource>(session, source_header, json_column_name);
+        source->setStorageLimits(query_info.storage_limits);
+        pipes.emplace_back(std::move(source));
+    }
+    auto pipe = Pipe::unitePipes(std::move(pipes));
 
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {

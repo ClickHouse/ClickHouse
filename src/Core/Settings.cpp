@@ -10771,6 +10771,16 @@ Translate the `WHERE` filter into an Elasticsearch query for the `Elasticsearch`
 The maximum number of values in an `IN` condition that is translated into an Elasticsearch query by [elasticsearch_filter_pushdown](#elasticsearch_filter_pushdown). An `IN` condition with more values is not sent to Elasticsearch, and only ClickHouse applies it.
 )", 0, \
         {"27.1", 1024, 1024, "New setting to limit the number of values in an `IN` condition translated into an Elasticsearch query."}) \
+    DECLARE(UInt64, elasticsearch_max_streams, 4, R"(
+The maximum number of streams that read one Elasticsearch index in parallel, for the `Elasticsearch` table engine and the `elasticsearch` table function. The number of streams is also limited by [max_threads](#max_threads). More streams make the read faster, but use more memory and put more load on the Elasticsearch cluster.
+
+Possible values:
+
+- 0 — No separate limit, only `max_threads` applies.
+- 1 — Read in one stream.
+- Other positive integer — The maximum number of streams.
+)", 0, \
+        {"27.1", 1, 4, "New setting to limit the number of streams that read from Elasticsearch in parallel. Before, the read always used one stream."}) \
     DECLARE(Bool, use_iceberg_partition_pruning, true, R"(
 Use Iceberg partition pruning for Iceberg tables
 )", 0, \

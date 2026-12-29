@@ -3,7 +3,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
-#include <Storages/Elasticsearch/ElasticsearchClient.h>
+#include <Storages/Elasticsearch/ElasticsearchReadSession.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchJSON.h>
 #include <base/types.h>
