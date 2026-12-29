@@ -14,6 +14,9 @@ SELECT formatQuery('SYSTEM FLUSH LOGS {d:Identifier}.query_log'); -- { serverErr
 SELECT formatQuery('SYSTEM FLUSH LOGS system.{t:Identifier}'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuery('SYSTEM FLUSH ASYNC INSERT QUEUE {t:Identifier}'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuery('SYSTEM FLUSH ASYNC INSERT QUEUE db.{t:Identifier}'); -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('SYSTEM FLUSH LOGS db.'); -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('SYSTEM FLUSH LOGS query_log,'); -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('SYSTEM FLUSH ASYNC INSERT QUEUE db.'); -- { serverError SYNTAX_ERROR }
 
 SET param_t = 'query_log';
 SYSTEM FLUSH LOGS {t:Identifier}; -- { clientError SYNTAX_ERROR }
