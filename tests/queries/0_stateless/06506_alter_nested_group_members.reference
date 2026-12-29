@@ -1,0 +1,148 @@
+Wide: DROP, members apart and added later, scalars and `n.` are not members
+n.s	p	x	n.t
+3	4	7	eight
+Wide	['n.s','p','x','n.t']
+p	n.	x
+1	[5,6,7]	9
+Wide: DROP, the first member is an ALIAS, a scalar is the sorting key
+p	x	y	n.s
+1	9	8	17
+n.b added again has no old data
+p	x	y	n.s	n.b
+1	9	8	17	[]
+Wide: CLEAR and DROP, EPHEMERAL, MATERIALIZED and ALIAS members
+1	[2,3]	4	[2,3]	[3,2]
+1	[]	4	[]	[]
+['p','x']
+1	4
+Wide: DROP, names of two levels
+p	a.e	a.b.s
+1	[3,4]	7
+p	a.b.s
+1	7
+Wide: DROP with other commands of the same ALTER
+p	x
+1	9
+p	x
+1	9
+p	x	n.a	n.c
+1	9	[]	[]
+Wide: DROP IF EXISTS
+p	x
+1	9
+p	x
+1	9
+(DROP COLUMN IF EXISTS `n.a`)
+(DROP COLUMN IF EXISTS `n.b`)
+(DROP COLUMN IF EXISTS `n.c`)
+Wide: IF EXISTS without members changes nothing
+p	a.b	nMap.x
+1	7	8
+0
+Wide: CLEAR
+n.a	n.b	p	n.s	n.c
+[]	[]	3	5	[]
+(CLEAR COLUMN `n.a`)
+(CLEAR COLUMN `n.b`)
+(CLEAR COLUMN `n.c`)
+Wide: CLEAR rebuilds an index, a projection and a MATERIALIZED column
+1	[]	5	[]	0
+2	[7]	6	[8]	8
+1	[]
+2	[8]
+0
+1	[]	5	[]	0
+2	[]	6	[]	0
+1	[]
+2	[]
+0
+Wide: CLEAR after RENAME in the same ALTER
+p	n.d	n.b	x
+1	[]	[]	3
+2	[4]	[5]	6
+p	n.d	n.c	x
+1	[]	[]	3
+2	[]	[]	6
+Wide: a projection is not read for a pending CLEAR
+20
+20
+Wide: a member added again before the mutation of the DROP runs has its new DEFAULT
+1	5	['New']
+1	5	['New']
+Wide: a part stays readable after CLEAR of another column and of the group
+0
+1	42	42	[42]	[0]
+Compact: DROP, members apart and added later, scalars and `n.` are not members
+n.s	p	x	n.t
+3	4	7	eight
+Compact	['n.s','p','x','n.t']
+p	n.	x
+1	[5,6,7]	9
+Compact: DROP, the first member is an ALIAS, a scalar is the sorting key
+p	x	y	n.s
+1	9	8	17
+n.b added again has no old data
+p	x	y	n.s	n.b
+1	9	8	17	[]
+Compact: CLEAR and DROP, EPHEMERAL, MATERIALIZED and ALIAS members
+1	[2,3]	4	[2,3]	[3,2]
+1	[]	4	[]	[]
+['p','x']
+1	4
+Compact: DROP, names of two levels
+p	a.e	a.b.s
+1	[3,4]	7
+p	a.b.s
+1	7
+Compact: DROP with other commands of the same ALTER
+p	x
+1	9
+p	x
+1	9
+p	x	n.a	n.c
+1	9	[]	[]
+Compact: DROP IF EXISTS
+p	x
+1	9
+p	x
+1	9
+(DROP COLUMN IF EXISTS `n.a`)
+(DROP COLUMN IF EXISTS `n.b`)
+(DROP COLUMN IF EXISTS `n.c`)
+Compact: IF EXISTS without members changes nothing
+p	a.b	nMap.x
+1	7	8
+0
+Compact: CLEAR
+n.a	n.b	p	n.s	n.c
+[]	[]	3	5	[]
+(CLEAR COLUMN `n.a`)
+(CLEAR COLUMN `n.b`)
+(CLEAR COLUMN `n.c`)
+Compact: CLEAR rebuilds an index, a projection and a MATERIALIZED column
+1	[]	5	[]	0
+2	[7]	6	[8]	8
+1	[]
+2	[8]
+0
+1	[]	5	[]	0
+2	[]	6	[]	0
+1	[]
+2	[]
+0
+Compact: CLEAR after RENAME in the same ALTER
+p	n.d	n.b	x
+1	[]	[]	3
+2	[4]	[5]	6
+p	n.d	n.c	x
+1	[]	[]	3
+2	[]	[]	6
+Compact: a projection is not read for a pending CLEAR
+20
+20
+Compact: a member added again before the mutation of the DROP runs has its new DEFAULT
+1	5	['New']
+1	5	['New']
+Compact: a part stays readable after CLEAR of another column and of the group
+0
+1	42	42	[42]	[0]

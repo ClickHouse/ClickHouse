@@ -87,6 +87,15 @@ struct AlterCommand
 
     String column_name;
 
+    /// The flattened Nested structure that a DROP_COLUMN command names in the query, see `AlterCommands::expandNestedGroups`.
+    struct NestedGroup
+    {
+        String name;
+        NameSet members;
+    };
+    /// Shared by the commands of all members of the group. Empty for a command that names a column.
+    std::shared_ptr<const NestedGroup> nested_group;
+
     /// For MODIFY_COLUMN of a subcolumn: its name relative to `column_name`, set by `prepare`. Empty for a column.
     String subcolumn_name;
 
@@ -201,6 +210,12 @@ struct AlterCommand
     /// resets and the changes of one command are applied in.
     std::optional<AlterCommand> extractSettingsResets();
 
+    /// The name written in the query: the group for a command made from a group, otherwise the column.
+    [[nodiscard]] const String & getColumnNameInQuery() const { return nested_group ? nested_group->name : column_name; }
+
+    /// The quoted column, followed by its group for a command made from a group.
+    [[nodiscard]] String getColumnNameForMessage() const;
+
     /// share_nested_offsets mirrors prepare()/validate(): when true, `n` and `n.*` are treated as
     /// the same logical column for IF NOT EXISTS existence checks; when false they are independent.
     /// `columns_before_alter` are the columns of the table before the whole ALTER (of which this command
@@ -254,6 +269,11 @@ private:
     bool prepared = false;
 
 public:
+    /// Replaces DROP/CLEAR COLUMN of a flattened Nested structure by one command per member. The members are decided against
+    /// the columns that the previous commands leave. Has to be called before `validate`, under the ALTER lock of `table`.
+    /// Commands that were expanded for another table (an `Alias` of `table`) are expanded again.
+    void expandNestedGroups(const StoragePtr & table, ContextPtr context);
+
     /// Validate that commands can be applied to metadata.
     /// Checks that all columns exist and dependencies between them.
     /// This check is lightweight and base only on metadata.

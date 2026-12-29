@@ -68,7 +68,16 @@ def test_alter_modify_order_by(started_cluster):
     shard2_node.query("DROP DATABASE IF EXISTS alter_modify_order_by SYNC;")
 
 
-def test_committed_alter_is_replayed_on_other_shards(started_cluster):
+@pytest.mark.parametrize(
+    "member_type, values, cleared, error_name",
+    [
+        pytest.param("UInt8", "2, 3", "0\t0", "NOT_FOUND_COLUMN_IN_BLOCK", id="scalars"),
+        pytest.param("Array(UInt8)", "[2], [3]", "[]\t[]", "NOT_IMPLEMENTED", id="nested"),
+    ],
+)
+def test_committed_alter_is_replayed_on_other_shards(
+    started_cluster, member_type, values, cleared, error_name
+):
     # A server without the CLEAR/RENAME check of a column group could commit this entry, so each shard must
     # apply it. One binary cannot commit it, so the entry is written to Keeper the way an initiator commits it.
     db = "replay_clear_rename"
@@ -79,16 +88,16 @@ def test_committed_alter_is_replayed_on_other_shards(started_cluster):
             f"CREATE DATABASE {db} ENGINE = Replicated('{zk_path}', '{{shard}}', '{{replica}}')"
         )
     shard1_node.query(
-        f"CREATE TABLE {db}.t (k UInt8, `s.x` UInt8, `s.y` UInt8) ENGINE = ReplicatedMergeTree ORDER BY k"
+        f"CREATE TABLE {db}.t (k UInt8, `s.x` {member_type}, `s.y` {member_type}) ENGINE = ReplicatedMergeTree ORDER BY k"
     )
     shard2_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}")
     for node in all_nodes:
-        node.query(f"INSERT INTO {db}.t VALUES (1, 2, 3)")
+        node.query(f"INSERT INTO {db}.t VALUES (1, {values})")
 
     error = shard1_node.query_and_get_error(
         f"ALTER TABLE {db}.t CLEAR COLUMN s, RENAME COLUMN s.x TO s.z"
     )
-    assert "NOT_IMPLEMENTED" in error
+    assert error_name in error
 
     zk = started_cluster.get_kazoo_client("zoo1")
     initiator = b"3|1"
@@ -121,7 +130,7 @@ def test_committed_alter_is_replayed_on_other_shards(started_cluster):
             )
             == "['k','s.z','s.y','next']\n"
         )
-        assert_eq_with_retry(node, f"SELECT * FROM {db}.t", "1\t0\t0\t0")
+        assert_eq_with_retry(node, f"SELECT * FROM {db}.t", f"1\t{cleared}\t0")
 
     for node in all_nodes:
         node.query(f"DROP DATABASE {db} SYNC")

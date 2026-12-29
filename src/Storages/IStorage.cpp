@@ -10,6 +10,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -500,6 +501,10 @@ VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const
 NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
 {
     NameDependencies name_deps;
+    /// A replica applies what the initiator already committed: an older version may not have found the same dependencies.
+    if (isSecondaryDDLReplay(context))
+        return name_deps;
+
     auto current_storage_id = getStorageID();
     auto view_ids = DatabaseCatalog::instance().getDependentViews(current_storage_id);
     for (const auto & view_id : view_ids)

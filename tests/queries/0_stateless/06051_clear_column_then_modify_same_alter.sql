@@ -17,7 +17,7 @@ SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 10000000
 INSERT INTO t_clear_nested VALUES (1, [1], [2], 3, 4);
 ALTER TABLE t_clear_nested CLEAR COLUMN n, RENAME COLUMN n.a TO n.c; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE t_clear_nested CLEAR COLUMN n IN PARTITION tuple(), RENAME COLUMN n.a TO n.c; -- { serverError NOT_IMPLEMENTED }
-ALTER TABLE t_clear_nested CLEAR COLUMN s, RENAME COLUMN s.x TO s.z; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_clear_nested CLEAR COLUMN s, RENAME COLUMN s.x TO s.z; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 SELECT * FROM t_clear_nested;
 DROP TABLE t_clear_nested;
 

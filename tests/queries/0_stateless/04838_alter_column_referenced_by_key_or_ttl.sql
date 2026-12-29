@@ -63,7 +63,7 @@ DROP TABLE test;
 
 -- With shared nested offsets a name that is not a column denotes the whole Nested group <name>.*,
 -- and dropping or clearing the group is rejected when any column of the group is used in a key
-CREATE TABLE test (`n.a` UInt64, `n.b` UInt64, x UInt64) ENGINE = MergeTree ORDER BY `n.a`;
+CREATE TABLE test (`n.a` Array(UInt64), `n.b` Array(UInt64), x UInt64) ENGINE = MergeTree ORDER BY `n.a`;
 ALTER TABLE test DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE test DROP COLUMN IF EXISTS n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE test CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -77,7 +77,7 @@ ALTER TABLE test CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE test;
 
 -- The same when a column of the group is used in the key only through its subcolumn
-CREATE TABLE test (`n.a` Tuple(x UInt64, y UInt64), `n.b` UInt64, z UInt64) ENGINE = MergeTree ORDER BY n.a.x;
+CREATE TABLE test (`n.a` Array(Tuple(x UInt64, y UInt64)), `n.b` Array(UInt64), z UInt64) ENGINE = MergeTree ORDER BY n.a.x;
 ALTER TABLE test DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE test CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE test DROP COLUMN `n.b`;
@@ -89,6 +89,6 @@ ALTER TABLE test DROP COLUMN n;
 DROP TABLE test;
 
 -- Without shared nested offsets the name does not denote the group and the check does not apply
-CREATE TABLE test (`n.a` UInt64, x UInt64) ENGINE = MergeTree ORDER BY `n.a` SETTINGS share_nested_offsets = 0;
+CREATE TABLE test (`n.a` Array(UInt64), x UInt64) ENGINE = MergeTree ORDER BY `n.a` SETTINGS share_nested_offsets = 0;
 ALTER TABLE test DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 DROP TABLE test;

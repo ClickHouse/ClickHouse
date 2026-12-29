@@ -1,0 +1,136 @@
+-- Tags: zookeeper
+-- The checks of `DROP COLUMN n` and `CLEAR COLUMN n` of a flattened `Nested` structure `n` see each of its members, at any position.
+-- https://github.com/ClickHouse/ClickHouse/issues/146351
+
+SET flatten_nested = 1, mutations_sync = 2, alter_sync = 2;
+
+SELECT 'keys';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY (p, `n.c`);
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN IF EXISTS n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (`n.a` Array(UInt8), id UInt32, `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY arraySum(`n.b`);
+INSERT INTO t VALUES ([1], 1, [3]), ([1], 2, [2]);
+ALTER TABLE t CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t ORDER BY arraySum(`n.b`);
+DROP TABLE t;
+
+SELECT 'views';
+CREATE TABLE t (`n.b` Array(UInt8), x UInt8, `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY x;
+CREATE MATERIALIZED VIEW v ENGINE = Null AS SELECT `n.a` FROM t;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN IF EXISTS n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE v;
+DROP TABLE t;
+CREATE TABLE t (`n.b` Array(UInt8), x UInt8, `n.a` Array(UInt8)) ENGINE = Null;
+CREATE MATERIALIZED VIEW v ENGINE = Null AS SELECT `n.a` FROM t;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE v;
+DROP TABLE t;
+
+SELECT 'skip index';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8), INDEX i length(`n.c`) TYPE minmax) ENGINE = MergeTree ORDER BY p
+SETTINGS alter_column_secondary_index_mode = 'throw';
+INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
+ALTER TABLE t CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t;
+DROP TABLE t;
+
+SELECT 'unfinished mutation';
+CREATE TABLE t (`n.b` Array(UInt8), x UInt8, `n.a` Array(UInt8), c UInt64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t VALUES ([1], 1, [2], 3);
+SYSTEM STOP MERGES t;
+ALTER TABLE t UPDATE c = arraySum(`n.a`) WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+DROP TABLE t;
+
+SELECT 'a DEFAULT outside the group';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), l UInt64 DEFAULT length(`n.a`)) ENGINE = MergeTree ORDER BY p;
+ALTER TABLE t DROP COLUMN n; -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t DROP COLUMN l, DROP COLUMN n;
+SELECT groupArray(name) FROM system.columns WHERE database = currentDatabase() AND table = 't';
+DROP TABLE t;
+
+SELECT 'members that depend on each other';
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8) DEFAULT arrayMap(v -> v + 1, `n.a`), `n.l` Array(UInt8) ALIAS arrayReverse(`n.b`)) ENGINE = MergeTree ORDER BY p;
+INSERT INTO t (p, `n.a`) VALUES (1, [1, 2]);
+SELECT *, `n.l` FROM t;
+ALTER TABLE t DROP COLUMN n;
+SELECT groupArray(name) FROM system.columns WHERE database = currentDatabase() AND table = 't';
+DROP TABLE t;
+
+SELECT 'columns to sum';
+CREATE TABLE t (id UInt8, nMap Nested(k UInt8, v UInt64)) ENGINE = SummingMergeTree((nMap)) ORDER BY id;
+INSERT INTO t VALUES (1, [1], [2]);
+ALTER TABLE t DROP COLUMN nMap; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t CLEAR COLUMN nMap;
+DETACH TABLE t;
+ATTACH TABLE t;
+SELECT * FROM t;
+DROP TABLE t;
+
+SELECT 'row policies';
+CREATE TABLE t (id UInt8, n Nested(x UInt8, y UInt8), `n.s` UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [1], [1], 1), (2, [], [], 1);
+CREATE ROW POLICY policy_06507 ON t USING notEmpty(n) TO ALL;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+CREATE TABLE t (id UInt8, `n.x` Array(UInt8), other UInt8, `n.y` Array(UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [1], 0, [1]), (2, [], 0, []);
+CREATE ROW POLICY policy_06507 ON t USING notEmpty(n) TO ALL;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.x;
+SELECT * FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+
+SELECT 'no members';
+CREATE TABLE t (p UInt8, `n.s` UInt8) ENGINE = MergeTree ORDER BY p;
+ALTER TABLE t DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+ALTER TABLE t CLEAR COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+DROP TABLE t;
+
+SELECT 'share_nested_offsets = 0';
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS share_nested_offsets = 0;
+CREATE TABLE a ENGINE = Alias(currentDatabase(), t);
+INSERT INTO t VALUES (1, [1], [2, 3]);
+ALTER TABLE t DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+ALTER TABLE t CLEAR COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+ALTER TABLE a DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+ALTER TABLE t DROP COLUMN IF EXISTS n;
+ALTER TABLE t CLEAR COLUMN IF EXISTS n;
+ALTER TABLE a DROP COLUMN IF EXISTS n;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE a;
+DROP TABLE t;
+
+SELECT 'Alias';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p;
+CREATE TABLE a ENGINE = Alias(currentDatabase(), t);
+INSERT INTO t VALUES (1, [1], [2], 3, [4]);
+ALTER TABLE a CLEAR COLUMN n;
+SELECT * FROM t FORMAT TSVWithNames;
+ALTER TABLE a DROP COLUMN IF EXISTS n;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE a;
+DROP TABLE t;
+
+SELECT 'Memory';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = Memory;
+INSERT INTO t VALUES (1, [1], [2], 3, [4]);
+ALTER TABLE t DROP COLUMN n;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'ReplicatedMergeTree';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/06507/t', '{replica}') ORDER BY p;
+INSERT INTO t VALUES (1, [1], [2], 3, [4]);
+ALTER TABLE t CLEAR COLUMN n;
+SELECT * FROM t FORMAT TSVWithNames;
+ALTER TABLE t DROP COLUMN n;
+SELECT * FROM t FORMAT TSVWithNames;
+SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't' ORDER BY mutation_id, command;
+DROP TABLE t;

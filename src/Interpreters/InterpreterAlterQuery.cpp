@@ -270,6 +270,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
         return;
 
     /// The same sequence as `runCommandSegments`: `apply` relies on the checks before it.
+    commands.expandNestedGroups(table, context);
     commands.validate(table, context);
 
     bool share_nested = true;
@@ -674,6 +675,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             if (auto metadata_cache = context->getQueryMetadataCache())
                 metadata_cache->clear();
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            alter_commands->expandNestedGroups(table, context);
             alter_commands->validate(table, context);
 
 #if CLICKHOUSE_CLOUD

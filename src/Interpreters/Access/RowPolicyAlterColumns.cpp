@@ -67,25 +67,23 @@ void collectNames(const ASTPtr & ast, NameSet & names, NameSet parameters = {})
         collectNames(child, names, parameters);
 }
 
-/// the storage columns a name reads: its column, or the children of a flattened nested group
+/// the storage columns a name reads: its column, or the members of a flattened nested group
 Names storageColumns(const String & name, const ColumnsDescription & columns)
 {
     if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
         return {column->getNameInStorage()};
-    Names children;
-    if (!name.contains('.'))
-        for (const auto & child : columns.getNested(name))
-            children.push_back(child.name);
-    return children;
+    if (name.contains('.'))
+        return {};
+    return Nested::getNestedGroupMembers(columns, name);
 }
 
 /// only the first binding counts, a later one would read another column
-bool mentions(const String & name, const StorageID & table_id, const String & column, const ColumnsDescription & columns, const Names & created)
+bool mentions(const String & name, const StorageID & table_id, const AlterCommand & command, const ColumnsDescription & columns, const Names & created)
 {
-    /// a nested group that is not a column itself goes away with its children
+    /// the members of a nested group go away together
     auto removed = [&](const String & storage_column)
     {
-        return columns.has(column) ? storage_column == column : storage_column.starts_with(column + ".");
+        return command.nested_group ? command.nested_group->members.contains(storage_column) : storage_column == command.column_name;
     };
     for (const auto & qualifier : {String(), table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
     {
@@ -97,7 +95,7 @@ bool mentions(const String & name, const StorageID & table_id, const String & co
             /// a column that the same alter creates under this name keeps it
             const bool kept = std::ranges::any_of(created, [&](const auto & column_name)
             {
-                return column_name == column || column_name == candidate || column_name.starts_with(candidate + ".");
+                return column_name == command.getColumnNameInQuery() || column_name == candidate || column_name.starts_with(candidate + ".");
             });
             return !kept && std::ranges::all_of(read, removed);
         }
@@ -157,11 +155,11 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
         for (const auto & command : commands)
         {
             if (!removesColumn(command)
-                || std::ranges::none_of(names, [&](const auto & name) { return mentions(name, table_id, command.column_name, columns, created); }))
+                || std::ranges::none_of(names, [&](const auto & name) { return mentions(name, table_id, command, columns, created); }))
                 continue;
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                 "Cannot {} column {}: row policy {} mentions it. Change or drop the policy first",
-                command.type == AlterCommand::DROP_COLUMN ? "drop" : "rename", backQuote(command.column_name), policy->getFullName().toString());
+                command.type == AlterCommand::DROP_COLUMN ? "drop" : "rename", backQuote(command.getColumnNameInQuery()), policy->getFullName().toString());
         }
     }
 }

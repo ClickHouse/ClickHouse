@@ -77,11 +77,10 @@ SELECT count() FROM uk_mut_guard;  -- 2
 DROP TABLE uk_mut_guard;
 
 -- CLEAR of a Nested group names no physical column, only its `n.x` / `n.y` arrays.
--- Pinned Compact: a Wide part keeps the arrays, as on a plain MergeTree.
 DROP TABLE IF EXISTS uk_mut_nested;
 CREATE TABLE uk_mut_nested (id UInt32, n Nested(x UInt32, y String))
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = '10G';
+SETTINGS share_nested_offsets = 1;
 
 INSERT INTO uk_mut_nested VALUES (1, [1, 2], ['a', 'b']), (2, [3], ['c']);
 
@@ -92,29 +91,29 @@ SELECT id, n.x, n.y FROM uk_mut_nested ORDER BY id;
 
 DROP TABLE uk_mut_nested;
 
--- A Nested group that holds a key column: CLEAR or DROP of the group would leave the key without its column.
+-- A scalar column with a dot in its name is not a member of a Nested group, so there is no group to CLEAR or DROP.
 DROP TABLE IF EXISTS uk_mut_nested_key;
 CREATE TABLE uk_mut_nested_key (s UInt32, `n.id` UInt64)
 ENGINE = MergeTree ORDER BY s UNIQUE KEY (`n.id`)
 SETTINGS share_nested_offsets = 1;
 
 SELECT 'clear_nested_group_with_key' AS step;
-ALTER TABLE uk_mut_nested_key CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE uk_mut_nested_key CLEAR COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 SELECT 'drop_nested_group_with_key' AS step;
-ALTER TABLE uk_mut_nested_key DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE uk_mut_nested_key DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 
 DROP TABLE uk_mut_nested_key;
 
--- Every prefix of a dotted key column names a group that holds it.
+-- The same for an inner prefix of the name.
 DROP TABLE IF EXISTS uk_mut_nested_prefix_key;
 CREATE TABLE uk_mut_nested_prefix_key (s UInt32, `n.a.id` UInt64)
 ENGINE = MergeTree ORDER BY s UNIQUE KEY (`n.a.id`)
 SETTINGS share_nested_offsets = 1;
 
 SELECT 'clear_inner_nested_group_with_key' AS step;
-ALTER TABLE uk_mut_nested_prefix_key CLEAR COLUMN `n.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE uk_mut_nested_prefix_key CLEAR COLUMN `n.a`; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 SELECT 'drop_inner_nested_group_with_key' AS step;
-ALTER TABLE uk_mut_nested_prefix_key DROP COLUMN `n.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE uk_mut_nested_prefix_key DROP COLUMN `n.a`; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 
 DROP TABLE uk_mut_nested_prefix_key;
 

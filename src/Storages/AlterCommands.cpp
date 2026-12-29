@@ -1877,8 +1877,7 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
 
     if (type == DROP_COLUMN)
     {
-        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name)
-            || isClearOfBlockColumns(metadata);
+        decision.requires_mutation = metadata.columns.hasPhysical(column_name) || isClearOfBlockColumns(metadata);
         return decision;
     }
 
@@ -1946,6 +1945,13 @@ bool AlterCommand::isTTLAlter(const StorageInMemoryMetadata & metadata) const
 bool AlterCommand::isRemovingProperty() const
 {
     return to_remove != RemoveProperty::NO_PROPERTY;
+}
+
+String AlterCommand::getColumnNameForMessage() const
+{
+    if (!nested_group)
+        return backQuoteIfNeed(column_name);
+    return fmt::format("{} (a member of {})", backQuoteIfNeed(column_name), backQuote(nested_group->name));
 }
 
 bool AlterCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
@@ -2302,6 +2308,95 @@ void AlterCommands::apply(
 }
 
 
+void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr context)
+{
+    if (std::ranges::none_of(*this, [](const AlterCommand & command) { return command.type == AlterCommand::DROP_COLUMN; }))
+        return;
+
+    const auto set_column = [](AlterCommand & command, const String & column_name)
+    {
+        command.column_name = column_name;
+        /// The text of the mutation is made from the AST.
+        command.ast = command.ast->clone();
+        auto & command_ast = command.ast->as<ASTAlterCommand &>();
+        command_ast.IAST::replace(command_ast.column, make_intrusive<ASTIdentifier>(column_name));
+    };
+
+    const auto from_same_group = [](const AlterCommand & lhs, const AlterCommand & rhs)
+    {
+        return lhs.nested_group && lhs.nested_group == rhs.nested_group;
+    };
+    erase(std::unique(begin(), end(), from_same_group), end());
+    for (auto & command : *this)
+    {
+        if (!command.nested_group)
+            continue;
+        set_column(command, command.nested_group->name);
+        command.if_exists = command.ast->as<const ASTAlterCommand &>().if_exists;
+        command.nested_group.reset();
+    }
+
+    const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    if (table_merge_tree && !(*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    const auto metadata = table->getInMemoryMetadataPtr(context, false);
+    auto columns = metadata->columns;
+
+    /// Skips what cannot be applied: `validate` reports it.
+    const auto apply_to_columns = [&](const AlterCommand & command)
+    {
+        if (command.type == AlterCommand::ADD_COLUMN)
+        {
+            if (!command.data_type)
+                return;
+            ColumnDescription added(command.column_name, command.data_type);
+            for (auto & column : columnsAddedByAlter(columns, added, context, command.if_not_exists, /*share_nested_offsets=*/true))
+                columns.addIfNotExists(std::move(column));
+        }
+        else if (!columns.has(command.column_name))
+            return;
+        else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
+            columns.modify(command.column_name, [&](ColumnDescription & column) { column.type = command.data_type; });
+        else if (command.type == AlterCommand::RENAME_COLUMN && !columns.has(command.rename_to))
+            columns.rename(command.column_name, command.rename_to);
+        else if (command.type == AlterCommand::DROP_COLUMN && !command.clear && !command.partition)
+            columns.remove(command.column_name);
+    };
+
+    AlterCommands expanded;
+    for (auto & command : *this)
+    {
+        Names members;
+        if (command.type == AlterCommand::DROP_COLUMN && !columns.has(command.column_name) && !command.isClearOfBlockColumns(*metadata))
+        {
+            members = Nested::getNestedGroupMembers(columns, command.column_name);
+            /// A replayed entry may have been committed by a version for which columns of any type were a group.
+            if (members.empty() && !command.if_exists && isSecondaryDDLReplay(context))
+                members = columns.getNested(command.column_name).getNames();
+        }
+
+        if (members.empty())
+        {
+            apply_to_columns(command);
+            expanded.push_back(std::move(command));
+            continue;
+        }
+
+        const auto group = std::make_shared<const AlterCommand::NestedGroup>(command.column_name, NameSet(members.begin(), members.end()));
+        for (const auto & member : members)
+        {
+            auto & member_command = expanded.emplace_back(command);
+            set_column(member_command, member);
+            member_command.nested_group = group;
+            /// The member exists here. `prepare` would ignore a member that a previous command of this ALTER adds.
+            member_command.if_exists = false;
+            apply_to_columns(member_command);
+        }
+    }
+    swap(expanded);
+}
+
 void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets)
 {
     auto columns = metadata.columns;
@@ -2319,7 +2414,8 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
     for (size_t i = 0; i < size(); ++i)
     {
         auto & command = (*this)[i];
-        bool has_column = columns.has(command.column_name) || (share_nested_offsets && columns.hasNested(command.column_name));
+        bool has_column = columns.has(command.column_name)
+            || (share_nested_offsets && command.type != AlterCommand::DROP_COLUMN && columns.hasNested(command.column_name));
         if (command.type == AlterCommand::MODIFY_COLUMN)
         {
             if (!has_column)
@@ -2874,10 +2970,16 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             {
                 /// Nothing to check: the columns stay in the table, the mutation only removes them from the parts.
             }
-            else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
+            else if (all_columns.has(command.column_name))
             {
-                if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
+                /// A replayed entry may have been committed by a server that did not check the members of the group.
+                const bool is_replayed_group = command.nested_group && is_secondary_replay;
+                /// The members of a group are dropped together, so they are checked together and may depend on each other.
+                const bool is_checked_with_previous = command.nested_group && i > 0 && (*this)[i - 1].nested_group == command.nested_group;
+                /// CLEAR column is Ok even if there are dependencies.
+                if (!command.clear && !is_replayed_group && !is_checked_with_previous)
                 {
+                    const NameSet dropped = command.nested_group ? command.nested_group->members : NameSet{command.column_name};
                     /// Check if we are going to DROP a column that some other columns depend on.
                     {
                         auto execution_context = Context::createCopy(context);
@@ -2921,7 +3023,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         for (const ColumnDescription & column : all_columns)
                         {
                             /// The final check resolves new defaults against the columns that this `ALTER` leaves.
-                            if (new_default_columns.contains(column.name))
+                            if (new_default_columns.contains(column.name) || dropped.contains(column.name))
                                 continue;
 
                             const auto & default_expression = column.default_desc.expression;
@@ -2949,8 +3051,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                     if (!column_name_and_type)
                                         continue;
                                     const auto name_in_storage = column_name_and_type->getNameInStorage();
-                                    if (name_in_storage == command.column_name)
-                                        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
+                                    if (dropped.contains(name_in_storage))
+                                        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.getColumnNameInQuery()), backQuote(column.name));
                                     if (is_alias || !followed_aliases.insert(name_in_storage).second)
                                         continue;
                                     const auto & used_column = checked_columns.get(name_in_storage);
@@ -2961,20 +3063,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         }
                     }
                 }
-                if (command.clear)
-                {
-                    /// A replayed entry may have been committed by a server that did not check the members of the group.
-                    if (all_columns.has(command.column_name) || isSecondaryDDLReplay(context))
-                        cleared_columns.insert(command.column_name);
-                    else
-                    {
-                        /// The members of a group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
-                        const String prefix = command.column_name + ".";
-                        for (const auto & column : all_columns)
-                            if (column.name.starts_with(prefix))
-                                cleared_columns.insert(column.name);
-                    }
-                }
+                if (command.clear && !is_replayed_group)
+                    cleared_columns.insert(command.column_name);
                 if (!command.clear && !command.partition)
                 {
                     all_columns.remove(command.column_name);
