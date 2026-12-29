@@ -5,7 +5,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
-#include <DataTypes/IDataType.h>
 #include <Interpreters/WindowDescription.h>
 
 #include <Columns/IColumn.h>
@@ -27,33 +26,6 @@ namespace
 
 constexpr size_t MAX_STATE_BYTES = 256;
 constexpr size_t ROWS_IN_CHUNK = 8;
-
-/// For non-nullable numbers `any` and `anyLast` only need one endpoint of the frame.
-/// With an unbounded start the prefix evaluator can release the first block, so keep using it there.
-class AggregateWindowFunctionFirstLast final : public IAggregateWindowFunction
-{
-public:
-    explicit AggregateWindowFunctionFirstLast(bool last_) : last(last_) {}
-
-    void resetPartition() override {}
-
-    Int64 evaluate(const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) override
-    {
-        for (Int64 i = 0; i < bounds.rows; ++i)
-        {
-            const Int64 start = bounds.frame_start[i];
-            const Int64 end = bounds.frame_end[i];
-            if (start == end)
-                result.insertDefault();
-            else
-                arguments.at(0, last ? end - 1 : start).appendTo(result);
-        }
-        return bounds.frame_start.back();
-    }
-
-private:
-    const bool last;
-};
 
 class AggregationStack
 {
@@ -276,13 +248,6 @@ AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionSliding(const Aggrega
 
     if (function->sizeOfData() > MAX_STATE_BYTES)
         return nullptr;
-
-    if (function->getArgumentTypes().size() == 1 && isNumber(function->getArgumentTypes().front()))
-    {
-        const auto name = function->getName();
-        if (name == "any" || name == "anyLast")
-            return std::make_shared<AggregateWindowFunctionFirstLast>(name == "anyLast");
-    }
 
     return std::make_shared<AggregateWindowFunctionSliding>(function, static_cast<Int64>(std::min<UInt64>(min_frame_rows, std::numeric_limits<Int64>::max())));
 }

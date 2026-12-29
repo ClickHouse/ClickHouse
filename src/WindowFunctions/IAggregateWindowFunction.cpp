@@ -1,5 +1,6 @@
 #include <WindowFunctions/IAggregateWindowFunction.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionCrossTab.h>
+#include <WindowFunctions/Aggregate/AggregateWindowFunctionFirstLast.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionPrefix.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionRecalculate.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionSliding.h>
@@ -23,6 +24,8 @@ AggregateWindowFunctionPtr createAggregateWindowFunction(AggregateFunctionPtr fu
         return cross_tab;
     else if (auto prefix = tryCreateAggregateWindowFunctionPrefix(function, window))
         return prefix;
+    else if (auto first_last = tryCreateAggregateWindowFunctionFirstLast(function, window))
+        return first_last;
     else if (auto sliding = tryCreateAggregateWindowFunctionSliding(function, window, settings.sliding_aggregation_min_frame_rows))
         return sliding;
     else if (auto recalculate = tryCreateAggregateWindowFunctionRecalculate(function, window))
