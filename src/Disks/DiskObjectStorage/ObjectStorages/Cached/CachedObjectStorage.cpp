@@ -26,19 +26,26 @@ CachedObjectStorage::CachedObjectStorage(
     ObjectStoragePtr object_storage_,
     FileCachePtr cache_,
     const FileCacheSettings & cache_settings_,
-    const std::string & cache_config_name_)
+    const std::string & cache_config_name_,
+    bool are_blob_paths_random_)
     : object_storage(object_storage_)
     , cache(cache_)
     , cache_settings(cache_settings_)
     , cache_config_name(cache_config_name_)
+    , are_blob_paths_random(are_blob_paths_random_)
     , log(getLogger(getName()))
 {
     cache->initialize();
 }
 
+String CachedObjectStorage::getStorageHashForCacheKey() const
+{
+    return are_blob_paths_random ? "" : object_storage->getStorageInfoHash();
+}
+
 FileCache::Key CachedObjectStorage::getCacheKey(const std::string & path) const
 {
-    return FileCacheKey::fromObject(object_storage->getStorageInfoHash(), path);
+    return FileCacheKey::fromObject(getStorageHashForCacheKey(), path);
 }
 
 ReadSettings CachedObjectStorage::patchSettings(const ReadSettings & read_settings) const
@@ -109,7 +116,7 @@ void CachedObjectStorage::prepareRead(
             auto global_context = Context::getGlobalContextInstance();
             pipeline.needFilesystemCache(
                 cache,
-                object_storage->getStorageInfoHash(),
+                getStorageHashForCacheKey(),
                 read_settings.filesystem_cache_settings,
                 global_context->getFilesystemCacheLog());
         }
@@ -236,7 +243,7 @@ ObjectStoragePtr CachedObjectStorage::cloneImpl() const
 {
     /// The cache object itself is intentionally shared: caches are global objects keyed by name,
     /// so the copy keeps hitting the same cached data as the original.
-    return std::make_shared<CachedObjectStorage>(object_storage->clone(), cache, cache_settings, cache_config_name);
+    return std::make_shared<CachedObjectStorage>(object_storage->clone(), cache, cache_settings, cache_config_name, are_blob_paths_random);
 }
 
 String CachedObjectStorage::getObjectsNamespace() const

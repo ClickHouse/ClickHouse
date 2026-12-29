@@ -21,7 +21,8 @@ DiskObjectStoragePtr DiskObjectStorage::wrapWithCache(
     auto registry = object_storages->getRegistry();
     auto local_location = cluster->getLocalLocation();
     const ObjectStoragePtr wrapped_object_storage = registry[local_location];
-    registry[local_location] = std::make_shared<CachedObjectStorage>(wrapped_object_storage, cache, cache_settings, layer_name);
+    registry[local_location] = std::make_shared<CachedObjectStorage>(
+        wrapped_object_storage, cache, cache_settings, layer_name, metadata_storage->areBlobPathsRandom());
 
     auto cache_disk = std::make_shared<DiskObjectStorage>(
         layer_name,
