@@ -252,7 +252,7 @@ public:
     const MarkRanges & getPrewhereUnmatchedMarks() { return prewhere_unmatched_marks; }
 
     void addPrewhereMarkMatchCounts(const std::vector<std::pair<size_t, size_t>> & mark_match_counts_);
-    const std::vector<std::pair<size_t, size_t>> & getPrewhereMarkMatchCounts() const { return prewhere_mark_match_counts; }
+    [[nodiscard]] const std::vector<std::pair<size_t, size_t>> & getPrewhereMarkMatchCounts() const { return prewhere_mark_match_counts; }
 
     /// Returns true if a reader earlier in the chain than PREWHERE can skip whole marks based on
     /// secondary indexes (skip-index or projection-index). When true, marks that appear in

@@ -72,7 +72,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT replaceOne(query_id, '${CLICKHOUSE_DATABASE}_', ''),
     multiIf(NOT has(projections, tables[1] || '._exact_count_projection'), 'read', read_rows = 1, 'counted', 'partly counted')
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 1200 AND current_database = currentDatabase() AND type = 'QueryFinish'
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND query_id LIKE '${CLICKHOUSE_DATABASE}\\_qcc\\_count\\_%'
 ORDER BY query_id;
 "

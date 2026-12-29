@@ -121,7 +121,7 @@ SELECT
     log_comment,
     multiIf(NOT has(projections, tables[1] || '._exact_count_projection'), 'read', read_rows = 1, 'counted', 'partly counted')
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 1200 AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
     AND type = 'QueryFinish' AND log_comment LIKE 'qcc\\_alter\\_%'
 ORDER BY log_comment;
 
