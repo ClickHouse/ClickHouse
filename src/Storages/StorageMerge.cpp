@@ -3221,23 +3221,22 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
     database_name_or_regexp.checkAccessToDatabase(query_context);
 
     const auto rights = query_context->getAccess()->getAccessRightsWithImplicit();
+    auto is_readable = [&](const IStorage & table)
+    {
+        const auto id = table.getStorageID();
+        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name))
+            return true;
+        const auto metadata = table.getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+        return std::ranges::any_of(metadata->getColumns(), [&](const auto & column)
+            { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
+    };
+
     traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
-        if (!table->readsFromOtherTables() && !table->isView())
-            return false;
-
-        const auto id = table->getStorageID();
-        bool is_readable = rights->isGranted(AccessType::SELECT, id.database_name, id.table_name);
-        if (!is_readable)
-        {
-            const auto metadata = table->getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
-            is_readable = std::ranges::any_of(metadata->getColumns(), [&](const auto & column)
-                { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
-        }
-        if (!is_readable)
-            return false;
-
-        table->checkAccessToReadSources(query_context);
+        /// A condition on `_table` can leave out a view that the user cannot read,
+        /// but not a table that reads from other tables, see `ReadFromMerge::getSelectedTables`.
+        if (table->readsFromOtherTables() || (table->isView() && is_readable(*table)))
+            checkAccessToReadSourcesOf(table, query_context);
         return false;
     });
 }

@@ -19,6 +19,7 @@ u_full="u_full_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_view="u_view_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_see="u_see_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
@@ -27,7 +28,7 @@ function cleanup()
     ${CLICKHOUSE_CLIENT} -mq "
         DROP DATABASE IF EXISTS $lazy;
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, $u_full, $u_show, $u_view, $u_plain;
+        DROP USER IF EXISTS $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see;
     "
 }
 cleanup
@@ -36,7 +37,7 @@ trap cleanup EXIT
 columns="(x UInt8, arr Array(UInt8))"
 
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE DATABASE $lazy ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
@@ -72,7 +73,16 @@ do
         GRANT SELECT ON $own.nested_buffer_$name TO $u_show;
         GRANT SELECT ON $own.alias_$name TO $u_show;
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+        GRANT SELECT(_table) ON $own.buffer_$name TO $u_plain;
     " 2>&1
+    for child in buffer nested_buffer alias merge_buffer mv
+    do
+        echo "
+            CREATE TABLE $own.merge_plain_${child}_$name $columns ENGINE = Merge('$own', '^(plain|${child}_$name)\$');
+            GRANT SHOW TABLES ON $own.${child}_$name TO $u_see;
+            GRANT SELECT ON $own.merge_plain_${child}_$name TO $u_see, $u_plain;
+        "
+    done | ${CLICKHOUSE_CLIENT} 2>&1
 done
 
 ${CLICKHOUSE_CLIENT} -mq "
@@ -87,7 +97,7 @@ ${CLICKHOUSE_CLIENT} -mq "
     GRANT SELECT ON $own.mv_nobody_dist TO $u_view;
     GRANT SELECT ON $own.mv_definer_merge TO $u_view;
     GRANT SELECT ON $own.mv_definer_type TO $u_view;
-    GRANT SELECT ON $own.plain TO $u_plain;
+    GRANT SELECT ON $own.plain TO $u_plain, $u_see;
     GRANT ALL ON $own.* TO $u_none, $u_full;
     GRANT ALL ON $lazy.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
@@ -222,11 +232,33 @@ do
 done
 
 echo "-- The read is denied on the matched table itself"
-for name in $buffers
-do
-    run "$u_show" "SELECT x FROM merge_buffer_$name"
-    echo
-done | uniq
+# shellcheck disable=SC2086
+{
+    reader="$u_show"
+    same "SELECT x FROM %T" merge_buffer_ $buffers
+    same "SELECT x FROM %T PREWHERE x" merge_buffer_ $buffers
+
+    reader="$u_see"
+    for child in buffer nested_buffer alias merge_buffer
+    do
+        for template in \
+            "SELECT x FROM %T" \
+            "SELECT x FROM %T PREWHERE x" \
+            "SELECT x FROM %T PREWHERE x WHERE _table = 'plain'" \
+            "EXPLAIN QUERY TREE SELECT length(arr) FROM %T"
+        do
+            same "$template" merge_plain_${child}_ $buffers
+        done
+    done
+
+    echo "-- A user who can read a virtual column of that table is denied on its source"
+    reader="$u_plain"
+    same "SELECT x FROM %T PREWHERE x" merge_plain_buffer_ $buffers
+
+    echo "-- A condition leaves out a view that the user cannot read"
+    reader="$u_see"
+    same "SELECT x FROM %T WHERE _table = 'plain'" merge_plain_mv_ $buffers
+}
 
 echo "-- The read is denied on the table behind a Buffer or an Alias"
 reader="$u_show"
