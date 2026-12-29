@@ -18,7 +18,7 @@ job command with no new config classes::
 
     Job.Config(
         name="Code Review",
-        runs_on=RunnerLabels.SMALL_ARM,
+        runs_on=RunnerLabels.ARM_2CPU_4G,
         command="praktika review --provider bedrock-openai "
                 "--model openai.gpt-oss-120b-1:0 --prompt ./ci/prompts/code_review.md",
         allow_failure=True,
@@ -28,10 +28,33 @@ job command with no new config classes::
 The provider is any name in the AI registry (``mock`` / ``anthropic`` /
 ``bedrock-anthropic`` / ``bedrock-openai``); ``--model`` overrides its default model.
 ``--prompt`` points at a repo-local Markdown file with project-specific review
-guidance, appended to the fixed review protocol. ``--fail-for-draft-pr`` makes
-the job fail (without consulting the model) while the PR is a draft — unless the
-job was manually re-run (``Info().rerun_count > 0``), which is taken as an
-explicit "review it anyway" request and lets the review run on the draft.
+guidance, appended to the fixed review protocol. ``--prompt-from-base`` reads
+that file from the PR's base branch (via the GitHub API) instead of the PR-head
+checkout, so a PR can't weaken the guidance of its own review by editing the
+prompt file. ``--fail-for-draft-pr`` makes the job fail (without consulting the
+model) while the PR is a draft — unless the job was manually re-run
+(``Info().run_attempt > 1``), which is taken as an explicit "review it anyway"
+request and lets the review run on the draft.
+
+The model grades the change on a severity scale — ``nits`` ⊑ ``P3`` ⊑ ``P2`` ⊑
+``P1`` ⊑ ``blocking`` — with ``no_issues`` for a clean review. Two independent
+gates act on that verdict, both default-off and threshold-based:
+
+* ``--fail-on {nits,P3,P2,P1,blocking}`` fails the job when the verdict is at
+  least that severe, so the orchestrator AI (if enabled, and with "Code Review"
+  not in ``exclude_jobs``) sees the failure and tries to address the findings.
+* ``--request-changes-on {nits,P3,P2,P1,blocking}`` submits a GitHub
+  REQUEST_CHANGES review at that threshold — a merge gate under branch
+  protection, held until a later run clean enough for ``--approve-up-to`` submits
+  an APPROVE and dismisses it.
+
+``--approve-up-to {no_issues,nits,P3,P2,P1}`` submits a GitHub APPROVE review
+when the verdict is no more severe than that ceiling (and the model did not
+exhaust its budget); default off (the job never approves).
+
+The structured outcome is always recorded on ``Result.ext['ai_review']``
+(verdict + findings) so the advisor can read what the reviewer flagged — the
+findings are otherwise only posted to GitHub.
 """
 import json
 import os
@@ -44,12 +67,21 @@ from .info import Info
 from .orchestrator.ai import anthropic as _anthropic
 from .orchestrator.ai.provider import resolve_provider
 from .result import Result
-from .utils import Utils
+from .utils import Shell, Utils
 
 # Number of attempts at the model round-trip. The provider may hit a transient
 # API error, or return output that is not the requested JSON; re-running the
 # whole call is the simplest reliable recovery. Mirrors the CH review job.
 MAX_ATTEMPTS = 3
+
+# Per-turn output-token budget for the review. The provider default (4000) is
+# tuned for the orchestrator's short advisory turns; a code review is different:
+# a reasoning model at "high" effort spends several thousand tokens on hidden
+# reasoning before it writes anything, so on a large PR a 4000-token turn is cut
+# off mid-reasoning (stop_reason='max_tokens') and produces no review text. This
+# budget must comfortably exceed reasoning + the written review; it is a cap, not
+# a spend, so unused headroom costs nothing.
+_MAX_OUTPUT_TOKENS = 16000
 
 # Read-only investigation tools offered to the model (reused from the anthropic
 # provider). fetch_log is intentionally NOT offered — a review reasons over the
@@ -80,10 +112,15 @@ _REVIEW_SCHEMA = {
         },
         "verdict": {
             "type": "string",
-            "enum": ["no_issues", "nits_only", "issues_found", "blocking_issues"],
+            "enum": ["no_issues", "nits", "P3", "P2", "P1", "blocking"],
             "description": (
-                "Overall result of the review: no_issues, nits_only, "
-                "issues_found, or blocking_issues."
+                "Overall result of the review, graded on the worst finding: "
+                "`no_issues` when the change is clean; `nits` for cosmetic/"
+                "style-only remarks; `P3` for a low-severity issue safe to merge "
+                "as-is; `P2` for a medium-severity defect that should be fixed; "
+                "`P1` for a high-severity defect; `blocking` for an issue severe "
+                "enough to stop the merge (data loss, security hole, breaking "
+                "regression)."
             ),
         },
         "summary_md": {
@@ -165,7 +202,7 @@ and style/lint/formatting. Mention those, if at all, only as nits in the summary
 Respond with ONLY a JSON object (no prose, no markdown fences) of the form:
 {
   "change_summary": "<1-3 sentence plain summary of WHAT the PR changes; always fill this in, even when there are no findings>",
-  "verdict": "no_issues | nits_only | issues_found | blocking_issues",
+  "verdict": "no_issues | nits | P3 | P2 | P1 | blocking (grade on the worst finding; P1 high, blocking = must not merge)",
   "summary_md": "<Markdown body detailing the findings, or a short 'no issues' note. Do NOT add a title/heading, the change summary, or the verdict — those are rendered separately. Start directly with the findings, using #### or bullet sub-sections as needed>",
   "inline_findings": [
     {"path": "<repo-relative file>", "line": <int>, "side": "RIGHT",
@@ -290,11 +327,20 @@ def _build_user_content(info, diff, threads, project_prompt):
     return content
 
 
+class _NonRetryableReviewError(RuntimeError):
+    """A review failure that re-running the identical call cannot fix (a
+    deterministic outcome of the current configuration, not a transient API
+    error). Raised to break out of the retry loop immediately with a clear,
+    actionable message."""
+
+
 def _run_model(provider, system, user_content):
     """Call the provider with retries; return the parsed review dict.
 
     An attempt succeeds only if the call returns text that parses into a dict.
-    Raises RuntimeError after MAX_ATTEMPTS so the job fails loudly.
+    A transient failure is retried up to MAX_ATTEMPTS; a non-retryable outcome
+    (see ``_NonRetryableReviewError``) fails immediately. Either way a
+    RuntimeError is raised on failure so the job fails loudly.
     """
     last_error = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -304,10 +350,22 @@ def _run_model(provider, system, user_content):
                 user_content=user_content,
                 tools=_REVIEW_TOOLS,
                 tool_executor=_tool_executor,
+                max_tokens=_MAX_OUTPUT_TOKENS,
                 response_schema=_REVIEW_SCHEMA,
             )
             if turn.error:
                 last_error = turn.error
+                # A non-retryable error is a deterministic outcome of the current
+                # configuration (e.g. reasoning effort too high for the token
+                # budget), so re-running the identical call is pointless. Fail now
+                # with the provider's actionable message instead of burning the
+                # remaining attempts on the same result.
+                if not turn.retryable:
+                    print(f"ERROR: review not retrying: {last_error}")
+                    raise _NonRetryableReviewError(
+                        f"AI review failed, not retrying (deterministic given the "
+                        f"current configuration): {last_error}"
+                    )
             else:
                 review = _parse_review(turn.reasoning)
                 if review:
@@ -316,7 +374,11 @@ def _run_model(provider, system, user_content):
                 # Surface the raw reply (truncated) so a parse failure is
                 # diagnosable from the job log instead of opaque.
                 print(f"  raw model reply: {(turn.reasoning or '')[:800]!r}")
-        except Exception as e:  # noqa: BLE001 — any failure here is retryable
+        except _NonRetryableReviewError:
+            # Deterministic outcome flagged above; propagate immediately so the
+            # job fails with the clear message and no further attempts.
+            raise
+        except Exception as e:  # noqa: BLE001 — any other failure here is retryable
             last_error = f"{type(e).__name__}: {e}"
             traceback.print_exc()
         print(f"WARNING: review attempt {attempt}/{MAX_ATTEMPTS} failed: {last_error}")
@@ -327,13 +389,54 @@ def _run_model(provider, system, user_content):
 # "Code Review" title and a horizontal rule above it, whatever the model wrote.
 _REVIEW_HEADER = "---\n\n### Code Review\n\n"
 
+# Review severity scale, least to most severe. `no_issues` is the clean state;
+# `nits`/`P3`/`P2`/`P1`/`blocking` are the finding severities the model may
+# assign to the overall verdict. The `--fail-on` and `--request-changes-on`
+# thresholds compare the verdict against this order (see `_meets_severity`).
+_SEVERITY_ORDER = ("no_issues", "nits", "P3", "P2", "P1", "blocking")
+
+# Severity levels the model may assign to a finding (the scale minus the clean
+# state). Reused as the CLI choices for the threshold flags.
+_SEVERITY_LEVELS = ("nits", "P3", "P2", "P1", "blocking")
+
 # Human-readable label for each verdict enum value.
 _VERDICT_LABELS = {
     "no_issues": "✅ No issues found",
-    "nits_only": "🟢 Nits only",
-    "issues_found": "⚠️ Issues found",
-    "blocking_issues": "❌ Blocking issues",
+    "nits": "🟢 Nits only",
+    "P3": "🟡 P3 — low",
+    "P2": "🟠 P2 — medium",
+    "P1": "🔴 P1 — high",
+    "blocking": "❌ Blocking",
 }
+
+
+def _meets_severity(verdict, threshold):
+    """True when ``verdict`` is at least as severe as ``threshold`` on the review
+    scale. An unknown verdict or threshold never meets the bar (returns False),
+    so a garbled model reply or an empty/off threshold can't trip a gate."""
+    if verdict not in _SEVERITY_ORDER or threshold not in _SEVERITY_ORDER:
+        return False
+    return _SEVERITY_ORDER.index(verdict) >= _SEVERITY_ORDER.index(threshold)
+
+
+def _validate_gate_levels(approve_up_to, request_changes_on, fail_on):
+    """The approve ceiling must be strictly less severe than the request-changes
+    and fail thresholds; otherwise a single verdict could both approve and block
+    (or fail) the PR. Raises ValueError on such a contradictory configuration."""
+    if not approve_up_to:
+        return
+    approve_rank = _SEVERITY_ORDER.index(approve_up_to)
+    for flag, floor in (
+        ("--request-changes-on", request_changes_on),
+        ("--fail-on", fail_on),
+    ):
+        if floor and approve_rank >= _SEVERITY_ORDER.index(floor):
+            raise ValueError(
+                f"--approve-up-to {approve_up_to} must be strictly less severe "
+                f"than {flag} {floor}: a {floor} verdict would otherwise both "
+                f"approve and {'request changes on' if 'request' in flag else 'fail'} "
+                f"the same PR."
+            )
 
 
 def _investigation_footer(usage):
@@ -352,6 +455,47 @@ def _investigation_footer(usage):
             "the whole change - the review could be incomplete."
         )
     return f"_Investigation: {used}/{total} rounds, {calls} tool calls._"
+
+
+# Bounds so a verbose review can't bloat the Result that gets uploaded and later
+# folded into the advisor's prompt.
+_EXT_MAX_FINDINGS = 30
+_EXT_MAX_BODY_CHARS = 1000
+
+
+def _review_ext(review_data):
+    """Compact, machine-readable review outcome for ``Result.ext['ai_review']``.
+
+    Carries the verdict, the change/summary text, and the inline findings
+    (path/line/body, capped) so the orchestrator advisor can read what the
+    reviewer flagged and try to address it — the findings are otherwise only
+    posted to GitHub, out of the advisor's reach.
+    """
+    def _trunc(s):
+        s = str(s or "")
+        return s if len(s) <= _EXT_MAX_BODY_CHARS else s[:_EXT_MAX_BODY_CHARS] + " …"
+
+    findings = []
+    for f in review_data.get("inline_findings") or []:
+        if not isinstance(f, dict):
+            continue
+        findings.append(
+            {
+                "path": f.get("path", ""),
+                "line": f.get("line"),
+                "body": _trunc(f.get("body")),
+            }
+        )
+    ext = {
+        "verdict": review_data.get("verdict") or "",
+        "change_summary": _trunc(review_data.get("change_summary")),
+        "summary_md": _trunc(review_data.get("summary_md")),
+        "findings": findings[:_EXT_MAX_FINDINGS],
+    }
+    overflow = len(findings) - _EXT_MAX_FINDINGS
+    if overflow > 0:
+        ext["findings_overflow"] = overflow
+    return ext
 
 
 def _render_review_body(review_data, footer=""):
@@ -518,40 +662,116 @@ def _apply_thread_actions(actions, threads, dry_run):
     return errors
 
 
+def _apply_approve(verdict, approve_up_to, commit_id, dry_run, exhausted=False):
+    """Submit a GitHub APPROVE review when the verdict is no more severe than the
+    ``--approve-up-to`` ceiling (e.g. ``nits`` approves ``no_issues``/``nits``
+    but not ``P3``) and the model did not exhaust its investigation budget. An
+    exhausted review is incomplete, so it never approves even on a clean verdict.
+    Returns a list of write-error strings (empty on success)."""
+    # Approve only when the verdict sits at or below the ceiling on the severity
+    # scale — i.e. the ceiling is at least as severe as the verdict.
+    if not _meets_severity(approve_up_to, verdict):
+        print(
+            f"Not approving: verdict is {verdict or '(none)'} "
+            f"(approve ceiling is {approve_up_to or '(off)'})"
+        )
+        return []
+    if exhausted:
+        print("Not approving: review was incomplete (investigation budget exhausted)")
+        return []
+    if dry_run:
+        print("[dry-run] would submit APPROVE review")
+        return []
+    if not GH.approve_pr(commit_id=commit_id):
+        return ["failed to submit approve review"]
+    print("Submitted APPROVE review")
+    return []
+
+
+def _apply_request_changes(verdict, commit_id, dry_run):
+    """Submit a GitHub REQUEST_CHANGES review for a verdict that met the
+    configured ``--request-changes-on`` threshold. The pending review holds the
+    merge under branch protection until a later clean run approves and dismisses
+    it. Returns a list of write-error strings (empty on success)."""
+    label = _VERDICT_LABELS.get(verdict, verdict)
+    body = f"The AI review flagged {label} issues — see its comments."
+    if dry_run:
+        print(f"[dry-run] would submit REQUEST_CHANGES review ({verdict})")
+        return []
+    if not GH.request_changes_pr(commit_id=commit_id, body=body):
+        return ["failed to submit request-changes review"]
+    print(f"Submitted REQUEST_CHANGES review ({verdict})")
+    return []
+
+
+def _read_prompt_from_base(info, path):
+    """Return the project prompt read from the PR's base branch rather than the
+    PR-head checkout, so a PR can't weaken the guidance of its own review by
+    editing the prompt file. Fetched via the GitHub contents API at
+    ``info.base_branch``; raises if the file is missing there."""
+    return Shell.get_output_or_raise(
+        "gh api -H 'Accept: application/vnd.github.raw' "
+        f"'repos/{info.repo_name}/contents/{path}?ref={info.base_branch}'",
+        verbose=True,
+    )
+
+
 def review(args):
     """Gather PR context, consult the model, and apply the structured result."""
+    # Fail fast on a contradictory gate configuration, before any model work.
+    _validate_gate_levels(
+        getattr(args, "approve_up_to", "") or "",
+        getattr(args, "request_changes_on", "") or "",
+        getattr(args, "fail_on", "") or "",
+    )
     info = Info()
     if not info.pr_number or int(info.pr_number) <= 0:
         print("Not a PR — skipping AI review")
         return Result.create_from(status=Result.Status.SKIPPED, info="not a PR")
 
     # Draft PRs fail the review by default so it doesn't run on unfinished work.
-    # A manual re-run (rerun_count > 0) is an explicit "review it anyway" signal,
+    # A manual re-run (run_attempt > 1) is an explicit "review it anyway" signal,
     # so let it through even while the PR is still a draft.
     if (
         getattr(args, "fail_for_draft_pr", False)
         and info.pr_is_draft
-        and info.rerun_count == 0
+        and info.run_attempt <= 1
     ):
         print("PR is a draft — failing without running the review (re-run to override)")
-        return Result.create_from(
+        draft_result = Result.create_from(
             status=Result.Status.FAIL,
             info="PR is a draft — mark it ready for review, or re-run this job to review anyway",
         )
+        # This failure is a deliberate gate, not a defect — don't let the
+        # orchestrator AI advisor investigate or try to patch it.
+        draft_result.ext["skip_ai_assist"] = True
+        return draft_result
 
     project_prompt = ""
     if args.prompt:
-        if not os.path.isfile(args.prompt):
-            raise FileNotFoundError(f"Prompt file not found: {args.prompt}")
-        with open(args.prompt, "r", encoding="utf-8") as f:
-            project_prompt = f.read()
+        if getattr(args, "prompt_from_base", False):
+            print(f"Reading prompt from base branch [{info.base_branch}]: {args.prompt}")
+            project_prompt = _read_prompt_from_base(info, args.prompt)
+        else:
+            if not os.path.isfile(args.prompt):
+                raise FileNotFoundError(f"Prompt file not found: {args.prompt}")
+            with open(args.prompt, "r", encoding="utf-8") as f:
+                project_prompt = f.read()
 
     provider = resolve_provider(args.provider, model=args.model or "")
     effort = getattr(args, "reasoning_effort", "") or ""
     if effort and hasattr(provider, "reasoning_effort"):
         provider.reasoning_effort = effort
+    # Per-request read timeout: a reasoning model at high effort on a large PR
+    # can take minutes on a single turn, so the provider's default (60s) times
+    # out mid-call. Raise it here when --timeout is given (providers that honor
+    # it expose a read_timeout attribute, like reasoning_effort above).
+    timeout = getattr(args, "timeout", 0) or 0
+    if timeout and hasattr(provider, "read_timeout"):
+        provider.read_timeout = timeout
     print(f"AI review: provider={provider.name} model={provider.resolved_model()} "
           f"effort={getattr(provider, 'reasoning_effort', '(n/a)')} "
+          f"timeout={getattr(provider, 'read_timeout', '(n/a)')} "
           f"dry_run={bool(args.dry_run)}")
 
     diff = GH.get_pr_diff()
@@ -576,6 +796,27 @@ def review(args):
         review_data.get("thread_actions"), threads, args.dry_run
     )
 
+    verdict = review_data.get("verdict") or ""
+    # Review-event gating. When --request-changes-on is set and the verdict meets
+    # that threshold, submit REQUEST_CHANGES — a merge gate under branch
+    # protection. Otherwise, if --approve-up-to is set and the verdict is no more
+    # severe than that ceiling, APPROVE, which also dismisses any REQUEST_CHANGES
+    # a previous run left. A verdict between the two (e.g. a P2 when
+    # request-changes is on blocking and approve-up-to is nits) is left as a
+    # plain COMMENT: neither blocked nor approved.
+    request_changes_on = getattr(args, "request_changes_on", "") or ""
+    approve_up_to = getattr(args, "approve_up_to", "") or ""
+    if _meets_severity(verdict, request_changes_on):
+        errors += _apply_request_changes(verdict, info.sha, args.dry_run)
+    elif approve_up_to:
+        errors += _apply_approve(
+            verdict,
+            approve_up_to,
+            info.sha,
+            args.dry_run,
+            exhausted=usage.exhausted,
+        )
+
     rounds = ""
     if usage.max_tool_rounds:
         rounds = (
@@ -593,8 +834,19 @@ def review(args):
     if errors:
         info_line += "\nWrite failures:\n- " + "\n- ".join(errors)
     print(info_line)
-    status = Result.Status.FAIL if errors else Result.Status.OK
-    return Result.create_from(status=status, info=info_line)
+    # The job fails when the verdict meets the --fail-on threshold, so the
+    # orchestrator AI picks it up as a failure and tries to address the findings;
+    # with no threshold (default) the verdict stays advisory (OK). A write
+    # failure always fails regardless.
+    fail_on = getattr(args, "fail_on", "") or ""
+    fails_threshold = _meets_severity(verdict, fail_on)
+    status = Result.Status.FAIL if (errors or fails_threshold) else Result.Status.OK
+    result = Result.create_from(status=status, info=info_line)
+    # Surface the structured review outcome on the Result so a downstream
+    # consumer (the orchestrator advisor) can read the findings to act on —
+    # they are otherwise only posted to GitHub, which the advisor can't reach.
+    result.ext["ai_review"] = _review_ext(review_data)
+    return result
 
 
 def main(args):
