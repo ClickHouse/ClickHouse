@@ -12,9 +12,44 @@ SELECT * FROM s3('test/a.csv', 'CSV', 'a String') SETTINGS s3_base = 'http://usr
 SELECT * FROM s3Cluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_s3 (a String) ENGINE = S3('http://usr:pw@localhost:11111/test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
 
+CREATE TABLE t_as_s3 AS s3('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+INSERT INTO FUNCTION s3('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String') SELECT 'x'; -- { serverError BAD_ARGUMENTS }
+SELECT * FROM s3(s3_conn, url = 'http://usr:pw@localhost:11111/test/a.csv', format = 'CSV', structure = 'a String'); -- { serverError BAD_ARGUMENTS }
+
+-- The other S3-compatible services. `url` and `URL` give an `s3://` URL to the S3 storage.
+SELECT * FROM gcs('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM cosn('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM oss('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM url('s3://usr:pw@test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_gcs (a String) ENGINE = GCS('http://usr:pw@localhost:11111/test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_cosn (a String) ENGINE = COSN('http://usr:pw@localhost:11111/test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_oss (a String) ENGINE = OSS('http://usr:pw@localhost:11111/test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_url (a String) ENGINE = URL('s3://usr:pw@test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_queue (a String) ENGINE = S3Queue('http://usr:pw@localhost:11111/test/queue/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered'; -- { serverError BAD_ARGUMENTS }
+
+-- The data lakes on S3: the table functions, also the cluster ones, and the table engines.
+SELECT * FROM iceberg('http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM icebergS3('http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM icebergCluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM icebergS3Cluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM deltaLake('http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM deltaLakeS3('http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM deltaLakeCluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM deltaLakeS3Cluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM hudi('http://usr:pw@localhost:11111/test/hudi/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM hudiCluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/hudi/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM paimon('http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM paimonS3('http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM paimonCluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM paimonS3Cluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_iceberg (a String) ENGINE = Iceberg('http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_iceberg_s3 (a String) ENGINE = IcebergS3('http://usr:pw@localhost:11111/test/iceberg/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_delta (a String) ENGINE = DeltaLake('http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_delta_s3 (a String) ENGINE = DeltaLakeS3('http://usr:pw@localhost:11111/test/delta/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_hudi (a String) ENGINE = Hudi('http://usr:pw@localhost:11111/test/hudi/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+SET enable_paimon_storage_engine = 1;
+CREATE TABLE t_paimon (a String) ENGINE = Paimon('http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_paimon_s3 (a String) ENGINE = PaimonS3('http://usr:pw@localhost:11111/test/paimon/', NOSIGN); -- { serverError BAD_ARGUMENTS }
 
 -- The endpoint is checked after the disk is made, so skip the access check, which fails with these keys.
 CREATE TABLE t_disk (a Int8) ENGINE = MergeTree ORDER BY a
