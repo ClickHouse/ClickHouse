@@ -9,7 +9,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/QueryConstructionSettings.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/sleep.h>
 
 #include <algorithm>
@@ -138,6 +138,20 @@ bool SQLDefinedHandlersFactory::isReplicated()
     std::lock_guard lock(mutex);
     loadIfNot(lock);
     return metadata_storage->isReplicated();
+}
+
+String SQLDefinedHandlersFactory::getReplicationID()
+{
+    std::lock_guard lock(mutex);
+    loadIfNot(lock);
+    return metadata_storage->getReplicationID();
+}
+
+SQLDefinedHandlersPtr SQLDefinedHandlersFactory::getAllLatest()
+{
+    std::lock_guard lock(mutex);
+    loadLatest(lock);
+    return snapshot;
 }
 
 namespace
