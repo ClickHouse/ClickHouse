@@ -66,3 +66,18 @@ WHERE number > toInt64(9223372036854775807) OR number >= toInt64(922337203685477
 ORDER BY number;
 SELECT number, number > toInt64(9223372036854775807) OR number >= toInt64(9223372036854775807)
 FROM numbers(9223372036854775806, 3) ORDER BY number;
+
+-- `numbers` also intersects every extracted range with its own range of values, here
+-- [9223372036854775807, 9223372036854775809]. It shares the left bound with the range
+-- (9223372036854775807, +inf) of the condition, which excludes the bound, so the intersection
+-- must exclude it too. Otherwise the row 9223372036854775807 is read from both ranges of the `OR`.
+SELECT 'intersection with a shared left bound, excluded by the condition';
+SELECT count() FROM numbers(9223372036854775807, 3)
+WHERE number <= toInt64(9223372036854775807) OR number > toInt64(9223372036854775807);
+SELECT number, number <= toInt64(9223372036854775807) OR number > toInt64(9223372036854775807)
+FROM numbers(9223372036854775807, 3) ORDER BY number;
+
+-- With `LIMIT 1` only the first row of the intersection is read, so it must satisfy the condition.
+SELECT 'the same intersection with LIMIT';
+SELECT number FROM numbers(9223372036854775807, 3) WHERE number > toInt64(9223372036854775807) LIMIT 1;
+SELECT number, number > toInt64(9223372036854775807) FROM numbers(9223372036854775807, 3) ORDER BY number;
