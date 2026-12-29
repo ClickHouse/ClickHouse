@@ -70,6 +70,10 @@ public:
 
     String getName() const override { return "StreamingExchangeSource(" + stream_name + ")"; }
 
+    /// The producer task may feed this stream from a shuffle, which pushes to all of its buckets: this
+    /// stream does not end while a stream of another bucket is not read.
+    bool requiresAllOutputsPushable() const override { return true; }
+
     Status prepare() override;
     int schedule() override;
 #if defined(OS_LINUX) || defined(OS_DARWIN)
