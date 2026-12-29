@@ -14,6 +14,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -47,6 +48,7 @@
 #include <IO/S3/PocoHTTPClientFactory.h>
 #include <IO/S3/AWSLogger.h>
 #include <IO/S3/Credentials.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <Common/JemallocNoDumpArenas.h>
 #include <Interpreters/Context.h>
 
@@ -112,6 +114,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_REDIRECTS;
+}
+
+namespace FailPoints
+{
+    extern const char s3_send_request_throw_expired_token[];
 }
 
 namespace S3
@@ -427,6 +434,28 @@ bool Client::checkIfCredentialsChanged(const Aws::S3::S3Error & error) const
     return error.GetExceptionName() == "AuthenticationRequired" || error.GetExceptionName() == "ExpiredToken";
 }
 
+bool Client::hasRefreshableCredentials() const
+{
+    return dynamic_cast<const RefreshableCredentialsProvider *>(credentials_provider.get()) != nullptr;
+}
+
+bool Client::refreshCredentialsAfterAccessError(const Aws::S3::S3Error & error) const
+{
+    auto * provider = dynamic_cast<RefreshableCredentialsProvider *>(credentials_provider.get());
+    if (!provider)
+        return false;
+
+    const auto type = error.GetErrorType();
+    const auto & name = error.GetExceptionName();
+    if (type != Aws::S3::S3Errors::ACCESS_DENIED && type != Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID
+        && type != Aws::S3::S3Errors::INVALID_SIGNATURE && type != Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH
+        && name != "InvalidToken" && name != "TokenRefreshRequired")
+        return false;
+
+    LOG_INFO(log, "{} on S3 request, refreshing credentials", name);
+    return provider->refreshNow();
+}
+
 bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const
 {
     if (detect_region)
@@ -639,7 +668,19 @@ Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) cons
 Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](Model::GetObjectRequest & req) -> Model::GetObjectOutcome
+        {
+            /// Simulates `ExpiredToken` from S3 for all kinds of reads.
+            fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+            {
+                return Aws::Client::AWSError<Aws::S3::S3Errors>(
+                    Aws::S3::S3Errors::UNKNOWN,
+                    "ExpiredToken",
+                    "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.",
+                    /*isRetryable*/ false);
+            });
+            return GetObject(req);
+        }));
 }
 
 Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
@@ -908,10 +949,13 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
+    /// Unlike `ExpiredToken`, the other access errors may have nothing to do with the age of the credentials, so they are
+    /// refreshed only once for a request.
+    size_t access_error_retries = 0;
     for (size_t attempt = 0; ; ++attempt)
     {
-        chassert(attempt >= expired_token_retries);
-        const size_t effective_redirect_attempt = attempt - expired_token_retries;
+        chassert(attempt >= expired_token_retries + access_error_retries);
+        const size_t effective_redirect_attempt = attempt - expired_token_retries - access_error_retries;
         if (effective_redirect_attempt > max_redirects)
             break;
 
@@ -966,6 +1010,12 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
             sleepForMilliseconds(retry_delay_ms);
             if (expired_token_retry_watch->elapsedMilliseconds() >= timeout_ms)
                 return result;
+            continue;
+        }
+
+        if (access_error_retries == 0 && refreshCredentialsAfterAccessError(error))
+        {
+            ++access_error_retries;
             continue;
         }
 

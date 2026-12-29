@@ -193,11 +193,11 @@ TEST_F(RefreshableCredentialsProviderTest, ConcurrentRequestsFetchOnce)
 /// `refreshNow` fetches without a rejection. No credentials keep the current ones, and exceptions propagate as they are.
 TEST_F(RefreshableCredentialsProviderTest, RefreshNow)
 {
-    provider.refreshNow();
+    EXPECT_TRUE(provider.refreshNow());
     EXPECT_EQ(key(), "key_id_fetched_1");
 
     next = [](size_t) -> Credentials { return std::nullopt; };
-    EXPECT_NO_THROW(provider.refreshNow());
+    EXPECT_FALSE(provider.refreshNow());
     EXPECT_EQ(key(), "key_id_fetched_1");
 
     next = [](size_t) -> Credentials { throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "The catalog refused"); };

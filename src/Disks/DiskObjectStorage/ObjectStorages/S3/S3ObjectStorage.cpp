@@ -17,6 +17,7 @@
 #include <Disks/IO/getThreadPoolReader.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/ReadBufferFromS3.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3/copyS3File.h>
 #include <IO/S3/deleteFileFromS3.h>
@@ -767,18 +768,11 @@ ObjectMetadata S3ObjectStorage::getObjectMetadata(const std::string & path, bool
     }
     catch (DB::Exception & e)
     {
-        bool updated = false;
-        if (credentials_refresh_callback)
+        if (refreshCredentials())
         {
-            auto new_client = credentials_refresh_callback();
-            if (new_client)
-            {
-                client.set(std::move(new_client));
-                object_info = S3::getObjectInfo(*client.get(), bucket, key, uri.version_id, /*with_metadata=*/ true, /*with_tags=*/ with_tags);
-                updated = true;
-            }
+            object_info = S3::getObjectInfo(*client.get(), bucket, key, uri.version_id, /*with_metadata=*/ true, /*with_tags=*/ with_tags);
         }
-        if (!updated)
+        else
         {
             e.addMessage("while reading '{}' in bucket '{}' on disk '{}'", key, bucket, disk_name);
             throw;
@@ -842,21 +836,9 @@ void S3ObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
             /// If authentication/permissions error occurs then fallthrough to copy with buffer.
             if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED)
                 throw;
-            else
-            {
-                bool updated = false;
-                if (credentials_refresh_callback)
-                {
-                    auto new_client = credentials_refresh_callback();
-                    if (new_client)
-                    {
-                        updated = true;
-                        client.set(std::move(new_client));
-                    }
-                }
-                if (!updated)
-                    throw;
-            }
+            /// With `credentials_provider`, the client has already refreshed the credentials.
+            if (!credentials_provider && !refreshCredentials())
+                throw;
             LOG_WARNING(getLogger("S3ObjectStorage"),
                 "S3-server-side copy object from the disk {} to the disk {} can not be performed: {}\n",
                 getName(), dest_s3->getName(), exc.what());
@@ -1040,7 +1022,10 @@ void S3ObjectStorage::applyNewSettings(
         || restriction_mode_changed
         || options.force_client_rebuild)
     {
-        auto new_client = getClient(uri, *modified_settings, client_context, for_disk_s3, disk_name);
+        auto new_client = getClient(
+            uri, *modified_settings, client_context, for_disk_s3, disk_name, /* refresh_credentials_callback */ std::nullopt,
+            /* is_loading_from_existing_metadata */ false, /* force_anonymous_load_fallback */ false, /* is_replayed_definition */ false,
+            credentials_provider);
         client.set(std::move(new_client));
         client_restricts_server_credentials = restricts_now;
     }
@@ -1071,7 +1056,8 @@ ObjectStoragePtr S3ObjectStorage::cloneImpl() const
         disk_name,
         for_disk_s3,
         credentials_refresh_callback,
-        client_restricts_server_credentials.load());
+        client_restricts_server_credentials.load(),
+        credentials_provider);
 }
 
 ObjectStorageKeyGeneratorPtr S3ObjectStorage::createKeyGenerator() const
@@ -1119,6 +1105,13 @@ bool S3ObjectStorage::tryRefreshCredentialsViaCallback()
 {
     fiu_do_on(FailPoints::object_storage_force_refresh_callback_success, { return true; });
 
+    return refreshCredentials();
+}
+
+bool S3ObjectStorage::refreshCredentials() const
+{
+    if (credentials_provider)
+        return credentials_provider->refreshNow();
     if (!credentials_refresh_callback)
         return false;
     auto new_client = credentials_refresh_callback();

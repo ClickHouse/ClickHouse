@@ -13,6 +13,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/PocoHTTPClient.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <IO/S3/S3Capabilities.h>
 #include <IO/S3/URI.h>
 #include <IO/S3RequestSettings.h>
@@ -127,6 +128,29 @@ TEST(S3ObjectStorage, EndpointSettingsApplyWithoutExplicitSettings)
     auto settings = applyNewSettings({});
     EXPECT_EQ(settings.request_settings[S3RequestSetting::upload_checksum_algorithm].value, "MD5");
     EXPECT_EQ(settings.request_settings[S3RequestSetting::delete_checksum_algorithm].value, "MD5");
+}
+
+/// The client is rebuilt on a change of the settings, and has to keep the source of new credentials.
+TEST(S3ObjectStorage, RebuiltClientKeepsCredentialsProvider)
+{
+    auto context = getContext().context;
+    S3::URI uri("http://localhost:11111/test/explicit_settings/data.csv");
+    auto provider = std::make_shared<S3::RefreshableCredentialsProvider>(
+        Aws::Auth::AWSCredentials("key", "secret", "token"), [] { return std::nullopt; });
+    S3ObjectStorage storage(
+        createClient(uri),
+        std::make_unique<S3Settings>(),
+        uri,
+        S3Capabilities{},
+        /* key_generator_= */ nullptr,
+        "StorageS3",
+        /* for_disk_s3_= */ false,
+        /* credentials_refresh_callback_= */ S3ObjectStorage::S3CredentialsRefreshCallback{},
+        context->shouldRestrictUserQueryS3Credentials(),
+        provider);
+
+    storage.applyNewSettings(context->getConfigRefSlow(), "s3.", context, IObjectStorage::ApplyNewSettingsOptions{.force_client_rebuild = true});
+    EXPECT_EQ(storage.getS3StorageClient()->getCredentialsProvider(), provider);
 }
 
 /// The stored settings of a table are not validated, so a write without a query context validates them itself.

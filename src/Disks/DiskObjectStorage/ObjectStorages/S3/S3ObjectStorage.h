@@ -19,6 +19,11 @@
 namespace DB
 {
 
+namespace S3
+{
+    class RefreshableCredentialsProvider;
+}
+
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsBool read_only;
@@ -41,7 +46,8 @@ private:
         const String & disk_name_,
         bool for_disk_s3_ = true,
         const S3CredentialsRefreshCallback & credentials_refresh_callback_ = {},
-        bool client_restricts_server_credentials_ = true)
+        bool client_restricts_server_credentials_ = true,
+        std::shared_ptr<S3::RefreshableCredentialsProvider> credentials_provider_ = nullptr)
         : uri(std::move(uri_))
         , disk_name(disk_name_)
         , client(std::move(client_))
@@ -52,7 +58,10 @@ private:
         , log(getLogger(logger_name))
         , for_disk_s3(for_disk_s3_)
         , credentials_refresh_callback(credentials_refresh_callback_)
+        , credentials_provider(std::move(credentials_provider_))
     {
+        /// There is only one way to refresh the credentials.
+        chassert(!(credentials_refresh_callback && credentials_provider));
     }
 
 public:
@@ -208,7 +217,7 @@ public:
     std::shared_ptr<const S3::Client> tryGetS3StorageClient() override;
 
     bool tryRefreshCredentialsViaCallback() override;
-    bool hasCredentialsRefreshCallback() const override { return static_cast<bool>(credentials_refresh_callback); }
+    bool hasCredentialsRefreshCallback() const override { return credentials_refresh_callback || credentials_provider; }
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
@@ -251,7 +260,14 @@ private:
     LoggerPtr log;
 
     const bool for_disk_s3;
+
+    /// Gets new credentials from their source now. `false` if the source gave none or there is no source.
+    bool refreshCredentials() const;
+
+    /// Makes a client with new credentials, which replaces `client`. For the credentials that `credentials_provider` does not cover.
     S3CredentialsRefreshCallback credentials_refresh_callback;
+    /// The credentials of `client`, which refreshes them by itself, except for `HEAD` requests: their errors have no reason.
+    std::shared_ptr<S3::RefreshableCredentialsProvider> credentials_provider;
 };
 
 }

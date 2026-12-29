@@ -257,18 +257,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         is_replayed_definition || arguments_from_stored_definition, credentials_provider);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (credentials_provider)
-    {
-        client_refresher = [credentials_provider, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
-        {
-            credentials_provider->refreshNow();
-            return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback,
-                is_replayed_definition || arguments_from_stored_definition, credentials_provider);
-        };
-    }
-    else if (refresh_credentials_callback)
+    if (refresh_credentials_callback && !credentials_provider)
     {
         client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
         {
@@ -287,7 +276,8 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         "StorageS3",
         false,
         client_refresher,
-        /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
+        /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials(),
+        credentials_provider);
 }
 
 S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Settings & settings, String & endpoint_settings_url) const

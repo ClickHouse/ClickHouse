@@ -669,11 +669,10 @@ public:
     }
 #endif
 
-    /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
-    /// data-lake tables) and atomically swaps the internal S3 client to one signed with the
-    /// fresh credentials. Returns true if the callback was present and a new client was
-    /// installed. Used by delta-kernel's `ExpiredToken` recovery path, which bypasses the
-    /// `ReadBufferFromS3` / `getObjectMetadata` error handlers that normally invoke this.
+    /// Gets new credentials from the catalog that vended the current ones (e.g. for Glue / Unity / REST
+    /// data-lake tables), and uses them for the next requests. Returns true if the catalog gave them.
+    /// Used by delta-kernel's `ExpiredToken` recovery path: its requests bypass the S3 client, which
+    /// normally does it.
     virtual bool tryRefreshCredentialsViaCallback() { return false; }
 
     [[nodiscard]] virtual bool hasCredentialsRefreshCallback() const { return false; }

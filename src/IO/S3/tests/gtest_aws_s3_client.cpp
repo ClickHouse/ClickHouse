@@ -79,6 +79,11 @@
 
 #include <IO/S3/tests/TestPocoHTTPServer.h>
 
+namespace ProfileEvents
+{
+    extern const Event ReadBufferFromS3RequestsErrors;
+}
+
 namespace DB::S3RequestSetting
 {
     extern const S3RequestSettingsUInt64 max_single_read_retries;
@@ -146,10 +151,9 @@ static String getSSEAndSignedHeaders(const Poco::Net::MessageHeader & message_he
     return content;
 }
 
-static void doReadRequest(std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri)
+static void doReadRequestWithRetries(std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri, UInt64 max_single_read_retries)
 {
     String version_id;
-    UInt64 max_single_read_retries = 1;
 
     DB::ReadSettings read_settings;
     DB::S3::S3RequestSettings request_settings;
@@ -165,6 +169,11 @@ static void doReadRequest(std::shared_ptr<const DB::S3::Client> client, const DB
 
     String content;
     DB::readStringUntilEOF(content, read_buffer);
+}
+
+static void doReadRequest(std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri)
+{
+    doReadRequestWithRetries(client, uri, /* max_single_read_retries = */ 1);
 }
 
 static void doWriteRequest(std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri)
@@ -3150,6 +3159,97 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesRefreshableCredentialsOnWrite)
     validateCredential(put_requests[1].first, "s3", "refreshed_access_key", "eu-west-1");
     EXPECT_EQ(put_requests[0].second, body);
     EXPECT_EQ(put_requests[1].second, body);
+}
+
+namespace
+{
+
+/// An S3 server that answers `error_code` to every request signed with a key other than `valid_access_key`.
+/// The client has a `RefreshableCredentialsProvider`, whose source gives `refreshed_access_key`.
+struct RefreshableCredentialsTest
+{
+    explicit RefreshableCredentialsTest(std::string error_code, std::string valid_access_key, UInt64 expired_token_retry_timeout_ms)
+        : http([this, error_code, valid_access_key](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++requests;
+            if (getCredentialString(request).starts_with("Credential=" + valid_access_key + "/"))
+            {
+                sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
+                return;
+            }
+            response.setContentType("application/xml");
+            sendHTTPBody(
+                response,
+                error_code == "ExpiredToken" ? Poco::Net::HTTPResponse::HTTP_BAD_REQUEST : Poco::Net::HTTPResponse::HTTP_FORBIDDEN,
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + error_code + "</Code><Message>Rejected</Message></Error>");
+        })
+        , uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt")
+    {
+        DB::S3::CredentialsConfiguration credentials_configuration;
+        credentials_configuration.credentials_provider = std::make_shared<DB::S3::RefreshableCredentialsProvider>(
+            Aws::Auth::AWSCredentials("first_access_key", "first_secret_key", "first_session_token"),
+            [this]() -> std::optional<Aws::Auth::AWSCredentials>
+            {
+                ++fetches;
+                return Aws::Auth::AWSCredentials("refreshed_access_key", "refreshed_secret_key", "refreshed_session_token");
+            });
+
+        auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
+        client_configuration.endpointOverride = uri.endpoint;
+        client_configuration.expired_token_retry_timeout_ms = expired_token_retry_timeout_ms;
+        client = DB::S3::ClientFactory::instance().create(
+            client_configuration,
+            DB::S3::ClientSettings{.use_virtual_addressing = uri.is_virtual_hosted_style},
+            /* access_key_id = */ "",
+            /* secret_access_key = */ "",
+            /* server_side_encryption_customer_key_base64 = */ "",
+            {},
+            {},
+            credentials_configuration);
+    }
+
+    std::atomic<size_t> requests = 0;
+    std::atomic<size_t> fetches = 0;
+    FunctionHTTPServer http;
+    DB::S3::URI uri;
+    std::shared_ptr<const DB::S3::Client> client;
+};
+
+}
+
+/// Keys that were replaced before they expired are rejected with other errors than `ExpiredToken`.
+TEST(IOTestAwsS3Client, AccessErrorRefreshesRefreshableCredentials)
+{
+    initializeFiberSchedulerForTests();
+    for (const auto * error_code : {"AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"})
+    {
+        RefreshableCredentialsTest test(error_code, "refreshed_access_key", 10000);
+        EXPECT_NO_THROW(doReadRequest(test.client, test.uri)) << error_code;
+        EXPECT_NO_THROW(doWriteRequest(test.client, test.uri)) << error_code;
+        EXPECT_EQ(test.fetches, 1) << error_code;
+    }
+}
+
+/// `AccessDenied` that new credentials do not help with: one refresh for the read, and no retries above the client.
+TEST(IOTestAwsS3Client, AccessDeniedRefreshesOnce)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("AccessDenied", "other_access_key", 10000);
+    EXPECT_THROW(doReadRequestWithRetries(test.client, test.uri, /* max_single_read_retries = */ 4), DB::S3Exception);
+    EXPECT_EQ(test.fetches, 1);
+    EXPECT_EQ(test.requests, 2);
+}
+
+/// The source keeps giving expired credentials: the read fails after the retries of the client, and `ReadBufferFromS3` does not
+/// start them again.
+TEST(IOTestAwsS3Client, AlwaysExpiredTokenIsNotRetriedAboveClient)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("ExpiredToken", "other_access_key", 500);
+    const auto errors_before = ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsErrors];
+    EXPECT_THROW(doReadRequestWithRetries(test.client, test.uri, /* max_single_read_retries = */ 4), DB::S3Exception);
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsErrors] - errors_before, 1);
+    EXPECT_GE(test.fetches, 1);
 }
 
 /// Concurrent fibers that need assumed role credentials wait for one `AssumeRole` refresh, which the STS endpoint holds

@@ -48,9 +48,10 @@ public:
     /// Marks the current credentials as rejected. If a fetch is running, its new credentials are not marked.
     void SetNeedRefresh() override;
 
-    /// For the client refresher of `S3ObjectStorage`: fetches once now, unless another request fetched while this one waited.
-    /// No new credentials keep the current ones. Exceptions propagate, as the ones of the refresh callback do.
-    void refreshNow();
+    /// Fetches once now, unless another request fetched while this one waited. For errors that do not prove that the credentials
+    /// are not valid any more, such as `AccessDenied`: if the source gives no new credentials, the current ones stay in use, and
+    /// the result is `false`. Exceptions of the source propagate.
+    bool refreshNow();
 
 private:
     using TimePoint = std::chrono::steady_clock::time_point;

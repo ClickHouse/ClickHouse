@@ -155,22 +155,23 @@ void RefreshableCredentialsProvider::SetNeedRefresh()
     state.get()->rejected = true;
 }
 
-void RefreshableCredentialsProvider::refreshNow()
+bool RefreshableCredentialsProvider::refreshNow()
 {
     const auto seen = state.get();
     std::lock_guard lock(fetch_mutex);
     if (const auto current = state.get(); current != seen && !current->rejected)
-        return;
+        return true;
 
     auto fetched = callFetch();
     if (auto reason = getReasonToReject(fetched))
     {
         LOG_WARNING(log, "Keeping the current temporary S3 credentials: {}", *reason);
-        return;
+        return false;
     }
 
     install(std::move(*fetched));
     LOG_INFO(log, "Refreshed the temporary S3 credentials");
+    return true;
 }
 
 }

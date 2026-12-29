@@ -2455,14 +2455,14 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
 
     Without the override (the previous behavior), the catalog inherits the default
     `std::nullopt` from `ICatalog::getCredentialsConfigurationCallback`,
-    `ReadBufferFromS3::processException` skips the refresh branch, and the read
-    surfaces the `ExpiredToken` to the user.
+    the S3 client has no source of new credentials, and the read surfaces the
+    `ExpiredToken` to the user.
 
     The `s3_send_request_throw_expired_token` failpoint fires inside
-    `ReadBufferFromS3::sendRequest`, so it covers both `nextImpl`-driven
+    `S3::Client::GetObject`, so it covers both `nextImpl`-driven
     streaming reads and the `readBigAt` range-read path that Parquet column-chunk
     reads go through. It is `ONCE`, so only the first S3 GET fails — the
-    subsequent retry triggered by the credentials refresh callback succeeds.
+    subsequent retry of the client with the refreshed credentials succeeds.
     """
     node = started_cluster.instances["node1"]
 
@@ -2533,14 +2533,13 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
     failpoint_fired = int(
         node.query(
             "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Caught exception while reading S3 object%' "
-            "AND message LIKE '%ExpiredToken%' "
+            "WHERE message LIKE 'ExpiredToken on S3 request, refreshing credentials and retrying%' "
             "AND event_time >= now() - INTERVAL 5 MINUTE"
         ).strip()
     )
     assert failpoint_fired >= 1, (
         "Failpoint `s3_send_request_throw_expired_token` did not fire — "
-        "`processException` was never invoked, so the credentials-refresh "
+        "the S3 client never saw `ExpiredToken`, so the credentials-refresh "
         "code path was not exercised."
     )
 
