@@ -3,14 +3,17 @@
 #include <base/defines.h>
 #include <base/bit_cast.h>
 #include <base/scope_guard.h>
+#include <base/simd.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/CompressBlock.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Core/AccurateComparison.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Arena.h>
@@ -36,12 +39,8 @@
 
 #include "config.h"
 
-#if USE_X86_64_MULTITARGET_CODE || defined(__SSSE3__)
+#if USE_X86_64_MULTITARGET_CODE
 #    include <immintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
 #endif
 
 #if USE_EMBEDDED_COMPILER
@@ -63,20 +62,36 @@ template <typename T>
 void ColumnVector<T>::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings *)
 {
     T element{};
-    readBinaryLittleEndian<T>(element, in);
+    if constexpr (EndianSerialization<ColumnVector<T>>)
+        readBinaryLittleEndian<T>(element, in);
+    else
+        readBinary<T>(element, in);
+
     data.emplace_back(std::move(element));
 }
 
 template <typename T>
 void ColumnVector<T>::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    hash.update(data[n]);
+    /// `IPv6` already contains the network-order bytes on every platform.
+    if constexpr (std::is_same_v<T, IPv6>)
+        hash.update(reinterpret_cast<const char *>(&data[n]), sizeof(T));
+    else
+        hash.update(data[n]);
 }
 
 template <typename T>
 void ColumnVector<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
+    /// `IPv6` is in network order on every platform.
+    if constexpr (std::endian::native == std::endian::big && sizeof(T) > 1 && !std::is_same_v<T, IPv6>)
+    {
+        for (size_t i = begin; i < end; ++i)
+            updateHashWithValue(i, hash);
+    }
+    else
+        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a value of type T (seeded with `WEAK_HASH32_INITIAL_VALUE`).
@@ -193,7 +208,7 @@ template <typename T>
 void moveNanToRequestedSide(
     typename ColumnVector<T>::Permutation::iterator begin,
     typename ColumnVector<T>::Permutation::iterator end,
-    const typename ColumnVector<T>::Container & data,
+    typename ColumnVector<T>::ContainerView data,
     size_t data_size,
     bool reverse,
     int nan_direction_hint
@@ -245,7 +260,7 @@ MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T>
 void), compareColumnImpl, MULTITARGET_FUNCTION_BODY((
-    const typename ColumnVector<T>::Container & data,
+    typename ColumnVector<T>::ContainerView data,
     T value,
     PaddedPODArray<Int8> & compare_results,
     int direction,
@@ -335,108 +350,32 @@ void ColumnVector<T>::compareColumn(
     compareColumnImpl<T>(data, value, compare_results, direction, nan_direction_hint);
 }
 
-MULTITARGET_FUNCTION_X86_V4(
-MULTITARGET_FUNCTION_HEADER(
-template <typename T>
-size_t), findFirstNotEqualImpl, MULTITARGET_FUNCTION_BODY((
-    const T * data,
-    size_t begin,
-    size_t end,
-    T ref,
-    int nan_direction_hint)
-{
-    size_t i = begin;
-
-    /// Scan fixed-size blocks without an early exit so the comparison vectorizes; only when a block
-    /// contains the boundary do we locate it with a scalar pass (at most once, at the run end).
-    static constexpr size_t block = 16;
-    for (; i + block <= end; i += block)
-    {
-        UInt8 any_not_equal = 0;
-        for (size_t k = 0; k < block; ++k)
-            any_not_equal |= static_cast<UInt8>(!CompareHelper<T>::equals(data[i + k], ref, nan_direction_hint));
-        if (any_not_equal)
-        {
-            for (size_t k = 0; k < block; ++k)
-                if (!CompareHelper<T>::equals(data[i + k], ref, nan_direction_hint))
-                    return i + k;
-        }
-    }
-
-    /// The tail of the array that doesn't fit into a full block.
-    for (; i < end; ++i)
-        if (!CompareHelper<T>::equals(data[i], ref, nan_direction_hint))
-            return i;
-    return end;
-})
-)
-
 template <typename T>
 static size_t getEqualRangeEndAssumeSortedImpl(const T * d, size_t begin, size_t end, int nan_direction_hint)
 {
-    /// An empty range contains no run, so its end is `begin`.
-    if (begin >= end)
-        return begin;
-
-    const T ref = d[begin];
-
-    /// Resolve a run of length one with a single comparison. This is the common case for
-    /// high-cardinality keys, where it avoids the fixed cost of the vectorized block scan below.
-    if (begin + 1 < end && !CompareHelper<T>::equals(d[begin + 1], ref, nan_direction_hint))
-        return begin + 1;
-
-    /// First scan a window linearly, which resolves short runs cheaply. The scan compares whole blocks
-    /// without an early exit so it vectorizes, making the per-row cost so small that the window can be
-    /// much longer than the linear probes of the scalar overloads.
-    static constexpr size_t window = 256;
-    size_t window_end = std::min(begin + window, end);
-
-    size_t hit = 0;
-#if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_v4))
-        hit = findFirstNotEqualImpl_x86_64_v4<T>(d, begin, window_end, ref, nan_direction_hint);
-    else
-#endif
-        hit = findFirstNotEqualImpl<T>(d, begin, window_end, ref, nan_direction_hint);
-
-    if (hit < window_end)
-        return hit;
-    if (window_end == end)
-        return end;
-
-    /// Gallop forward with an exponentially growing step to bracket the run end between `lo` (still
-    /// equal, as established by the earlier linear scan) and `hi` (the first probe past it).
-    size_t lo = window_end; /// rows in [begin, lo) all equal the value at `begin`
-    size_t hi = end;
-    size_t step = window;
-    while (lo < end)
+    if constexpr (std::is_same_v<T, BFloat16>)
     {
-        size_t probe = std::min(lo + step, end);
-        if (CompareHelper<T>::equals(d[probe - 1], ref, nan_direction_hint))
+        static constexpr size_t linear_probe = 16;
+        return findEqualRangeEndAssumeSorted(
+            begin, end, linear_probe, [&](size_t i) { return CompareHelper<T>::equals(d[i], d[begin], nan_direction_hint); });
+    }
+    else if constexpr (std::is_floating_point_v<T>)
+    {
+        if (begin >= end)
+            return begin;
+        if (nan_direction_hint == 0)
         {
-            lo = probe;
-            if (probe == end)
+            /// Every value is equal to `NaN` for this hint, see `FloatCompareHelper::compare`.
+            if (isNaN(d[begin]))
                 return end;
-            step <<= 1;
+            return findEqualRangeEndOfValuesAssumeSorted<T, RunEquality::EqualOrNaN>(d, begin, end);
         }
-        else
-        {
-            hi = probe;
-            break;
-        }
+        if (isNaN(d[begin]))
+            return findEqualRangeEndOfValuesAssumeSorted<T, RunEquality::NaN>(d, begin, end);
+        return findEqualRangeEndOfValuesAssumeSorted<T, RunEquality::Equal>(d, begin, end);
     }
-
-    /// Binary-search the bracketed range `[lo, hi)` for the first position that is not equal; that is the run end.
-    /// `lo` is known from the gallop to equal the value at `begin`.
-    while (lo < hi)
-    {
-        size_t mid = lo + (hi - lo) / 2;
-        if (CompareHelper<T>::equals(d[mid], ref, nan_direction_hint))
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo;
+    else
+        return findEqualRangeEndOfValuesAssumeSorted<T>(d, begin, end);
 }
 
 template <typename T>
@@ -638,7 +577,7 @@ void ColumnVector<T>::updatePermutation(IColumn::PermutationSortDirection direct
 }
 
 template<typename T>
-size_t ColumnVector<T>::estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnVector<T>::estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -681,11 +620,23 @@ void ColumnVector<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, size
 {
     chassert(n < data.size()); /// This assert is more strict than the corresponding assert inside PODArray.
     if (options.notFull(name_buf))
+    {
         name_buf << FieldVisitorToString()(castToNearestFieldType(data[n]));
+        if constexpr (is_floating_point<T>)
+        {
+            if (isNaN(data[n]))
+            {
+                /// Keep the canonical NaN name unchanged for mixed-version distributed queries.
+                const UInt64 bits = bit_cast<UInt64>(data[n]);
+                if (bits != bit_cast<UInt64>(NaNOrZero<T>()))
+                    name_buf << "_" << bits;
+            }
+        }
+    }
 }
 
 template <typename T>
-UInt64 ColumnVector<T>::get64(size_t n [[maybe_unused]]) const
+UInt64 ColumnVector<T>::get64(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return bit_cast<UInt64>(data[n]);
@@ -694,7 +645,7 @@ UInt64 ColumnVector<T>::get64(size_t n [[maybe_unused]]) const
 }
 
 template <typename T>
-inline Float64 ColumnVector<T>::getFloat64(size_t n [[maybe_unused]]) const
+inline Float64 ColumnVector<T>::getFloat64(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return static_cast<Float64>(data[n]);
@@ -703,7 +654,7 @@ inline Float64 ColumnVector<T>::getFloat64(size_t n [[maybe_unused]]) const
 }
 
 template <typename T>
-Float32 ColumnVector<T>::getFloat32(size_t n [[maybe_unused]]) const
+Float32 ColumnVector<T>::getFloat32(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return static_cast<Float32>(data[n]);
@@ -763,12 +714,6 @@ void ColumnVector<T>::doInsertRangeFrom(const IColumn & src, size_t start, size_
     size_t old_size = data.size();
     data.resize(old_size + length);
     memcpy(data.data() + old_size, &src_vec.data[start], length * sizeof(data[0]));
-}
-
-/// Clears the lowest set bit. Clang turns this into `blsr` where the target has BMI.
-static inline UInt64 blsr(UInt64 mask)
-{
-    return mask & (mask - 1);
 }
 
 /// If mask is a number of this kind: [0]*[1]* function returns the length of the cluster of 1s.
@@ -865,7 +810,7 @@ inline void doFilterAligned(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
                 {
                     size_t index = std::countr_zero(mask);
                     inserter.insertSingle(data_pos[index]);
-                    mask = blsr(mask);
+                    mask &= mask - 1;
                 }
             }
         }
@@ -876,173 +821,22 @@ inline void doFilterAligned(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
 }
 )
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
-namespace
+template <typename T>
+void ColumnVector<T>::insertFromEither(
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
-using UInt8x16 = UInt8 __attribute__((vector_size(16)));
-
-/// Returns `source[control[i]]` in lane `i`; every index must be less than 16.
-ALWAYS_INLINE UInt8x16 shuffleBytes(UInt8x16 source, UInt8x16 control)
-{
-#if defined(__SSSE3__)
-    return std::bit_cast<UInt8x16>(_mm_shuffle_epi8(std::bit_cast<__m128i>(source), std::bit_cast<__m128i>(control)));
-#else
-    return std::bit_cast<UInt8x16>(vqtbl1q_u8(std::bit_cast<uint8x16_t>(source), std::bit_cast<uint8x16_t>(control)));
-#endif
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
+    insertFromEitherFixedSize(
+        data,
+        assert_cast<const Self &>(src_true).data,
+        src_true_is_const,
+        assert_cast<const Self &>(src_false).data,
+        src_false_is_const,
+        condition);
 }
-
-#if defined(__AVX2__)
-using UInt32x8 = UInt32 __attribute__((vector_size(32)));
-using UInt8x8 = UInt8 __attribute__((vector_size(8)));
-
-/// Returns `source[control[i]]` in lane `i`. Clang lowers this loop to a single `vpermd`.
-ALWAYS_INLINE UInt32x8 permuteDwords(UInt32x8 source, UInt32x8 control)
-{
-    UInt32x8 res{};
-    for (size_t i = 0; i < 8; ++i)
-        res[i] = source[control[i]];
-    return res;
-}
-
-/// 4 and 8-byte elements are permuted as dwords in a 32-byte vector (`vpermd`), which moves twice as many rows per lookup.
-/// It needs AVX2: without it the 32-byte permute is split or scalarized and is slower than two 16-byte shuffles.
-/// NEON has no such permute, so ARM keeps the 16-byte shuffle.
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = ELEMENT_WIDTH >= 4;
-#else
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = false;
-#endif
-
-/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
-/// otherwise the rows of a 16-byte vector (32-byte for `COMPRESS_DWORDS`).
-template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : (COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16) / ELEMENT_WIDTH;
-
-/// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
-template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
-
-/// For each mask of `COMPRESS_ROWS` rows, the control that moves the selected elements to the front: byte indices,
-/// or dword indices for `COMPRESS_DWORDS`.
-template <size_t ELEMENT_WIDTH>
-alignas(16) constexpr auto compress_table = []
-{
-    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH>;
-    constexpr size_t units = COMPRESS_DWORDS<ELEMENT_WIDTH> ? ELEMENT_WIDTH / 4 : ELEMENT_WIDTH;
-    std::array<std::array<UInt8, 16>, 1 << rows> table{};
-    for (size_t mask = 0; mask < table.size(); ++mask)
-    {
-        size_t out = 0;
-        for (size_t row = 0; row < rows; ++row)
-        {
-            if ((mask >> row) & 1)
-            {
-                for (size_t unit = 0; unit < units; ++unit)
-                    table[mask][out++] = static_cast<UInt8>(row * units + unit);
-            }
-        }
-    }
-    return table;
-}();
-
-/// Writes the rows of the block at `data_pos` selected by `mask` to `res` and returns their number. Mixed blocks are compressed
-/// with a table-driven byte shuffle. Up to `COMPRESS_MAX_OVERWRITE` bytes past the returned count may be written.
-/// `res` may alias `data_pos` if it is not ahead of it (filtering in place): each store ends within the rows already loaded.
-template <typename T, size_t SIMD_ELEMENTS>
-ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
-{
-    static constexpr size_t ELEMENT_WIDTH = sizeof(T);
-    static constexpr size_t ROWS = COMPRESS_ROWS<ELEMENT_WIDTH>;
-    static constexpr size_t BYTES = ROWS * ELEMENT_WIDTH;
-    static constexpr UInt64 ROWS_MASK = (1ULL << ROWS) - 1;
-
-    if (mask == static_cast<UInt64>(-1))
-    {
-        memmove(res, data_pos, SIMD_ELEMENTS * ELEMENT_WIDTH);
-        return SIMD_ELEMENTS;
-    }
-
-    size_t count = 0;
-    if (static_cast<size_t>(std::popcount(mask)) <= SIMD_ELEMENTS / ROWS)
-    {
-        /// Few selected rows: copying them one by one is cheaper than one shuffle per `ROWS` rows.
-        while (mask)
-        {
-            res[count++] = data_pos[std::countr_zero(mask)];
-            mask = blsr(mask);
-        }
-        return count;
-    }
-
-    for (size_t i = 0; i < SIMD_ELEMENTS; i += ROWS, mask >>= ROWS)
-    {
-        const UInt64 rows_mask = mask & ROWS_MASK;
-#if defined(__AVX2__)
-        if constexpr (COMPRESS_DWORDS<ELEMENT_WIDTH>)
-        {
-            UInt32x8 source;
-            memcpy(&source, data_pos + i, sizeof(source));
-            UInt8x8 control_bytes;
-            memcpy(&control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
-            const UInt32x8 compressed = permuteDwords(source, __builtin_convertvector(control_bytes, UInt32x8));
-            memcpy(res + count, &compressed, sizeof(compressed));
-            count += std::popcount(rows_mask);
-            continue;
-        }
-#endif
-        UInt8x16 source{};
-        memcpy(&source, data_pos + i, BYTES);
-        UInt8x16 control;
-        memcpy(&control, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control));
-        UInt8x16 compressed = shuffleBytes(source, control);
-        memcpy(res + count, &compressed, BYTES);
-        count += std::popcount(rows_mask);
-    }
-    return count;
-}
-
-/// Filters whole blocks of `SIMD_ELEMENTS` rows into `res_data`.
-template <typename T, typename Container, size_t SIMD_ELEMENTS>
-void doFilterAlignedShuffle(const UInt8 *& filt_pos, const UInt8 *& filt_end_aligned, const T *& data_pos, Container & res_data)
-{
-    /// The writes of `compressBlock` past the selected rows land in the right padding, so an exact `result_size_hint` is kept.
-    static_assert(Container::pad_right >= COMPRESS_MAX_OVERWRITE<sizeof(T)>);
-
-    size_t current_offset = res_data.size();
-    /// Use the capacity reserved from `result_size_hint` without reallocating.
-    size_t reserve_size = res_data.capacity();
-    res_data.resize(reserve_size);
-    size_t alloc_size = SIMD_ELEMENTS * 2;
-    /// A local copy: the compiler cannot keep `res_data.data()` in a register across byte stores that may alias it.
-    T * res = res_data.data();
-
-    while (filt_pos < filt_end_aligned)
-    {
-        const UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
-        /// Skipping empty blocks also keeps an empty array, which points to shared static memory, from being written.
-        if (mask)
-        {
-            if (reserve_size - current_offset < static_cast<size_t>(std::popcount(mask))) [[unlikely]]
-            {
-                reserve_size += alloc_size;
-                res_data.resize(reserve_size);
-                res = res_data.data();
-                alloc_size *= 2;
-            }
-            current_offset += compressBlock<T, SIMD_ELEMENTS>(mask, data_pos, res + current_offset);
-        }
-
-        filt_pos += SIMD_ELEMENTS;
-        data_pos += SIMD_ELEMENTS;
-    }
-    res_data.resize_exact(current_offset);
-}
-}
-#endif
 
 template <typename T>
-ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnVector<T>::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -1066,7 +860,7 @@ ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_s
     static constexpr size_t SIMD_ELEMENTS = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_ELEMENTS * SIMD_ELEMENTS;
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
         doFilterAlignedShuffle<T, Container, SIMD_ELEMENTS>(filt_pos, filt_end_aligned, data_pos, res_data);
     else
@@ -1089,7 +883,7 @@ ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_s
 }
 
 template <typename T>
-void ColumnVector<T>::filter(const IColumn::Filter & filt)
+void ColumnVector<T>::filter(IColumn::FilterView filt)
 {
     const auto size = data.size();
     const auto filter_size = filt.size();
@@ -1111,12 +905,9 @@ void ColumnVector<T>::filter(const IColumn::Filter & filt)
     static constexpr size_t SIMD_ELEMENTS = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_ELEMENTS * SIMD_ELEMENTS;
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
-    {
-        for (; filt_pos < filt_end_aligned; filt_pos += SIMD_ELEMENTS, data_pos += SIMD_ELEMENTS)
-            result_size += compressBlock<T, SIMD_ELEMENTS>(bytes64MaskToBits64Mask(filt_pos), data_pos, result_data + result_size);
-    }
+        result_size = doFilterAlignedShuffleInPlace<T, SIMD_ELEMENTS>(filt_pos, filt_end_aligned, data_pos, result_data);
     else
 #endif
     {
@@ -1127,7 +918,10 @@ void ColumnVector<T>::filter(const IColumn::Filter & filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            result_data[result_size++] = *data_pos;
+        {
+            result_data[result_size] = *data_pos;
+            ++result_size;
+        }
 
         ++filt_pos;
         ++data_pos;
@@ -1137,13 +931,13 @@ void ColumnVector<T>::filter(const IColumn::Filter & filt)
 }
 
 template <typename T>
-void ColumnVector<T>::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnVector<T>::expand(IColumn::FilterView mask, bool inverted)
 {
     expandDataByMask<T>(data, mask, inverted);
 }
 
 template <typename T>
-void ColumnVector<T>::applyZeroMap(const IColumn::Filter & filt, bool inverted)
+void ColumnVector<T>::applyZeroMap(IColumn::FilterView filt, bool inverted)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -1168,7 +962,7 @@ void ColumnVector<T>::applyZeroMap(const IColumn::Filter & filt, bool inverted)
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::permute(const IColumn::Permutation & perm, size_t limit) const
+ColumnPtr ColumnVector<T>::permute(IColumn::PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -1185,7 +979,7 @@ namespace
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(template <typename ValueType, bool use_window, int padding_elements = std::min(size_t(4), ColumnVector<ValueType>::Container::pad_right / sizeof(ValueType))> void),
 replicateImpl,
-MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[maybe_unused]] size_t window_size, const IColumn::Offsets & offsets, ValueType * __restrict result) /// NOLINT
+MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, size_t window_size, IColumn::OffsetsView offsets, ValueType * __restrict result) /// NOLINT
 {
     auto *it = result;
 
@@ -1193,7 +987,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
     {
         for (size_t i = 0; i < size; ++i)
         {
-            size_t span_size = (offsets[i] - offsets[i - 1]);
+            size_t span_size = (offsets[i] - offsets[static_cast<ssize_t>(i) - 1]);
             if (!span_size)
                 continue;
             /// We will do block writes of "padding_elements" size from left to write, so writing more bytes than necessary is ok
@@ -1206,7 +1000,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
             it = result + offsets[i];
 
             if constexpr (use_window)
-                if (i + window_size - 1 < size && offsets[i] == offsets[i + window_size - 1])
+                if (i + window_size - 1 < size && offsets[i] == offsets[static_cast<ssize_t>(i + window_size) - 1])
                     i += window_size - 1;
         }
     }
@@ -1218,7 +1012,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
             std::fill(it, span_end, data[i]);
             it = span_end;
             if constexpr (use_window)
-                if (i + window_size - 1 < size && offsets[i] == offsets[i + window_size - 1])
+                if (i + window_size - 1 < size && offsets[i] == offsets[static_cast<ssize_t>(i + window_size) - 1])
                     i += window_size - 1;
         }
     }
@@ -1228,7 +1022,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::replicate(const IColumn::Offsets & offsets) const
+ColumnPtr ColumnVector<T>::replicate(IColumn::OffsetsView offsets) const
 {
     const size_t size = data.size();
     if (size != offsets.size())
@@ -1239,7 +1033,7 @@ ColumnPtr ColumnVector<T>::replicate(const IColumn::Offsets & offsets) const
 
     auto res = this->create(offsets.back());
 
-    /// This formula provides the optimum for a very simplified and probably wrong model for the number of additional checks (offsets[i] == offsets[i + window - 1])
+    /// This formula provides the optimum for a very simplified and probably wrong model for the number of additional checks (offsets[i] == offsets[static_cast<ssize_t>(i + window) - 1])
     /// The threshold of 16 is chosen experimentally, based on the case when all offsets are 0 and we spend no time doing actual copying (i.e. the overhead
     /// from these additional checks is pronounced the most).
     const size_t window_size = static_cast<size_t>(sqrt(1 + size / offsets.back()));
@@ -1351,15 +1145,18 @@ ColumnPtr ColumnVector<T>::compress(bool force_compression) const
     return ColumnCompressed::create(data_size, compressed_size,
         [my_compressed = std::move(compressed), column_size = data_size]
         {
-            auto res = ColumnVector<T>::create(column_size);
+            auto res = ColumnVector<T>::create();
+            auto & res_data = res->getData();
+            res_data.reserve_exact(column_size + (ColumnCompressed::decompress_padding_bytes + sizeof(T) - 1) / sizeof(T));
+            res_data.resize(column_size);
             ColumnCompressed::decompressBuffer(
-                my_compressed->data(), res->getData().data(), my_compressed->size(), column_size * sizeof(T));
+                my_compressed->data(), res_data.data(), my_compressed->size(), column_size * sizeof(T));
             return res;
         });
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnVector<T>::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (offsets.size() + shift != size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -1385,7 +1182,7 @@ void ColumnVector<T>::updateAt(const IColumn & src, size_t dst_pos, size_t src_p
 
 DECLARE_DEFAULT_CODE(
     template <typename Container, typename Type> void vectorIndexImpl(
-    const Container & data, const PaddedPODArray<Type> & indexes, size_t limit, Container & res_data)
+    const Container & data, PaddedSpan<const Type> indexes, size_t limit, Container & res_data)
     {
         for (size_t i = 0; i < limit; ++i)
             res_data[i] = data[indexes[i]];
@@ -1395,7 +1192,7 @@ DECLARE_DEFAULT_CODE(
 DECLARE_X86_ICELAKE_SPECIFIC_CODE(
     template <typename Container, typename Type>
     __attribute__((no_sanitize("memory"))) /// False positive on _mm512_permutex2var_epi8
-    void vectorIndexImpl(const Container & data, const PaddedPODArray<Type> & indexes, size_t limit, Container & res_data)
+    void vectorIndexImpl(const Container & data, PaddedSpan<const Type> indexes, size_t limit, Container & res_data)
     {
         static constexpr UInt64 MASK64 = 0xffffffffffffffff;
         const size_t limit64 = limit & ~63;
@@ -1508,7 +1305,7 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 
 template <typename T>
 template <typename Type>
-ColumnPtr ColumnVector<T>::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnVector<T>::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
 
@@ -1635,12 +1432,14 @@ template class ColumnVector<UInt32>;
 template class ColumnVector<UInt64>;
 template class ColumnVector<UInt128>;
 template class ColumnVector<UInt256>;
+template class ColumnVector<UInt512>;
 template class ColumnVector<Int8>;
 template class ColumnVector<Int16>;
 template class ColumnVector<Int32>;
 template class ColumnVector<Int64>;
 template class ColumnVector<Int128>;
 template class ColumnVector<Int256>;
+template class ColumnVector<Int512>;
 template class ColumnVector<BFloat16>;
 template class ColumnVector<Float32>;
 template class ColumnVector<Float64>;
@@ -1650,16 +1449,16 @@ template class ColumnVector<IPv6>;
 
 INSTANTIATE_INDEX_TEMPLATE_IMPL(ColumnVector)
 /// Used by ColumnVariant.cpp
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt64>(const PaddedPODArray<UInt64> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt8>(const PaddedPODArray<UInt8> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt64>(PaddedSpan<const UInt64> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt8>(PaddedSpan<const UInt8> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const;
 
 /// `size_t` is not covered by the instantiations above where it is a type of its own.
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)
-template ColumnPtr ColumnVector<UInt8>::indexImpl<size_t>(const PaddedPODArray<size_t> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<size_t>(const PaddedPODArray<size_t> & indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<size_t>(PaddedSpan<const size_t> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<size_t>(PaddedSpan<const size_t> indexes, size_t limit) const;
 #endif
 }

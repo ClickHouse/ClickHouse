@@ -78,6 +78,16 @@ LimitStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneed
     return result;
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> LimitStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    auto needed_of_input = needed;
+    std::erase_if(needed_of_input, [&](const auto & column)
+    {
+        return std::ranges::contains(description, output_header->getByPosition(column.first).name, &SortColumnDescription::column_name);
+    });
+    return {needed_of_input};
+}
+
 void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     /// WITH TIES compares adjacent rows under `description`, so it needs a single ordered
@@ -88,7 +98,7 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
         auto merge = std::make_shared<MergingSortedTransform>(
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
-            description,
+            bindSortDescription(description, pipeline.getHeader()),
             DEFAULT_BLOCK_SIZE,
             /*max_block_size_bytes=*/ 0,
             /*max_dynamic_subcolumns=*/ std::nullopt,
@@ -103,7 +113,7 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
         pipeline.getNumStreams(),
         always_read_till_end,
         with_ties,
-        description,
+        bindSortDescription(description, pipeline.getHeader()),
         dataflow_cache_updater);
     if (is_shard_limit)
         transform->markAsShardLimit();
@@ -176,7 +186,7 @@ QueryPlanStepPtr LimitStep::deserialize(Deserialization & ctx)
 
     SortDescription description;
     if (with_ties)
-        deserializeSortDescription(description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(description, ctx.in, ctx.max_type_complexity);
 
     return std::make_unique<LimitStep>(ctx.input_headers.front(), limit, offset, always_read_till_end, with_ties, std::move(description));
 }

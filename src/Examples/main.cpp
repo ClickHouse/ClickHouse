@@ -25,7 +25,6 @@ std::pair<std::string_view, MainFunc> examples[] =
 #endif
     {"quantile-t-digest", mainEntryExampleQuantileTDigest},
     {"group_array_sorted", mainEntryExampleGroupArraySorted},
-    {"timeseries_to_grid_two_stack_vs_recompute", mainEntryExampleTimeSeriesToGridTwoStackVsRecompute},
     {"timeseries_to_grid_range_scan_vs_std_sort", mainEntryExampleTimeSeriesToGridRangeScanVsStdSort},
     {"test-connect", mainEntryExampleTestConnect},
     {"zkutil_test_commands", mainEntryExampleZkutilTestCommands},
@@ -100,7 +99,6 @@ std::pair<std::string_view, MainFunc> examples[] =
     {"limit_read_buffer", mainEntryExampleLimitReadBuffer},
     {"limit_read_buffer2", mainEntryExampleLimitReadBuffer2},
     {"parse_date_time_best_effort", mainEntryExampleParseDateTimeBestEffort},
-    {"zlib_ng_bug", mainEntryExampleZlibNgBug},
     {"zstd_buffers", mainEntryExampleZstdBuffers},
     {"snappy_read_buffer", mainEntryExampleSnappyReadBuffer},
     {"hadoop_snappy_read_buffer", mainEntryExampleHadoopSnappyReadBuffer},

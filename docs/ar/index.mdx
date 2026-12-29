@@ -257,7 +257,7 @@ export const PageWrapper = ({ children }) => {
 
 <style>
   {`
-      /* شريط Integrations: حدود بلون مميز في كلا الوضعين */
+      /* شريط التكاملات: حدود بلون مميز في كلا الوضعين */
       html:not(.dark) .ch-hero-card.ch-integrations-banner { border-color: rgba(37, 99, 235, 0.4) !important; }
       html:not(.dark) .ch-hero-card.ch-integrations-banner:hover { border-color: #2563eb !important; }
       .dark .ch-hero-card.ch-integrations-banner { border-color: rgba(252, 255, 116, 0.45) !important; }
@@ -393,17 +393,16 @@ export const PageWrapper = ({ children }) => {
 
       <FullWidthDivider style={{ margin: '40px 0 40px' }} />
 
-      <h2 className="text-2xl font-semibold text-gray-900 dark:text-zinc-50 mb-0">استكشف حسب حالة الاستخدام</h2>
-      <p className="text-sm text-gray-500 dark:text-zinc-500 mb-6">اكتشف كيف يُشغّل ClickHouse التحليلات الآنية، والرصد والمراقبة، وتخزين البيانات، والذكاء الاصطناعي الوكيل على أي نطاق.</p>
+      <h2 className="text-2xl font-semibold text-gray-900 dark:text-zinc-50 mb-0">اكتشف ما يمكنك إنشاؤه باستخدام ClickHouse</h2>
 
       <div className="grid sm:grid-cols-2 min-[1300px]:grid-cols-4 gap-x-6 gap-y-4 mt-6">
-        <HeroCard title="التحليلات اللحظية" galaxyEvent="docs.home.real-time-analytics" description="قدّم رؤى فورية ولوحات معلومات على نطاق واسع. حلّل مليارات الصفوف لحظيًا بزمن استجابة بالمللي ثانية." href={localizeHref("/get-started/use-cases/real-time-analytics")} showArrow />
+        <HeroCard title="التحليلات اللحظية" galaxyEvent="docs.home.real-time-analytics" description="تطبيقات وتحليلات تستجيب فورًا" href={localizeHref("/get-started/use-cases/real-time-analytics")} showArrow />
 
-        <HeroCard title="الرصد" galaxyEvent="docs.home.observability" description="خزّن السجلات والمقاييس والتتبعات واستعلم عنها على نطاق واسع باستخدام ClickHouse Observability، حزمة الرصد مفتوحة المصدر والمدعومة من ClickHouse." href={localizeHref("/clickstack/overview")} showArrow />
+        <HeroCard title="التطبيقات المعاملاتية" galaxyEvent="docs.home.transactional-apps" description="PostgreSQL مُدار لك" href={localizeHref("/products/managed-postgres/overview")} showArrow />
 
-        <HeroCard title="مستودعات البيانات" galaxyEvent="docs.home.data-warehousing" description="حلّل البيانات واستكشفها فورًا لاستخراج الرؤى وتشغيل التطبيقات. توسّع أسرع عبر نقل أعباء العمل الثقيلة." href={localizeHref("/get-started/use-cases/data-warehousing")} showArrow />
+        <HeroCard title="مستودعات البيانات" galaxyEvent="docs.home.data-warehousing" description="انقل أعباء العمل لتحسين السرعة والتكلفة" href={localizeHref("/get-started/use-cases/data-warehousing")} showArrow />
 
-        <HeroCard title="التحليلات المعتمدة على الوكلاء" galaxyEvent="docs.home.agentic-analytics" description="اسمح لوكلاء الذكاء الاصطناعي بالاستعلام مباشرة عن بياناتك اللحظية لتقديم رؤى فورية وحوارية وتصوّرات مرئية" href={localizeHref("/get-started/use-cases/agentic-analytics")} showArrow />
+        <HeroCard title="الرصد" galaxyEvent="docs.home.observability" description="رؤية كاملة لمهندسي موثوقية المواقع والوكلاء" href={localizeHref("/clickstack/overview")} showArrow />
       </div>
 
       <FullWidthDivider style={{ margin: '40px 0 40px' }} />
@@ -442,7 +441,7 @@ export const PageWrapper = ({ children }) => {
           </div>
 
           <div className="flex flex-col gap-4">
-            <HeroCard filename="thumbnail-clickstack-light.webp" title="ClickHouse Observability" galaxyEvent="docs.home.clickstack" description="حزمة observability متكاملة all in one ومدعومة من ClickHouse، تمنحك استعلامات فائقة السرعة وaggregations قوية على logs وmetrics وtraces وsession replay والأخطاء." href={localizeHref("/clickstack/overview")} extraClassName="flex-1" showArrow arrowBottom />
+            <HeroCard filename="thumbnail-clickstack-light.webp" title="ClickHouse Observability" galaxyEvent="docs.home.clickstack" description="حزمة observability متكاملة all in one ومدعومة من ClickHouse، تمنحك استعلامات فائقة السرعة وaggregations قوية على logs وmetrics وtraces وsession replay والأخطاء." href={localizeHref("/clickstack/observability/overview")} extraClassName="flex-1" showArrow arrowBottom />
 
             <HeroCard filename="thumbnail-postgres-light.svg" title="ClickHouse Managed Postgres" galaxyEvent="docs.home.managed-postgres" description="خدمة Postgres سريعة وقابلة للتوسّع وبمستوى المؤسسات، ومتكاملة أصلاً مع ClickHouse. اجمع بسهولة بين Postgres للمعاملات وClickHouse من أجل analytics." href={localizeHref("/products/managed-postgres/overview")} extraClassName="flex-1" showArrow arrowBottom />
           </div>
