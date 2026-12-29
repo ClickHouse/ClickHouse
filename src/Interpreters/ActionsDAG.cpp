@@ -4533,9 +4533,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         both_streams_push_down_conjunctions.allowed = std::move(both_streams_value_only_conjunctions);
     }
 
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it.
     /// A function is executed on the value behind a NULL as well, so the conjunct is not copied if a function in it that
     /// reads a value computed from such a key can throw.
@@ -4543,7 +4540,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
     auto may_throw_on_null_key = [&](const Node * conjunct)
     {
-        if (is_runtime_filter(conjunct))
+        if (dependsOnJoinRuntimeFilter(conjunct))
             return false;
 
         std::unordered_map<const Node *, bool> reads_null_key;
@@ -4641,7 +4638,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
         for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
-            if (!keep_runtime_filters_out || !is_runtime_filter(conjunct))
+            if (!keep_runtime_filters_out || !dependsOnJoinRuntimeFilter(conjunct))
                 remaining.insert(conjunct);
 
         NodeRawConstPtrs ordered;
@@ -4873,6 +4870,24 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     result.is_filter_const_after_all_push_downs = removeUnusedConjunctions(std::move(rejected_conjunctions), predicate, removes_filter);
 
     return result;
+}
+
+bool ActionsDAG::dependsOnJoinRuntimeFilter(const Node * condition)
+{
+    return anyReachableNode({condition}, [](const Node * node) { return node->is_runtime_filter_id; });
+}
+
+bool ActionsDAG::removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter)
+{
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
+    if (!dependsOnJoinRuntimeFilter(predicate))
+        return false;
+
+    /// The filter column can be an alias of the conjunction.
+    auto conditions = extractConjunctionAtomsInWrittenOrder(predicate->getWithoutAlias());
+    std::erase_if(conditions, dependsOnJoinRuntimeFilter);
+
+    return removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
 }
 
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)
