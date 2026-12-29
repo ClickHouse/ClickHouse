@@ -1,6 +1,8 @@
 #include <Storages/StorageFilesystemCache.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -27,6 +29,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -188,6 +191,14 @@ Pipe StorageFilesystemCache::read(
 {
     /// It shows the same segments as `system.filesystem_cache`, so it requires the same privilege.
     context->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "filesystem_cache");
+
+    /// A row policy on `system.filesystem_cache` refers to its columns, so it cannot be applied here.
+    auto row_policy_filter = context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "filesystem_cache", RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot read the filesystem cache '{}' because a row policy is applied on table system.filesystem_cache",
+            cache_name);
 
     storage_snapshot->check(column_names);
 
