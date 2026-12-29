@@ -149,7 +149,8 @@ void ManyAggregatedData::DictionaryAggregationBackpressure::releaseDictionaries(
         {
             auto it = dictionary_usage.find(dictionary.get());
             chassert(it != dictionary_usage.end() && it->second.references != 0);
-            if (--it->second.references == 0)
+            --it->second.references;
+            if (it->second.references == 0)
             {
                 bytes += it->second.bytes;
                 dictionary_usage.erase(it);
@@ -310,7 +311,8 @@ std::unique_ptr<ManyAggregatedData::DictionaryAggregationShards> ManyAggregatedD
 {
     std::lock_guard registry_lock(dictionary_shards_mutex);
     chassert(shards.num_users != 0);
-    if (--shards.num_users != 0)
+    --shards.num_users;
+    if (shards.num_users != 0)
         return {};
 
     auto entry_it = dictionary_shards.find(shards.dictionary.get());
@@ -2319,7 +2321,8 @@ void AggregatingTransform::consume(Chunk chunk)
             for (size_t row = 0; row < num_rows; ++row)
             {
                 const size_t shard = dictionary_shard_selector[row];
-                shard_row_indexes[shard]->getData()[shard_offsets[shard]++] = row;
+                shard_row_indexes[shard]->getData()[shard_offsets[shard]] = row;
+                ++shard_offsets[shard];
             }
 
             VectorWithMemoryTracking<Columns> shard_columns(num_dictionary_shards);
