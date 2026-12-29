@@ -5,6 +5,7 @@
 #include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/FormatSettings.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
@@ -99,10 +100,15 @@ private:
     /// Reads the schema and goes back to the first byte of the answer, because the input format reads the schema too.
     Block readBackendHeader()
     {
+        /// A column is `Nullable` when its Arrow field is, whatever the schema inference settings of the query say.
+        auto format_settings = getFormatSettings(context);
+        format_settings.schema_inference_make_columns_nullable = 2;
+
         Block backend_header;
         {
             PeekableReadBufferCheckpoint checkpoint(*response, /*auto_rollback_=*/true);
-            for (const auto & column : FormatFactory::instance().getSchemaReader("ArrowStream", *response, context)->readSchema())
+            const auto schema_reader = FormatFactory::instance().getSchemaReader("ArrowStream", *response, context, format_settings);
+            for (const auto & column : schema_reader->readSchema())
                 backend_header.insert({column.type->createColumn(), column.type, column.name});
         }
 
