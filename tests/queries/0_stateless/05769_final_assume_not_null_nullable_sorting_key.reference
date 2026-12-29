@@ -14,5 +14,7 @@ skipped for k = 2	['Name: ik','Granules: 0/1']
 partitions	['1','2']
 partitions merged	[2]
 partition pruning	[]
-partition pruning off	0
+partition pruning off	['Parts: 2/2']
+sparse partition	1	1
+sparse partition pruning off	['Parts: 2/2']
 partition pruning kept	1

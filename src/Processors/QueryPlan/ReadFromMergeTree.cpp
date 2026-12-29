@@ -4378,9 +4378,10 @@ void ReadFromMergeTree::deferFiltersAfterFinalIfNeeded()
                 return anyInTypeTree(*col.type, [](const IDataType & type) { return WhichDataType(type).isFloat(); });
             });
 
-        /// so is a NULL key column whose stored value `assumeNotNull` puts into the partition expression
-        bool reads_value_under_null = !exprs_match
-            && QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key.expression->getActionsDAG());
+        /// So is a NULL key column whose stored value `assumeNotNull` puts into the partition expression. This holds even
+        /// when the sorting key has that expression: a sparse column does not store the value and reads back another one.
+        bool reads_value_under_null
+            = QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key.expression->getActionsDAG());
 
         skip_partition_pruning = (!exprs_match && !columns_match) || reads_float_column || reads_value_under_null;
     }

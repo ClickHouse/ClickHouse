@@ -72,9 +72,25 @@ WHERE database = currentDatabase() AND table = 't_final_nullable_key_partition' 
 SELECT 'partitions merged', groupArray(ver) FROM t_final_nullable_key_partition FINAL WHERE n = 0;
 SELECT 'partition pruning', groupArray(ver) FROM t_final_nullable_key_partition FINAL WHERE n = 0 AND assumeNotNull(k) = 1
 SETTINGS optimize_move_to_prewhere = 0;
-SELECT 'partition pruning off', countIf(trimLeft(explain) = 'Parts: 1/2')
-FROM (EXPLAIN indexes = 1 SELECT ver FROM t_final_nullable_key_partition FINAL WHERE n = 0 AND assumeNotNull(k) = 1 SETTINGS optimize_move_to_prewhere = 0);
+SELECT 'partition pruning off', groupUniqArray(trimLeft(explain) AS line)
+FROM (EXPLAIN indexes = 1 SELECT ver FROM t_final_nullable_key_partition FINAL WHERE n = 0 AND assumeNotNull(k) = 1 SETTINGS optimize_move_to_prewhere = 0) WHERE line LIKE 'Parts: %';
 DROP TABLE t_final_nullable_key_partition;
+
+-- a sparse k reads back 0 under a NULL, while the partitions are 1 and 2,
+-- so pruning is unsafe even though the sorting key has the partition expression
+DROP TABLE IF EXISTS t_final_nullable_key_partition_sparse;
+CREATE TABLE t_final_nullable_key_partition_sparse (n UInt64, k Nullable(UInt64), ver UInt64)
+ENGINE = ReplacingMergeTree(ver) PARTITION BY assumeNotNull(k) ORDER BY (n, k, assumeNotNull(k))
+SETTINGS allow_nullable_key = 1, serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse',
+    ratio_of_defaults_for_sparse_serialization = 0;
+SYSTEM STOP MERGES t_final_nullable_key_partition_sparse;
+INSERT INTO t_final_nullable_key_partition_sparse SELECT number, nullIf(toUInt64(1), toUInt64(1)), 1 FROM numbers(1000);
+INSERT INTO t_final_nullable_key_partition_sparse SELECT number, nullIf(toUInt64(2), toUInt64(2)), 2 FROM numbers(1000);
+SELECT 'sparse partition', count() = uniqExact(n, assumeNotNull(k)), countIf(assumeNotNull(k) = 0) = (SELECT count() FROM t_final_nullable_key_partition_sparse FINAL WHERE assumeNotNull(k) = 0)
+FROM t_final_nullable_key_partition_sparse FINAL;
+SELECT 'sparse partition pruning off', groupUniqArray(trimLeft(explain) AS line)
+FROM (EXPLAIN indexes = 1 SELECT ver FROM t_final_nullable_key_partition_sparse FINAL WHERE n = 0 AND assumeNotNull(k) = 1 SETTINGS optimize_move_to_prewhere = 0) WHERE line LIKE 'Parts: %';
+DROP TABLE t_final_nullable_key_partition_sparse;
 
 -- without assumeNotNull every NULL is in one partition, so pruning stays, also when k is not in the primary key
 DROP TABLE IF EXISTS t_final_nullable_key_partition_plain;
