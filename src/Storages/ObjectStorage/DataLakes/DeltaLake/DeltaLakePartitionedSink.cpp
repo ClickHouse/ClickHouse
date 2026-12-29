@@ -157,7 +157,7 @@ namespace
         return std::make_unique<HiveStylePartitionStrategy>(
             key_description,
             header,
-            context,
+            /* belongs_to_table */false,
             "parquet",
             /* partition_columns_in_data_file */false,
             /* compression_method */"auto");
