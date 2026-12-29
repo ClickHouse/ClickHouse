@@ -1,6 +1,6 @@
--- Text expanded into a running query under `enable_case_insensitive_syntax` (ALIAS columns, row policy filters,
--- CHECK constraints used by the optimizer) is lower-cased and resolves ignoring case, including
--- a subquery inside the expanded text. DDL, mutations and view output names stay as written.
+-- Text expanded into a running query under `enable_case_insensitive_syntax` (ALIAS columns, CHECK constraints
+-- used by the optimizer) is lower-cased and resolves ignoring case, including a subquery inside the expanded text.
+-- DDL, mutations, row policy filters and view output names stay as written.
 -- SQL UDF bodies are covered in the `.sh` companion test because UDF names are global objects.
 
 DROP TABLE IF EXISTS MixedT;
@@ -27,7 +27,7 @@ CREATE ROW POLICY 06320_pol ON al USING Mixed = 5 AS permissive TO ALL;
 SELECT mixed FROM al;
 DROP ROW POLICY 06320_pol ON al;
 
-SELECT '-- a row policy whose filter has a subquery over a mixed-case table resolves ignoring case';
+SELECT '-- a row policy whose filter has a subquery over a mixed-case table is read as written';
 CREATE TABLE rp (Mixed UInt32) ENGINE = Memory;
 INSERT INTO rp VALUES (5), (7);
 CREATE TABLE Allowed (Id UInt32) ENGINE = Memory;

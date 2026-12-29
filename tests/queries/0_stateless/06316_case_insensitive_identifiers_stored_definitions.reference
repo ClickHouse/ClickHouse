@@ -33,7 +33,9 @@ Id	Val	VAL
 Id	UserName
 1	a
 2	b
--- a row policy USING expression is user text: lower-cased, matched ignoring case
+-- a row policy USING expression is read as written
+Id	Flag	FLAG
+1	1	0
 -- additional_table_filters is user query text: lower-cased, matched ignoring case
 1
 -- additional_table_filters matches a mixed-case table name and an upper-case alias ignoring case

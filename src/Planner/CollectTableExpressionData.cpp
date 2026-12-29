@@ -155,8 +155,19 @@ public:
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
-            else if (select_added_columns)
-                table_expression_data.markSelectedColumn(column_node->getColumn().name);
+            else
+            {
+                if (!keep_alias_columns)
+                {
+                    /// The actions compute the expression of this node, and it can read other columns than the expression that
+                    /// registered the column: with `enable_case_insensitive_syntax` a query reads `j.abc` where a row policy reads `j.Abc`.
+                    CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
+                    visitor_for_alias_column.visit(column_node->getExpression());
+                }
+
+                if (select_added_columns)
+                    table_expression_data.markSelectedColumn(column_node->getColumn().name);
+            }
 
             return;
         }

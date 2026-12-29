@@ -8211,7 +8211,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
   */
 void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope)
 {
-    if (!scope.context->getSettingsRef()[Setting::analyzer_inline_views])
+    const auto & settings = scope.context->getSettingsRef();
+    /// Parallel replicas get an inlined view as query text: they would read its stored body and its row policy ignoring case.
+    if (!settings[Setting::analyzer_inline_views] || settings[Setting::enable_case_insensitive_syntax])
         return;
 
     auto * table_node = join_tree_node->as<TableNode>();

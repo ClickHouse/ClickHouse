@@ -74,12 +74,12 @@ INSERT INTO t_ins (Id, UserName) VALUES (1, 'a');
 INSERT INTO t_ins SELECT 2 AS whatever, 'b' AS anything;
 SELECT * FROM t_ins ORDER BY Id FORMAT TSVWithNames;
 
-SELECT '-- a row policy USING expression is user text: lower-cased, matched ignoring case';
+SELECT '-- a row policy USING expression is read as written';
 CREATE TABLE t_rp (Id UInt64, Flag UInt64, FLAG UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_rp VALUES (1, 1, 0), (2, 0, 1);
 CREATE ROW POLICY t_rp_pol ON t_rp USING Flag = 1 AS permissive TO ALL;
--- The filter `Flag = 1` is lower-cased to `flag = 1` in the querying session, and `flag` is ambiguous between `Flag` and `FLAG`.
-SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames; -- { serverError AMBIGUOUS_IDENTIFIER }
+-- `Flag` in the filter is exactly the column `Flag`, whatever the setting of the reader.
+SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames;
 DROP ROW POLICY t_rp_pol ON t_rp;
 
 SELECT '-- additional_table_filters is user query text: lower-cased, matched ignoring case';

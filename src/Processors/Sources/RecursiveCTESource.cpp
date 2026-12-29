@@ -236,6 +236,8 @@ public:
                 break;
 
             executor.reset();
+            /// Assigning the pipeline of the next step appends its resources to those of this step.
+            pipeline.reset();
 
             if (read_rows_during_recursive_step == 0)
             {
@@ -409,6 +411,8 @@ private:
             }
 
             executor.reset();
+            /// Assigning the pipeline of the next step appends its resources to those of this step.
+            pipeline.reset();
 
             /// Apply the candidates to the accumulated state. A key whose last produced row is identical
             /// to the accumulated row does not change the state and is not propagated; the other
