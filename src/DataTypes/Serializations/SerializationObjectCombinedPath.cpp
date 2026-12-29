@@ -58,7 +58,7 @@ SerializationPtr SerializationObjectCombinedPath::create(
 {
     if (!literal_serialization_->supportsPooling() || !sub_object_serialization_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_));
-    return ISerialization::pooled(
+    return pooled(
         getHash(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_),
         [&] { return new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_); });
 }
@@ -73,6 +73,8 @@ bool SerializationObjectCombinedPath::supportsPooling() const
     return literal_serialization->supportsPooling() && sub_object_serialization->supportsPooling();
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateObjectCombinedPath : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr literal_state;
@@ -86,6 +88,7 @@ struct DeserializeBinaryBulkStateObjectCombinedPath : public ISerialization::Des
         return new_state;
     }
 };
+}
 
 void SerializationObjectCombinedPath::enumerateStreams(
     EnumerateStreamsSettings & settings,

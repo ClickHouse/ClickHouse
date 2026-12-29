@@ -29,7 +29,6 @@
 #include <Common/DateLUTImpl.h>
 #include <Poco/String.h>
 
-#include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <optional>
@@ -108,6 +107,8 @@ static UInt32 fieldToScale(const Field & field, const std::string & type_functio
         type_function_name);
 }
 
+namespace
+{
 class TypeFunctionLeastSupertype : public ITypeFunction
 {
 public:
@@ -436,9 +437,9 @@ public:
 
         DataTypePtr res;
 
-        dispatchForSourceType(*type, [&res](auto value)
+        dispatchForSourceType(*type, [&res]<typename T>(T)
         {
-            res = make_intrusive<DataTypeNumber<typename NumberTraits::ResultOfSubtraction<decltype(value), decltype(value)>::Type>>();
+            res = make_intrusive<DataTypeNumber<typename NumberTraits::ResultOfSubtraction<T, T>::Type>>();
         });
 
         return Value(res);
@@ -483,11 +484,11 @@ public:
                 "Wrong number of arguments for type function additionMultiplicationResult");
 
         DataTypePtr res;
-        dispatchNumeric(*args[0].type(), [&](auto left)
+        dispatchNumeric(*args[0].type(), [&]<typename L>(L)
         {
-            dispatchNumeric(*args[1].type(), [&](auto right)
+            dispatchNumeric(*args[1].type(), [&]<typename R>(R)
             {
-                using Result = typename NumberTraits::ResultOfAdditionMultiplication<decltype(left), decltype(right)>::Type;
+                using Result = NumberTraits::ResultOfAdditionMultiplication<L, R>::Type;
                 res = make_intrusive<DataTypeNumber<Result>>();
             });
         });
@@ -1115,7 +1116,6 @@ public:
     [[nodiscard]] std::string name() const override { return "maxFloatingBits"; }
 };
 
-
 /// `anySigned(T1, ...)` — `1` if any argument is a signed integer or a floating-point
 /// type (which is signed by nature), otherwise `0`.
 class TypeFunctionAnySigned : public ITypeFunction
@@ -1479,7 +1479,7 @@ public:
 
     [[nodiscard]] std::string name() const override { return "AggregateFunction"; }
 };
-
+}
 
 void registerTypeFunctions()
 {

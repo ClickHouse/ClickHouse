@@ -11,8 +11,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/PeekableReadBuffer.h>
 
-#include <unordered_set>
-
 namespace DB
 {
 
@@ -399,7 +397,7 @@ void SerializationBool::serializeTextQuoted(const IColumn & column, size_t row_n
 }
 
 template <typename ReturnType>
-ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings)
+static ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -478,7 +476,7 @@ SerializationPtr SerializationBool::create(const SerializationPtr & nested_)
 {
     if (!nested_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationBool(nested_));
-    return ISerialization::pooled(getHash(nested_), [&] { return new SerializationBool(nested_); });
+    return pooled(getHash(nested_), [&] { return new SerializationBool(nested_); });
 }
 
 void SerializationBool::deserializeTextQuoted(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const

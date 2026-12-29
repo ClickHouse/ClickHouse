@@ -26,7 +26,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_STRING_SIZE;
 }
@@ -138,21 +137,6 @@ void SerializationString::serializeBinaryRange(const IColumn & column, size_t be
 bool SerializationString::hasFastSerializeBinaryRange() const
 {
     return true;
-}
-
-
-void SerializationString::deserializeBinary(std::string_view & value, std::string_view & input, const FormatSettings & settings) const
-{
-    UInt64 size = 0;
-    const char * data = readVarUInt(size, input.data(), input.size());
-    checkStringSize(size, settings);
-
-    const size_t remaining = input.size() - (data - input.data());
-    if (size > remaining)
-        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read a string of {} bytes, only {} bytes are left", size, remaining);
-
-    value = std::string_view(data, size);
-    input.remove_prefix(input.size() - remaining + size);
 }
 
 void SerializationString::deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -1065,8 +1049,7 @@ void SerializationString::serializeBinaryBulkWithSizeStream(
     size_t offset,
     size_t limit,
     SerializeBinaryBulkSettings & settings,
-    SerializeBinaryBulkStatePtr & /* state */) const
-{
+    SerializeBinaryBulkStatePtr & /* state */) {
     if (const size_t size = column.size(); limit == 0 || offset + limit > size)
         limit = size - offset;
 
@@ -1128,9 +1111,8 @@ void SerializationString::deserializeBinaryBulkStatePrefix(
 size_t SerializationString::deserializeStringOffsetsAndGetDataSize(
     ColumnString & column,
     size_t limit,
-    DeserializeBinaryBulkSettings & settings,
-    SubstreamsCache * cache) const
-{
+    const DeserializeBinaryBulkSettings & settings,
+    SubstreamsCache * cache) {
     auto & offsets = column.getOffsets();
     const size_t prev_last_offset = offsets.back();
 
@@ -1192,8 +1174,7 @@ void SerializationString::deserializeBinaryBulkWithSizeStream(
     IColumn & column,
     size_t limit,
     DeserializeBinaryBulkSettings & settings,
-    SubstreamsCache * cache) const
-{
+    SubstreamsCache * cache) {
     /// Check if the whole String column is already deserialized and we have it in the cache.
     settings.path.push_back(Substream::Regular);
 

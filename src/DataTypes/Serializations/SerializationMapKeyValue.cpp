@@ -43,6 +43,8 @@ SerializationPtr SerializationMapKeyValue::create(
         value_serialization_, map_nested_serialization_, serialization_version_, std::move(key_), nested_type_, read_whole_map_));
 }
 
+namespace
+{
 /// Deserialization state for reading a single key's value from a Map.
 /// For WITH_BUCKETS format, reads only one bucket (the one containing the requested key), unless `read_whole_map` is set.
 struct DeserializeBinaryBulkStateMapKeyValue : public ISerialization::DeserializeBinaryBulkState
@@ -59,6 +61,7 @@ struct DeserializeBinaryBulkStateMapKeyValue : public ISerialization::Deserializ
         return new_state;
     }
 };
+}
 
 void SerializationMapKeyValue::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const

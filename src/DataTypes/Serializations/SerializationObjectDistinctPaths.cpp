@@ -52,6 +52,8 @@ bool SerializationObjectDistinctPaths::isDistinctPathsSubcolumn(const SubstreamP
     return !path.empty() && path.back().type == Substream::ObjectDistinctPaths;
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateObjectDistinctPaths : public ISerialization::DeserializeBinaryBulkState
 {
     /// State of the whole Object column structure.
@@ -78,6 +80,7 @@ struct DeserializeBinaryBulkStateObjectDistinctPaths : public ISerialization::De
         return new_state;
     }
 };
+}
 
 void SerializationObjectDistinctPaths::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const

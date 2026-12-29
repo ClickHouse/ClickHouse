@@ -45,7 +45,6 @@ public:
     void serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const override;
     [[nodiscard]] bool hasFastSerializeBinaryRange() const override;
     void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
-    void deserializeBinary(std::string_view & value, std::string_view & input, const FormatSettings & settings) const;
 
     void enumerateStreams(EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const override;
 
@@ -101,33 +100,28 @@ private:
     void enumerateStreamsWithoutSize(EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const;
 
     /// dispatch helpers for serializeBinaryBulkWithMultipleStreams
-    void serializeBinaryBulkWithSizeStream(
+    static void serializeBinaryBulkWithSizeStream(
         const IColumn & column,
         size_t offset,
         size_t limit,
         SerializeBinaryBulkSettings & settings,
-        SerializeBinaryBulkStatePtr & state) const;
-    void serializeBinaryBulkWithoutSizeStream(
-        const IColumn & column,
-        size_t offset,
-        size_t limit,
-        SerializeBinaryBulkSettings & settings,
-        SerializeBinaryBulkStatePtr & state) const;
+        SerializeBinaryBulkStatePtr & state);
 
     /// dispatch helpers for deserializeBinaryBulkWithMultipleStreams
     /// Reads the size/offset stream (branching on position_independent_encoding), appends the read
     /// offsets to column's offsets, and returns the number of data bytes to read next.
     /// Precondition: settings.path.back() == Substream::StringSizes.
-    size_t deserializeStringOffsetsAndGetDataSize(
+    static size_t deserializeStringOffsetsAndGetDataSize(
         ColumnString & column,
         size_t limit,
-        DeserializeBinaryBulkSettings & settings,
-        SubstreamsCache * cache) const;
-    void deserializeBinaryBulkWithSizeStream(
+        const DeserializeBinaryBulkSettings & settings,
+        SubstreamsCache * cache);
+
+    static void deserializeBinaryBulkWithSizeStream(
         IColumn & column,
         size_t limit,
         DeserializeBinaryBulkSettings & settings,
-        SubstreamsCache * cache) const;
+        SubstreamsCache * cache);
     void deserializeBinaryBulkWithoutSizeStream(
         IColumn & column,
         size_t limit,

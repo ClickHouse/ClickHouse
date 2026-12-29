@@ -10,7 +10,6 @@
 #include <IO/WriteBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/VarInt.h>
 
 #include <Common/PODArray.h>
 #include <Common/typeid_cast.h>

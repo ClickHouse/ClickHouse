@@ -771,6 +771,8 @@ bool SerializationTuple::tryDeserializeTextCSV(IColumn & column, ReadBuffer & is
     return tryDeserializeText(column, rb, settings, true);
 }
 
+namespace
+{
 struct SerializeBinaryBulkStateTuple : public ISerialization::SerializeBinaryBulkState
 {
     std::vector<ISerialization::SerializeBinaryBulkStatePtr> states;
@@ -790,6 +792,7 @@ struct DeserializeBinaryBulkStateTuple : public ISerialization::DeserializeBinar
         return new_state;
     }
 };
+}
 
 void SerializationTuple::enumerateStreams(
     EnumerateStreamsSettings & settings,

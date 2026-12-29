@@ -28,9 +28,8 @@ namespace
 /// ColumnReplicated accessors don't dereference nested_column[index] out of bounds.
 void checkDeserializedIndexes(const IColumn & indexes, size_t size_of_indexes_type, size_t num_elements)
 {
-    auto check = [&](auto type)
+    auto check = [&]<typename IndexType>(IndexType)
     {
-        using IndexType = decltype(type);
         const auto & indexes_data = assert_cast<const ColumnVector<IndexType> &>(indexes).getData();
         for (auto index : indexes_data)
         {
@@ -74,7 +73,7 @@ SerializationPtr SerializationReplicated::create(const SerializationPtr & nested
 {
     if (!nested_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationReplicated(nested_));
-    return ISerialization::pooled(getHash(nested_), [&] { return new SerializationReplicated(nested_); });
+    return pooled(getHash(nested_), [&] { return new SerializationReplicated(nested_); });
 }
 
 ISerialization::KindStack SerializationReplicated::getKindStack() const
@@ -324,7 +323,7 @@ void SerializationReplicated::deserializeBinary(Field & field, ReadBuffer & istr
 }
 
 template <typename Reader>
-void SerializationReplicated::deserialize(IColumn & column, Reader && reader) const
+void SerializationReplicated::deserialize(IColumn & column, Reader && reader)
 {
     auto & column_replicated = assert_cast<ColumnReplicated &>(column);
     reader(*column_replicated.getNestedColumn());

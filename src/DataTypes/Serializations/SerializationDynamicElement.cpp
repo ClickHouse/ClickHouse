@@ -47,6 +47,8 @@ SerializationPtr SerializationDynamicElement::create(const SerializationPtr & ne
         [&] { return new SerializationDynamicElement(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_); });
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateDynamicElement : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr structure_state;
@@ -62,7 +64,7 @@ struct DeserializeBinaryBulkStateDynamicElement : public ISerialization::Deseria
         return new_state;
     }
 };
-
+}
 
 void SerializationDynamicElement::enumerateStreams(
     DB::ISerialization::EnumerateStreamsSettings & settings,

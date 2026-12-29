@@ -3,13 +3,11 @@
 #include <DataTypes/Serializations/SerializationSparse.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationNothing.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <IO/ReadHelpers.h>
@@ -475,7 +473,7 @@ void SerializationSparse::deserializeBinary(Field & field, ReadBuffer & istr, co
 }
 
 template <typename Reader>
-void SerializationSparse::deserialize(IColumn & column, Reader && reader) const
+void SerializationSparse::deserialize(IColumn & column, Reader && reader)
 {
     auto & column_sparse = assert_cast<ColumnSparse &>(column);
     auto & values = column_sparse.getValuesColumn();

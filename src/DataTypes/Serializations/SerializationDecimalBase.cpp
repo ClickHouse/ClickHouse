@@ -6,8 +6,6 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
-#include <ranges>
-
 namespace DB
 {
 

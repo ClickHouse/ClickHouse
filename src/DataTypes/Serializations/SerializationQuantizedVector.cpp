@@ -108,7 +108,7 @@ public:
     static SerializationPtr create(const SerializationPtr & nested_, const DataTypePtr & value_type_)
     {
         if (!nested_->supportsPooling())
-            return std::shared_ptr<ISerialization>(new SerializationProductQuantizationCodebook(nested_, value_type_));
+            return std::make_shared<SerializationProductQuantizationCodebook>(nested_, value_type_);
         SipHash hash;
         hash.update("ProductQuantizationCodebook");
         hash.update(nested_->getHash());

@@ -61,6 +61,8 @@ UInt128 SerializationVariant::getHash(const VariantSerializations & variant_seri
     return hash.get128();
 }
 
+namespace
+{
 struct SerializeBinaryBulkStateVariant : public ISerialization::SerializeBinaryBulkState
 {
     explicit SerializeBinaryBulkStateVariant(UInt64 mode) : discriminators_mode(mode)
@@ -88,6 +90,7 @@ struct DeserializeBinaryBulkStateVariant : public ISerialization::DeserializeBin
         return new_state;
     }
 };
+}
 
 SerializationPtr SerializationVariant::create(const DataTypes & variant_types_, const VariantSerializations & variant_serializations_, const Names & variant_names_, const String & variant_name_)
 {
@@ -1210,7 +1213,7 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
 bool SerializationVariant::tryDeserializeVariantFromField(
     IColumn & column,
     const String & field,
-    std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
+    const std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> &try_deserialize_nested,
     const FormatSettings & settings) const
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);
@@ -1274,8 +1277,8 @@ bool SerializationVariant::tryDeserializeVariantFromField(
 bool SerializationVariant::tryDeserializeImpl(
     IColumn & column,
     const String & field,
-    std::function<bool(ReadBuffer &)> check_for_null,
-    std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
+    const std::function<bool(ReadBuffer &)> &check_for_null,
+    const std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> &try_deserialize_nested,
     const FormatSettings & settings) const
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);

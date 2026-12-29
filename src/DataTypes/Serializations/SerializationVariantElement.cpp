@@ -58,7 +58,7 @@ SerializationPtr SerializationVariantElement::create(
     const auto absent_element_type = getTypeForAbsentRows(element_type_, nullable_added_by_extraction_ || selected_subcolumn_is_null_map_);
     if (!nested_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type));
-    return ISerialization::pooled(getHash(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type != nullptr), [&] { return new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type); });
+    return pooled(getHash(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type != nullptr), [&] { return new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type); });
 }
 
 bool SerializationVariantElement::isNullMapSubstream(Substream::Type type)
@@ -427,7 +427,7 @@ void SerializationVariantElement::addVariantToPath(DB::ISerialization::Substream
     path.back().variant_element_name = variant_element_name;
 }
 
-void SerializationVariantElement::removeVariantFromPath(DB::ISerialization::SubstreamPath & path) const
+void SerializationVariantElement::removeVariantFromPath(DB::ISerialization::SubstreamPath & path)
 {
     path.pop_back();
     path.pop_back();

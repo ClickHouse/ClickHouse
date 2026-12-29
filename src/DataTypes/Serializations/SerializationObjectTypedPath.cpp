@@ -1,4 +1,3 @@
-#include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Common/SipHash.h>

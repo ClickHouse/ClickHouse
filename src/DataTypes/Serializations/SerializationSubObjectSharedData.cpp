@@ -61,6 +61,8 @@ SerializationPtr SerializationSubObjectSharedData::create(
     return ISerialization::pooled(getHash(serialization_version_, buckets_, paths_prefix_, dynamic_type_, dynamic_serialization_), [&] { return new SerializationSubObjectSharedData(serialization_version_, buckets_, paths_prefix_, dynamic_type_, dynamic_serialization_); });
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateSubObjectSharedData : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr map_state;
@@ -79,6 +81,7 @@ struct DeserializeBinaryBulkStateSubObjectSharedData : public ISerialization::De
         return new_state;
     }
 };
+}
 
 void SerializationSubObjectSharedData::enumerateStreams(
     ISerialization::EnumerateStreamsSettings & settings,
