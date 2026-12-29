@@ -11,8 +11,8 @@ namespace DB
 ///   FROM t STREAM [BOUNDED]
 ///                 [UNORDERED]
 ///                 [CURSOR '{...}' | TAIL]
-///                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL N SECOND]]
-///                 [TUMBLE INTERVAL N SECOND | HOP INTERVAL N SECOND EVERY INTERVAL M SECOND]
+///                 [WATERMARK FOR <col> AS <expr> | PROCTIME [IDLE TIMEOUT <interval>]]
+///                 [TUMBLE <interval> | HOP <interval> EVERY <interval>]
 ///
 struct ASTStreamSettings : public IAST
 {
@@ -20,7 +20,7 @@ struct ASTStreamSettings : public IAST
     bool unordered = false;
     bool tail = false;
     CursorTreeNodePtr cursor;
-    WatermarkSettingsPtr watermark;
+    TimeSettingsPtr time;
     WindowSettingsPtr window;
 
 public:
@@ -33,7 +33,7 @@ public:
     void setUnordered(bool unordered_);
     void setTail(bool tail_);
     void setCursor(CursorTreeNodePtr cursor_);
-    void setWatermark(WatermarkSettingsPtr watermark_);
+    void setTime(TimeSettingsPtr time_);
     void setWindow(WindowSettingsPtr window_);
 
 protected:

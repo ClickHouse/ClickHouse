@@ -7,7 +7,7 @@
 #include <Processors/Transforms/ExternalLimitByTransform.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -149,6 +149,8 @@ LimitByStep::LimitByStep(
 
 void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
+    const auto sort_description = bindSortDescription(sorted_columns_descr, pipeline.getHeader());
+
     /// Here's what each variable means:
     /// `sorted_columns_descr` (non-empty): every stream is sorted by the LIMIT BY keys, in that key order. This can happen for two reasons
     ///                         1. Upstream ORDER BY compatible with LIMIT BY keys
@@ -172,7 +174,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                     return nullptr;
 
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
+                    header, group_length, group_offset, sort_description, always_read_till_end);
             });
         return;
     }
@@ -249,7 +251,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                     return nullptr;
 
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_limit_end, 0, sorted_columns_descr, always_read_till_end);
+                    header, group_limit_end, 0, sort_description, always_read_till_end);
             });
 
         /// Now we need to dedup. If LIMIT 1 BY ..., that means the same key can exist in multiple streams but in the final output that key can only appear once.
@@ -293,7 +295,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
 
             if (!sorted_columns_descr.empty())
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
+                    header, group_length, group_offset, sort_description, always_read_till_end);
 
             return create_hash_transform(header);
         });
@@ -395,9 +397,9 @@ QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
-    Names columns(num_columns);
-    for (auto & column : columns)
-        readStringBinary(column, ctx.in);
+    Names columns;
+    for (size_t column_num = 0; column_num < num_columns; ++column_num)
+        readStringBinary(columns.emplace_back(), ctx.in);
 
     auto step = std::make_unique<LimitByStep>(
         ctx.input_headers.front(), Settings(ctx.settings), group_length, group_offset, std::move(columns), always_read_till_end);
