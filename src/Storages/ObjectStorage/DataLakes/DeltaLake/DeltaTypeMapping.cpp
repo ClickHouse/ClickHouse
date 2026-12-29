@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
 
 namespace DB
@@ -61,13 +62,16 @@ DeltaPrimitiveType classifyDeltaPrimitive(const DataTypePtr & type)
                     "DeltaLake `timestamp` is microsecond precision; `{}` has a finer scale and cannot be "
                     "stored without loss for CREATE TABLE",
                     type->getName());
-            /// Delta `timestamp` has no time zone: an explicit one is dropped on read-back, changing the type.
-            if (datetime64.hasExplicitTimeZone())
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "DeltaLake `timestamp` has no time zone; declare `{}` without an explicit time zone for CREATE TABLE",
-                    type->getName());
-            return DeltaPrimitiveType::Timestamp;
+            if (!datetime64.hasExplicitTimeZone())
+                return DeltaPrimitiveType::Timestamp;
+            if (datetime64.getTimeZone().getTimeZone() == "UTC")
+                return DeltaPrimitiveType::TimestampNtz;
+            /// No Delta type keeps another time zone: it is dropped on read-back, changing the type.
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DeltaLake cannot store the time zone of `{}`; for CREATE TABLE declare it without an explicit time zone "
+                "(Delta `timestamp`) or with the time zone 'UTC' (Delta `timestamp_ntz`)",
+                type->getName());
         }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:

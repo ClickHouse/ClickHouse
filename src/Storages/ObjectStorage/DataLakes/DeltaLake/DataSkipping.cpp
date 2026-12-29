@@ -462,6 +462,7 @@ DataSkipper::DataSkipper(
         if (!filter_columns.contains(leaf.name) || name_counts[leaf.name] > 1)
             continue;
 
+        leaf.type = useTimeZoneOfFilterColumn(leaf.type, leaf.name, filter);
         const auto type = DB::removeNullable(leaf.type);
         DB::KeyCondition condition(inverted_dag, context, {leaf.name}, makeKeyExpression({{leaf.name, type}}, context));
         if (condition.alwaysUnknownOrTrue())

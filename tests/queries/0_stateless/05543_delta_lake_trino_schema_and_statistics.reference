@@ -14,7 +14,7 @@ int_to_double	Nullable(Float64)
 long_to_decimal	Nullable(Decimal(20, 0))
 float_to_double	Nullable(Float64)
 decimal_to_decimal	Nullable(Decimal(12, 2))
-date_to_timestamp	Nullable(DateTime64(6))
+date_to_timestamp	Nullable(DateTime64(6, \'UTC\'))
 1	1	1	1	1	1	1	1	1	1	1	1	1	1	1	2024-06-19 00:00:00.000000
 2	2	2	2	2	2	2	2	2	2	2	2	2	2	2.22	2021-07-01 08:43:28.123456
 databricks153/type_widening_nested

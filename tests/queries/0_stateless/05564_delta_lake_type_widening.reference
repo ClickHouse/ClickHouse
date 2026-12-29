@@ -24,7 +24,7 @@ sh	Nullable(Int32)
 i	Nullable(Int64)					
 f	Nullable(Float64)					
 dec	Nullable(Decimal(12, 4))					
-dt	Nullable(DateTime64(6))					
+dt	Nullable(DateTime64(6, \'UTC\'))					
 1	1	1	1	1.5	1.25	2020-01-01 00:00:00.000000
 2	-128	-32768	-2147483648	-0.5	-999.99	1970-01-01 00:00:00.000000
 3	\N	\N	\N	\N	\N	\N

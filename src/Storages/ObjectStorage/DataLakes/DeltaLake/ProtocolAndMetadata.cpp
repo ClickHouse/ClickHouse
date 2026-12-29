@@ -276,7 +276,7 @@ private:
         if (type_name == "timestamp_ntz")
         {
             is_timestamp_ntz = true;
-            return DB::make_intrusive<DB::DataTypeDateTime64>(6);
+            return DB::make_intrusive<DB::DataTypeDateTime64>(6, "UTC");
         }
         if (type_name == "variant")
             throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unsupported Variant data type: {}", field_name);

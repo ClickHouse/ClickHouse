@@ -20,7 +20,7 @@ UInt64: rejected
 Decimal(50, 2): rejected
 LowCardinality(String): rejected
 DateTime('UTC'): rejected
-DateTime64(6, 'UTC'): rejected
+DateTime64(6, 'Asia/Tokyo'): rejected
 Tuple(): rejected
 Array(Tuple()): rejected
 Tuple(Int32, String): rejected

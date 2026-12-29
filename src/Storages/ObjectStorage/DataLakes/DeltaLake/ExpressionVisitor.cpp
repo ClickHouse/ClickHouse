@@ -971,7 +971,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: TimestampNtz", sibling_list_id);
 
             const auto datetime_value = DB::DecimalField<DB::Decimal64>(value, 6);
-            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6));
+            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6, "UTC"));
         });
     }
 
@@ -1006,7 +1006,7 @@ private:
             case 8: return DB::make_intrusive<DB::DataTypeString>();       /// binary (schema maps binary -> String)
             case 9: return DB::make_intrusive<DB::DataTypeDate32>();       /// date
             case 10: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp
-            case 11: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp_ntz
+            case 11: return DB::make_intrusive<DB::DataTypeDateTime64>(6, "UTC"); /// timestamp_ntz
             case 12:                                                     /// decimal
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
                     return DB::make_intrusive<DB::DataTypeDecimal32>(precision, scale);

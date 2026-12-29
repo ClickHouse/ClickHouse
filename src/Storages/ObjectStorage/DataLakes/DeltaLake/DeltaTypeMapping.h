@@ -20,6 +20,7 @@ enum class DeltaPrimitiveType
     String,
     Date,
     Timestamp,
+    TimestampNtz,
     Decimal,
 };
 
