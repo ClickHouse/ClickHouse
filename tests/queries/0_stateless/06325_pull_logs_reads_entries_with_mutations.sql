@@ -17,17 +17,17 @@ WITH
     (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 't_r2') AS zk,
     (
         SELECT (thread_id, xid) FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND type = 'Request' AND path LIKE zk || '/replicas/r2/queue/queue-%'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND path LIKE zk || '/replicas/r2/queue/queue-%'
         ORDER BY xid LIMIT 1
     ) AS commit,
     (
         SELECT max(xid) FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND type = 'Request' AND thread_id = commit.1 AND xid < commit.2
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND thread_id = commit.1 AND xid < commit.2
             AND path = zk || '/replicas/r2/log_pointer'
     ) AS pull_start
 SELECT argMin(if(path LIKE '%/mutations', 'mutations', 'entry'), xid)
 FROM system.zookeeper_log
-WHERE event_date >= yesterday() AND type = 'Request' AND thread_id = commit.1 AND xid > pull_start AND xid < commit.2
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND thread_id = commit.1 AND xid > pull_start AND xid < commit.2
     AND (path = zk || '/mutations' OR path LIKE zk || '/log/log-%');
 
 DROP TABLE t_r1 SYNC;
