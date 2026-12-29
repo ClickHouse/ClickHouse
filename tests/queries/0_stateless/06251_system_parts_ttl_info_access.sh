@@ -25,6 +25,7 @@ trap cleanup EXIT
 
 cleanup
 
+# The TTLs are after 2080, the latest time of the clocks in the "clock offset" CI job, so no TTL merge starts.
 for table in t t_dropped; do
     $CLICKHOUSE_CLIENT -m -q "
         CREATE TABLE ${table} (id UInt64, secret DateTime('UTC'), secret2 UInt64) ENGINE = MergeTree ORDER BY id
@@ -33,7 +34,7 @@ for table in t t_dropped; do
             secret + INTERVAL 3 YEAR TO DISK 'default',
             secret + INTERVAL 4 YEAR DELETE WHERE secret2 > 100,
             secret + INTERVAL 5 YEAR;
-        INSERT INTO ${table} VALUES (1, '2050-01-01 00:00:00', 200);
+        INSERT INTO ${table} VALUES (1, '2095-01-01 00:00:00', 200);
     "
 done
 

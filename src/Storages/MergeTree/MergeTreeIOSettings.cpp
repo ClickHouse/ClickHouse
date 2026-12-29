@@ -34,13 +34,16 @@ namespace Setting
     extern const SettingsBool merge_tree_use_deserialization_prefixes_cache;
     extern const SettingsBool merge_tree_use_prefixes_deserialization_thread_pool;
     extern const SettingsBool merge_tree_prefetch_json_shared_data_substreams;
+    extern const SettingsUInt64 object_shared_data_max_sub_object_paths_to_read_separately;
     extern const SettingsUInt64 filesystem_prefetches_limit;
     extern const SettingsBool secondary_indexes_enable_bulk_filtering;
     extern const SettingsUInt64 merge_tree_min_bytes_for_seek;
     extern const SettingsUInt64 merge_tree_min_rows_for_seek;
     extern const SettingsBool enable_reads_from_columns_cache;
     extern const SettingsBool enable_writes_to_columns_cache;
+    extern const SettingsBool columns_cache_wait_for_concurrent_fills;
     extern const SettingsUInt64 merge_tree_coarse_index_granularity;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 merge_tree_generic_exclusion_search_max_steps;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
     extern const SettingsBool use_page_cache_lookahead_for_text_index;
@@ -51,6 +54,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool compress_primary_key;
     extern const MergeTreeSettingsBool use_adaptive_write_buffer_for_dynamic_subcolumns;
+    extern const MergeTreeSettingsBool use_adaptive_write_buffer_for_skip_indexes;
     extern const MergeTreeSettingsUInt64 min_columns_to_activate_adaptive_write_buffer;
     extern const MergeTreeSettingsBool use_compact_variant_discriminators_serialization;
     extern const MergeTreeSettingsNonZeroUInt64 marks_compress_block_size;
@@ -65,7 +69,12 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_buckets_for_compact_part;
     extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_buckets_for_wide_part;
     extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_target_chunk_rows;
+    extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_max_paths_in_statistics;
     extern const MergeTreeSettingsMergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version;
+    extern const MergeTreeSettingsUInt64 serialization_spill_max_bytes_to_buffer;
+    extern const MergeTreeSettingsUInt64 serialization_spill_max_temporary_data_size;
+    extern const MergeTreeSettingsMergeTreeSerializationSpillErrorMode serialization_spill_error_mode;
+    extern const MergeTreeSettingsBool serialization_spill_to_part_disk_only;
     extern const MergeTreeSettingsUInt64 max_shared_typed_paths_to_store_separately_in_compact_parts;
     extern const MergeTreeSettingsMergeTreeDynamicSerializationVersion dynamic_serialization_version;
     extern const MergeTreeSettingsNonZeroUInt64 max_buckets_in_map;
@@ -131,13 +140,19 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
     , object_shared_data_serialization_version(getObjectSharedDataSerializationVersion(*data_part))
     , object_shared_data_buckets(isCompactPart(data_part) ? (*storage_settings)[MergeTreeSetting::object_shared_data_buckets_for_compact_part] : (*storage_settings)[MergeTreeSetting::object_shared_data_buckets_for_wide_part])
     , object_shared_data_target_chunk_rows((*storage_settings)[MergeTreeSetting::object_shared_data_target_chunk_rows])
+    , object_shared_data_max_paths_in_statistics((*storage_settings)[MergeTreeSetting::object_shared_data_max_paths_in_statistics])
     , object_typed_shared_data_serialization_version((*storage_settings)[MergeTreeSetting::object_typed_shared_data_serialization_version])
+    , serialization_spill_max_bytes_to_buffer((*storage_settings)[MergeTreeSetting::serialization_spill_max_bytes_to_buffer])
+    , serialization_spill_max_temporary_data_size((*storage_settings)[MergeTreeSetting::serialization_spill_max_temporary_data_size])
+    , serialization_spill_error_mode((*storage_settings)[MergeTreeSetting::serialization_spill_error_mode])
+    , serialization_spill_to_part_disk_only((*storage_settings)[MergeTreeSetting::serialization_spill_to_part_disk_only])
     , max_shared_typed_paths_to_store_separately_in_compact_parts((*storage_settings)[MergeTreeSetting::max_shared_typed_paths_to_store_separately_in_compact_parts])
     , max_buckets_in_map((*storage_settings)[MergeTreeSetting::max_buckets_in_map])
     , map_buckets_strategy((*storage_settings)[MergeTreeSetting::map_buckets_strategy])
     , map_buckets_coefficient(static_cast<double>((*storage_settings)[MergeTreeSetting::map_buckets_coefficient]))
     , map_buckets_min_avg_size((*storage_settings)[MergeTreeSetting::map_buckets_min_avg_size])
     , use_adaptive_write_buffer_for_dynamic_subcolumns((*storage_settings)[MergeTreeSetting::use_adaptive_write_buffer_for_dynamic_subcolumns])
+    , use_adaptive_write_buffer_for_skip_indexes((*storage_settings)[MergeTreeSetting::use_adaptive_write_buffer_for_skip_indexes])
     , min_columns_to_activate_adaptive_write_buffer((*storage_settings)[MergeTreeSetting::min_columns_to_activate_adaptive_write_buffer])
     , adaptive_write_buffer_initial_size((*storage_settings)[MergeTreeSetting::adaptive_write_buffer_initial_size])
     , max_memory_ratio_to_activate_adaptive_write_buffer(query_write_settings_.allow_adaptive_write_buffer_by_memory_ratio
@@ -173,10 +188,13 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     result.query_condition_cache_settings_salt = queryConditionCacheSettingsSalt(settings);
     result.enable_columns_cache_reads = settings[Setting::enable_reads_from_columns_cache];
     result.enable_columns_cache_writes = settings[Setting::enable_writes_to_columns_cache];
+    result.columns_cache_wait_for_concurrent_fills = settings[Setting::columns_cache_wait_for_concurrent_fills];
     result.use_deserialization_prefixes_cache = settings[Setting::merge_tree_use_deserialization_prefixes_cache];
     result.use_prefixes_deserialization_thread_pool = settings[Setting::merge_tree_use_prefixes_deserialization_thread_pool];
     result.prefetch_json_shared_data_substreams = settings[Setting::merge_tree_prefetch_json_shared_data_substreams];
+    result.object_shared_data_max_sub_object_paths_to_read_separately = settings[Setting::object_shared_data_max_sub_object_paths_to_read_separately];
     result.secondary_indices_enable_bulk_filtering = settings[Setting::secondary_indexes_enable_bulk_filtering];
+    result.bulk_filtering_chunk_size = settings[Setting::max_block_size];
     result.merge_tree_min_bytes_for_seek = settings[Setting::merge_tree_min_bytes_for_seek];
     result.merge_tree_min_rows_for_seek = settings[Setting::merge_tree_min_rows_for_seek];
     result.merge_tree_coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity];
