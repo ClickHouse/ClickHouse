@@ -73,7 +73,7 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     RENAME DATABASE f TO g;
     SELECT * FROM ext.param_v;
 " > "${LOCAL_DIR}.out" 2> "${LOCAL_DIR}.err"
-sed -n -e "s/.*because ext\.\([a-z_]*\) refers to it in the table function .*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
+sed -n -e "s/.*because ext\.\([a-z_]*\) refers to it in a table function.*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
 cat "${LOCAL_DIR}.out"
 rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
 
@@ -132,7 +132,7 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "
     SELECT 'unambiguous_v', r FROM ext.unambiguous_v;
     EXISTS DATABASE b;
 " > "${LOCAL_DIR}.out" 2> "${LOCAL_DIR}.err"
-sed -n -e "s/.*the names in ext\.\([a-z_]*\) refer to: the right side of an IN can be a column.*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
+sed -n -e "s/.*the names in ext\.\([a-z_]*\) refer to: an alias or a column.*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
 cat "${LOCAL_DIR}.out"
 rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
 

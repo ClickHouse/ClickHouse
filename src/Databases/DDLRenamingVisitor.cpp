@@ -710,38 +710,30 @@ namespace
             && isTableOfDatabaseArgument(*arguments[0], database, form->qualified_table_string);
     }
 
-    /// `function`, or a function passed to it as in `loop(mergeTreeIndex(...))`, that names `database`.
-    const ASTFunction * findInTableFunction(const ASTFunction & function, const String & database)
+    /// Whether `function`, or a function passed to it as in `loop(mergeTreeIndex(...))`, names `database`.
+    bool tableFunctionOrArgumentNamesDatabase(const ASTFunction & function, const String & database)
     {
         if (isRemoteTableFunction(function))
-            return nullptr;
+            return false;
         if (tableFunctionNamesDatabase(function, database))
-            return &function;
-        if (function.arguments)
-            for (const auto & argument : function.arguments->children)
-                if (const auto * nested = argument->as<ASTFunction>())
-                    if (const auto * found = findInTableFunction(*nested, database))
-                        return found;
-        return nullptr;
+            return true;
+        return function.arguments && std::ranges::any_of(function.arguments->children, [&](const ASTPtr & argument)
+        {
+            const auto * nested = argument->as<ASTFunction>();
+            return nested && tableFunctionOrArgumentNamesDatabase(*nested, database);
+        });
     }
 
-    const ASTFunction * findTableFunctionNamingDatabase(const IAST & ast, const String & database)
+    bool hasTableFunctionNamingDatabase(const IAST & ast, const String & database)
     {
+        auto names_database = [&](const ASTPtr & child) { return hasTableFunctionNamingDatabase(*child, database); };
         if (isRemoteTableFunction(ast))
-        {
-            for (const auto & argument : getLocalArguments(*ast.as<ASTFunction>()))
-                if (const auto * found = findTableFunctionNamingDatabase(*argument, database))
-                    return found;
-            return nullptr;
-        }
+            return std::ranges::any_of(getLocalArguments(*ast.as<ASTFunction>()), names_database);
         if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
             if (const auto * function = table_expression->table_function->as<ASTFunction>())
-                if (const auto * found = findInTableFunction(*function, database))
-                    return found;
-        for (const auto & child : ast.children)
-            if (const auto * found = findTableFunctionNamingDatabase(*child, database))
-                return found;
-        return nullptr;
+                if (tableFunctionOrArgumentNamesDatabase(*function, database))
+                    return true;
+        return std::ranges::any_of(ast.children, names_database);
     }
 
     /// `DDLRenamingVisitor` that keeps the names a remote table function sends to other servers.
@@ -935,7 +927,7 @@ void DatabaseRenamingInViewDefinition::collectIdentifier(ASTIdentifier & identif
                 for (const auto * table_expression : getTableExpressions(*current_scopes[i]))
                 {
                     const auto * table_name = tryGetTableName(*table_expression);
-                    scope_table_expressions.push_back({identifier.name(), table_name ? table_name->name_parts : Strings{}});
+                    scope_table_names.push_back(table_name ? table_name->name_parts : Strings{});
                 }
             }
             addName(Strings(parts.begin() + 1, parts.end()), /*multi_component=*/ true);
@@ -971,13 +963,12 @@ std::optional<size_t> DatabaseRenamingInViewDefinition::findTableExpressionScope
 std::vector<QualifiedTableName> DatabaseRenamingInViewDefinition::getScopeTables(bool throw_if_not_table) const
 {
     std::set<QualifiedTableName> tables;
-    for (const auto & table_expression : scope_table_expressions)
+    for (const auto & parts : scope_table_names)
     {
-        const auto & parts = table_expression.table_name_parts;
         if (parts.empty() || (parts.size() == 1 && cte_names.contains(parts[0])))
         {
             if (throw_if_not_table)
-                throwAmbiguous(fmt::format("{} is used next to a subquery, a table function or a CTE", table_expression.renamed_name));
+                throwAmbiguous();
             continue;
         }
         tables.insert({parts.size() == 2 ? parts[0] : view_name.database, parts.back()});
@@ -1022,7 +1013,7 @@ void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_col
     for (const auto & name : names)
     {
         if ((name.multi_component || !candidates.empty()) && std::ranges::any_of(name.components, is_renamed_database))
-            throwAmbiguous(fmt::format("it uses the name {}", fmt::join(name.components, ".")));
+            throwAmbiguous();
     }
 
     /// `x IN a.b` reads the array column `b` of `a` if there is one, else the table `a.b`.
@@ -1033,13 +1024,13 @@ void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_col
         String table = fmt::format("{}", fmt::join(operand->name_parts.begin() + 1, operand->name_parts.end(), "."));
         if (!DatabaseCatalog::instance().tryGetTable(StorageID{old_database_name, table}, context)
             || canBeColumn(old_database_name, table, context) || canBeColumn(new_database_name, table, context))
-            throwAmbiguous("the right side of an IN can be a column");
+            throwAmbiguous();
     }
 
     /// A column named `db.table.column` is how the analyzer names a column qualified with the database.
     for (const auto & column : view_columns)
         if (containsNameQualifiedWithDatabase(column.name, old_database_name, in_tables, function_literals))
-            throwAmbiguous(fmt::format("it has the column {}", column.name));
+            throwAmbiguous();
 
     /// A parameterized view has no columns: its projections name the columns of its calls.
     if (const auto * create = create_query->as<ASTCreateQuery>(); create && create->isParameterizedView())
@@ -1048,7 +1039,7 @@ void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_col
         collectProjectionNames(*create_query, projection_names);
         for (const auto & name : projection_names)
             if (containsNameQualifiedWithDatabase(name, old_database_name, in_tables, function_literals))
-                throwAmbiguous(fmt::format("it has the column {}", name));
+                throwAmbiguous();
     }
 
     if (candidates.empty())
@@ -1058,14 +1049,14 @@ void DatabaseRenamingInViewDefinition::check(const ColumnsDescription & view_col
     {
         auto table = DatabaseCatalog::instance().tryGetTable(StorageID{table_name.database, table_name.table}, context);
         if (!table)
-            throwAmbiguous(fmt::format("table {} does not exist", table_name.getFullName()));
+            throwAmbiguous();
 
         auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
         auto check_column = [&](const String & column_name)
         {
             auto components = splitIntoComponents(column_name);
             if (!components.empty() && is_renamed_database(components.front()))
-                throwAmbiguous(fmt::format("table {} has the column {}", table_name.getFullName(), column_name));
+                throwAmbiguous();
         };
         for (const auto & column : metadata->getColumns())
             check_column(column.name);
@@ -1089,18 +1080,18 @@ void DatabaseRenamingInViewDefinition::apply(const ContextPtr & global_context)
 
 void DatabaseRenamingInViewDefinition::checkTableFunctions() const
 {
-    if (const auto * function = findTableFunctionNamingDatabase(*create_query, old_database_name))
+    if (hasTableFunctionNamingDatabase(*create_query, old_database_name))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot rename database {} to {}, because {} refers to it in the table function {}, which the rename cannot rewrite. "
+            "Cannot rename database {} to {}, because {} refers to it in a table function, which the rename cannot rewrite. "
             "Drop or rewrite it before renaming",
-            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), view_name.getFullName(), function->name);
+            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), view_name.getFullName());
 }
 
 void DatabaseRenamingInViewDefinition::throwAmbiguous(const String & reason) const
 {
     throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
         "Cannot rename database {} to {}, because the rename could change what the names in {} refer to: {}. "
-        "Qualify the columns with the table name or an alias instead of the database name",
+        "Qualify the columns with a table alias instead of the database name, and write `IN (SELECT ...)` instead of `IN database.table`",
         backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), view_name.getFullName(), reason);
 }
 

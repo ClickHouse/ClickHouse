@@ -490,7 +490,15 @@ void ViewDefinitionsRenaming::prepare()
             auto name = table->getStorageID().getQualifiedName();
             if (name.database == old_database_name || table_guards.contains(name))
                 return;
-            table_guards.emplace(name, catalog.getDDLGuardForStorage(table, settings[Setting::lock_acquire_timeout]));
+            const Poco::Timespan & timeout = settings[Setting::lock_acquire_timeout];
+            auto table_guard = catalog.tryGetDDLGuardForStorage(table, timeout);
+            /// The user may have no right to know which tables a view uses.
+            if (!table_guard)
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Cannot rename database {} to {}, because another DDL query holds a view that refers to it or a table of such a view, "
+                    "lock_acquire_timeout is {} ms",
+                    backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), timeout.totalMilliseconds());
+            table_guards.emplace(name, std::move(table_guard));
             guarded_new_table = true;
         };
 

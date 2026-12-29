@@ -88,14 +88,6 @@ private:
         bool multi_component = false;
     };
 
-    /// A table expression of a SELECT from the one of a name to rename to the one holding the name's table.
-    struct ScopeTableExpression
-    {
-        String renamed_name;
-        /// Empty if it is not a table name (a subquery, a table function).
-        Strings table_name_parts;
-    };
-
     /// Where a name is written: an expression, a table reference, or the qualifier of `table.*`.
     enum class NamePosition : uint8_t
     {
@@ -112,7 +104,8 @@ private:
     [[nodiscard]] std::vector<QualifiedTableName> getScopeTables(bool throw_if_not_table) const;
     /// Whether `qualifier.name` can be a column of the definition.
     [[nodiscard]] bool canBeColumn(const String & qualifier, const String & name, const ContextPtr & context) const;
-    [[noreturn]] void throwAmbiguous(const String & reason) const;
+    /// `reason` must not tell what the definition or the tables it reads contain: the user may have no right to see them.
+    [[noreturn]] void throwAmbiguous(const String & reason = "an alias or a column can be named like one of the databases") const;
 
     ASTPtr create_query;
     String old_database_name;
@@ -131,7 +124,9 @@ private:
     /// The tables the definition selects from.
     std::set<QualifiedTableName> selected_tables;
     std::vector<ASTIdentifier *> candidates;
-    std::vector<ScopeTableExpression> scope_table_expressions;
+    /// The table names of the SELECTs from the one of a name to rename to the one holding the name's table.
+    /// Empty for a subquery or a table function.
+    std::vector<Strings> scope_table_names;
     NameSet cte_names;
     std::vector<const ASTSelectQuery *> current_scopes;
 };
