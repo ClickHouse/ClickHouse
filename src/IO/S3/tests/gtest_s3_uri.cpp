@@ -86,16 +86,27 @@ TEST(IOTestS3URI, UserInfoIsRejected)
         }
     };
 
-    for (const auto style : {S3UriStyle::AUTO, S3UriStyle::PATH, S3UriStyle::VIRTUAL_HOSTED})
+    /// The checks of the URI style come first, so each style gets only the URLs it accepts.
+    for (const auto * url : {
+             "http://usr:pw@minio1:9001/root/key",
+             "http://usr@minio1:9001/root/key",
+             "https://usr:pw@s3.us-east-1.amazonaws.com/bucket-name/key",
+             "http://usr:pw@minio1:9001/root/data/file_??.csv",
+             /// `Poco::URI` gives an empty user information for these.
+             "http://usr:pw@@minio1:9001/root/key",
+             "http://@minio1:9001/root/key"})
     {
-        rejected("http://usr:pw@minio1:9001/root/key", style);
-        rejected("http://usr@minio1:9001/root/key", style);
-        rejected("https://usr:pw@s3.us-east-1.amazonaws.com/bucket-name/key", style);
-        rejected("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key", style);
-        rejected("http://usr:pw@minio1:9001/root/data/file_??.csv", style);
-        /// `Poco::URI` gives an empty user information for these.
-        rejected("http://usr:pw@@minio1:9001/root/key", style);
-        rejected("http://@minio1:9001/root/key", style);
+        rejected(url, S3UriStyle::AUTO);
+        rejected(url, S3UriStyle::PATH);
+    }
+    for (const auto * url : {
+             "https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key",
+             "https://usr@bucket-name.s3.us-east-1.amazonaws.com/key",
+             "https://usr:pw@@bucket-name.s3.us-east-1.amazonaws.com/key",
+             "https://@bucket-name.s3.us-east-1.amazonaws.com/key"})
+    {
+        rejected(url, S3UriStyle::AUTO);
+        rejected(url, S3UriStyle::VIRTUAL_HOSTED);
     }
 
     /// The constructor encodes a '?' that is not a query and parses the URL again. It examines this result too.
