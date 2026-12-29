@@ -146,6 +146,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AG
 /// methods of fixed-width keys and one `String` key take nullable keys. An older plan has
 /// `AggregationHashVersion::Initial`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that knows the `aggregation_stop_all_streams_at_max_rows_to_group_by` plan setting
+/// name. A plan of a lower version does not have it, and only the streams of a worker over `max_rows_to_group_by` stop.
+/// Gates writing it in `AggregatingStep::serializeSettings`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_STOP_ALL_STREAMS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ArrayJoin`, with its sizes-only columns.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
