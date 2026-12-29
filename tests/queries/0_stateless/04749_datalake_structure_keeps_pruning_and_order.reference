@@ -81,3 +81,17 @@ a
 -- iceberg: a NULL partition value is rejected by a non-nullable field only if the struct is not NULL
 11	\N
 11
+-- iceberg: a partition value reaches a non-nullable field of a struct that the file does not have
+7	('fr',(84))
+8	('it',(12))
+7
+-- iceberg: the default of a field that the file does not have is converted from its lake type to the declared type
+Parquet	2020-03-04	2020-03-04 05:06:07	('2020-03-04 00:00:00.000','')
+1
+2149-06-06
+ORC	2020-03-04	2020-03-04 05:06:07	('2020-03-04 00:00:00.000','')
+1
+2149-06-06
+Avro	2020-03-04	2020-03-04 05:06:07	('2020-03-04 00:00:00.000','')
+1
+2149-06-06

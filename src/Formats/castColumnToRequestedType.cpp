@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Interpreters/castColumn.h>
 #include <Common/Exception.h>
@@ -21,6 +22,8 @@
 #include <Common/quoteString.h>
 
 #include <algorithm>
+
+#include <Poco/String.h>
 
 namespace DB
 {
@@ -324,6 +327,20 @@ void addConversionMessage(Exception & e, const String & column_name, const DataT
         backQuote(column_name), read_type->getName(), requested_type->getName()));
 }
 
+}
+
+RequestedTypeCastSettings getCastSettingsOfReader(
+    const String & format_name, const FormatSettings & format_settings, bool match_names_in_any_case)
+{
+    const bool check_range = format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Saturate;
+    return {
+        .null_as_default = format_settings.null_as_default,
+        .case_insensitive = match_names_in_any_case,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .check_date_range = check_range,
+        .clamp_date_to_midnight = !check_range,
+        .check_timestamp_range = check_range && Poco::toLower(format_name) == "orc",
+        .format_settings = &format_settings};
 }
 
 void castColumnToRequestedType(

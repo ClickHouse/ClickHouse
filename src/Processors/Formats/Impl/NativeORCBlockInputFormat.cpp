@@ -1907,7 +1907,12 @@ void NativeORCBlockInputFormat::prepareFileReader()
             if (!default_applies)
                 continue;
             /// A column of the header, or the field that has it as a subcolumn.
-            if (auto value = column_mapper->getIcebergInitialDefault(field, column.name, column.type, ColumnMapper::IcebergPathKind::Column))
+            if (auto value = column_mapper->getIcebergInitialDefault(
+                    field,
+                    column.name,
+                    column.type,
+                    ColumnMapper::IcebergPathKind::Column,
+                    getCastSettingsOfReader("ORC", format_settings, ignore_case)))
                 absent_column_defaults.emplace(column.name, std::move(*value));
         }
     }
@@ -3863,7 +3868,11 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const auto & element_type = tuple_type_hint->getElement(pos);
                 ColumnPtr element;
                 if (auto value = column_mapper->getIcebergInitialDefault(
-                        element_path, element_path, element_type, ColumnMapper::IcebergPathKind::StructField))
+                        element_path,
+                        element_path,
+                        element_type,
+                        ColumnMapper::IcebergPathKind::StructField,
+                        getCastSettingsOfReader("ORC", format_settings, case_insensitive_matching)))
                     element = element_type->createColumnConst(orc_column->numElements, *value)->convertToFullColumnIfConst();
                 else
                 {

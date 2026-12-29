@@ -35,6 +35,7 @@
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Functions/DateTimeTransforms.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -1374,7 +1375,11 @@ AvroDeserializer::AvroDeserializer(
                 continue;
             /// A column of the header, or the field that has it as a subcolumn.
             if (auto value = column_mapper->getIcebergInitialDefault(
-                    column_mapper->getIcebergFieldPath(column.name), column.name, column.type, ColumnMapper::IcebergPathKind::Column))
+                    column_mapper->getIcebergFieldPath(column.name),
+                    column.name,
+                    column.type,
+                    ColumnMapper::IcebergPathKind::Column,
+                    getCastSettingsOfReader("Avro", settings)))
                 absent_column_defaults[i] = std::move(*value);
         }
     }

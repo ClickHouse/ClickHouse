@@ -278,6 +278,7 @@ NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address ${ADDRESS}', SE
 INNER_NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country Nullable(String), city Nullable(String), geo Nullable(Tuple(code Nullable(Int64), label Nullable(String))))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 STRICT="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Nullable(Tuple(country String, geo Tuple(code Int32)))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 STRICT_PRESENT="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country String, city Nullable(String))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+STRICT_ABSENT="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country String, geo Tuple(code Int32))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 cd "${CUR_DIR}/data_iceberg/duckdb" && ${CLICKHOUSE_LOCAL} -q "
 SELECT '-- iceberg: a partition value of a struct field is converted to the declared type of the field';
 SELECT id, address.geo.code, address.geo FROM ${DECLARED} WHERE id IN (4, 5, 7) ORDER BY id;
@@ -293,5 +294,44 @@ SET input_format_null_as_default = 0;
 SELECT id, address FROM ${STRICT} WHERE _file = 'missing-null-struct.parquet';
 SELECT id FROM ${STRICT} PREWHERE toString(tuple(address)) = '(NULL)' WHERE _file = 'missing-null-struct.parquet';
 SELECT id, address FROM ${STRICT_PRESENT} WHERE _file = 'missing-null.parquet'; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT '-- iceberg: a partition value reaches a non-nullable field of a struct that the file does not have';
+SELECT id, address FROM ${STRICT_ABSENT} WHERE _file IN ('missing-struct.parquet', 'missing-inner-struct.parquet') ORDER BY id;
+SELECT id FROM ${STRICT_ABSENT} PREWHERE toString(address) = '(\\'fr\\',(84))' WHERE _file = 'missing-struct.parquet';
 "
-rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31"
+
+# The default of a field that the file does not have. ClickHouse does not add such a field, so it goes into the metadata here.
+mkdir -p "${ICE}_defaults" && cd "${ICE}_defaults" || exit 1
+for format in Parquet ORC Avro; do
+    echo "SET allow_experimental_insert_into_iceberg = 1;
+        CREATE TABLE t_${format} (id Int32) ENGINE = IcebergLocal('${format}/', '${format}');
+        INSERT INTO t_${format} VALUES (1);"
+done | ${CLICKHOUSE_LOCAL} -n
+python3 - <<'PY'
+import json
+for data_format in ("Parquet", "ORC", "Avro"):
+    path = f"{data_format}/metadata/v2.metadata.json"
+    with open(path) as f:
+        metadata = json.load(f)
+    def field(field_id, name, field_type, **default):
+        return {"id": field_id, "name": name, "required": False, "type": field_type, **default}
+    struct = {"type": "struct", "fields": [field(6, "d", "date", **{"initial-default": "2020-03-04"}), field(7, "n", "string")]}
+    metadata["schemas"][0]["fields"] += [
+        field(2, "d", "date", **{"initial-default": "2020-03-04"}),
+        field(3, "far", "date", **{"initial-default": "2200-01-01"}),
+        field(4, "ts", "timestamp", **{"initial-default": "2020-03-04T05:06:07.123456"}),
+        field(5, "s", struct, **{"initial-default": {}}),
+    ]
+    metadata.update({"format-version": 3, "last-column-id": 7, "next-row-id": 1})
+    with open(path, "w") as f:
+        json.dump(metadata, f)
+PY
+echo "-- iceberg: the default of a field that the file does not have is converted from its lake type to the declared type"
+for format in Parquet ORC Avro; do
+    DEFAULTS="icebergLocal('${format}/', '${format}', 'id Int32, d String, far Date, ts DateTime(\'UTC\'), s Tuple(d DateTime64(3, \'UTC\'), n String)')"
+    echo "SELECT '${format}', d, ts, s FROM ${DEFAULTS};
+        SELECT count() FROM ${DEFAULTS} WHERE d = '2020-03-04' AND s.d = '2020-03-04 00:00:00';
+        SELECT far FROM ${DEFAULTS}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+        SELECT far FROM ${DEFAULTS} SETTINGS date_time_overflow_behavior = 'saturate';"
+done | ${CLICKHOUSE_LOCAL} -n --input_format_null_as_default 0 --session_timezone UTC
+cd "${CUR_DIR}" || exit 1
+rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31" "${ICE}_defaults"

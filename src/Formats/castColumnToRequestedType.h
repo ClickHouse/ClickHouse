@@ -33,6 +33,10 @@ struct RequestedTypeCastSettings
     const FormatSettings * format_settings = nullptr;
 };
 
+/// The settings with which the reader of the format converts a column to the requested type. They refer to `format_settings`.
+RequestedTypeCastSettings getCastSettingsOfReader(
+    const String & format_name, const FormatSettings & format_settings, bool match_names_in_any_case = false);
+
 /// Convert a column produced by an input format to the type the caller requested in the header.
 /// Formats with a fixed source schema decode into their own types, so a column has to be converted
 /// before it leaves the format. Otherwise it contradicts the type it is declared with, and every

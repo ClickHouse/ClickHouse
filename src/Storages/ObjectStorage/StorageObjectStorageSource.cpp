@@ -970,21 +970,6 @@ static bool matchesNamesInAnyCase(const String & format_name, const FormatSettin
     return format == "parquet" && !has_column_mapper && format_settings.parquet.case_insensitive_column_matching;
 }
 
-/// The settings with which the reader of the format converts a column to the requested type. They refer to `format_settings`.
-static RequestedTypeCastSettings getCastSettingsOfReader(
-    const String & format_name, const FormatSettings & format_settings, bool match_names_in_any_case)
-{
-    const bool check_range = format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Saturate;
-    return {
-        .null_as_default = format_settings.null_as_default,
-        .case_insensitive = match_names_in_any_case,
-        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
-        .check_date_range = check_range,
-        .clamp_date_to_midnight = !check_range,
-        .check_timestamp_range = check_range && Poco::toLower(format_name) == "orc",
-        .format_settings = &format_settings};
-}
-
 /// Gives the columns the names and types of `output_header`. The types are converted by the rules of the format reader.
 class ConvertToRequestedColumnsTransform final : public ISimpleTransform
 {

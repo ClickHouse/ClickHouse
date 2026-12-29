@@ -8,6 +8,7 @@
 #include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <boost/functional/hash.hpp>
 
 #include <ranges>
@@ -16,7 +17,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Interpreters/convertFieldToType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/IColumn.h>
@@ -34,7 +34,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
-    extern const int TYPE_MISMATCH;
     extern const int INCORRECT_DATA;
 }
 
@@ -264,86 +263,33 @@ void ColumnMapper::removeIcebergInitialDefault(const String & path, Int64 field_
         iceberg_initial_defaults.erase(it);
 }
 
-/// `value` of the type `from` as a value of the type `to`, whose structs can have only some of the elements of the structs of
-/// `from`, at any depth. A tuple cannot be converted to a tuple with fewer elements, so the elements are taken by name.
-static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr & from, const DataTypePtr & to)
-{
-    if (value.isNull())
-        return convertFieldToTypeOrThrow(value, *to);
-
-    const auto from_nested = removeNullable(from);
-    const auto to_nested = removeNullable(to);
-    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_nested.get());
-    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_nested.get());
-    if (from_tuple && to_tuple && from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames()
-        && value.getType() == Field::Types::Tuple)
-    {
-        const auto & elements = value.safeGet<Tuple>();
-        Tuple result;
-        result.reserve(to_tuple->getElements().size());
-        for (size_t i = 0; i < to_tuple->getElements().size(); ++i)
-        {
-            const auto & name = to_tuple->getNameByPosition(i + 1);
-            auto pos = from_tuple->tryGetPositionByName(name);
-            if (!pos || *pos >= elements.size())
-                throw Exception(
-                    ErrorCodes::TYPE_MISMATCH, "Cannot read the Iceberg initial-default of type {} as {}: it has no element {}",
-                    from->getName(), to->getName(), name);
-            result.push_back(projectIcebergInitialDefault(elements[*pos], from_tuple->getElement(*pos), to_tuple->getElement(i)));
-        }
-        return result;
-    }
-
-    const auto * from_array = typeid_cast<const DataTypeArray *>(from_nested.get());
-    const auto * to_array = typeid_cast<const DataTypeArray *>(to_nested.get());
-    if (from_array && to_array && value.getType() == Field::Types::Array)
-    {
-        const auto & elements = value.safeGet<Array>();
-        Array result;
-        result.reserve(elements.size());
-        for (const auto & element : elements)
-            result.push_back(projectIcebergInitialDefault(element, from_array->getNestedType(), to_array->getNestedType()));
-        return result;
-    }
-
-    const auto * from_map = typeid_cast<const DataTypeMap *>(from_nested.get());
-    const auto * to_map = typeid_cast<const DataTypeMap *>(to_nested.get());
-    if (from_map && to_map && value.getType() == Field::Types::Map)
-    {
-        const auto & entries = value.safeGet<Map>();
-        Map result;
-        result.reserve(entries.size());
-        for (const auto & entry : entries)
-        {
-            const auto & key_value = entry.safeGet<Tuple>();
-            result.push_back(Tuple{
-                projectIcebergInitialDefault(key_value.at(0), from_map->getKeyType(), to_map->getKeyType()),
-                projectIcebergInitialDefault(key_value.at(1), from_map->getValueType(), to_map->getValueType())});
-        }
-        return result;
-    }
-
-    return convertFieldToTypeOrThrow(value, *to);
-}
-
 std::optional<Field> ColumnMapper::getIcebergInitialDefault(
-    const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const
+    const String & field,
+    const String & path,
+    const DataTypePtr & type,
+    IcebergPathKind kind,
+    RequestedTypeCastSettings cast_settings) const
 {
     const auto * initial_default = findIcebergInitialDefault(field, kind);
     if (!initial_default)
         return {};
-    const auto & value = initial_default->value;
-    const auto & field_type = initial_default->type;
-    if (path == field)
-        return projectIcebergInitialDefault(value, field_type, type);
-    const String subcolumn_name = path.substr(field.size() + 1);
-    auto subcolumn_type = field_type->tryGetSubcolumnType(subcolumn_name);
-    if (!subcolumn_type)
-        return {};
-    auto column = field_type->createColumn();
-    column->insert(value);
-    auto subcolumn = field_type->getSubcolumn(subcolumn_name, std::move(column));
-    return projectIcebergInitialDefault((*subcolumn)[0], subcolumn_type, type);
+    auto default_column = initial_default->type->createColumn();
+    default_column->insert(initial_default->value);
+    ColumnWithTypeAndName column{std::move(default_column), initial_default->type, path};
+    if (path != field)
+    {
+        const String subcolumn_name = path.substr(field.size() + 1);
+        auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name);
+        if (!subcolumn_type)
+            return {};
+        column.column = column.type->getSubcolumn(subcolumn_name, column.column);
+        column.type = std::move(subcolumn_type);
+    }
+    /// A field of a struct that has no default of its own is NULL in the default of the struct. It is absent from the file, so
+    /// for a type without NULL it is the default of the type, as an absent column is.
+    cast_settings.null_as_default = true;
+    castColumnToRequestedType(column, type, cast_settings);
+    return (*column.column)[0];
 }
 
 std::pair<ColumnNameMap, ColumnNameMap> ColumnMapper::makeMapping(
