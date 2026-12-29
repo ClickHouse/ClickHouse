@@ -90,9 +90,14 @@ SELECT 'materialized part_type', part_type FROM system.parts
 WHERE database = currentDatabase() AND table = 't_mat' AND active;
 SELECT 'materialized index bytes after > 0', sum(secondary_indices_compressed_bytes) > 0 FROM system.parts
 WHERE database = currentDatabase() AND table = 't_mat' AND active;
-SELECT 'materialized index prunes granules', countIf(explain LIKE '%Granules: 1/%') = 1
+-- The rows with the rare token take one granule, or two when the randomized reverse order of the key
+-- and the adaptive granularity put them across a boundary of granules: check that the index selects
+-- at most two of all the granules.
+SELECT 'materialized index prunes granules',
+    countIf(toUInt64(extract(explain, 'Granules: (\\d+)/')) <= 2 AND toUInt64(extract(explain, 'Granules: \\d+/(\\d+)')) > 2) = 1
 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_mat WHERE hasToken(key, 'zzrare')
-      SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0);
+      SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0)
+WHERE explain LIKE '%Granules: %/%';
 SELECT 'materialized rows', count() FROM t_mat;
 
 DROP TABLE t_mat;

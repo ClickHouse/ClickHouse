@@ -1,0 +1,171 @@
+---
+title: 'Como renomear uma coluna que tem um ponto no nome'
+sidebarTitle: 'Renomear uma coluna com ponto no nome'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name
+description: 'Por que RENAME COLUMN falha com "Cannot rename column from nested struct to normal column and vice versa" em um nome de coluna com ponto e como mover os dados para uma nova coluna.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['RENAME COLUMN', 'Nested', 'ponto no nome da coluna', 'BAD_ARGUMENTS', 'MATERIALIZE COLUMN', 'share_nested_offsets']
+---
+
+`ALTER TABLE ... RENAME COLUMN` não permite adicionar nem remover um ponto no nome de uma coluna. O ClickHouse interpreta a parte do nome antes do primeiro ponto como o nome de uma estrutura [`Nested`](/pt-BR/reference/data-types/nested-data-structures/index), e uma renomeação não pode mover uma coluna para dentro ou para fora dessa estrutura. Para eliminar o ponto, adicione uma coluna com o novo nome, copie os dados para ela e faça o DROP da coluna antiga.
+
+## O erro {#the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES (1, 'new'), (2, 'paid'), (3, 'shipped');
+
+ALTER TABLE events RENAME COLUMN `payload.status` TO payload_status;
+```
+
+```text
+Code: 36. DB::Exception: Cannot rename column from nested struct to normal column and vice versa. (BAD_ARGUMENTS)
+```
+
+## Por que isso acontece {#why-this-happens}
+
+Um nome de coluna com ponto é válido. É assim que os elementos de uma coluna `Nested` são armazenados (`payload Nested(status String)` se torna a coluna `payload.status` do tipo `Array(String)`), e ferramentas de ingestão que achatam JSON aninhado também costumam gerar nomes assim. Por isso, `RENAME COLUMN` trata `payload` como o nome de uma estrutura aninhada, seja qual for o tipo da coluna:
+
+* Renomear dentro do mesmo prefixo funciona: de `payload.status` para `payload.state`.
+* Renomear para outro prefixo falha com `Cannot rename column from one nested name to another`.
+* Renomear entre um nome com ponto e um nome sem ponto falha com o erro mostrado acima.
+
+Isso está descrito nas [limitações de `ALTER TABLE ... COLUMN`](/pt-BR/reference/statements/alter/column#limitations).
+
+## Copie os dados para uma nova coluna {#copy-the-data-to-a-new-column}
+
+Adicione a nova coluna usando a coluna antiga como sua expressão `DEFAULT`:
+
+```sql
+ALTER TABLE events ADD COLUMN payload_status String DEFAULT `payload.status`;
+```
+
+Isso altera apenas os metadados da tabela. A partir de agora, as leituras de `payload_status` retornam o valor de `payload.status`, e um `INSERT` que ainda grava apenas em `payload.status` armazena o mesmo valor nas duas colunas. Você pode migrar os leitores e os processos de gravação para o novo nome no seu próprio ritmo.
+
+Em seguida, grave os valores da nova coluna nas partes de dados existentes:
+
+```sql
+ALTER TABLE events MATERIALIZE COLUMN payload_status SETTINGS mutations_sync = 2;
+```
+
+[`MATERIALIZE COLUMN`](/pt-BR/reference/statements/alter/column#materialize-column) é uma mutação: ela reescreve a coluna em cada parte e, por padrão, é executada em segundo plano. Com [`mutations_sync = 2`](/pt-BR/reference/settings/session-settings/mutations#mutations_sync), a instrução só retorna quando a mutação for concluída em todas as réplicas. Se você a executar sem essa configuração, aguarde até que [`system.mutations`](/pt-BR/reference/system-tables/mutations) a indique como concluída:
+
+```sql
+SELECT command, is_done
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'events';
+```
+
+```text
+   ┌─command─────────────────────────────┬─is_done─┐
+1. │ (MATERIALIZE COLUMN payload_status) │       1 │
+   └─────────────────────────────────────┴─────────┘
+```
+
+<Warning>
+  Não prossiga antes de a mutação ser concluída. Enquanto uma parte de dados não for reescrita, os valores de `payload_status` nela existem apenas como uma expressão sobre `payload.status`. Se você remover a expressão `DEFAULT` antes disso, `payload_status` ficará vazio nas linhas dessas partes.
+</Warning>
+
+Quando a mutação for concluída e nada mais gravar na coluna antiga, remova a dependência entre as duas colunas e faça o DROP da coluna antiga:
+
+```sql
+ALTER TABLE events MODIFY COLUMN payload_status REMOVE DEFAULT;
+ALTER TABLE events DROP COLUMN `payload.status`;
+
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─payload_status─┐
+1. │  1 │ new            │
+2. │  2 │ paid           │
+3. │  3 │ shipped        │
+   └────┴────────────────┘
+```
+
+Sem a etapa `REMOVE DEFAULT`, o `DROP COLUMN` é rejeitado, pois `payload_status` ainda depende da coluna antiga (erro `ILLEGAL_COLUMN`).
+
+## Se a coluna fizer parte da sorting key {#if-the-column-is-part-of-the-sorting-key}
+
+Uma coluna usada na expressão `ORDER BY`, `PRIMARY KEY` ou `PARTITION BY` não pode ser removida; por isso, o último passo do procedimento acima falha:
+
+```sql
+CREATE TABLE events_by_status
+(
+    `payload.status` String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (`payload.status`, id);
+
+INSERT INTO events_by_status VALUES ('new', 1), ('paid', 2), ('shipped', 3);
+
+ALTER TABLE events_by_status DROP COLUMN `payload.status`;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER DROP key `payload.status` column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+Você tem duas opções:
+
+* Manter a coluna armazenada e dar a ela um segundo nome com uma coluna `ALIAS`, conforme descrito em [Como renomear uma coluna que faz parte da sorting key](/pt-BR/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column).
+* Criar uma nova tabela com os nomes de colunas desejados, copiar os dados com `INSERT INTO ... SELECT` e trocar as duas tabelas com [`EXCHANGE TABLES`](/pt-BR/reference/statements/exchange):
+
+```sql
+CREATE TABLE events_by_status_new
+(
+    payload_status String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (payload_status, id);
+
+INSERT INTO events_by_status_new (payload_status, id)
+SELECT `payload.status`, id
+FROM events_by_status;
+
+EXCHANGE TABLES events_by_status AND events_by_status_new;
+
+SELECT * FROM events_by_status ORDER BY id;
+```
+
+```text
+   ┌─payload_status─┬─id─┐
+1. │ new            │  1 │
+2. │ paid           │  2 │
+3. │ shipped        │  3 │
+   └────────────────┴────┘
+```
+
+Após a troca, `events_by_status_new` contém os dados antigos e pode ser removida. As linhas inseridas na tabela antiga depois que o `INSERT INTO ... SELECT` começou não são copiadas e, após a troca, ficam apenas na tabela que você está prestes a remover. Interrompa as gravações antes de iniciar a cópia e retome-as somente após o `EXCHANGE TABLES`. A partir daí, todo `INSERT` que especificar a coluna pelo nome deve usar `payload_status`.
+
+## Evite o problema em novas tabelas {#avoid-the-problem-in-new-tables}
+
+Se você controla o pipeline de ingestão, configure-o para unir chaves achatadas com outro separador, como `_`.
+
+A partir da versão 26.4, também é possível criar uma tabela `MergeTree` com a configuração [`share_nested_offsets = 0`](/pt-BR/reference/settings/merge-tree-settings/other#share_nested_offsets). Nesse tipo de tabela, um ponto no nome da coluna não tem significado especial, e a renomeação funciona:
+
+```sql
+CREATE TABLE events_plain_names
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS share_nested_offsets = 0;
+
+ALTER TABLE events_plain_names RENAME COLUMN `payload.status` TO payload_status;
+```
+
+A configuração só pode ser definida no momento da criação da tabela. Executar `ALTER TABLE ... MODIFY SETTING share_nested_offsets = 0` em uma tabela existente falha com o erro `Setting 'share_nested_offsets' is readonly for storage 'MergeTree'`.

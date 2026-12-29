@@ -1,4 +1,5 @@
 #include <Core/SortDescription.h>
+#include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -52,11 +53,20 @@ bool shouldSkipTopKAboveMergeTreeInput(
 void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
 {
     ActionsDAG dag(input_node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    auto not_empty_function = FunctionFactory::instance().get("notEmpty", nullptr);
-
     ActionsDAG::NodeRawConstPtrs not_empty;
     for (const auto & name : array_join.getColumns())
-        not_empty.push_back(&dag.addFunction(not_empty_function, {&dag.findInOutputs(name)}, {}));
+    {
+        const auto * sizes = &dag.findInOutputs(name);
+        /// Expose `size0` to subcolumn pruning unless the step already takes sizes.
+        if (!isUInt64(sizes->result_type))
+        {
+            const auto type = make_intrusive<DataTypeString>();
+            const auto & subcolumn = dag.addColumn(type->createColumnConst(1, "size0"), type, "size0");
+            sizes = &dag.addFunction(FunctionFactory::instance().get("getSubcolumn", nullptr), {sizes, &subcolumn}, {});
+        }
+        const auto & zero = dag.addColumn(sizes->result_type->createColumnConst(1, 0), sizes->result_type, "0");
+        not_empty.push_back(&dag.addFunction(FunctionFactory::instance().get("notEquals", nullptr), {sizes, &zero}, {}));
+    }
 
     const auto * condition = not_empty.front();
     if (not_empty.size() > 1)

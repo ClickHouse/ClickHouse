@@ -15,7 +15,7 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsUInt64 max_generic_compression_threads;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 output_format_compression_zstd_window_log;
     extern const SettingsSnappyMode snappy_mode;
@@ -167,7 +167,7 @@ PartitionedStorageObjectStorageSink::PartitionedStorageObjectStorageSink(
     , object_storage(object_storage_)
     , configuration(configuration_)
     , query_settings(configuration_->getQuerySettings(context_))
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , sample_block(sample_block_)
     , context(context_)
     , write_access_check(std::move(write_access_check_))

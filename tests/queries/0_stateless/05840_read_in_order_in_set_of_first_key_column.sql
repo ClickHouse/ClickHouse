@@ -1,5 +1,7 @@
 -- Reading in order when the first sorting key column is in a set of constants (issue #61213).
 
+-- Disable force_primary_key_reverse_order: a descending first key column is not read by values.
+SET force_primary_key_reverse_order = 0;
 SET explain_query_plan_default = 'legacy';
 SET enable_parallel_replicas = 0;
 SET optimize_read_in_order = 1, read_in_order_in_set_max_streams = 100;

@@ -15,9 +15,7 @@ doc_type: 'guide'
 | -- | -- | ----- |
 | ✔  | ✔  |       |
 
-<div id="description">
-  ## 説明
-</div>
+## 説明 {#description}
 
 `Values` フォーマットでは、各行は括弧で囲んで出力されます。
 
@@ -38,13 +36,9 @@ doc_type: 'guide'
 
 これは `INSERT INTO t VALUES ...` で使用されるフォーマットですが、クエリ結果のフォーマットにも使用できます。
 
-<div id="example-usage">
-  ## 使用例
-</div>
+## 使用例 {#example-usage}
 
-<div id="inserting-data">
-  ### データの挿入
-</div>
+### データの挿入 {#inserting-data}
 
 `Values` フォーマットは `INSERT` で使用されるため、`INSERT ... VALUES` ステートメントでは
 すでにこのフォーマットが使われています。`FORMAT Values` 句を明示的に指定することもでき、
@@ -66,9 +60,7 @@ SELECT * FROM t ORDER BY id;
 └────┴──────┴─────────┘
 ```
 
-<div id="using-expressions">
-  ### 入力時に式を使用する
-</div>
+### 入力時に式を使用する {#using-expressions}
 
 ほとんどの入力フォーマットとは異なり、`Values` ではリテラルだけでなく、各フィールド内で SQL 式を評価できます。これは
 [`input_format_values_interpret_expressions`](#format-settings) で制御されており (既定で
@@ -90,9 +82,32 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-<div id="selecting-data">
-  ### データの選択
-</div>
+式は、クエリを実行するユーザーのアクセス権で評価されます。これは、その式がクエリ自体に記述されている場合と同じです。たとえば、データ内のサブクエリは、
+そのユーザーが読み取り可能なテーブルしか読み取れません。
+
+サーバーがデータを読み取る際、式が解釈されるのは、ユーザーのアクセス権が適用される場合に限られます。
+いずれのアクセス権も適用されない場合は、設定にかかわらず、受け付けられるのはリテラルのみです。
+その場合、リテラル以外の値は構文解析エラーになります。
+
+たとえば、次のものが読み取るデータには、どのユーザーのアクセス権も適用されません。
+
+* materialized view にデータを供給する際のストリーミングテーブルエンジン ([Kafka](/ja/reference/engines/table-engines/integrations/kafka)、
+  [RabbitMQ](/ja/reference/engines/table-engines/integrations/rabbitmq)、
+  [NATS](/ja/reference/engines/table-engines/integrations/nats)、
+  [S3Queue](/ja/reference/engines/table-engines/integrations/s3queue)、
+  [FileLog](/ja/reference/engines/table-engines/special/filelog) など)
+* [Dictionary](/ja/reference/statements/create/dictionary) のソース (ファイル、
+  HTTPサーバーの応答、コマンドの出力)
+* ミューテーション
+* イニシエーターとして実行されない分散DDLクエリ (サーバー設定
+  `distributed_ddl_use_initial_user_and_roles` を参照)
+* ユーザーが指定されていない起動スクリプト
+* `SQL SECURITY NONE` が指定されたビューやその他のオブジェクト
+
+`clickhouse-client` と `clickhouse-local` は、自身でパースするデータ内の式を自ら解釈します
+(例: インラインの `INSERT ... VALUES`)。
+
+### データの選択 {#selecting-data}
 
 `Values` フォーマットは、クエリ結果の出力にも使用できます。数値は引用符なしで記述し、配列は `[]`、文字列と日付はシングルクォートで囲みます。文字列内のシングルクォートとバックスラッシュは、バックスラッシュでエスケープします。[`NULL`](/ja/reference/syntax) は `NULL` と記述します。
 
@@ -104,9 +119,7 @@ SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
 (1,'O\'Reilly',NULL)
 ```
 
-<div id="format-settings">
-  ## フォーマット設定
-</div>
+## フォーマット設定 {#format-settings}
 
 | 設定                                                                                                                                                    | 説明                                                                                                    | デフォルト  |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------ |
