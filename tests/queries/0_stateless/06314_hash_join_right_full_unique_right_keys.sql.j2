@@ -44,6 +44,11 @@ SETTINGS join_algorithm = '{{ alg }}', enable_amac_in_hash_join = 'on'{{ layout 
 {% endfor -%}
 {% endfor %}
 
+-- The flags of 2200000 right rows exceed a 2 MiB L2 cache, so AMAC prefetches the flag of each matched row.
+SELECT 'amac', 'prefetched row flags', count(), countIf(l.k IS NULL), countIf(r.k IS NULL), sum(l.k), sum(r.k)
+FROM (SELECT number * 40 AS k FROM numbers(60000)) AS l FULL JOIN (SELECT number AS k FROM numbers(2200000)) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', enable_amac_in_hash_join = 'on', max_block_size = 65536, log_comment = '06314_amac_prefetched_row_flags';
+
 -- Every right row is matched: nothing is left for the pass after the probe.
 SELECT 'all matched', count(), countIf(l.v IS NULL), countIf(r.w IS NULL)
 FROM l06314 AS l FULL JOIN (SELECT a, b, min(v) AS w FROM l06314 GROUP BY a, b) AS r ON l.a = r.a AND l.b = r.b;

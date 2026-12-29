@@ -57,10 +57,15 @@ public:
     }
 
     /// `word` is the match word of a unique key: the ref of its only row.
-    static void setUsedRow(UsedFlagsForColumns * flags, UInt64 word)
+    static std::atomic_bool & flagOfRow(UsedFlagsForColumns * flags, UInt64 word)
     {
         chassert(refWordIsInline(word));
-        auto & flag = flags[refWordBlockNo(word)][refWordRowNo(word)];
+        return flags[refWordBlockNo(word)][refWordRowNo(word)];
+    }
+
+    static void setUsedRow(UsedFlagsForColumns * flags, UInt64 word)
+    {
+        auto & flag = flagOfRow(flags, word);
         if (!flag.load(std::memory_order_relaxed))
             flag.store(true, std::memory_order_relaxed);
     }

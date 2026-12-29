@@ -459,6 +459,15 @@ public:
     }
 
     template <typename Result>
+    ALWAYS_INLINE void prefetchUsedFlag(const Result & result) const
+    {
+        if (Handling::can_mark_rows && row_flags)
+            __builtin_prefetch(&JoinStuff::JoinUsedFlags::flagOfRow(row_flags, matchWordOf<typename Handling::Maps>(result)), 0, 3);
+        else
+            __builtin_prefetch(offset_flags + result.getOffset(), 0, 3);
+    }
+
+    template <typename Result>
     ALWAYS_INLINE void addFound(size_t i, size_t source_row, const Result & result)
     {
         ++found_keys_in_batch;
@@ -971,20 +980,18 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
-    /// The used flags take one byte per cell. Prefetching them pays when they do not fit in the L2 cache, on AArch64 also when
-    /// they fill it.
-    const UInt8 * flags_to_prefetch = nullptr;
+    /// The used flags take one byte per cell, or per right row in a join that marks rows. Prefetching them pays when they do not
+    /// fit in the L2 cache, on AArch64 also when they fill it.
+    bool prefetch_pays = false;
     if constexpr (prefetch_used_flags)
     {
-        const size_t flag_bytes = data.tables[0]->bufferSizeInCells();
+        const auto & table = *data.tables[0];
+        const size_t flag_bytes = data.used_flags.marks_rows_of_keys ? table.keys() : table.bufferSizeInCells();
 #if defined(__aarch64__)
-        const bool prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
+        prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
 #else
-        const bool prefetch_pays = flag_bytes > getMinBytesForPrefetchInJoin();
+        prefetch_pays = flag_bytes > getMinBytesForPrefetchInJoin();
 #endif
-        /// A join that marks right rows has no flag per cell.
-        if (prefetch_pays && !data.used_flags.marks_rows_of_keys)
-            flags_to_prefetch = data.used_flags.offsetFlags();
     }
 
     /// A match waits here until its prefetched flag arrives, `amac_ring_size` matches later.
@@ -1018,9 +1025,9 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
             {
                 if constexpr (prefetch_used_flags)
                 {
-                    if (flags_to_prefetch)
+                    if (prefetch_pays)
                     {
-                        __builtin_prefetch(flags_to_prefetch + result.getOffset(), 0, 3);
+                        adder.prefetchUsedFlag(result);
                         if (queued >= amac_ring_size)
                             add_waiting(queued);
                         waiting[queued % amac_ring_size] = {begin + i, source_row, result};
