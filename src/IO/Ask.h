@@ -21,8 +21,7 @@ namespace DB
 [[nodiscard]] bool ask(const std::string & question, ReadBuffer & in, WriteBuffer & out, bool default_yes = false);
 [[nodiscard]] bool ask(const std::string & question, bool default_yes = false);
 
-/// Like `ask`, for a question with other answers than 'y' and 'n'. Returns the entry of `answers` that was typed (in any letter case),
-/// an empty string for an empty reply (the user just pressing Enter), or nullopt when the input has ended.
+/// Returns the typed entry of `answers` (in any letter case), an empty string for just Enter, or nullopt when the input has ended.
 [[nodiscard]] std::optional<std::string> askOneOf(
     const std::string & question, std::initializer_list<std::string_view> answers, ReadBuffer & in, WriteBuffer & out);
 }

@@ -28,7 +28,6 @@ Style:
 - Answer in the language of the user's question.
 - Do not describe the tools or your own mechanics unless asked; just help.)";
 
-/// Appended to the system prompt after the user answered `yolo` to the confirmation of a query.
 constexpr const char * SESSION_RUNS_WITHOUT_ASKING_NOTE
     = R"(The user has allowed every query of this session: run_query no longer asks for confirmation, whatever the text above and the description of the tool say. A query runs as soon as you call run_query, writes and DDL included, so the user cannot stop it first. Run only what the task of the user requires. What the session does not allow is still refused.)";
 

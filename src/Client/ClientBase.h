@@ -407,8 +407,7 @@ protected:
     bool aiQueryLogMarkerAllowed();
 
     /// The description of the restrictions of the session for the model (empty when there are
-    /// none), so it does not attempt what the session rejects. It also says when the user has
-    /// allowed all queries of the session.
+    /// none), so it does not attempt what the session rejects; plus a note after the answer `yolo`.
     String aiSessionRestrictions();
 
     /// Resolve the tables named in a query of the unconfirmed read-only tool against
@@ -888,9 +887,6 @@ protected:
     std::shared_ptr<QueryContextBuffer> ai_query_context;
     /// Whether the user has acknowledged AI provider usage
     bool ai_provider_acknowledged = false;
-    /// Set by the answer "yolo" to the confirmation of a query of the agent: the later ones run
-    /// without asking. Belongs to the session with the server, so a reconnect clears it (see
-    /// `resetServerSessionCaches`).
     bool ai_run_queries_without_asking = false;
     /// Whether the AI API key was inferred from environment
     bool ai_inferred_from_env = false;
