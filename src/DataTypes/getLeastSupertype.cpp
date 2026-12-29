@@ -30,6 +30,7 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/transformTypesRecursively.h>
 
 
 namespace DB
@@ -681,7 +682,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// Common type for Nullable(Nothing) and Variant(...) is Variant(...)
             if (isVariant(nested_type))
                 return nested_type;
-            return make_intrusive<DataTypeNullable>(nested_type);
+            return make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(nested_type));
         }
     }
 
@@ -1166,6 +1167,29 @@ String getNumericVariantSupertypeHint(const DataTypePtr & type)
 DataTypePtr tryGetLeastSupertype(const DataTypes & types)
 {
     return getLeastSupertype<LeastSupertypeOnError::Null>(types);
+}
+
+DataTypePtr promoteBoolForComparison(DataTypePtr common_type, const DataTypes & types)
+{
+    auto is_bool = [](const DataTypePtr & t) { return isBool(t) || isSimpleAggregateFunctionOfBool(*t); };
+    for (const auto & type : types)
+    {
+        bool replaced = false;
+        auto result = replaceNestedTypesInPair(common_type, type,
+            [&](const DataTypePtr & leaf, const DataTypePtr & type_leaf) -> DataTypePtr
+            {
+                if (is_bool(leaf) && !is_bool(type_leaf) && leaf->equals(*type_leaf))
+                {
+                    replaced = true;
+                    return make_intrusive<DataTypeUInt8>();
+                }
+                return leaf;
+            },
+            /*left_is_common_type=*/ true);
+        if (replaced && result)
+            common_type = std::move(result);
+    }
+    return common_type;
 }
 
 template<>

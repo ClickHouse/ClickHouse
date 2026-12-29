@@ -205,13 +205,14 @@ QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTre
 /// Wrap node into `_CAST` function
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context);
 
-/// Constant-fold a resolved `_CAST(<constant>, <type>)` function node, exactly as `resolveFunction` would.
+/// Constant-fold a resolved function node with constant arguments, exactly as `resolveFunction` would: a
+/// `_CAST(<constant>, <type>)`, or a function written without parentheses (`CURRENT_DATABASE`).
 /// Passes that create a `_CAST` after normal resolution (e.g. `IfTransformStringsToEnumPass`,
 /// `DistanceTransposedPartialReadsPass`) must fold it here so that a remote shard / parallel replica, which
 /// re-analyzes the shipped AST and folds the constant on its side, names the resulting `ConstantNode`
 /// identically. Otherwise the action-node names on the initiator and the shard diverge and the initiator
 /// cannot find the column the shard produced (issues #74716, #110719). If the node cannot be folded (not a
-/// resolved `_CAST`, non-constant arguments, or a value >= 1 MiB, matching `resolveFunction`) the original
+/// resolved function, non-constant arguments, or a value >= 1 MiB, matching `resolveFunction`) the original
 /// node is returned unchanged.
 QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node);
 
@@ -250,8 +251,8 @@ void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const Stri
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node);
 
 /** Return the table or table function that a `PREWHERE` expression's columns come from, or nullptr
-  * when the expression has no such column (a constant `PREWHERE`). Nested `QUERY` / `UNION` / `LAMBDA`
-  * nodes are not visited, so a set subquery does not hide the outer column source.
+  * when the expression has no such column (a constant `PREWHERE`). Nested `QUERY` / `UNION` nodes are
+  * not visited, so a set subquery does not hide the outer column source.
   */
 TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewhere);
 
@@ -339,15 +340,30 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 /// internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type);
 
+/// False if no constant of this type needs `columnConstantToExactLiteralAST`, without looking at its value.
+bool typeMayNeedExactLiteralSerialization(const IDataType & type);
+
+/// True if this constant needs `columnConstantToExactLiteralAST`: its type does, or it holds a `Date32` or `Time` past its range.
+bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type);
+
 /// Build a literal AST for a constant column value, serializing decimal-backed leaves (Decimal,
 /// DateTime64, Time64, including those nested in Array/Tuple/Map/Variant/Dynamic) exactly so they
 /// round-trip across distributed / serialized-plan boundaries without going through Float64 or the
-/// `DateTime` text-parsing heuristics. Values with none of those types and no `Variant`, `Dynamic` or `QBit` use the
+/// `DateTime` text-parsing heuristics. `Date32`/`Time` values past the range of their type are serialized exactly too.
+/// Values with none of those types and no `Variant`, `Dynamic`, `QBit`, `Date32` or `Time` use the
 /// same representation as `getFieldFromColumnForASTLiteral`. `date_time_as_numbers` is forwarded to it.
 /// The active member of a `Variant`, and of a `Dynamic` when `date_time_as_numbers` is set, reached through
 /// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
 /// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
+
+/// A cheaper exact form for a value in which `Decimal` is the only type without an exact literal: the whole value
+/// as one `Field` with each `Decimal` as its text, to be cast to `type` as a whole (`String` -> `Decimal` reads the
+/// digits exactly). The rest of the value is represented as in `getFieldFromColumnForASTLiteral`.
+/// Returns false when a type that needs the exact form is anything but a `Decimal` or `Nullable(Decimal)` under
+/// `Array`, `Tuple` or `Map`, when a `Decimal` value has more digits than its precision, which that cast rejects,
+/// or when the value holds a `Date32` or `Time` past its range, whose literal saturates.
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar
