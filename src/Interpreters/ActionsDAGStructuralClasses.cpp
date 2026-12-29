@@ -386,6 +386,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
     if (!body || captured_classes.size() != capture.captured_names.size())
         return createClass();
 
+    std::optional<ActionsDAG> normalized_body;
+    if (options.normalize_lambda_body)
+        body = normalized_body.emplace(options.normalize_lambda_body(*body)).getOutputs().front();
+
     /// The body reads the captured columns and the lambda arguments. A lambda argument is known by its position and type, not
     /// by its name: `x -> x + 1` and `y -> y + 1` are one lambda.
     UnorderedMapWithMemoryTracking<String, ClassId> input_classes;

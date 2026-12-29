@@ -33,6 +33,19 @@ SELECT count() FROM t_match_lambda WHERE has(arrayFilter(x -> `notEmpty(x)`, arr
 SELECT count() FROM t_match_lambda WHERE has(arrayFilter(x -> notEmpty(x), arr), 'hit') SETTINGS force_data_skipping_indices = 'i';
 DROP TABLE t_match_lambda;
 
+-- A lambda body matches after the rewrite that its name has: `NOT empty(x)` is `notEmpty(x)`.
+DROP TABLE IF EXISTS t_match_not;
+CREATE TABLE t_match_not
+(
+    arr Array(String),
+    INDEX i arrayFilter(x -> notEmpty(x), arr) TYPE text(tokenizer = 'array') GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_not VALUES (['foo bar']);
+SELECT hasAnyTokens(arrayFilter(x -> NOT empty(x), arr), ['foo']) FROM t_match_not;
+SELECT count() FROM t_match_not WHERE hasAnyTokens(arrayFilter(x -> NOT empty(x), arr), ['foo bar']) SETTINGS force_data_skipping_indices = 'i';
+DROP TABLE t_match_not;
+
 DROP TABLE IF EXISTS t_match_json;
 CREATE TABLE t_match_json
 (

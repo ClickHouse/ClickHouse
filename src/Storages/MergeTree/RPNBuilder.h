@@ -158,6 +158,7 @@ public:
 private:
     String name;
     const ActionsDAG::Node * node = nullptr;
+    ContextPtr context;
 };
 
 /** RPN Builder build stack of reverse polish notation elements (RPNElements) required for index analysis.

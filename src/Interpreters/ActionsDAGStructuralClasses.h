@@ -6,6 +6,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <functional>
 #include <map>
 #include <optional>
 
@@ -77,6 +78,9 @@ public:
         /// and `KeyCondition` converts the constants to the type of the key column. A function of such inputs still needs the same
         /// argument types, or `IFunctionBase::hasSameResultFor`.
         bool match_inputs_by_name = false;
+
+        /// Rewrites the body of a lambda before it is compared, without changing its values.
+        std::function<ActionsDAG(const Node &)> normalize_lambda_body = {};
     };
 
     explicit ActionsDAGStructuralClasses(Options options_);
