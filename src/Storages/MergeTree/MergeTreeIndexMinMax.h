@@ -35,8 +35,6 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     DataTypes datatypes;
     VectorWithMemoryTracking<UInt8> has_runtime_typed_type;
     FormatSettings format_settings;
-    /// Per index column, filled by the first `deserializeBinary`: whether its type contains an `Object`.
-    std::vector<bool> contains_object;
 };
 
 

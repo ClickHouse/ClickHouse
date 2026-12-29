@@ -1,5 +1,8 @@
--- Min-max indexes over a JSON column with a declared Bool path return the same rows as a full scan.
--- Each column is a separate case with its own index; a condition on one column uses only that column's index.
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a Replicated database does not allow DETACH TABLE.
+
+-- The part-level min-max index over a JSON column with a declared Bool path, read back from disk, returns the same rows as a full scan.
+-- Each column is a separate case; a condition on one column uses only that column's range.
 
 -- The statistics part pruner prints its own Granules: line; it is randomized.
 SET use_statistics_for_part_pruning = 0, materialize_statistics_on_insert = 0;
@@ -24,29 +27,14 @@ CREATE TABLE t
     j_int JSON,
     j_low_cardinality JSON(a LowCardinality(Bool)),
     j_simple_aggregate JSON(a SimpleAggregateFunction(any, Bool)),
-    j_nullable_json Nullable(JSON(a Bool)),
-    INDEX i_bool j_bool TYPE minmax GRANULARITY 1,
-    INDEX i_nullable j_nullable TYPE minmax GRANULARITY 1,
-    INDEX i_array j_array TYPE minmax GRANULARITY 1,
-    INDEX i_tuple j_tuple TYPE minmax GRANULARITY 1,
-    INDEX i_map j_map TYPE minmax GRANULARITY 1,
-    INDEX i_nested j_nested TYPE minmax GRANULARITY 1,
-    INDEX i_mixed j_mixed TYPE minmax GRANULARITY 1,
-    INDEX i_array_of_json j_array_of_json TYPE minmax GRANULARITY 1,
-    INDEX i_tuple_of_json j_tuple_of_json TYPE minmax GRANULARITY 1,
-    INDEX i_map_of_json j_map_of_json TYPE minmax GRANULARITY 1,
-    INDEX i_dynamic j_dynamic TYPE minmax GRANULARITY 1,
-    INDEX i_shared j_shared TYPE minmax GRANULARITY 1,
-    INDEX i_uint8 j_uint8 TYPE minmax GRANULARITY 1,
-    INDEX i_int j_int TYPE minmax GRANULARITY 1,
-    INDEX i_low_cardinality j_low_cardinality TYPE minmax GRANULARITY 1,
-    INDEX i_simple_aggregate j_simple_aggregate TYPE minmax GRANULARITY 1,
-    INDEX i_nullable_json j_nullable_json TYPE minmax GRANULARITY 1
+    j_nullable_json Nullable(JSON(a Bool))
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+-- The partition key reads every column whole, so each of them gets a part-level range.
+PARTITION BY (id > 3, length(toString((j_bool, j_nullable, j_array, j_tuple, j_map, j_nested, j_mixed, j_array_of_json, j_tuple_of_json,
+    j_map_of_json, j_dynamic, j_shared, j_uint8, j_int, j_low_cardinality, j_simple_aggregate, j_nullable_json))) > 0);
 
--- Rows 1-3 hold false (0, 1 for the integers), rows 4-6 hold true (1, 2); each insert makes a part of one granule.
+-- Rows 1-3 hold false (0, 1 for the integers), rows 4-6 hold true (1, 2); each insert makes one part.
 CREATE VIEW v AS SELECT
     number + 1 AS id,
     if(id <= 3, '{"a": false}', '{"a": true}') AS j_bool,
@@ -69,11 +57,13 @@ CREATE VIEW v AS SELECT
 FROM numbers(6);
 INSERT INTO t SELECT * FROM v WHERE id <= 3;
 INSERT INTO t SELECT * FROM v WHERE id > 3;
+DETACH TABLE t;
+ATTACH TABLE t;
 
 SET param_p = '{"a": false}';
 
 SELECT 'bool <=', count(), sum(id) FROM t WHERE j_bool <= '{"a": false}';
-SELECT 'bool <= noidx', count(), sum(id) FROM t WHERE j_bool <= '{"a": false}' SETTINGS use_skip_indexes = 0;
+SELECT 'bool <= no pruning', count(), sum(id) FROM t WHERE j_bool <= '{"a": false}' SETTINGS use_partition_pruning = 0;
 SELECT 'bool =', count(), sum(id) FROM t WHERE j_bool = '{"a": false}';
 SELECT 'bool >=', count(), sum(id) FROM t WHERE j_bool >= '{"a": false}';
 SELECT 'bool typed constant', count(), sum(id) FROM t WHERE j_bool <= '{"a": false}'::JSON(a Bool);
@@ -81,7 +71,7 @@ SELECT 'bool parameter', count(), sum(id) FROM t WHERE j_bool = {p:JSON(a Bool)}
 SELECT 'nullable', count(), sum(id) FROM t WHERE j_nullable <= '{"a": false}';
 SELECT 'array', count(), sum(id) FROM t WHERE j_array <= '{"a": [false]}';
 SELECT 'tuple', count(), sum(id) FROM t WHERE j_tuple <= '{"a": [false]}';
-SELECT 'tuple noidx', count(), sum(id) FROM t WHERE j_tuple <= '{"a": [false]}' SETTINGS use_skip_indexes = 0;
+SELECT 'tuple no pruning', count(), sum(id) FROM t WHERE j_tuple <= '{"a": [false]}' SETTINGS use_partition_pruning = 0;
 SELECT 'map', count(), sum(id) FROM t WHERE j_map <= '{"a": {"k": false}}';
 SELECT 'nested json', count(), sum(id) FROM t WHERE j_nested <= '{"a": {"b": false}}';
 SELECT 'mixed <=', count(), sum(id) FROM t WHERE j_mixed <= '{"a": false, "b": true}';
@@ -93,15 +83,18 @@ SELECT 'dynamic <=', count(), sum(id) FROM t WHERE j_dynamic <= '{"a": false}';
 SELECT 'dynamic >=', count(), sum(id) FROM t WHERE j_dynamic >= '{"a": false}';
 SELECT 'dynamic typed constant <=', count(), sum(id) FROM t WHERE j_dynamic <= '{"a": false}'::JSON(a Bool);
 SELECT 'dynamic typed constant =', count(), sum(id) FROM t WHERE j_dynamic = '{"a": false}'::JSON(a Bool);
-SELECT 'dynamic typed constant noidx', count(), sum(id) FROM t WHERE j_dynamic <= '{"a": false}'::JSON(a Bool) SETTINGS use_skip_indexes = 0;
+SELECT 'dynamic typed constant no pruning', count(), sum(id) FROM t WHERE j_dynamic <= '{"a": false}'::JSON(a Bool) SETTINGS use_partition_pruning = 0;
 SELECT 'shared data', count(), sum(id) FROM t WHERE j_shared <= '{"a": false}';
 SELECT 'uint8', count(), sum(id) FROM t WHERE j_uint8 <= '{"a": 0}';
 SELECT 'int typed constant', count(), sum(id) FROM t WHERE j_int <= '{"n": 1}'::JSON(n Int64);
 SELECT 'low cardinality', count(), sum(id) FROM t WHERE j_low_cardinality <= '{"a": false}';
 SELECT 'simple aggregate function', count(), sum(id) FROM t WHERE j_simple_aggregate <= '{"a": false}';
 SELECT 'nullable json <=', count(), sum(id) FROM t WHERE j_nullable_json <= '{"a": false}';
-SELECT 'nullable json <= noidx', count(), sum(id) FROM t WHERE j_nullable_json <= '{"a": false}' SETTINGS use_skip_indexes = 0;
+SELECT 'nullable json <= no pruning', count(), sum(id) FROM t WHERE j_nullable_json <= '{"a": false}' SETTINGS use_partition_pruning = 0;
 SELECT 'nullable json is null', count(), sum(id) FROM t WHERE j_nullable_json IS NULL;
+
+SELECT 'dynamic prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM t WHERE j_dynamic <= '{"a": false}') WHERE explain LIKE '%Parts: 1/2%';
+SELECT 'int typed constant prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM t WHERE j_int <= '{"n": 1}'::JSON(n Int64)) WHERE explain LIKE '%Parts: 1/2%';
 
 DROP VIEW v;
 DROP TABLE t;
