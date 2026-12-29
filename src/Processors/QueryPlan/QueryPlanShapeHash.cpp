@@ -426,11 +426,11 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
     hash.update(params.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
-    hash.update(params.bucket_top_k != 0);
-    if (params.bucket_top_k)
+    hash.update(params.bucket_top_k.hasRank());
+    if (params.bucket_top_k.hasRank())
     {
-        hash.update(params.bucket_top_k_ascending);
-        hash.update(params.bucket_top_k_rank_index);
+        hash.update(params.bucket_top_k.rankAscending());
+        hash.update(params.bucket_top_k.getAggregateIndex());
     }
 
     hash.update(params.threshold_top_k.has_value());
