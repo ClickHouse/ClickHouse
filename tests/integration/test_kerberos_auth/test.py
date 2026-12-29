@@ -10,7 +10,7 @@ if is_arm():
 cluster = ClickHouseCluster(__file__)
 instance1 = cluster.add_instance(
     "instance1",
-    main_configs=["configs/kerberos_with_keytab.xml"],
+    main_configs=["configs/kerberos_with_keytab.xml", "configs/kerberos_settings.xml"],
     user_configs=["configs/users.xml"],
     with_kerberos_kdc=True,
 )
@@ -73,10 +73,9 @@ def test_kerberos_auth_with_keytab(kerberos_cluster):
 
 
 def test_kerberos_auth_without_keytab(kerberos_cluster):
-    assert (
-        "DB::Exception: : Authentication failed: password is incorrect, or there is no user with such name"
-        in make_auth(instance2)
-    )
+    # There is no default keytab: a `kerberos` section without `keytab` disables Kerberos authentication.
+    assert make_auth(instance2) != "kuser\n"
+    assert instance2.contains_in_log("there is no default keytab")
 
 
 def test_bad_path_to_keytab(kerberos_cluster):

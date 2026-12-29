@@ -4,6 +4,9 @@
 
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Access/KerberosInit.h>
+#if USE_SSL
+#include <Common/Kerberos/KDCTransport.h>
+#endif
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
@@ -1384,30 +1387,33 @@ Kafka::TLSConfig makeTLSConfig(const KafkaProperties & properties)
     return tls;
 }
 
-void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
+/// `principal` is the result of `resolveKeytabLoginPrincipal`, the same as of the cache name of the connections.
+void initKerberos(const KafkaProperties & properties, [[maybe_unused]] const String & principal, const LoggerPtr & log)
 {
-#if USE_KRB5
+#if USE_SSL
     if (properties.has("sasl.kerberos.kinit.cmd"))
         LOG_WARNING(log, "sasl.kerberos.kinit.cmd configuration parameter is ignored.");
 
-    if (properties.has("sasl.kerberos.keytab") && properties.has("sasl.kerberos.principal"))
+    const String keytab = properties.getString("sasl.kerberos.keytab");
+    /// An unreachable KDC must not stop the tables while the ticket granting ticket in the cache is still valid,
+    /// which is renewed early. Every other error is one of the configuration.
+    try
     {
-        const String keytab = properties.getString("sasl.kerberos.keytab");
-        const String principal = properties.getString("sasl.kerberos.principal");
-        LOG_DEBUG(log, "Running KerberosInit");
-        try
-        {
-            kerberosInit(keytab, principal);
-        }
-        catch (Exception & e)
-        {
-            LOG_ERROR(log, "KerberosInit failure: {}", getExceptionMessageForLogging(e, false));
-        }
-        LOG_DEBUG(log, "Finished KerberosInit");
+        /// Each principal has its own cache.
+        kerberosInit(keytab, principal, getKeytabLoginCacheName(principal));
+    }
+    catch (Exception & e)
+    {
+        if (!Kerberos::isKDCUnreachableError(e))
+            throw;
+        LOG_ERROR(
+            log,
+            "KerberosInit failure: {}. The connections use the tickets that are already in the credential cache",
+            getExceptionMessageForLogging(e, false));
     }
 #else
     if (properties.has("sasl.kerberos.keytab") || properties.has("sasl.kerberos.principal"))
-        LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without krb5 library support.");
+        LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without SSL support.");
 #endif
 }
 
@@ -1519,11 +1525,25 @@ Kafka::SASLConfig makeSASLConfig(
 
     if (boost::iequals(mechanism, "GSSAPI"))
     {
-        initKerberos(properties, params.log);
-        /// Without `sasl.kerberos.principal` the default principal of the credential cache is used.
+        /// There is no default credential cache: the tickets come only from the login with the keytab (`initKerberos`).
+        String principal = properties.getString("sasl.kerberos.principal");
+        if (properties.getString("sasl.kerberos.keytab").empty() || principal.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The SASL mechanism `GSSAPI` of Kafka needs `sasl_kerberos_keytab` and `sasl_kerberos_principal`: "
+                "there is no default credential cache, a ticket obtained with `kinit` is not used");
+        String cache_name;
+#if USE_SSL
+        /// Resolved once, so that the login, the cache name and the connections use the same name.
+        principal = resolveKeytabLoginPrincipal(principal);
+        cache_name = getKeytabLoginCacheName(principal);
+#endif
+        initKerberos(properties, principal, params.log);
         return Kafka::SASLGSSAPIConfig{
             .service_name = properties.getString("sasl.kerberos.service.name", "kafka"),
-            .principal = properties.getString("sasl.kerberos.principal")};
+            .principal = principal,
+            .cache_name = std::move(cache_name),
+            .keytab = properties.getString("sasl.kerberos.keytab")};
     }
 
     if (boost::iequals(mechanism, "OAUTHBEARER"))

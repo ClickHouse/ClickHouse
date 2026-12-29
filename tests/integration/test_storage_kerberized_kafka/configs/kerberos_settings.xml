@@ -1,0 +1,15 @@
+<clickhouse>
+    <!-- The realm of the Kafka KDC, which ClickHouse reads instead of `krb5.conf`. The short lifetimes let the tests
+         see tickets expire. -->
+    <kerberos_settings>
+        <default_realm>TEST.CLICKHOUSE.TECH</default_realm>
+        <ticket_lifetime_seconds>15</ticket_lifetime_seconds>
+        <renew_lifetime_seconds>15</renew_lifetime_seconds>
+        <realms>
+            <realm>
+                <name>TEST.CLICKHOUSE.TECH</name>
+                <kdc>kafka_kerberos</kdc>
+            </realm>
+        </realms>
+    </kerberos_settings>
+</clickhouse>

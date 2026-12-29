@@ -7,12 +7,14 @@
 /// Implemented: PLAIN (RFC 4616), SCRAM-SHA-256/512 (RFC 5802/7677, requires
 /// a build with SSL for the OpenSSL crypto), OAUTHBEARER (RFC 7628, token
 /// supplied by a caller-provided provider — the AWS MSK IAM pattern) and
-/// GSSAPI/Kerberos (RFC 4752, requires a build with krb5; the ticket comes
-/// from the default credential cache, filled by ClickHouse's `kerberosInit`).
+/// GSSAPI/Kerberos (RFC 4752, requires a build with SSL; the ticket comes
+/// from the credential cache of the keytab login, filled by ClickHouse's `kerberosInit`).
 
 #include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Types.h>
+#include <Common/Kerberos/Types.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -40,7 +42,7 @@ public:
 /// connected broker's host name (GSSAPI authenticates against the service
 /// principal `<service>/<broker_host>`; the other mechanisms ignore it).
 /// Throws Exception(ErrorKind::NotSupported) for mechanisms the build lacks
-/// (SCRAM without SSL support, GSSAPI without krb5 support).
+/// (SCRAM and GSSAPI without SSL support).
 std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, const String & broker_host);
 
 /// Fail-close configuration check without constructing a mechanism (and
@@ -51,5 +53,17 @@ void checkSASLMechanismSupported(const SASLConfig & config);
 
 /// Test hook: a fixed client nonce makes the SCRAM exchange deterministic.
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce);
+
+/// The service ticket of `<service>/<broker_host>` and the permitted encryption types of the context.
+struct GSSAPITicket
+{
+    Kerberos::Credential credential;
+    VectorWithMemoryTracking<Int32> permitted_encryption_types;
+};
+
+using GSSAPITicketProvider = std::function<GSSAPITicket()>;
+
+/// Test hook: GSSAPI with the ticket of `get_ticket` instead of the one of the credential cache.
+std::unique_ptr<SASLMechanism> createGSSAPIMechanism(const SASLGSSAPIConfig & config, String broker_host, GSSAPITicketProvider get_ticket);
 
 }

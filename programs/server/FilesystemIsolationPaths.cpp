@@ -183,7 +183,6 @@ public:
         addPlacementFiles();
         addLogs();
         addCertificates();
-        addKerberosProfiles();
         addCloudCredentials();
         addBridge();
         addJemallocProfiles();
@@ -898,9 +897,9 @@ private:
         {
             addKeyLocation(section + ".hadoop_kerberos_keytab", Access::ReadOnly, runtime_directory);
             std::string cache = config.getString(section + ".hadoop_security_kerberos_ticket_cache_path", "");
-            for (const std::string_view type : {"FILE:", "DIR:"})
-                if (cache.starts_with(type))
-                    cache = cache.substr(type.size());
+            /// Only `FILE:` caches are files; `MEMORY:` caches have no file and `DIR:` caches are not read.
+            if (cache.starts_with("FILE:"))
+                cache = cache.substr(std::string_view("FILE:").size());
             if (!cache.empty() && !cache.contains(':'))
                 addLocation(absolute(cache, runtime_directory), Access::ReadWrite, fmt::format("`{}.hadoop_security_kerberos_ticket_cache_path`", section));
         }
@@ -1011,57 +1010,6 @@ private:
 #endif
 
         return Poco::trim(home);
-    }
-
-    /// The profiles of Kerberos at the default paths of the bundled MIT Kerberos (`DEFAULT_PROFILE_PATH`), with the
-    /// files and directories they name in `include` and `includedir`. They hold the default realm and the locations of
-    /// the KDCs, which the clients of HDFS and Kafka with a keytab need, and these can be created at runtime by tables.
-    void addKerberosProfiles()
-    {
-        std::vector<fs::path> pending = {"/etc/krb5.conf", "/usr/local/etc/krb5.conf"};
-        std::set<fs::path> seen;
-        /// Against a loop of includes and an unbounded number of files.
-        constexpr size_t max_files = 100;
-        while (!pending.empty() && seen.size() < max_files)
-        {
-            const fs::path file = std::move(pending.back());
-            pending.pop_back();
-            std::error_code error;
-            if (!seen.insert(file).second || !fs::is_regular_file(file, error))
-                continue;
-            add(file, Access::ReadOnly, "a profile of Kerberos");
-            addLinkTargetDirectories(file, Access::ReadOnly, "a profile of Kerberos");
-
-            std::ifstream in(file);
-            std::string line;
-            while (std::getline(in, line))
-            {
-                /// As `profile_parse_file` does: the directive at the start of a line, followed by whitespace and an
-                /// absolute path, which is the rest of the line.
-                for (const std::string_view directive : {"include", "includedir"})
-                {
-                    if (!line.starts_with(directive) || line.size() <= directive.size() || !std::isspace(static_cast<unsigned char>(line[directive.size()])))
-                        continue;
-                    const size_t begin = line.find_first_not_of(" \t", directive.size());
-                    const size_t end = line.find_last_not_of(" \t\r");
-                    if (begin == std::string::npos || line[begin] != '/')
-                        continue;
-                    const fs::path included = absolute(line.substr(begin, end + 1 - begin), "/");
-                    if (directive == "include")
-                    {
-                        pending.push_back(included);
-                    }
-                    else if (fs::is_directory(included, error))
-                    {
-                        /// The directory itself, for the files added to it later, and the files in it, which may be
-                        /// links to other places.
-                        add(included, Access::ReadOnly, "a directory of profiles of Kerberos");
-                        for (const auto & entry : fs::directory_iterator(included, error))
-                            pending.push_back(entry.path());
-                    }
-                }
-            }
-        }
     }
 
     /// The server starts `clickhouse-odbc-bridge` from the directory of its own executable. Only the program is

@@ -15,7 +15,11 @@ if is_arm():
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
-    main_configs=["configs/kafka.xml", "configs/named_collections.xml"],
+    main_configs=[
+        "configs/kafka.xml",
+        "configs/named_collections.xml",
+        "configs/kerberos_settings.xml",
+    ],
     user_configs=["configs/users.xml"],
     with_kerberized_kafka=True,
     clickhouse_path_dir="clickhouse_path",

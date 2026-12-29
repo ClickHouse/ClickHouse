@@ -13,13 +13,13 @@
 #include <openssl/hmac.h>
 #endif
 
-#if USE_KRB5
-#include <base/scope_guard.h>
-
-#include <gssapi/gssapi.h>
-#include <gssapi/gssapi_krb5.h>
-
-#include <mutex>
+#if USE_SSL
+#include <Access/KerberosInit.h>
+#include <Common/Kerberos/Config.h>
+#include <Common/Kerberos/CredentialCache.h>
+#include <Common/Kerberos/GSSKerberosContext.h>
+#include <Common/Kerberos/KDCClient.h>
+#include <Common/Kerberos/KDCTransport.h>
 #endif
 
 #include <algorithm>
@@ -355,98 +355,85 @@ private:
     std::optional<String> error_challenge;
 };
 
-#if USE_KRB5
+#if USE_SSL
 
-/// All GSSAPI calls are serialized with a local mutex, mirroring the
-/// precaution of DB::GSSAcceptorContext (src/Access/GSSAcceptor.cpp): the
-/// vendored krb5 reads shared profile and credential-cache state on these
-/// paths. Kerberos handshakes are rare (once per connection), so the
-/// serialization costs nothing.
-std::mutex gss_mutex;
-
-String gssBufferToString(const gss_buffer_desc & buf)
+/// The service ticket for `service/broker_host` from the cache of the keytab login (`kerberosInit`).
+GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
-    if (buf.length == 0 || buf.value == nullptr)
-        return {};
-    return String(static_cast<const char *>(buf.value), buf.length);
-}
-
-/// Human-readable text for a GSSAPI major/minor status pair.
-String gssStatusToString(OM_uint32 major, OM_uint32 minor)
-{
-    String messages;
-    const auto append_messages = [&](OM_uint32 code, int type)
+    const auto kerberos_config = Kerberos::Config::getCurrent();
+    /// `cache_name` is made by the code, never taken from the configuration.
+    const String cache = Kerberos::resolveCredentialCacheName(
+        config.cache_name, "`sasl_kerberos_keytab` and `sasl_kerberos_principal`", Kerberos::KeytabLoginCache::ALLOW);
+    /// Logs in again if the ticket granting ticket is due for renewal; an unreachable KDC leaves the cached tickets in use.
+    if (!config.keytab.empty())
     {
-        OM_uint32 message_context = 0;
-        do
+        try
         {
-            gss_buffer_desc status_buf{};
-            OM_uint32 display_minor = 0;
-            const OM_uint32 display_major = gss_display_status(&display_minor, code, type, GSS_C_NO_OID, &message_context, &status_buf);
-            if (GSS_ERROR(display_major))
-                return;
-            const String message = gssBufferToString(status_buf);
-            OM_uint32 release_minor = 0;
-            gss_release_buffer(&release_minor, &status_buf);
-            if (!message.empty())
-            {
-                if (!messages.empty())
-                    messages += ", ";
-                messages += message;
-            }
-        } while (message_context != 0);
+            kerberosInit(config.keytab, config.principal, cache);
+        }
+        catch (const DB::Exception & e)
+        {
+            if (!Kerberos::isKDCUnreachableError(e))
+                throw;
+        }
+    }
+    /// The realm of the host comes from `kerberos_settings.domain_realm`.
+    const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);
+    std::optional<Kerberos::PrincipalName> client;
+    if (!config.principal.empty())
+    {
+        client = Kerberos::parseConfiguredPrincipal(*kerberos_config, config.principal);
+    }
+    const Kerberos::KDCClient kdc_client(kerberos_config);
+    return GSSAPITicket{
+        .credential = Kerberos::getServiceTicketUsingCache(kdc_client, cache, service, client ? &*client : nullptr),
+        .permitted_encryption_types = kerberos_config->getPermittedEncryptionTypes(),
     };
-    append_messages(major, GSS_C_GSS_CODE);
-    append_messages(minor, GSS_C_MECH_CODE);
-    return messages;
 }
 
 /// GSSAPI/Kerberos (RFC 4752) over SASLHandshake/SASLAuthenticate:
-///  1. gss_init_sec_context rounds establish the context (mutual auth);
+///  1. the AP-REQ and AP-REP tokens establish the context (mutual authentication);
 ///  2. the server sends a wrapped security-layer offer (1 byte of layer bits +
 ///     3 bytes of max message size);
-///  3. the client answers with a wrapped choice — no security layer (the
-///     Kafka SASL framing never uses one) — and the broker reports success.
+///  3. the client answers with a wrapped choice, no security layer (the
+///     Kafka SASL framing never uses one), and the broker reports success.
 class GSSAPIMechanism : public SASLMechanism
 {
 public:
-    GSSAPIMechanism(SASLGSSAPIConfig config_, String broker_host_)
+    GSSAPIMechanism(SASLGSSAPIConfig config_, String broker_host_, GSSAPITicketProvider get_ticket_)
         : config(std::move(config_))
         , broker_host(std::move(broker_host_))
+        , get_ticket(std::move(get_ticket_))
     {
-    }
-
-    ~GSSAPIMechanism() override
-    {
-        std::lock_guard lock(gss_mutex);
-        OM_uint32 minor = 0;
-        if (context != GSS_C_NO_CONTEXT)
-            gss_delete_sec_context(&minor, &context, GSS_C_NO_BUFFER);
-        if (target_name != GSS_C_NO_NAME)
-            gss_release_name(&minor, &target_name);
-        if (credential != GSS_C_NO_CREDENTIAL)
-            gss_release_cred(&minor, &credential);
     }
 
     [[nodiscard]] const char * name() const override { return "GSSAPI"; }
 
     Bytes firstMessage() override
     {
-        std::lock_guard lock(gss_mutex);
-        importTargetName();
-        acquireCredential();
-        return step({});
+        if (broker_host.empty())
+            throw Exception(ErrorKind::Config, "SASL/GSSAPI requires the broker host name for the service principal");
+        if (context)
+            throw Exception(ErrorKind::Protocol, "The GSSAPI exchange with {}@{} has already started", config.service_name, broker_host);
+        return translateErrors("handshake", [&]
+        {
+            GSSAPITicket ticket = get_ticket();
+            context.emplace(
+                std::move(ticket.credential), Kerberos::GSSFlag::MUTUAL | Kerberos::GSSFlag::SEQUENCE, std::move(ticket.permitted_encryption_types));
+            return step({});
+        });
     }
 
     std::optional<Bytes> nextMessage(const Bytes & server_response) override
     {
-        std::lock_guard lock(gss_mutex);
+        if (!context)
+            throw Exception(ErrorKind::Protocol, "The GSSAPI exchange with {}@{} has not started", config.service_name, broker_host);
         switch (state)
         {
             case State::Negotiating:
-                return step(server_response);
+                return translateErrors("handshake", [&] { return step(server_response); });
             case State::SecurityLayer:
-                return negotiateSecurityLayer(server_response);
+                return translateErrors("security-layer negotiation", [&] { return negotiateSecurityLayer(server_response); });
             case State::Done:
                 if (!server_response.empty())
                     throw Exception(ErrorKind::Protocol, "Unexpected GSSAPI server message after the security-layer exchange");
@@ -462,139 +449,68 @@ private:
         Done,
     };
 
-    [[noreturn]] void throwGssError(ErrorKind kind, const char * action, OM_uint32 major, OM_uint32 minor) const
+    /// Kerberos errors become connection errors of the broker that name the service.
+    template <typename F>
+    Bytes translateErrors(const char * action, F && function)
     {
-        throw Exception(
-            kind, "GSSAPI {} for {}@{} failed: {}", action, config.service_name, broker_host, gssStatusToString(major, minor));
+        try
+        {
+            return function();
+        }
+        catch (const Exception &)
+        {
+            throw;
+        }
+        catch (const DB::Exception & e)
+        {
+            throw Exception(
+                ErrorKind::Connection, "GSSAPI {} for {}@{} failed: {}", action, config.service_name, broker_host, e.message());
+        }
     }
 
-    void importTargetName()
-    {
-        if (broker_host.empty())
-            throw Exception(ErrorKind::Config, "SASL/GSSAPI requires the broker host name for the service principal");
-        String target = config.service_name + "@" + broker_host;
-        gss_buffer_desc name_buffer{target.size(), target.data()};
-        OM_uint32 minor = 0;
-        const OM_uint32 major = gss_import_name(&minor, &name_buffer, GSS_C_NT_HOSTBASED_SERVICE, &target_name);
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Config, "service name import", major, minor);
-    }
-
-    /// Only an explicitly configured principal needs an acquired credential;
-    /// GSS_C_NO_CREDENTIAL means the credential cache's default principal.
-    void acquireCredential()
-    {
-        if (config.principal.empty())
-            return;
-
-        String principal = config.principal;
-        gss_buffer_desc principal_buffer{principal.size(), principal.data()};
-        gss_name_t principal_name = GSS_C_NO_NAME;
-        OM_uint32 minor = 0;
-        OM_uint32 major = gss_import_name(&minor, &principal_buffer, GSS_KRB5_NT_PRINCIPAL_NAME, &principal_name);
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Config, "principal name import", major, minor);
-        SCOPE_EXIT({
-            OM_uint32 release_minor = 0;
-            gss_release_name(&release_minor, &principal_name);
-        });
-
-        major = gss_acquire_cred(&minor, principal_name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &credential, nullptr, nullptr);
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Config, "credential acquisition", major, minor);
-    }
-
-    /// One gss_init_sec_context round. Returns the token to send; an empty
+    /// One context establishment step. Returns the token to send; an empty
     /// token is only valid when the context completed (the driver then sends
     /// an empty SASLAuthenticate to receive the security-layer offer).
     Bytes step(const Bytes & input)
     {
-        /// The buffer is read-only for GSSAPI; the struct just lacks const.
-        gss_buffer_desc input_buffer{input.size(), const_cast<char *>(input.data())};
-        gss_buffer_desc output_buffer{};
-        OM_uint32 minor = 0;
-        const OM_uint32 major = gss_init_sec_context(
-            &minor,
-            credential,
-            &context,
-            target_name,
-            const_cast<gss_OID>(gss_mech_krb5),
-            GSS_C_MUTUAL_FLAG | GSS_C_SEQUENCE_FLAG,
-            0,
-            GSS_C_NO_CHANNEL_BINDINGS,
-            input.empty() ? GSS_C_NO_BUFFER : &input_buffer,
-            nullptr,
-            &output_buffer,
-            nullptr,
-            nullptr);
-        SCOPE_EXIT({
-            OM_uint32 release_minor = 0;
-            gss_release_buffer(&release_minor, &output_buffer);
-        });
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Connection, "handshake", major, minor);
-
-        Bytes out = gssBufferToString(output_buffer);
-        if (major & GSS_S_CONTINUE_NEEDED)
+        Bytes out = context->step(input);
+        if (context->isComplete())
+            state = State::SecurityLayer;
+        else if (out.empty())
         {
             /// The SASL framing cannot make progress without a token.
-            if (out.empty())
-                throw Exception(ErrorKind::Protocol, "GSSAPI continuation without a token from {}@{}", config.service_name, broker_host);
-        }
-        else
-        {
-            state = State::SecurityLayer;
+            throw Exception(ErrorKind::Protocol, "GSSAPI continuation without a token from {}@{}", config.service_name, broker_host);
         }
         return out;
     }
 
-    std::optional<Bytes> negotiateSecurityLayer(const Bytes & server_response)
+    Bytes negotiateSecurityLayer(const Bytes & server_response)
     {
         if (server_response.empty())
             throw Exception(ErrorKind::Protocol, "Expected the GSSAPI security-layer offer, got an empty message");
 
-        gss_buffer_desc wrapped{server_response.size(), const_cast<char *>(server_response.data())};
-        gss_buffer_desc offer_buffer{};
-        OM_uint32 minor = 0;
-        int conf_state = 0;
-        OM_uint32 major = gss_unwrap(&minor, context, &wrapped, &offer_buffer, &conf_state, nullptr);
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Connection, "security-layer unwrap", major, minor);
-        const String offer = gssBufferToString(offer_buffer);
-        OM_uint32 release_minor = 0;
-        gss_release_buffer(&release_minor, &offer_buffer);
+        const String offer = context->unwrap(server_response).message;
 
         /// Byte 0: bitmask of offered layers (0x01 = none, 0x02 = integrity,
         /// 0x04 = confidentiality); bytes 1-3: max wrapped message size.
-        if (offer.size() < 4)
-            throw Exception(ErrorKind::Protocol, "GSSAPI security-layer offer is too short: {} bytes", offer.size());
+        if (offer.size() != 4)
+            throw Exception(ErrorKind::Protocol, "GSSAPI security-layer offer must have 4 bytes, got {}", offer.size());
         if ((static_cast<UInt8>(offer[0]) & 0x01) == 0)
             throw Exception(
                 ErrorKind::NotSupported,
                 "The broker requires a SASL security layer (integrity or confidentiality), which is not supported");
 
-        /// Choose no security layer, max message size 0.
-        char choice[4] = {0x01, 0, 0, 0};
-        gss_buffer_desc choice_buffer{sizeof(choice), choice};
-        gss_buffer_desc wrapped_choice{};
-        major = gss_wrap(&minor, context, 0, GSS_C_QOP_DEFAULT, &choice_buffer, &conf_state, &wrapped_choice);
-        SCOPE_EXIT({
-            OM_uint32 wrap_release_minor = 0;
-            gss_release_buffer(&wrap_release_minor, &wrapped_choice);
-        });
-        if (GSS_ERROR(major))
-            throwGssError(ErrorKind::Connection, "security-layer wrap", major, minor);
-
+        /// Choose no security layer, max message size 0, no authorization identity. The message is integrity protected, as MIT krb5 does.
+        Bytes choice = context->wrap(std::string_view("\x01\x00\x00\x00", 4), /* confidential = */ false);
         state = State::Done;
-        return gssBufferToString(wrapped_choice);
+        return choice;
     }
 
     const SASLGSSAPIConfig config;
     const String broker_host;
+    const GSSAPITicketProvider get_ticket;
     State state = State::Negotiating;
-    gss_ctx_id_t context = GSS_C_NO_CONTEXT;
-    gss_name_t target_name = GSS_C_NO_NAME;
-    gss_cred_id_t credential = GSS_C_NO_CREDENTIAL;
+    std::optional<Kerberos::GSSKerberosInitiator> context;
 };
 
 #endif
@@ -606,6 +522,11 @@ private:
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce)
 {
     return std::make_unique<SCRAMMechanism>(config, std::move(client_nonce));
+}
+
+std::unique_ptr<SASLMechanism> createGSSAPIMechanism(const SASLGSSAPIConfig & config, String broker_host, GSSAPITicketProvider get_ticket)
+{
+    return std::make_unique<GSSAPIMechanism>(config, std::move(broker_host), std::move(get_ticket));
 }
 
 #else
@@ -623,7 +544,7 @@ std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & conf
 std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[maybe_unused]] const String & broker_host)
 {
     return std::visit(
-        /// The host name is used only by GSSAPI, which is absent from a build without krb5.
+        /// The host name is used only by GSSAPI.
         [&](const auto & mechanism_config) -> std::unique_ptr<SASLMechanism>
         {
             using T = std::decay_t<decltype(mechanism_config)>;
@@ -633,10 +554,13 @@ std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[
                 return createSCRAMMechanism(mechanism_config, DB::getRandomASCIIString(24));
             else if constexpr (std::is_same_v<T, SASLGSSAPIConfig>)
             {
-#if USE_KRB5
-                return std::make_unique<GSSAPIMechanism>(mechanism_config, broker_host);
+#if USE_SSL
+                return createGSSAPIMechanism(
+                    mechanism_config,
+                    broker_host,
+                    [mechanism_config, broker_host] { return getServiceTicketFromCache(mechanism_config, broker_host); });
 #else
-                throw Exception(ErrorKind::NotSupported, "SASL/GSSAPI requires a build with krb5 support");
+                throw Exception(ErrorKind::NotSupported, "SASL/GSSAPI requires a build with SSL support");
 #endif
             }
             else
@@ -667,11 +591,11 @@ void checkSASLMechanismSupported(const SASLConfig & config)
             }
             else if constexpr (std::is_same_v<T, SASLGSSAPIConfig>)
             {
-#if USE_KRB5
+#if USE_SSL
                 if (mechanism_config.service_name.empty())
                     throw Exception(ErrorKind::Config, "The SASL/GSSAPI service name must not be empty");
 #else
-                throw Exception(ErrorKind::NotSupported, "SASL/GSSAPI requires a build with krb5 support");
+                throw Exception(ErrorKind::NotSupported, "SASL/GSSAPI requires a build with SSL support");
 #endif
             }
         },

@@ -2739,6 +2739,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "filesystem_isolation_paths",
         "ldap_servers",
         "kerberos",
+        "kerberos_settings",
         "jwt",
         "jwt_authenticators",
         "http_authentication_servers",
