@@ -1120,9 +1120,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
             /// The columns the per-shard merges below sort by: the scatter sends their values as progress markers.
             ColumnNumbers sorting_columns;
-            sorting_columns.reserve(sort_description_for_merging.size());
-            for (const auto & column_desc : sort_description_for_merging)
-                sorting_columns.push_back(stream_header->getPositionByName(column_desc.column_name));
+            sorting_columns.reserve(merging_sort_desc.size());
+            for (const auto & column_desc : merging_sort_desc)
+                sorting_columns.push_back(column_desc.column_number);
 
             /// Stage 1: reshuffle. Scatter each sorted stream by hash(keys) into num_shards (order is
             /// preserved per output), producing num_shards groups of num_streams sorted sub-streams that
@@ -1156,7 +1156,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 for (size_t shard = 0; shard < num_shards; ++shard)
                 {
                     auto merge = std::make_shared<MergingSortedTransform>(
-                        stream_header, num_streams, sort_description_for_merging,
+                        stream_header, num_streams, merging_sort_desc,
                         max_block_size, /*max_block_size_bytes=*/ 0,
                         /*max_dynamic_subcolumns=*/ std::nullopt,
                         SortingQueueStrategy::Batch,
@@ -1191,7 +1191,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 /// `aggregation_in_order_max_block_bytes`, as in the ordinary multi-stream path below.
                 return std::make_shared<AggregatingInOrderTransform>(
                     header, transform_params,
-                    sort_description_for_merging, group_by_sort_description,
+                    merging_sort_desc, keys_sort_desc,
                     max_block_size, aggregation_in_order_max_block_bytes / num_shards,
                     limit_hint, limit_hint_prefix_columns, dataflow_cache_updater);
             });
