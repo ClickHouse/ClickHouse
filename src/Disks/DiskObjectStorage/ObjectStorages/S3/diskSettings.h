@@ -36,7 +36,7 @@ std::unique_ptr<S3::Client> getClient(
     bool is_loading_from_existing_metadata = false,
     bool force_anonymous_load_fallback = false,
     bool is_replayed_definition = false,
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> static_credentials_provider = nullptr);
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> vended_credentials_provider = nullptr);
 }
 
 #endif

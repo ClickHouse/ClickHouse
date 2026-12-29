@@ -14,6 +14,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -105,6 +106,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool s3_use_adaptive_timeouts;
+}
+
+namespace FailPoints
+{
+    extern const char s3_put_object_expired_token[];
 }
 
 namespace ErrorCodes
@@ -782,6 +788,12 @@ Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
         request,
         [this](Model::PutObjectRequest & req)
         {
+            fiu_do_on(FailPoints::s3_put_object_expired_token,
+            {
+                return Model::PutObjectOutcome(Aws::Client::AWSError<Aws::S3::S3Errors>(
+                    Aws::S3::S3Errors::UNKNOWN, "ExpiredToken", "The provided token has expired.", /*isRetryable*/ false));
+            });
+
             if (isGCSCreateIfAbsentWithHMAC(req))
                 return putObjectWithGOOG4Signature(req);
             return PutObject(req);

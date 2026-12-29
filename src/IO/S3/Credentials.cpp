@@ -1693,9 +1693,9 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     {
         credentials_provider = Aws::MakeShared<Aws::Auth::AnonymousAWSCredentialsProvider>("S3Credentials");
     }
-    else if (credentials_configuration.static_credentials_provider)
+    else if (credentials_configuration.vended_credentials_provider)
     {
-        credentials_provider = credentials_configuration.static_credentials_provider;
+        credentials_provider = credentials_configuration.vended_credentials_provider;
     }
     else
     {

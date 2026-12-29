@@ -95,6 +95,8 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 }
 
+static constexpr UInt64 VENDED_CREDENTIALS_EXPIRED_TOKEN_RETRY_TIMEOUT_MS = 10'000;
+
 std::unique_ptr<S3::Client> getClient(
     const std::string & endpoint,
     const S3Settings & settings,
@@ -114,7 +116,7 @@ std::unique_ptr<S3::Client> getClient(
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition, std::shared_ptr<Aws::Auth::AWSCredentialsProvider> static_credentials_provider)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition, std::shared_ptr<Aws::Auth::AWSCredentialsProvider> vended_credentials_provider)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -210,7 +212,11 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         /*sts_endpoint_override=*/""
     };
 
-    credentials_configuration.static_credentials_provider = std::move(static_credentials_provider);
+    if (vended_credentials_provider)
+    {
+        client_configuration.expired_token_retry_timeout_ms = VENDED_CREDENTIALS_EXPIRED_TOKEN_RETRY_TIMEOUT_MS;
+        credentials_configuration.vended_credentials_provider = std::move(vended_credentials_provider);
+    }
 
     /// Non-disk S3 access (table functions, S3/S3Queue engines, DataLake reads) is user SQL and must not use
     /// server credentials. Server disks may; user dynamic S3 disks are handled earlier in getDiskConfigurationFromAST.

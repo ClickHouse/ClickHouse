@@ -235,9 +235,9 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
     std::shared_ptr<S3::RefreshableCredentialsProvider> credentials_provider;
-    if (refresh_credentials_callback && vended_credentials_expire_at_ms)
+    const auto & auth_settings = s3_settings->auth_settings;
+    if (refresh_credentials_callback && !auth_settings[S3AuthSetting::access_key_id].value.empty())
     {
-        const auto & auth_settings = s3_settings->auth_settings;
         credentials_provider = std::make_shared<S3::RefreshableCredentialsProvider>(
             S3::ExpiringCredentials{
                 .credentials = Aws::Auth::AWSCredentials(

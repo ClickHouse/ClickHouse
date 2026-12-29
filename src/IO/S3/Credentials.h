@@ -305,7 +305,7 @@ struct CredentialsConfiguration
     /// instead: they do not set it, and it is what the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
     std::string s3_client_region{};
 
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> static_credentials_provider{};
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> vended_credentials_provider{};
 };
 
 class GeneralHTTPCredentialsProvider : public Aws::Auth::GeneralHTTPCredentialsProvider

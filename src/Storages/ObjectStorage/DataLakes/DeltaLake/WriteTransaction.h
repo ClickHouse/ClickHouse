@@ -61,6 +61,7 @@ private:
     const LoggerPtr log;
     std::string path_prefix;
 
+    DB::UInt128 engine_credentials_fingerprint{};
     KernelExternEngine engine;
     KernelTransaction transaction;
     KernelWriteContext unpartitioned_write_context;
@@ -68,6 +69,7 @@ private:
     std::unordered_set<String> write_timestamp_ntz_paths;
 
     void assertTransactionCreated() const;
+    void rebuildEngineIfCredentialsChanged();
 
     /// Writes a checkpoint when `version` is a multiple of the table's `delta.checkpointInterval`. Never throws.
     void writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const;

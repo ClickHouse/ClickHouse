@@ -671,6 +671,29 @@ def test_vended_credentials_are_refreshed_before_expiration(started_cluster, use
 
 
 @pytest.mark.parametrize("use_v2", [0, 1])
+def test_expired_vended_credentials_are_refreshed_during_insert(started_cluster, use_v2):
+    node = started_cluster.instances["node1"]
+    skip_if_no_delta_kernel(node)
+    read_only = minio_user(started_cluster, ["s3:GetBucketLocation", "s3:ListBucket", "s3:GetObject"])
+    with read_only as (old_key, old_secret), vended_s3_delta_table(started_cluster, use_v2) as table:
+        try:
+            # The first key cannot write, so both the data file and the commit must use the refreshed one.
+            vend_credentials(node, old_key, old_secret)
+            next_key = urllib.parse.urlencode({"access_key": minio_access_key, "secret_key": minio_secret_key})
+            proxy_control(node, f"vend_after_next_write_request?{next_key}")
+            proxy_control(node, "reset_credential_operations")
+
+            node.query("SYSTEM ENABLE FAILPOINT s3_put_object_expired_token")
+            node.query(f"INSERT INTO {table} VALUES (1, 'a'), (2, 'b')", settings=DELTA_WRITE_SETTINGS)
+            assert json.loads(proxy_control(node, "credential_operations")).count("READ_WRITE") == 2
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT s3_put_object_expired_token")
+            vend_credentials(node)
+
+        assert node.query(f"SELECT * FROM {table} ORDER BY id") == "1\ta\n2\tb\n"
+
+
+@pytest.mark.parametrize("use_v2", [0, 1])
 def test_database_recovers_after_catalog_vends_bad_credentials(started_cluster, use_v2):
     node = started_cluster.instances["node1"]
     skip_if_no_delta_kernel(node)
