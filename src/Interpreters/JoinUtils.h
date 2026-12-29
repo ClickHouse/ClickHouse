@@ -122,7 +122,6 @@ bool keyMatchesValuesEqualsRejects(const DataTypePtr & type);
 bool canBecomeNullable(const DataTypePtr & type);
 DataTypePtr convertTypeToNullable(const DataTypePtr & type);
 void convertColumnToNullable(ColumnWithTypeAndName & column);
-void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_pos = 0);
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
@@ -162,7 +161,6 @@ ColumnPtr totalsColumnToSingleRow(const ColumnPtr & column, const DataTypePtr & 
 
 void addDefaultValues(IColumn & column, const DataTypePtr & type, size_t count);
 
-bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 
 /** Whether a JOIN on keys of these two types behaves like a plain equality of the key values.
   *
@@ -182,12 +180,12 @@ JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type);
 /// Without a position, every row passes.
 JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
-/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the position in `sample_block`
-/// of each column of its block.
+/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the positions in `sample_block`
+/// of its columns.
 void splitAdditionalColumns(
     const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
     Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
-    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions);
+    VectorWithMemoryTracking<size_t> & others_positions);
 
 template <Fn<size_t(size_t)> Sharder>
 IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)

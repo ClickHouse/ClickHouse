@@ -142,7 +142,7 @@ void LazyOutput::buildJoinGetOutput(size_t size_to_reserve, MutableColumns & col
         {
             if (!*row_ref_i)
             {
-                type_name[dst_idx].type->insertDefaultInto(*col);
+                types[dst_idx]->insertDefaultInto(*col);
                 continue;
             }
             chassert(refWordIsInline(*row_ref_i));
@@ -248,7 +248,7 @@ size_t LazyOutput::buildOutputFromBlocksLimitAndOffset(
 }
 
 EmitPlan
-planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const NamesAndTypes & type_name, bool with_gather)
+planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const DataTypes & types, bool with_gather)
 {
     const bool row_store_initialized = data.row_store_state == HashJoin::RowStoreState::Initialized;
     EmitPlan plan;
@@ -265,7 +265,7 @@ planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> posi
             plan.row_store_row_length = RowDataStore::rowLengthOf(*data.row_store_layout);
         else
             plan.has_columns = true;
-        requests.push_back({positions[dst_idx], access_index, type_name[dst_idx].type});
+        requests.push_back({positions[dst_idx], access_index, types[dst_idx]});
     }
     if (!with_gather)
         return plan;

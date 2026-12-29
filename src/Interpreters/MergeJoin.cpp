@@ -694,17 +694,16 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
     Block right_keys;
     VectorWithMemoryTracking<size_t> right_keys_positions;
     JoinCommon::splitAdditionalColumns(
-        right_key_positions, right_sample_block, right_keys, right_keys_positions, right_columns_to_add, right_columns_to_add_positions);
-    for (size_t i = 0; i < right_keys.columns(); ++i)
+        right_key_positions, right_sample_block, right_keys, right_keys_positions, right_columns_to_add_positions);
+    for (size_t position : right_keys_positions)
+        if (std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Right, position}))
+            right_columns_to_add_positions.push_back(position);
+
+    for (size_t position : right_columns_to_add_positions)
     {
-        if (std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Right, right_keys_positions[i]}))
-        {
-            const auto & column = right_keys.getByPosition(i);
-            right_columns_to_add.insert(ColumnWithTypeAndName{nullptr, column.type, column.name});
-            right_columns_to_add_positions.push_back(right_keys_positions[i]);
-        }
+        const auto & column = right_sample_block.getByPosition(position);
+        right_columns_to_add.insert(ColumnWithTypeAndName(column.type, column.name));
     }
-    JoinCommon::createMissedColumns(right_columns_to_add);
 
     /// `HashJoin` removes the same columns: a join that switches between the two has one layout of the result.
     for (size_t position = 0; position < left_sample_block.columns(); ++position)

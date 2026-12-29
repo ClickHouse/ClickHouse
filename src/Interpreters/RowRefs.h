@@ -61,9 +61,6 @@ struct RowRef
             throwRowRefOutOfRange(block_no_, row_no_);
     }
 
-    [[nodiscard]] UInt32 blockNo() const { return block_no & BLOCK_NO_MASK; }
-    [[nodiscard]] UInt32 rowNo() const { return row_no; }
-
     /// Encode this ref into the single UInt64 stored in hash map cells and `LazyOutput` entries.
     /// Built with explicit shifts (not std::bit_cast of the struct) so that the bit layout is the
     /// same on little- and big-endian systems: block_no (with INLINE_FLAG in its MSB) lands in the

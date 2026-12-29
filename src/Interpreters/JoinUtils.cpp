@@ -397,16 +397,6 @@ void convertColumnToNullable(ColumnWithTypeAndName & column)
     }
 }
 
-void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_pos)
-{
-    for (size_t i = starting_pos; i < mutable_columns.size(); ++i)
-    {
-        ColumnPtr column = std::move(mutable_columns[i]);
-        column = makeNullable(column);
-        mutable_columns[i] = IColumn::mutate(std::move(column));
-    }
-}
-
 /// @warning It assumes that every NULL has default value in nested column (or it does not matter)
 void removeColumnNullability(ColumnWithTypeAndName & column)
 {
@@ -638,13 +628,6 @@ void addDefaultValues(IColumn & column, const DataTypePtr & type, size_t count)
     type->insertManyDefaultsInto(column, count);
 }
 
-bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type)
-{
-    DataTypePtr left_type_strict = removeNullable(removeLowCardinality(left_type));
-    DataTypePtr right_type_strict = removeNullable(removeLowCardinality(right_type));
-    return left_type_strict->equals(*right_type_strict);
-}
-
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type)
 {
     auto left = removeLowCardinalityAndNullable(left_type);
@@ -722,7 +705,7 @@ JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type)
 void splitAdditionalColumns(
     const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
     Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
-    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions)
+    VectorWithMemoryTracking<size_t> & others_positions)
 {
     const Block materialized = materializeBlock(sample_block);
     VectorWithMemoryTracking<bool> is_key(materialized.columns(), false);
@@ -738,12 +721,8 @@ void splitAdditionalColumns(
     }
 
     for (size_t position = 0; position < materialized.columns(); ++position)
-    {
-        if (is_key[position])
-            continue;
-        block_others.insert(materialized.getByPosition(position));
-        block_others_positions.push_back(position);
-    }
+        if (!is_key[position])
+            others_positions.push_back(position);
 }
 
 template <Fn<size_t(size_t)> Sharder>

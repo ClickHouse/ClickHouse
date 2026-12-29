@@ -20,7 +20,7 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
     const HashJoin & join,
     ScatteredBlock block,
     const Block & left_header,
-    const Block & block_with_columns_to_add,
+    const NamesAndTypes & columns_to_add,
     const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
     JoinProbe::LeftBlockState & left_block_state,
     bool is_join_get)
@@ -53,9 +53,8 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
       */
     AddedColumns added_columns(
         block,
-        block_with_columns_to_add,
+        columns_to_add,
         columns_to_add_saved_positions,
-        join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
         join.mixed_condition ? &*join.mixed_condition : nullptr,

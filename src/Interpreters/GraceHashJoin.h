@@ -180,9 +180,6 @@ private:
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
     Buckets rehashBuckets();
 
-    /// Perform some bookkeeping after all calls to @joinChunk.
-    void startReadingDelayedBlocks();
-
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
     bool checkSizeLimits() const;

@@ -23,7 +23,7 @@ public:
         const HashJoin & join,
         ScatteredBlock block,
         const Block & left_header,
-        const Block & block_with_columns_to_add,
+        const NamesAndTypes & columns_to_add,
         const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
         JoinProbe::LeftBlockState & left_block_state,
         bool is_join_get = false);
