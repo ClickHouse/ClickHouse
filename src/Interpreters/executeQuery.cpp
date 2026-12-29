@@ -5180,10 +5180,31 @@ public:
         current->onProgress(progress);
     }
 
+    void setException(std::exception_ptr exception_)
+    {
+        std::lock_guard lock(mutex);
+        if (!exception)
+            exception = std::move(exception_);
+    }
+
+    void rethrowException()
+    {
+        std::exception_ptr current;
+        {
+            std::lock_guard lock(mutex);
+            current = exception;
+        }
+        if (current)
+            std::rethrow_exception(current);
+    }
+
 private:
     std::mutex mutex;
     OutputFormatPtr format;
     Progress progress_before_format;
+    /// The first failure to report progress. The pipeline can ignore it: `materialized_views_ignore_errors`
+    /// takes everything thrown in the pipeline of a view for an error of the view.
+    std::exception_ptr exception;
 };
 
 }
@@ -5497,9 +5518,17 @@ void executeQuery(
     auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
     context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
     {
-        if (caller_progress_callback)
-            caller_progress_callback(progress);
-        output_format_for_progress->onProgress(progress);
+        try
+        {
+            if (caller_progress_callback)
+                caller_progress_callback(progress);
+            output_format_for_progress->onProgress(progress);
+        }
+        catch (...)
+        {
+            output_format_for_progress->setException(std::current_exception());
+            throw;
+        }
     });
     /// The context may serve the next query (startup scripts), and the format must not outlive the response.
     SCOPE_EXIT({
@@ -5750,6 +5779,8 @@ void executeQuery(
         {
             /// It's possible to have queries without input and output.
         }
+
+        output_format_for_progress->rethrowException();
 
         /// Query with `implicit_transaction` is committed here because:
         /// 1. `onFinish` is invoked after the transaction is committed.
