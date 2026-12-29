@@ -61,7 +61,7 @@ class ReadBufferFromS3Test : public ::testing::Test
 public:
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }
@@ -296,7 +296,7 @@ struct ClientFake : DB::S3::Client
         };
     }
 
-    Aws::S3::Model::GetObjectOutcome GetObject([[maybe_unused]] const Aws::S3::Model::GetObjectRequest & request) const override
+    Aws::S3::Model::GetObjectOutcome GetObject(const Aws::S3::Model::GetObjectRequest & request) const override
     {
         chassert(getObjectImpl);
         return (*getObjectImpl)(request);
@@ -406,7 +406,8 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
     size_t requests = 0;
     client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest &) -> Aws::S3::Model::GetObjectOutcome
     {
-        const bool is_first = requests++ == 0;
+        const bool is_first = requests == 0;
+        ++requests;
         if (!is_first)
             retry_request_sent = true;
 

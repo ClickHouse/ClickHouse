@@ -16,7 +16,10 @@ using IColumnPermutation = PaddedPODArray<size_t>;
 size_t estimateSortingWorkspace(size_t rows);
 
 /// Sort one block by `description`. If limit != 0, then the partial sort of the first `limit` rows is produced.
-void sortBlock(Block & block, const SortDescription & description, UInt64 limit = 0, IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable);
+/// with_ties also keeps the rows equal to the last of the first limit rows
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit = 0,
+    IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable, bool with_ties = false);
 
 /// Same as `sortBlock` without a limit and with an unstable sort, using up to `max_threads` threads for a large block.
 /// With `use_concurrency_control` every thread but the calling one starts only on a granted CPU slot.
