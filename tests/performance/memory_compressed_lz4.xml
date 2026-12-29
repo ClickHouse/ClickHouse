@@ -1,0 +1,43 @@
+<test>
+    <create_query>CREATE TABLE mem_lz4_str (s String) ENGINE = Memory SETTINGS compress = 1</create_query>
+    <create_query>CREATE TABLE mem_lz4_num (u64 UInt64, u8 UInt8, d Decimal64(2)) ENGINE = Memory SETTINGS compress = 1</create_query>
+    <create_query>CREATE TABLE mem_lz4_source (s String, u64 UInt64, u8 UInt8, d Decimal64(2)) ENGINE = Memory SETTINGS compress = 0</create_query>
+    <create_query>CREATE TABLE mem_lz4_sink (s String, u64 UInt64, u8 UInt8, d Decimal64(2)) ENGINE = Memory SETTINGS compress = 1, max_rows_to_keep = 5000000</create_query>
+
+    <fill_query>
+        INSERT INTO mem_lz4_str
+        SELECT concat('https://www.example.com/', toString(number % 100000), '/catalog/item?id=', toString(intHash32(number) % 1000000))
+        FROM numbers_mt(10000000)
+        SETTINGS max_insert_threads = 8
+    </fill_query>
+    <fill_query>
+        INSERT INTO mem_lz4_num
+        SELECT intHash64(number) % 1000000, number % 100, toDecimal64(intHash32(number) % 100000, 2)
+        FROM numbers_mt(50000000)
+        SETTINGS max_insert_threads = 8
+    </fill_query>
+    <fill_query>
+        INSERT INTO mem_lz4_source
+        SELECT
+            concat('https://www.example.com/', toString(number % 100000), '/catalog/item?id=', toString(intHash32(number) % 1000000)),
+            intHash64(number) % 1000000,
+            number % 100,
+            toDecimal64(intHash32(number) % 100000, 2)
+        FROM numbers_mt(5000000)
+        SETTINGS max_insert_threads = 8
+    </fill_query>
+
+    <!-- Each query decompresses whole columns. -->
+    <query>SELECT sum(cityHash64(s)) FROM mem_lz4_str SETTINGS max_threads = 1</query>
+    <query>SELECT max(u64) FROM mem_lz4_num SETTINGS max_threads = 1</query>
+    <query>SELECT sum(d) FROM mem_lz4_num SETTINGS max_threads = 1</query>
+    <query>SELECT sum(u8), max(u64), sum(d) FROM mem_lz4_num SETTINGS max_threads = 1</query>
+
+    <!-- Compresses every inserted block. -->
+    <query>INSERT INTO mem_lz4_sink SELECT * FROM mem_lz4_source SETTINGS max_threads = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS mem_lz4_str</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mem_lz4_num</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mem_lz4_source</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mem_lz4_sink</drop_query>
+</test>
