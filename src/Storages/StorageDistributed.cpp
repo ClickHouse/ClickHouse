@@ -746,7 +746,8 @@ StorageDistributed::StorageDistributed(
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
 
-        if (is_fresh_definition)
+        /// Not for a `RESTORE`, so that a backup of a table on such a disk stays restorable.
+        if (is_fresh_definition && mode != LoadingStrictnessLevel::RESTORE)
         {
             for (const DiskPtr & disk : data_volume->getDisks())
             {

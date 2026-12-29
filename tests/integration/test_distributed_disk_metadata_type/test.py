@@ -77,6 +77,11 @@ def test_existing_table():
         node.query(f"SYSTEM FLUSH DISTRIBUTED {table}")
         assert node.query("SELECT x FROM t ORDER BY x") == "0\n1\n"
 
+        # A backup of such a table can be restored.
+        node.query(
+            f"BACKUP TABLE {table} TO Memory('b'); DROP TABLE {table} SYNC; RESTORE TABLE {table} FROM Memory('b')"
+        )
+
         node.query(f"DROP TABLE {table} SYNC")
         node.query("DROP TABLE t SYNC")
     finally:
