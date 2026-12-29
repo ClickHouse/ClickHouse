@@ -47,7 +47,6 @@ c_get_nonce
 c_get_user_entropy
 c_get_user_nonce
 chacha20_poly1305
-com_err_initialize__once
 __cxa_terminate_handler
 default_method
 default_packet_handlers
@@ -91,7 +90,6 @@ grpc_posix_pollset_set_vtable
 grpc_posix_pollset_vtable
 grpc_posix_tcp_client_vtable
 grpc_posix_tcp_server_vtable
-gssint_mechglue_init__once
 hs_database_alloc
 hs_database_free
 hs_misc_alloc
@@ -105,9 +103,6 @@ je_malloc_message
 jsonEachModule
 k5_authind_ad_client_ftable
 k5_mspac_ad_client_ftable
-k5_secure_getenv_init__once
-krb5int_lib_init__once
-krb5int_thread_support_init__once
 krb5_mechanism
 ldap_int_tls_impl
 libdeflate_free_func
@@ -125,7 +120,6 @@ PQauthDataHook
 PrintRegUsage
 prof_backtrace_hook.0
 prof_dump_hook.0
-profile_library_initializer__once
 prof_sample_free_hook.0
 prof_sample_hook.0
 prof_sample_te_handler
@@ -156,9 +150,6 @@ ssh_threads_pthread
 s_signable_http_request_vtable
 standard_methods
 stats_interval_te_handler
-__stderr_FILE
-__stdin_FILE
-__stdout_FILE
 s_vtable
 sz_dispatch_table
 tcache_gc_te_handler

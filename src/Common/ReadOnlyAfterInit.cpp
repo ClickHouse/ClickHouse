@@ -211,14 +211,17 @@ struct ReadOnlyAfterInitMonitor::Impl
         std::unique_lock lock(mutex);
         while (!stop_event.wait_for(lock, interval, [this] { return stop; }))
         {
-            const size_t writes = num_writes.load(std::memory_order_relaxed);
-            if (writes == num_handled_writes)
-                continue;
-            num_handled_writes = writes;
-
             try
             {
-                protect(PROT_READ);
+                const size_t writes = num_writes.load(std::memory_order_relaxed);
+                if (writes != num_handled_writes)
+                {
+                    num_handled_writes = writes;
+                    protect(PROT_READ);
+                }
+
+                /// Also when there are no new writes: the handler publishes a record after it has counted
+                /// the write, so the record of the last write can appear later than its count.
                 report();
             }
             catch (...)
@@ -230,7 +233,6 @@ struct ReadOnlyAfterInitMonitor::Impl
 
     void report()
     {
-        LoggerPtr log = getLogger("ReadOnlyAfterInit");
         const size_t recorded = std::min(num_events.load(std::memory_order_relaxed), max_events);
 
         for (; num_reported_events < recorded; ++num_reported_events)
@@ -272,6 +274,7 @@ struct ReadOnlyAfterInitMonitor::Impl
         }
     }
 
+    LoggerPtr log = getLogger("ReadOnlyAfterInit");
     size_t num_reported_events = 0;
     size_t num_handled_writes = 0;
     SetWithMemoryTracking<String> reported_variables;

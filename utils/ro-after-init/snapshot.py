@@ -17,8 +17,9 @@ args = parser.parse_args()
 image = Image(args.binary)
 segment_offset, segment_address = image.data_segment()
 
-# The image base, from the mapping of the writable segment that holds `.data`. The first mapping of the file
-# is not reliable: the server also maps the whole file to read the symbols.
+# The image base, from the mapping of the segment that holds `.data`. The first mapping of the file
+# is not reliable: the server also maps the whole file to read the symbols. The start of the segment
+# is read-only if the server has already made its variables read-only after startup.
 base = None
 binary_path = os.path.realpath(args.binary)
 with open(f"/proc/{args.pid}/maps", encoding="utf-8") as maps:
@@ -27,13 +28,12 @@ with open(f"/proc/{args.pid}/maps", encoding="utf-8") as maps:
         if (
             len(fields) >= 6
             and fields[5] == binary_path
-            and fields[1].startswith("rw")
             and int(fields[2], 16) == segment_offset & ~0xFFF
         ):
             base = int(fields[0].split("-")[0], 16) - (segment_address & ~0xFFF)
             break
 if base is None:
-    raise RuntimeError(f"the writable mapping of {binary_path} is not found in process {args.pid}")
+    raise RuntimeError(f"the mapping of `.data` of {binary_path} is not found in process {args.pid}")
 
 with open(f"/proc/{args.pid}/mem", "rb", buffering=0) as memory, open(args.output, "wb") as output:
     for start, size, _ in image.parts:
