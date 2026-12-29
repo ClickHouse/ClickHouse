@@ -350,7 +350,6 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// `Aggregator::convertOneBucketToChunkTopK`, so the top-K threshold merge and the bucket-local
     /// Top-K conversion set by the first optimization pass would be silent no-ops there. Drop them,
     /// so that the plan does not claim an optimization the pipeline does not perform.
-    params.threshold_top_k.reset();
     disableBucketTopK();
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
@@ -1222,6 +1221,9 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
     if (top_k.usesResult())
         settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << '\n';
 
+    if (const auto & having = top_k.getHavingBound())
+        settings.out << prefix << "Top-K HAVING bound: " << (having->strict ? "exclusive" : "inclusive") << '\n';
+
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
                      << params.having_prefilter_threshold << '\n';
@@ -1249,6 +1251,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Bucket Top-K", describe_top_k());
     if (top_k.usesResult())
         map.add("Bucket Top-K By Result", describe_top_k());
+    if (const auto & having = top_k.getHavingBound())
+        map.add("Top-K HAVING Bound", having->strict ? "exclusive" : "inclusive");
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
         auto having_prefilter_map = std::make_unique<JSONBuilder::JSONMap>();

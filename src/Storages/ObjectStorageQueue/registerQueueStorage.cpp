@@ -105,7 +105,14 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
-    StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args.engine_args,
+        args.getLocalContext(),
+        false,
+        &args.table_id,
+        args.mode,
+        args.is_restore_from_backup);
 #if USE_AWS_S3
     /// Every upload made while versioning is suspended is the version `null`, so it pins no generation.
     if constexpr (std::is_same_v<Configuration, StorageS3Configuration>)
