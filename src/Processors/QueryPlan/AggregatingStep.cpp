@@ -446,7 +446,7 @@ StepAnalyzer AggregatingStep::makeAnalyzer() const
     return analyzer;
 }
 
-const SortDescription & AggregatingStep::getSortDescription() const
+SortDescription AggregatingStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed())
         return group_by_sort_description;
@@ -1220,10 +1220,11 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
     const auto & top_k = params.bucket_top_k;
     const auto * order = top_k.getDirection() > 0 ? " ascending" : " descending";
+    const auto * ties = top_k.keepsTies() ? ", keeps ties" : "";
     if (top_k.hasRank())
-        settings.out << prefix << "Bucket top-K: " << top_k.getLimit() << order << '\n';
+        settings.out << prefix << "Bucket top-K: " << top_k.getLimit() << order << ties << '\n';
     if (top_k.usesResult())
-        settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << '\n';
+        settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << ties << '\n';
 
     if (const auto & having = top_k.getHavingBound())
         settings.out << prefix << "Top-K HAVING bound: " << (having->strict ? "exclusive" : "inclusive") << '\n';
@@ -1249,6 +1250,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         auto description = std::make_unique<JSONBuilder::JSONMap>();
         description->add("Limit", top_k.getLimit());
         description->add("Ascending", top_k.getDirection() > 0);
+        if (top_k.keepsTies())
+            description->add("Keeps Ties", true);
         return description;
     };
     if (top_k.hasRank())
@@ -1932,7 +1935,7 @@ Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per
 {
     /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
     const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
-    if (!final || !can_have_buckets)
+    if (!final || !can_have_buckets || params.bucket_top_k.keepsTies())
         return groups;
 
     /// Each thread has its own hash table. In the worst case, no group is in two of them.

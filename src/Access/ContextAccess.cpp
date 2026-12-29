@@ -470,17 +470,22 @@ void ContextAccess::setUser(const UserPtr & user_) const
         current_roles_with_admin_option.insert(current_roles_with_admin_option.end(), new_granted_with_admin_option.begin(), new_granted_with_admin_option.end());
     }
 
-    subscription_for_roles_changes.reset();
-    enabled_roles = access_control->getEnabledRoles(current_roles, current_roles_with_admin_option);
-    subscription_for_roles_changes = enabled_roles->subscribeForChanges([weak_ptr = weak_from_this()](const std::shared_ptr<const EnabledRolesInfo> & roles_info_)
+    auto new_enabled_roles = access_control->getEnabledRoles(current_roles, current_roles_with_admin_option);
+    if (new_enabled_roles != enabled_roles)
     {
-        auto ptr = weak_ptr.lock();
-        if (!ptr)
-            return;
-        std::lock_guard lock{ptr->mutex};
-        ptr->setRolesInfo(roles_info_);
-    });
+        subscription_for_roles_changes = new_enabled_roles->subscribeForChanges(
+            [weak_ptr = weak_from_this()](const std::shared_ptr<const EnabledRolesInfo> & roles_info_)
+            {
+                auto ptr = weak_ptr.lock();
+                if (!ptr)
+                    return;
+                std::lock_guard lock{ptr->mutex};
+                ptr->setRolesInfo(roles_info_);
+            });
+        enabled_roles = std::move(new_enabled_roles);
+    }
 
+    /// The user's direct grants and settings can change even when the enabled roles stay the same.
     setRolesInfo(enabled_roles->getRolesInfo());
 
     if (params.initial_user_id)
