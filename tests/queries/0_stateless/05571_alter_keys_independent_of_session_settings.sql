@@ -168,6 +168,24 @@ SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection' AND active GROUP BY name;
 DROP TABLE t_scalar_subquery_projection;
 
+SELECT '-- Projection sorting key with a scalar subquery that reads a table, reload after the ALTER';
+DROP TABLE IF EXISTS t_scalar_from_table_projection;
+DROP TABLE IF EXISTS t_scalar_source;
+CREATE TABLE t_scalar_source (s String) ENGINE = MergeTree ORDER BY s;
+INSERT INTO t_scalar_source VALUES ('abc');
+CREATE TABLE t_scalar_from_table_projection (y UInt64, PROJECTION p (SELECT y ORDER BY y % (SELECT locate('b', s) + 3 FROM t_scalar_source)))
+ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1;
+ALTER TABLE t_scalar_from_table_projection COMMENT COLUMN y 'c' SETTINGS function_locate_has_mysql_compatible_argument_order = 0;
+INSERT INTO t_scalar_from_table_projection VALUES (1), (2), (3), (4), (5);
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_from_table_projection';
+DETACH TABLE t_scalar_from_table_projection;
+ATTACH TABLE t_scalar_from_table_projection;
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_from_table_projection';
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_scalar_from_table_projection, p)
+ORDER BY y % (SELECT locate('b', s) + 3 FROM t_scalar_source) LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
+DROP TABLE t_scalar_from_table_projection;
+DROP TABLE t_scalar_source;
+
 SELECT '-- Projection sorting key on an if with constant strings, merge after the ALTER';
 DROP TABLE IF EXISTS t_lc_projection;
 -- optimize_if_transform_const_strings_to_lowcardinality makes an if with constant string branches LowCardinality.

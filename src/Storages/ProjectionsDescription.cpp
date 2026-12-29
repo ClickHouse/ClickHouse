@@ -521,6 +521,12 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// A table reload derives the sorting key with the server settings.
     auto server_key_context = createContextForStoredDefinition(key_context);
     server_key_context->setSettings(query_context->getGlobalContext()->getSettingsCopy());
+    /// The caches of the query can have values of scalar subqueries that were computed with the session settings.
+    if (server_key_context->hasQueryContext())
+    {
+        server_key_context->setQueryContext(server_key_context);
+        server_key_context->clearScalars();
+    }
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();

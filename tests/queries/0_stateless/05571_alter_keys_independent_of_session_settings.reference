@@ -49,6 +49,10 @@ p	3
 ['modulo(y, _CAST(5, \'Nullable(UInt64)\'))']
 1
 p	3
+-- Projection sorting key with a scalar subquery that reads a table, reload after the ALTER
+['modulo(y, _CAST(5, \'Nullable(UInt64)\'))']
+['modulo(y, _CAST(5, \'Nullable(UInt64)\'))']
+5
 -- Projection sorting key on an if with constant strings, merge after the ALTER
 1	old
 2	fresh

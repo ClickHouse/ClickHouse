@@ -1299,6 +1299,7 @@ public:
     Scalars getScalars() const;
     Block getScalar(const String & name) const;
     void addScalar(const String & name, const Block & block);
+    void clearScalars();
     bool hasScalar(const String & name) const;
 
     /// Add a scalar received from the client over the wire (the `Scalar` packet). Unlike `addScalar`,
