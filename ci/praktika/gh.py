@@ -2043,9 +2043,13 @@ class GH:
         repo="",
         verbose=False,
         no_strict=False,
+        assignee="",
     ) -> Optional[str]:
         """
         Create a GitHub issue and return its URL.
+
+        `gh issue create --assignee` creates no issue when the login cannot be assigned, so the
+        assignee is set afterwards, and a failure to set it is not an error.
 
         Returns:
             Issue URL string on success, None on failure
@@ -2080,6 +2084,11 @@ class GH:
             )
             issue_url = Shell.get_output_or_raise(cmd, verbose=verbose)
             assert issue_url, "Failed to create issue"
+            if assignee:
+                cls.do_command_with_retries(
+                    f"gh issue edit {shlex.quote(issue_url)} --add-assignee {shlex.quote(assignee)}",
+                    verbose=verbose,
+                )
             return issue_url
         except Exception:
             if verbose:
@@ -2644,6 +2653,9 @@ if __name__ == "__main__":
         "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
     )
     issue_parser.add_argument(
+        "--assignee", default="", help="Login that gets the issue assigned (best effort)"
+    )
+    issue_parser.add_argument(
         "--related",
         default=None,
         help="URL to add as a `Related:` line unless the body already contains it",
@@ -2749,7 +2761,12 @@ if __name__ == "__main__":
             print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
             sys.exit(1)
         url = GH.create_issue(
-            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+            title=title,
+            body=body,
+            labels=args.labels,
+            repo=args.repo or "",
+            verbose=True,
+            assignee=args.assignee,
         )
         print(url)
         sys.exit(0)
