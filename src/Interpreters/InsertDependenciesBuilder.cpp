@@ -1717,8 +1717,11 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         resolve_context = has_sql_security ? insert_contexts.at(parent) : init_context->getGlobalContext();
 
         /// The setting skips a view whose target was dropped, also when its definer has no right on that name.
-        const bool skip_missing_target = parent != init_table_id && ignore_materialized_views_with_dropped_target_table;
-        if (has_sql_security && !skip_missing_target && !assert_cast<const StorageMaterializedView &>(*storages.at(parent)).hasInnerTable())
+        /// In an external database the right is always checked, because the lookup can fail with the address of its server.
+        const auto & view = assert_cast<const StorageMaterializedView &>(*storages.at(parent));
+        const bool skip_missing_target
+            = parent != init_table_id && ignore_materialized_views_with_dropped_target_table && !view.isTargetInExternalDatabase();
+        if (has_sql_security && !skip_missing_target && !view.hasInnerTable())
             resolve_context->getAccess()->checkAnyAccessToTable(current.database_name, current.table_name, AccessType::INSERT);
     }
 

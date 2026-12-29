@@ -57,6 +57,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/CurrentThread.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -1440,16 +1441,33 @@ bool StorageMaterializedView::canCreateOrDropOtherTables() const
     return refresher && refresher->canCreateOrDropOtherTables();
 }
 
+static ContextPtr getQueryContextOr(ContextPtr context)
+{
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        return query_context;
+    return context;
+}
+
 StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
+    if (isTargetInExternalDatabase())
+        checkTargetIsNotHidden(getQueryContextOr(getContext()), AccessType::SELECT);
     return DatabaseCatalog::instance().getTable(getTargetTableId(), getContext());
 }
 
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
+    if (isTargetInExternalDatabase() && isTargetHidden(getQueryContextOr(getContext())))
+        return nullptr;
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+}
+
+bool StorageMaterializedView::isTargetInExternalDatabase() const
+{
+    const auto database = DatabaseCatalog::instance().tryGetDatabase(getTargetTableId().database_name);
+    return database && database->isExternal();
 }
 
 static bool readsFromOtherTablesOrIsMaterializedView(const IStorage & table)
@@ -1491,6 +1509,19 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
         return false;
     const auto target_id = getTargetTableId();
     return !getContextForTarget(local_context)->getAccess()->isTableVisible(target_id.database_name, target_id.table_name);
+}
+
+void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const
+{
+    if (!isTargetAccessChecked(local_context))
+        return;
+    const auto target_id = getTargetTableId();
+    getContextForTarget(local_context)->getAccess()->checkAnyAccessToTable(target_id.database_name, target_id.table_name, access_if_hidden);
+}
+
+void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
+{
+    checkTargetIsNotHidden(local_context, AccessType::INSERT);
 }
 
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const

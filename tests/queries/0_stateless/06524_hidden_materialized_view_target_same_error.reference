@@ -15,6 +15,10 @@ DESCRIBE TABLE (SELECT x FROM view_%T)
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
 INSERT INTO view_%T SELECT 1
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO view_%T SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO alias_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
 INSERT INTO source_%T SELECT 1
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
 SELECT x FROM refreshable_view_%T
@@ -47,3 +51,21 @@ INSERT INTO source_dropped SELECT 1: (UNKNOWN_TABLE)
 SELECT x FROM view_dropped: (UNKNOWN_TABLE)
 SELECT x FROM merge(currentDatabase(), '^(plain|view_existing)$') ORDER BY x: 1 1 2
 SELECT x FROM merge(currentDatabase(), '^(plain|view_dropped)$') ORDER BY x: (UNKNOWN_TABLE)
+-- The target is in a database on a server that does not answer
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|view)$');)
+plain	1
+x	UInt8					
+view	[]
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO view FORMAT Values)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO alias_source SELECT 1;)
+MATERIALIZED VIEW targets existing table hidden.t. Execute the statement directly on it. (INCORRECT_QUERY)
+(query: OPTIMIZE TABLE view;)

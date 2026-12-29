@@ -113,8 +113,13 @@ public:
 
     bool canCreateOrDropOtherTables() const;
 
+    /// The lookup in an external database (e.g. `Remote`) can fail with the address of its server. So for a target
+    /// on which the definer has no right, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
+    bool isTargetInExternalDatabase() const;
+
+    void checkInsertIsAllowed(ContextPtr local_context) const override;
 
     void checkAccessToReadSources(const ContextPtr & local_context) const override;
     /// False if the target does not exist.
@@ -197,6 +202,7 @@ private:
     bool isTargetAccessChecked(const ContextPtr & local_context) const;
     /// The user as whom `read` reads the target has no right on its name.
     bool isTargetHidden(const ContextPtr & local_context) const;
+    void checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const;
 
     /// The context that `read` uses for the target.
     ContextPtr getContextForTarget(const ContextPtr & local_context) const;
