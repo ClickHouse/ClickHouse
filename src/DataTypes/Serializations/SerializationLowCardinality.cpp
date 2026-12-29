@@ -649,10 +649,14 @@ namespace
         {
             if (state.dictionary_written || dictionary_size >= settings.low_cardinality_max_dictionary_size)
                 state.raised_dictionary_size = RaisedDictionarySize::Raised;
-            else if (++state.complete_granules == raised_dictionary_probe_granules)
+            else
             {
-                chassert(dictionary_size < settings.low_cardinality_max_dictionary_size);
-                state.raised_dictionary_size = RaisedDictionarySize::Configured;
+                ++state.complete_granules;
+                if (state.complete_granules == raised_dictionary_probe_granules)
+                {
+                    chassert(dictionary_size < settings.low_cardinality_max_dictionary_size);
+                    state.raised_dictionary_size = RaisedDictionarySize::Configured;
+                }
             }
         }
         else if (state.raised_dictionary_size == RaisedDictionarySize::Raised)
