@@ -1,9 +1,8 @@
 #include <Interpreters/AdaptiveSet/Encoding/RowTags.h>
 
+#include <Common/wyhash.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
-
-#include <wyhash.h>
 
 #include <algorithm>
 
@@ -29,8 +28,8 @@ ALWAYS_INLINE UInt64 mixBytes(const UInt8 * data, size_t size)
     const size_t head = std::min<size_t>(size, 16);
     const UInt64 low_mask = head >= 8 ? ~UInt64(0) : (UInt64(1) << (8 * head)) - 1;
     const UInt64 high_mask = head <= 8 ? 0 : (head == 16 ? ~UInt64(0) : (UInt64(1) << (8 * (head - 8))) - 1);
-    const UInt64 first = _wymix((load(data) & low_mask) ^ _wyp[0], (load(data + 8) & high_mask) ^ _wyp[1]);
-    const UInt64 last = _wymix(load(data + size - 16) ^ _wyp[2], load(data + size - 8) ^ size);
+    const UInt64 first = wyhash_detail::mix((load(data) & low_mask) ^ wyhash_detail::secret[0], (load(data + 8) & high_mask) ^ wyhash_detail::secret[1]);
+    const UInt64 last = wyhash_detail::mix(load(data + size - 16) ^ wyhash_detail::secret[2], load(data + size - 8) ^ size);
     return first ^ (size > 16 ? last : size);
 }
 
@@ -50,13 +49,13 @@ ALWAYS_INLINE void mixIntoTags(const UInt8 * null_map, RowAt && row_at, size_t c
         {
             const size_t row = row_at(i);
             const UInt64 value = value_at(row);
-            hashes[i] = _wymix(hashes[i] ^ (null_map[row] ? null_tag_value : value), _wyp[1]);
+            hashes[i] = wyhash_detail::mix(hashes[i] ^ (null_map[row] ? null_tag_value : value), wyhash_detail::secret[1]);
         }
     }
     else
     {
         for (size_t i = 0; i < count; ++i)
-            hashes[i] = _wymix(hashes[i] ^ value_at(row_at(i)), _wyp[1]);
+            hashes[i] = wyhash_detail::mix(hashes[i] ^ value_at(row_at(i)), wyhash_detail::secret[1]);
     }
 }
 
@@ -97,14 +96,15 @@ void RowTags::mixPart(const Part & part, RowAt row_at, size_t count, UInt64 * __
             mix([&](size_t row) ALWAYS_INLINE
             {
                 const UInt8 * value = data + row * 16;
-                return _wymix(load(value) ^ _wyp[0], load(value + 8) ^ _wyp[2]);
+                return wyhash_detail::mix(load(value) ^ wyhash_detail::secret[0], load(value + 8) ^ wyhash_detail::secret[2]);
             });
             return;
         case 32:
             mix([&](size_t row) ALWAYS_INLINE
             {
                 const UInt8 * value = data + row * 32;
-                return _wymix(_wymix(load(value) ^ _wyp[0], load(value + 8) ^ _wyp[2]) ^ load(value + 16), load(value + 24) ^ _wyp[3]);
+                const UInt64 first = wyhash_detail::mix(load(value) ^ wyhash_detail::secret[0], load(value + 8) ^ wyhash_detail::secret[2]);
+                return wyhash_detail::mix(first ^ load(value + 16), load(value + 24) ^ wyhash_detail::secret[3]);
             });
             return;
         default:

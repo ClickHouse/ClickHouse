@@ -14,10 +14,9 @@
 #include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/thread_local_rng.h>
+#include <Common/wyhash.h>
 #include <base/memcmpSmall.h>
 #include <base/unaligned.h>
-
-#include <wyhash.h>
 
 #include <algorithm>
 #include <bit>
@@ -61,11 +60,11 @@ ALWAYS_INLINE UInt32 longStringTag(const char * data, size_t size, UInt64 seed)
 {
     const auto window = [&](size_t offset, UInt64 secret)
     {
-        return _wymix(unalignedLoad<UInt64>(data + offset) ^ secret, unalignedLoad<UInt64>(data + offset + 8) ^ seed);
+        return wyhash_detail::mix(unalignedLoad<UInt64>(data + offset) ^ secret, unalignedLoad<UInt64>(data + offset + 8) ^ seed);
     };
-    const UInt64 ends = window(0, _wyp[0]) ^ window(size - 16, _wyp[1]);
-    const UInt64 middle = window(size / 2 - 8, _wyp[2]);
-    return static_cast<UInt32>(_wymix(ends ^ size, middle ^ _wyp[3]));
+    const UInt64 ends = window(0, wyhash_detail::secret[0]) ^ window(size - 16, wyhash_detail::secret[1]);
+    const UInt64 middle = window(size / 2 - 8, wyhash_detail::secret[2]);
+    return static_cast<UInt32>(wyhash_detail::mix(ends ^ size, middle ^ wyhash_detail::secret[3]));
 }
 
 /// Turns the `PackedStringKey` `key` of the string at `data` into its prehashed fingerprint. The tag of a
