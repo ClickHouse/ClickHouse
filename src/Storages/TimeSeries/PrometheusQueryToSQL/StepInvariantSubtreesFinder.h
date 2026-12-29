@@ -23,6 +23,10 @@ public:
     /// but not `x[5m] @ 100`. A literal or a range vector is never a root.
     bool isStepInvariantSubtreeRoot(const Node * node) const { return step_invariant_roots.contains(node); }
 
+    /// Whether the tree contains an aggregation that is step-invariant due to its vector argument while its parameter
+    /// is not, e.g. `topk(time() / 3600, vector(1))`, whose parameter is read at the first step of the converted range.
+    bool hasStepInvariantAggregationWithVaryingParameter() const { return has_step_invariant_aggregation_with_varying_parameter; }
+
 private:
     /// Returns whether `node` is step-invariant, and adds the roots below it. Whether `node` itself is a root depends on
     /// its parent.
@@ -32,5 +36,6 @@ private:
     VectorWithMemoryTracking<bool> visitChildren(const Node * node);
 
     UnorderedSetWithMemoryTracking<const Node *> step_invariant_roots;
+    bool has_step_invariant_aggregation_with_varying_parameter = false;
 };
 }
