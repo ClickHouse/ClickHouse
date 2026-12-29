@@ -293,7 +293,6 @@ public:
         view_errors.try_emplace(view_id);
     }
 
-    /// Keeps the first failure to report progress while a view was processed.
     void setProgressException(std::exception_ptr exception)
     {
         std::lock_guard lock(progress_exception_mutex);
