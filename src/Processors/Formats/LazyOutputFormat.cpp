@@ -1,5 +1,4 @@
-#include <Columns/ColumnAggregateFunction.h>
-#include <Columns/ColumnBLOB.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <IO/NullWriteBuffer.h>
 #include <Processors/Formats/LazyOutputFormat.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -12,11 +11,32 @@
 namespace DB
 {
 
+namespace
+{
+
+/// `allocatedBytes` misses the memory of aggregate function states and of the paths and type names in `JSON` and `Dynamic`.
+bool allocatedBytesCountsAllMemory(const Block & header)
+{
+    return std::ranges::none_of(
+        header,
+        [](const ColumnWithTypeAndName & column) { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
+}
+
+/// Gives the CPU slot of the thread back before a wait. Releases `lock` meanwhile, so the condition has to be checked again.
+void parkCPULease(std::unique_lock<std::mutex> & lock, std::optional<CPULeaseParkGuard> & park)
+{
+    lock.unlock();
+    park.emplace();
+    lock.lock();
+}
+
+}
+
 NullWriteBuffer LazyOutputFormat::out;
 
 LazyOutputFormat::LazyOutputFormat(SharedHeader header, bool buffer_small_chunks)
-    : IOutputFormat(std::move(header), out)
-    , queue(buffer_small_chunks ? buffered_chunks : 2, buffer_small_chunks ? buffered_bytes : 0)
+    : IOutputFormat(header, out)
+    , queue(buffer_small_chunks && allocatedBytesCountsAllMemory(*header))
 {
 }
 
@@ -55,43 +75,13 @@ void LazyOutputFormat::setRowsBeforeAggregation(size_t rows_before_aggregation)
     info.setRowsBeforeAggregation(rows_before_aggregation);
 }
 
-namespace
-{
-
-bool hasAggregateFunctionColumn(const IColumn & column)
-{
-    /// A `ColumnBLOB` of a result that is sent to the initiator keeps the column it serialized.
-    if (const auto * blob = typeid_cast<const ColumnBLOB *>(&column))
-        return hasAggregateFunctionColumn(*blob->getWrappedColumn());
-
-    bool found = typeid_cast<const ColumnAggregateFunction *>(&column) != nullptr;
-    column.forEachSubcolumnRecursively([&](const IColumn & subcolumn)
-    {
-        found = found || typeid_cast<const ColumnAggregateFunction *>(&subcolumn) != nullptr;
-    });
-    return found;
-}
-
-/// Gives the CPU slot of the thread back before a wait. Releases `lock` meanwhile, so the condition has to be checked again.
-void parkCPULease(std::unique_lock<std::mutex> & lock, std::optional<CPULeaseParkGuard> & park)
-{
-    lock.unlock();
-    park.emplace();
-    lock.lock();
-}
-
-}
-
 bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
 {
-    /// `allocatedBytes` counts only the columns. The memory owned by aggregate function states is unknown, so a chunk with them
-    /// never counts as small. The row mask of a chunk read from a file can be larger than the rows that passed it.
+    /// The row mask of a chunk read from a file is not a part of its columns, and can be larger than the rows that passed it.
     size_t chunk_bytes = 0;
     if (max_chunks > min_chunks)
     {
-        const bool has_aggregate_states = std::ranges::any_of(
-            chunk.getColumns(), [](const ColumnPtr & column) { return hasAggregateFunctionColumn(*column); });
-        chunk_bytes = has_aggregate_states ? max_bytes + 1 : chunk.allocatedBytes();
+        chunk_bytes = chunk.allocatedBytes();
         if (const auto row_numbers = chunk.getChunkInfos().get<ChunkInfoRowNumbers>(); row_numbers && row_numbers->applied_filter)
             chunk_bytes += row_numbers->applied_filter->allocated_bytes();
     }

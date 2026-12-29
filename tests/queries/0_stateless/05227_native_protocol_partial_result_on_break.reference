@@ -16,7 +16,6 @@ TIMEOUT_EXCEEDED
 1
 -- break: blocks larger than 8 MiB still wait two at a time
 30
--- break: blocks with aggregate function states still wait two at a time
+-- break: blocks with aggregate function states or JSON still wait two at a time
 30
--- break: also inside Dynamic, when the blocks are serialized for the initiator of a distributed query
 30

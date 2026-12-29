@@ -84,7 +84,7 @@ private:
     class ChunkQueue
     {
     public:
-        ChunkQueue(size_t max_chunks_, size_t max_bytes_) : max_chunks(max_chunks_), max_bytes(max_bytes_) {}
+        explicit ChunkQueue(bool buffer_small_chunks) : max_chunks(buffer_small_chunks ? 1024 : min_chunks) {}
 
         /// Waits for room for the chunk. Returns false if the queue is finished.
         bool push(Chunk chunk);
@@ -96,8 +96,8 @@ private:
 
     private:
         static constexpr size_t min_chunks = 2;
+        static constexpr size_t max_bytes = 8 << 20;
         const size_t max_chunks;
-        const size_t max_bytes;
 
         mutable std::mutex mutex;
         std::condition_variable push_condition;
@@ -106,9 +106,6 @@ private:
         size_t bytes = 0;
         bool finished = false;
     };
-
-    static constexpr size_t buffered_chunks = 1024;
-    static constexpr size_t buffered_bytes = 8 << 20;
 
     ChunkQueue queue;
     std::atomic<bool> keep_queued_chunks_on_cancel{false};
