@@ -25,7 +25,7 @@ For more information and documentation see https://clickhouse.com/.
 <!-- docker-official-library:off -->
 <!-- This is not related to the docker official library, remove it before commit to https://github.com/docker-library/docs -->
 -	The tag `head` is built from the latest commit to the default branch.
--	Each tag has optional `-ubuntu` suffix for the image built on top of `ubuntu`, with a shell and the usual tools, which runs the shell script `entrypoint.sh`.
+-	Each tag has optional `-ubuntu` suffix for the image built on top of `ubuntu`, with a shell and the usual tools.
 -	Each tag has optional `-alpine` suffix to reflect that it's built on top of `alpine`.
 <!-- REMOVE UNTIL HERE -->
 <!-- docker-official-library:on -->
@@ -35,6 +35,7 @@ For more information and documentation see https://clickhouse.com/.
 -	The amd64 image requires support for the [x86-64-v3 microarchitecture level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) (AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE). Virtually all x86 CPUs after 2015 support x86-64-v3.
 -	The arm64 image requires support for the [ARMv8.2-A architecture](https://en.wikipedia.org/wiki/AArch64#ARMv8.2-A) and additionally the Load-Acquire RCpc register. The register is optional in version ARMv8.2-A and mandatory in [ARMv8.3-A](https://en.wikipedia.org/wiki/AArch64#ARMv8.3-A). Supported in Graviton >=2, Azure and GCP instances. Examples for unsupported devices are Raspberry Pi 4 (ARMv8.0-A) and Jetson AGX Xavier/Orin (ARMv8.2-A).
 -	Since the ClickHouse 24.11 Ubuntu images started using `ubuntu:22.04` as their base image. It requires docker version >= `20.10.10` containing [patch](https://github.com/moby/moby/commit/977283509f75303bc6612665a04abf76ff1d2468). As a workaround you could use `docker run --security-opt seccomp=unconfined` instead, however that has security implications.
+-	Since ClickHouse 27.1, the entrypoint of the Ubuntu and Alpine images is `clickhouse docker-init`, built into the binary, instead of the shell script `/entrypoint.sh`, which is no longer in the images. If you call the script yourself, call `clickhouse docker-init` with the same arguments instead. Non-executable `*.sh` init scripts are run as separate processes instead of being sourced, see [How to extend this image](#how-to-extend-this-image).
 
 ## How to use this image
 
@@ -166,6 +167,8 @@ ClickHouse configuration is represented with a file "config.xml" ([documentation
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 -v /path/to/your/config.xml:/etc/clickhouse-server/config.xml clickhouse/clickhouse-server
 ```
 
+The entrypoint reads the configuration file to prepare the directories and the users, and passes it to the server with `--config-file`. To use a file at another path, set the `CLICKHOUSE_CONFIG` environment variable, or override it in the server arguments after `--` (`docker run clickhouse/clickhouse-server -- --config-file=/path/in/the/container.xml`): the entrypoint reads the arguments the same way the server does. The option itself cannot be given a second time, also in its short form `-C`: the server refuses it.
+
 ### Start server as custom user
 
 ```bash
@@ -212,13 +215,14 @@ The server accepts connections from other hosts only if the access is protected:
 -	If a mounted configuration file sets the password of the `default` user or removes the user, the server listens on all interfaces. If the `default` user has no password with your configuration files merged, that is, if the server would let it in with an empty password (`no_password`, an empty `password` or the hash of an empty password, also as one of several `auth_methods`: any of them lets the user in), the server listens only on the loopback interface, even if `CLICKHOUSE_PASSWORD` is set: a mounted file can define `default` again, after the user created from the environment variables. The same applies to the user from `CLICKHOUSE_USER`. A user that also needs a one-time password (`time_based_one_time_password`) is protected.
 -	With `CLICKHOUSE_SKIP_USER_SETUP=1`, you manage the users yourself: the server listens on all interfaces, and it is up to you to make sure that no user can connect from other hosts without a password.
 
-The wildcard addresses are in `/etc/clickhouse-server/config.d/docker_related_config.xml`, and the entrypoint of the image enables them. A `listen_host` in your own configuration files is used as is, with or without a password. If the server is started without the setup of the entrypoint, it listens only on the loopback interface unless your configuration specifies `listen_host`. This is the case with another entrypoint (for example, a custom `command` in Kubernetes), and with a command that runs `clickhouse-server` itself instead of passing the server arguments that start with `--`.
+The wildcard addresses are in `/etc/clickhouse-server/config.d/docker_related_config.xml`, and the entrypoint of the image enables them. A `listen_host` in your own configuration files is used as is, with or without a password. If the server is started without the setup of the entrypoint, it listens only on the loopback interface unless your configuration specifies `listen_host`. This is the case with another entrypoint (for example, a custom `command` in Kubernetes), and with a command that runs `clickhouse-server` itself instead of passing only the server arguments, which start with `-`.
 
-The entrypoint checks the users in the configuration that the server loads. In images that use `entrypoint.sh`, it does not read the server arguments: if they select another configuration file or other users files (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), or if the configuration has several users files, the users cannot be checked, and the server listens only on the loopback interface. Select another configuration file with the `CLICKHOUSE_CONFIG` environment variable instead, or set `CLICKHOUSE_SKIP_USER_SETUP=1` if your configuration protects the users. Only the `default` user and the user from `CLICKHOUSE_USER` are checked, in the configuration files: other users, and users defined elsewhere (users created with SQL), are yours to protect. The entrypoint reads the configuration files as the server does, with the encrypted elements (`encrypted_by`) decrypted, but without ZooKeeper. If it cannot read the authentication of a user that it checks, for example, a password hash or an encryption key included from ZooKeeper with `from_zk`, the server listens only on the loopback interface: set `CLICKHOUSE_SKIP_USER_SETUP=1` in this case.
+The entrypoint checks the users in the configuration that the server loads, also when the server arguments select another configuration file or another users file (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`). If the configuration has several users files, the container does not start, because the user setup can manage only one of them: set `CLICKHOUSE_SKIP_USER_SETUP=1` if your configuration protects the users. Only the `default` user and the user from `CLICKHOUSE_USER` are checked, in the configuration files: other users, and users defined elsewhere (users created with SQL), are yours to protect. The entrypoint reads the configuration files as the server does, with the encrypted elements (`encrypted_by`) decrypted, but without ZooKeeper. If it cannot read the authentication of a user that it checks, for example, a password hash or an encryption key included from ZooKeeper with `from_zk`, the server listens only on the loopback interface: set `CLICKHOUSE_SKIP_USER_SETUP=1` in this case.
 
 ## How to extend this image
 
-When initializing a new data directory, the entrypoint runs `*.sql` and `*.sql.gz` files in `/docker-entrypoint-initdb.d` using `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`. These files work in every image.
+To perform additional initialization in an image derived from this one, add one or more `*.sql`, `*.sql.gz`, or `*.sh` scripts under `/docker-entrypoint-initdb.d`. After the entrypoint calls `initdb`, it will run any `*.sql` and `*.sql.gz` files and any `*.sh` scripts found in that directory to do further initialization before starting the service. They run in the order of their names, compared byte by byte: digits go before uppercase letters, uppercase letters before lowercase ones, and punctuation is not ignored. Use a numeric prefix (`01-`, `02-`) if the order matters. An executable `*.sh` script is run directly, and a non-executable one is run by `bash -e -o pipefail` (by `sh -e -o pipefail` if the image has no `bash`), so it stops at the first failed command. Every script is a process of its own: the scripts are not sourced, and the variables that one of them sets are not available to the next ones. If a script fails, the container stops with an error, rather than starting without the initialization. Hidden files (the names that start with a dot) are skipped.  
+Also, you can provide environment variables `CLICKHOUSE_USER` & `CLICKHOUSE_PASSWORD` that will be used for clickhouse-client during initialization. The `*.sh` scripts get them as well, with `default` as the user if it is not set, and with the password from `CLICKHOUSE_PASSWORD_FILE` if it is set there, so `clickhouse-client` in a script connects as this user.
 
 For example, to create a database and a table, add `/docker-entrypoint-initdb.d/init-db.sql` with the following contents.
 
@@ -227,7 +231,7 @@ CREATE DATABASE docker;
 CREATE TABLE docker.docker (x Int32) ENGINE = Log;
 ```
 
-For `*.sh` scripts, supply a shell as described in [Image without a shell](#image-without-a-shell) or use an image that includes one. Images with `entrypoint.sh` run executable scripts directly and source non-executable scripts.
+In the image without a shell, the `*.sh` scripts need a shell that you supply, as described in [Image without a shell](#image-without-a-shell).
 
 ## Kubernetes
 
@@ -237,9 +241,9 @@ To run ClickHouse on Kubernetes, use the official [ClickHouse Operator](https://
 
 The `FROM scratch` image contains the statically linked `clickhouse` binary, its configuration, CA certificates and a few system files such as `/etc/passwd`. It has no shell, package manager, shared C library or coreutils.
 
-The entrypoint is built into the binary as `clickhouse docker-init`. It prepares the directories, creates the user from `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`, creates `CLICKHOUSE_DB` and runs scripts from `/docker-entrypoint-initdb.d`.
+The logic of the entrypoint (preparing the directories, creating the user from `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`, creating `CLICKHOUSE_DB`, running the scripts from `/docker-entrypoint-initdb.d`) is built into the binary as `clickhouse docker-init`, so it needs no shell. It is the entrypoint of the images with the `-ubuntu` and `-alpine` suffixes as well, configured with the same environment variables. The differences from these images:
 
--	For executable `*.sh` scripts, mount the interpreter named in the first line of the script. For non-executable scripts, the entrypoint runs `sh -e -o pipefail`. If the required shell is missing, initialization fails and the container stops.
+-	The `*.sql` and `*.sql.gz` init scripts work as usual. For executable `*.sh` scripts, mount the interpreter named in the first line of the script. For non-executable scripts, the entrypoint runs `sh -e -o pipefail`, because the image has no `bash`. If the required shell is missing, initialization fails and the container stops, rather than starting without the initialization.
 -	`docker run clickhouse/clickhouse-server <command>` and `docker exec` can run only the ClickHouse tools, such as `clickhouse-client` or `clickhouse-local`.
 
 When you need a shell, for example for troubleshooting, mount one into the container. It has to be statically linked, such as `busybox` from the `busybox-static` package of Debian and Ubuntu:

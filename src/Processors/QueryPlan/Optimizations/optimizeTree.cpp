@@ -454,7 +454,6 @@ void optimizeTreeSecondPass(
         [&](auto & frame_node)
         {
             optimizeJoinLogical(frame_node, nodes, join_optimization_settings);
-            optimizeJoinLegacy(frame_node, nodes, join_optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, join_optimization_settings);
             markJoinInputsSortedByKey(frame_node);
         },
@@ -1037,7 +1036,7 @@ void optimizeTreeSecondPass(
                         [&](QueryPlan::Node &)
                         {
                             if (optimization_settings.optimize_lazy_final)
-                                optimizeLazyFinal(sub_stack, query_plan, nodes, optimization_settings);
+                                optimizeLazyFinal(sub_stack, query_plan, optimization_settings);
                         });
 
                     stack.pop_back();
@@ -1055,7 +1054,7 @@ void optimizeTreeSecondPass(
             }
 
             if (optimization_settings.optimize_lazy_final)
-                optimizeLazyFinal(stack, query_plan, nodes, optimization_settings);
+                optimizeLazyFinal(stack, query_plan, optimization_settings);
 
             stack.pop_back();
         }
