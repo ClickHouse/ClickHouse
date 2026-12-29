@@ -3590,15 +3590,21 @@ def keeper_faults():
         wait_catalog_ready()
 
 
-def count_lost_keeper_requests():
-    return int(node.query("SELECT sum(value) FROM system.events WHERE event = 'ZooKeeperHardwareExceptions'"))
+# How many lost writes the server found applied, and how many not applied, when it read the state back.
+def count_lost_writes():
+    log = node.grep_in_log("Outcome of a lost Keeper transaction")
+    return log.count(": Applied"), log.count(": NotApplied")
+
+
+def lost_writes_of_both_kinds(before):
+    return all(now > then for now, then in zip(count_lost_writes(), before))
 
 
 def test_lost_keeper_session(started_cluster):
-    lost_requests = count_lost_keeper_requests()
+    lost_writes = count_lost_writes()
 
     with keeper_faults():
-        for _ in range(12):
+        for _ in range(100):
             ns = f"faults_{uuid.uuid4().hex[:8]}"
             create_namespace([ns], properties={"owner": "alice", "env": "dev"})
             response = update_namespace_properties([ns], updates={"owner": "bob"}, removals=["env", "absent"])
@@ -3641,15 +3647,18 @@ def test_lost_keeper_session(started_cluster):
             catalog_request("GET", tables_url(ns, "a"), expected_code=404)
             catalog_request("GET", f"/v1/my_warehouse/namespaces/{ns}", expected_code=404)
 
-    assert count_lost_keeper_requests() > lost_requests
+            if lost_writes_of_both_kinds(lost_writes):
+                break
+        else:
+            raise AssertionError("No write was lost before Keeper applied it, or none after")
 
 
 def test_lost_keeper_session_concurrent_commits(started_cluster):
     ns = f"faults_commits_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
     create_table(ns, "events")
-    commits_per_thread = 20
-    lost_requests = count_lost_keeper_requests()
+    commits_per_thread = 10
+    lost_writes = count_lost_writes()
 
     def commit_snapshots(thread):
         responses = {}
@@ -3667,9 +3676,14 @@ def test_lost_keeper_session_concurrent_commits(started_cluster):
             )
         return responses
 
-    with keeper_faults():
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(commit_snapshots, range(4)))
+    results = []
+    with keeper_faults(), ThreadPoolExecutor(max_workers=4) as executor:
+        for batch in range(40):
+            results += executor.map(commit_snapshots, range(batch * 4, batch * 4 + 4))
+            if lost_writes_of_both_kinds(lost_writes):
+                break
+        else:
+            raise AssertionError("No commit was lost before Keeper applied it, or none after")
 
     # Each answer must be true. Only an unknown outcome may be either.
     committed = {snapshot["snapshot-id"] for snapshot in load_table(ns, "events")["metadata"]["snapshots"]}
@@ -3686,4 +3700,3 @@ def test_lost_keeper_session_concurrent_commits(started_cluster):
                 assert response.status_code == 500, response.text
                 assert_error_shape(response, "CommitStateUnknownException")
     assert applied > 0
-    assert count_lost_keeper_requests() > lost_requests

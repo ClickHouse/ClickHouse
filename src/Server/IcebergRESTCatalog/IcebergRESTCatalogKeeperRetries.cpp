@@ -3,6 +3,8 @@
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/logger_useful.h>
+#include <base/EnumReflection.h>
 
 namespace DB
 {
@@ -46,6 +48,7 @@ Coordination::Error IcebergRESTCatalogKeeperRetries::tryMulti(
     const auto lost_write_applied = [&](const zkutil::ZooKeeperPtr & zookeeper)
     {
         const auto state = read_back(zookeeper);
+        LOG_INFO(log, "Outcome of a lost Keeper transaction: {}", state);
         if (state == LostWrite::Unclear)
             give_up();
         return state == LostWrite::Applied;
