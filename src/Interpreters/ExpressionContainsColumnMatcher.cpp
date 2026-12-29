@@ -28,6 +28,21 @@ bool isColumnMatcher(const IAST & ast)
         || ast.as<ASTColumnsListMatcher>() || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>();
 }
 
+/// Whether the analyzer removes `*` from the arguments of `function`: `count` and `countState`, also with
+/// combinators that keep the argument types, so `count(*)` names no column.
+bool removesAsterisk(const ASTFunction & function)
+{
+    String name = function.name;
+    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
+    {
+        if (combinator->transformsArgumentTypes())
+            return false;
+        name.resize(name.size() - combinator->getName().size());
+    }
+    const auto lowercase = Poco::toLower(name);
+    return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
+}
+
 /// The names that a call can resolve to as a lambda, as `QueryExpressionsAliasVisitor` binds them: the alias of a lambda
 /// or of a short identifier, and a lambda parameter.
 void collectLambdaNames(const IAST & ast, UnorderedSetWithMemoryTracking<String> & names)
@@ -64,7 +79,8 @@ const IAST * findColumnMatcherInExpressionImpl(
         return &ast;
 
     const IAST * arguments_with_removed_asterisk = nullptr;
-    if (const auto * function = ast.as<ASTFunction>())
+    const auto * function = ast.as<ASTFunction>();
+    if (function && canBeUserDefinedSQLFunctionCall(*function))
     {
         /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
         auto udf_body = isFunctionComposition(*function) ? ASTPtr{} : UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
@@ -73,12 +89,12 @@ const IAST * findColumnMatcherInExpressionImpl(
             if (const auto * matcher = findColumnMatcherInExpressionImpl(*udf_body, lambda_names, visited_udfs))
                 return matcher;
         }
-
-        if (lambda_names && function->arguments
-            && std::ranges::any_of(function->arguments->children, [](const ASTPtr & argument) { return argument->as<ASTAsterisk>(); })
-            && removesAsterisk(*function) && !lambda_names->contains(function->name))
-            arguments_with_removed_asterisk = function->arguments.get();
     }
+
+    if (lambda_names && function && function->arguments
+        && std::ranges::any_of(function->arguments->children, [](const ASTPtr & argument) { return argument->as<ASTAsterisk>(); })
+        && removesAsterisk(*function) && !lambda_names->contains(function->name))
+        arguments_with_removed_asterisk = function->arguments.get();
 
     for (const auto & child : ast.children)
     {
@@ -102,19 +118,6 @@ const IAST * findColumnMatcherInExpressionImpl(
     return nullptr;
 }
 
-}
-
-bool removesAsterisk(const ASTFunction & function)
-{
-    String name = function.name;
-    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
-    {
-        if (combinator->transformsArgumentTypes())
-            return false;
-        name.resize(name.size() - combinator->getName().size());
-    }
-    const auto lowercase = Poco::toLower(name);
-    return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
 }
 
 const IAST * findColumnMatcherInExpression(const IAST & ast)
