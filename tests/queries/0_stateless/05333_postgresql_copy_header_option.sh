@@ -109,6 +109,9 @@ query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER on)")
 query("COPY copy_header TO STDOUT WITH (HEADER csv)")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER DELIMITER ',')")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false)")
+# A second HEADER is invalid even when the first explicitly disables it.
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, HEADER false)")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false, HEADER true)")
 # A comma ends a bare `HEADER` but cannot supply a required value.
 query("COPY copy_header TO STDOUT WITH (DELIMITER, FORMAT csv)")
 query("COPY copy_header TO STDOUT WITH (HEADER, FORMAT csv)")

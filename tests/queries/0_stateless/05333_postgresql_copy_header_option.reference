@@ -21,6 +21,10 @@ error: PostgreSQL COPY with an option with a missing or unexpected value is not 
 --- COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false)
 data: '"x",1\n'
 COPY 1
+--- COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, HEADER false)
+error: PostgreSQL COPY with malformed option syntax is not supported
+--- COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false, HEADER true)
+error: PostgreSQL COPY with malformed option syntax is not supported
 --- COPY copy_header TO STDOUT WITH (DELIMITER, FORMAT csv)
 error: PostgreSQL COPY with an option with a missing or unexpected value is not supported
 --- COPY copy_header TO STDOUT WITH (HEADER, FORMAT csv)

@@ -292,6 +292,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     std::optional<String> delimiter_value;
     std::optional<String> null_value;
     std::optional<String> quote_value;
+    bool header_seen = false;
     bool header_requested = false;
     bool stray_literal = false;
     String unknown_option;
@@ -368,8 +369,17 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
                 pending = PendingOption::Quote;
             else if (lower == "header")
             {
-                header_requested = true;
-                pending = PendingOption::Header;
+                if (header_seen)
+                {
+                    malformed = true;
+                    pending = PendingOption::None;
+                }
+                else
+                {
+                    header_seen = true;
+                    header_requested = true;
+                    pending = PendingOption::Header;
+                }
             }
             else if (lower == "true" || lower == "on" || lower == "false" || lower == "off")
             {
