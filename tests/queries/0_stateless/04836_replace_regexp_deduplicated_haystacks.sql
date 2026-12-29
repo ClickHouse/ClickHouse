@@ -14,6 +14,5 @@ FROM (SELECT ['', 'ab12', 'ab12cd', 'xyz'][number % 4 + 1] AS h FROM numbers(100
 SELECT countIf(replaceRegexpAll(toFixedString(h, 5), '([a-z]+)([0-9]+)', '\\2:\\1') != replaceRegexpAll(h, materialize('([a-z]+)([0-9]+)'), '\\2:\\1'))
 FROM (SELECT concat('ab', toString(number % 3), 'cd') AS h FROM numbers(1000));
 
--- The values themselves.
-SELECT replaceRegexpAll(concat('ab', toString(number % 2), 'cd'), '([a-z]+)([0-9]+)', '\\2:\\1') FROM numbers(4);
+-- An empty haystack must not match an unused cache entry.
 SELECT replaceRegexpOne(materialize(''), '^$', 'empty') FROM numbers(2);

@@ -272,51 +272,51 @@ struct ReplaceRegexpImpl
         }
     }
 
-    /// Remembers the results of the last few distinct haystacks, so that frequent values do not run the regexp again.
-    /// Intentionally lightweight, like `Regexps::LocalCacheTable`: haystacks are compared directly instead of being hashed,
-    /// because a comparison usually ends at the size or at the first bytes. Entries refer to the haystack and result columns.
-    class ResultCache
+    /// The results of the last few distinct haystacks of a block, so that frequent values do not run the regexp again.
+    /// Haystacks are compared directly instead of being hashed: a comparison usually ends at the size or at the first bytes.
+    struct ResultCache
     {
-    public:
-        /// Appends the result for `haystack` to `res_data` and returns true if it is known.
-        bool tryAppend(
-            std::string_view haystack,
-            ColumnString::Chars & res_data,
-            ColumnString::Offset & res_offset,
-            CancellationBudget & budget) const
-        {
-            for (const auto & entry : entries)
-            {
-                if (entry.haystack.data() && entry.haystack == haystack)
-                {
-                    auto * result = res_data.begin() + entry.result_offset;
-                    res_data.insertFromItself(result, result + entry.result_size);
-                    res_offset += entry.result_size;
-                    budget.charge(haystack.size() + entry.result_size);
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /// Replaces the oldest entry.
-        void add(std::string_view haystack, size_t result_offset, size_t result_size)
-        {
-            entries[next] = {haystack, result_offset, result_size};
-            next = (next + 1) % entries.size();
-        }
-
-    private:
         struct Entry
         {
-            std::string_view haystack;
+            std::string_view haystack; /// Points into the haystack column. Null if the entry is unused.
             size_t result_offset = 0;
             size_t result_size = 0;
         };
 
         std::array<Entry, 4> entries;
-        size_t next = 0;
+        size_t next = 0; /// The oldest entry, which is replaced next.
     };
+
+    /// `processString` which reuses the result if the same haystack is in `cache`.
+    static void processStringCached(
+        ResultCache & cache,
+        const char * haystack_data,
+        size_t haystack_length,
+        ColumnString::Chars & res_data,
+        ColumnString::Offset & res_offset,
+        const re2::RE2 & searcher,
+        int num_captures,
+        const Instructions & instructions,
+        CancellationBudget & budget)
+    {
+        const std::string_view haystack(haystack_data, haystack_length);
+        for (const auto & entry : cache.entries)
+        {
+            if (entry.haystack.data() && entry.haystack == haystack)
+            {
+                auto * result = res_data.begin() + entry.result_offset;
+                res_data.insertFromItself(result, result + entry.result_size);
+                res_offset += entry.result_size;
+                budget.charge(haystack_length + entry.result_size);
+                return;
+            }
+        }
+
+        const size_t result_offset = res_offset;
+        processString(haystack_data, haystack_length, res_data, res_offset, searcher, num_captures, instructions, budget);
+        cache.entries[cache.next] = {haystack, result_offset, res_offset - result_offset};
+        cache.next = (cache.next + 1) % cache.entries.size();
+    }
 
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
@@ -562,15 +562,9 @@ struct ReplaceRegexpImpl
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
             if (matcher)
-            {
                 processStringJIT(hs_data, hs_length, res_data, res_offset, jit_searcher, capture_starts.data(), capture_ends.data(), instructions, budget);
-            }
-            else if (!cache.tryAppend({hs_data, hs_length}, res_data, res_offset, budget))
-            {
-                const size_t result_offset = res_offset;
-                processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
-                cache.add({hs_data, hs_length}, result_offset, res_offset - result_offset);
-            }
+            else
+                processStringCached(cache, hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
@@ -807,12 +801,7 @@ struct ReplaceRegexpImpl
             const char * hs_data = reinterpret_cast<const char *>(haystack_data.data() + from);
             const size_t hs_length = n;
 
-            if (!cache.tryAppend({hs_data, hs_length}, res_data, res_offset, budget))
-            {
-                const size_t result_offset = res_offset;
-                processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
-                cache.add({hs_data, hs_length}, result_offset, res_offset - result_offset);
-            }
+            processStringCached(cache, hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
