@@ -7411,8 +7411,9 @@ bool isSortedWithoutStoredColumn(
 
     const size_t position = std::ranges::find_if(key_elements, [&](const ASTPtr & element)
     {
-        IdentifierNameSet names;
-        element->collectIdentifierNames(names);
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(element);
+        const NameSet names = data.requiredColumns();
         return std::ranges::any_of(names, [&](const String & name) { return getColumnNameInStorage(name, columns) == column_name; });
     }) - key_elements.begin();
 
@@ -7453,10 +7454,12 @@ bool isSortedWithoutStoredColumn(
     return true;
 }
 
-/// Adds the ALIAS and EPHEMERAL columns that `expression` reads, also through each other.
-/// No part stores them, so readers evaluate their expressions as a part of it.
-void collectInlinedColumns(const ASTPtr & expression, const ColumnsDescription & columns, NameSet & result)
+/// Adds `expression` and the definitions of the ALIAS and EPHEMERAL columns that it reads, also through each other.
+/// No part stores those columns, so readers evaluate them as a part of `expression`.
+void collectEvaluatedDefinitions(const ASTPtr & expression, const ColumnsDescription & columns, NameSet & visited, ASTs & result)
 {
+    result.push_back(expression->clone());
+
     RequiredSourceColumnsVisitor::Data data;
     RequiredSourceColumnsVisitor(data).visit(expression);
     const NameSet required_names = data.requiredColumns();
@@ -7469,9 +7472,47 @@ void collectInlinedColumns(const ASTPtr & expression, const ColumnsDescription &
 
         const bool is_required = std::ranges::any_of(
             required_names, [&](const String & name) { return name == column.name || name.starts_with(column.name + "."); });
-        if (is_required && result.insert(column.name).second)
-            collectInlinedColumns(column_default.expression, columns, result);
+        if (is_required && visited.insert(column.name).second)
+        {
+            auto value = makeASTFunction("_CAST", column_default.expression->clone(), make_intrusive<ASTLiteral>(column.type->getName()));
+            auto definition = makeASTFunction("equals", make_intrusive<ASTIdentifier>(column.name), std::move(value));
+            collectEvaluatedDefinitions(definition, columns, visited, result);
+        }
     }
+}
+
+/// Whether an ALTER does not change what readers evaluate for a column that a part does not store. New names are not a change.
+bool isSameDefaultForReaders(
+    const String & column_name, const ColumnsDescription & old_columns, const ColumnsDescription & new_columns, const AlterCommands & commands)
+{
+    auto get_definitions = [&](const ColumnsDescription & columns)
+    {
+        ASTs definitions;
+        NameSet visited;
+        if (const auto column_default = columns.getDefault(column_name))
+            collectEvaluatedDefinitions(column_default->expression, columns, visited, definitions);
+        return definitions;
+    };
+
+    auto old_definitions = get_definitions(old_columns);
+    for (const auto & command : commands)
+    {
+        if (command.type != AlterCommand::RENAME_COLUMN || command.ignore)
+            continue;
+
+        RenameColumnData rename{command.column_name, command.rename_to};
+        for (auto & definition : old_definitions)
+            RenameColumnVisitor(rename).visit(definition);
+    }
+
+    auto format = [](const ASTs & definitions)
+    {
+        std::set<String> result;
+        for (const auto & definition : definitions)
+            result.insert(definition->formatWithSecretsOneLine());
+        return result;
+    };
+    return format(old_definitions) == format(get_definitions(new_columns));
 }
 
 /// Forbids an ALTER that gives a sorting key column an expression that can leave the parts that do not store it unsorted.
@@ -7484,18 +7525,12 @@ void checkDefaultsOfSortingKeyColumns(
     const auto & old_columns = old_metadata.columns;
     const auto & new_columns = new_metadata.columns;
 
-    NameSet changed;
-    for (const auto & command : commands)
+    /// A new type of a stored column can make an unchanged default break the rule.
+    const bool is_any_type_changed = std::ranges::any_of(new_columns, [&](const ColumnDescription & column)
     {
-        if (command.type != AlterCommand::MODIFY_COLUMN)
-            continue;
-
-        const auto * old_column = old_columns.tryGet(command.column_name);
-        const auto * new_column = new_columns.tryGet(command.column_name);
-        if (old_column && new_column
-            && (old_column->default_desc != new_column->default_desc || !old_column->type->equals(*new_column->type)))
-            changed.insert(command.column_name);
-    }
+        const auto * old_column = old_columns.tryGet(column.name);
+        return old_column && !old_column->type->equals(*column.type);
+    });
 
     /// Every part stores these columns: no ALTER adds them, and ATTACH PARTITION FROM requires the same keys.
     NameSet stored_in_every_part;
@@ -7511,26 +7546,18 @@ void checkDefaultsOfSortingKeyColumns(
             continue;
 
         const auto * old_column = old_columns.tryGet(column_name);
-        if (old_column && changed.empty())
+        const bool is_same_default = old_column && isSameDefaultForReaders(column_name, old_columns, new_columns, commands);
+        if (is_same_default && !is_any_type_changed)
             continue;
 
         if (isSortedWithoutStoredColumn(column_name, new_columns, new_metadata.sorting_key, context))
             continue;
 
-        const auto column_default = new_columns.getDefault(column_name);
-
-        NameSet inlined_columns;
-        for (const auto * columns : {&old_columns, &new_columns})
-            collectInlinedColumns(column_default->expression, *columns, inlined_columns);
-
-        const bool is_expression_changed = !old_column
-            || (changed.contains(column_name) && old_column->default_desc != *column_default)
-            || std::ranges::any_of(inlined_columns, [&](const String & name) { return changed.contains(name); });
-
-        /// An expression that this ALTER does not change can still be affected by a new type of a stored column.
-        if (!is_expression_changed && !isSortedWithoutStoredColumn(column_name, old_columns, new_metadata.sorting_key, context))
+        /// The default breaks the rule already.
+        if (is_same_default && !isSortedWithoutStoredColumn(column_name, old_columns, new_metadata.sorting_key, context))
             continue;
 
+        const auto column_default = new_columns.getDefault(column_name);
         const String reason = fmt::format(
             "the expression {} can leave the parts that do not store the column unsorted. It must be a constant, a deterministic function "
             "of the sorting key elements before the column, or a monotonic non-decreasing function of the element right after the column. "

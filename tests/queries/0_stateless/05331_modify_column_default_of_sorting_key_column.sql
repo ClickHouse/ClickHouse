@@ -23,6 +23,7 @@ DROP TABLE IF EXISTS t_s;
 DROP TABLE IF EXISTS t_s_dst;
 DROP TABLE IF EXISTS t_m;
 DROP TABLE IF EXISTS t_m4;
+DROP TABLE IF EXISTS t_m_lambda;
 DROP TABLE IF EXISTS t_m_expr;
 DROP TABLE IF EXISTS t_m_desc;
 DROP TABLE IF EXISTS t_m_mixed;
@@ -61,6 +62,16 @@ ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT pr; -- { serverError ALTER_OF_COLUM
 ALTER TABLE t ADD COLUMN e UInt32 EPHEMERAL a;
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT e;
 ALTER TABLE t MODIFY COLUMN e UInt32 EPHEMERAL x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t ADD COLUMN et Tuple(q UInt32) EPHEMERAL tuple(a);
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT et.q;
+ALTER TABLE t MODIFY COLUMN et Tuple(q UInt32) EPHEMERAL tuple(x); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- Neither is giving its name to another column in the same ALTER.
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT p;
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT p, DROP COLUMN p, ADD COLUMN p UInt32 ALIAS x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t RENAME COLUMN p TO p2, RENAME COLUMN pr TO p, MODIFY COLUMN k UInt32 DEFAULT p; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT p, DROP COLUMN p, ADD COLUMN p UInt32 ALIAS a + 1;
+ALTER TABLE t DROP COLUMN pr, ADD COLUMN pr UInt32 ALIAS x;
 
 -- The final state of the ALTER decides.
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT x + y, MODIFY COLUMN k REMOVE DEFAULT;
@@ -163,12 +174,14 @@ ALTER TABLE t_al MODIFY COLUMN q UInt32 DEFAULT x; -- { serverError ALTER_OF_COL
 ALTER TABLE t_al MODIFY COLUMN e UInt32 EPHEMERAL x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_al MODIFY COLUMN u UInt32 ALIAS x + 1;
+-- A new name does not change the values.
+ALTER TABLE t_al RENAME COLUMN x TO y, RENAME COLUMN p TO p2, MODIFY COLUMN v UInt32 DEFAULT p2 + arraySum(u -> u, [e]) + length(toString(i)) - 1;
 SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
 -- For the parts that do not store `v`, this default is a function of `a`.
 ALTER TABLE t_al MODIFY COLUMN e UInt32 EPHEMERAL a * 10, MODIFY COLUMN v UInt32 DEFAULT e + length(toString(i));
 SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
 ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL;
-ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL toString(x); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_al MODIFY COLUMN i String EPHEMERAL toString(y); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT groupArray((a, v)) FROM (SELECT a, v FROM t_al ORDER BY a, v);
 
 -- Key elements that are not the bare column.
@@ -209,6 +222,10 @@ CREATE TABLE t_m4 (a UInt32, b UInt32, c UInt32) ENGINE = MergeTree ORDER BY (a,
 ALTER TABLE t_m4 ADD COLUMN k UInt32, MODIFY ORDER BY (a, k, b, c);
 ALTER TABLE t_m4 MODIFY COLUMN k UInt32 DEFAULT c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_m4 MODIFY COLUMN k UInt32 DEFAULT b;
+
+-- The argument `k` of the lambda is not the column.
+CREATE TABLE t_m_lambda (a UInt32, k UInt32, c UInt32) ENGINE = MergeTree ORDER BY (a, arraySum(k -> k, [a]), k, c) PRIMARY KEY a;
+ALTER TABLE t_m_lambda MODIFY COLUMN k UInt32 DEFAULT c;
 
 -- The element after the column can be an expression.
 CREATE TABLE t_m_expr (a UInt32, ts DateTime('UTC')) ENGINE = MergeTree ORDER BY (a, toStartOfHour(ts)) PRIMARY KEY a;
@@ -277,6 +294,7 @@ DROP TABLE t_s;
 DROP TABLE t_s_dst;
 DROP TABLE t_m;
 DROP TABLE t_m4;
+DROP TABLE t_m_lambda;
 DROP TABLE t_m_expr;
 DROP TABLE t_m_desc;
 DROP TABLE t_m_mixed;

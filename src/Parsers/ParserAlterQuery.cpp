@@ -2513,6 +2513,8 @@ Since version 27.1, such a column can have a `DEFAULT` or `MATERIALIZED` express
 - a deterministic function of the sorting key elements before the column;
 - a monotonic non-decreasing function of the sorting key element right after the column.
 
+The expression cannot use sorting key elements of a `Float` or `Nullable` type.
+
 For example, for a table with `ORDER BY (user_id, time) PRIMARY KEY user_id`:
 
 ```sql
