@@ -947,8 +947,10 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// entries. doCreateOrReplaceTable's internal drop inherits these settings via the create context.
         refresh_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
-        /// The temporary table repeats the stored definition of the existing target.
+        /// Repeats the stored definition of the target, so it is not checked as a new one.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_default_expressions_that_always_fail", Field(UInt64{1}));
+        refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -1016,7 +1018,7 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }
 
-void StorageMaterializedView::dropTempTable(StorageID table_id, ContextMutablePtr refresh_context, String & out_exception)
+void StorageMaterializedView::dropTempTable(const StorageID & table_id, ContextMutablePtr refresh_context, String & out_exception)
 {
     /// Don't apply dropped table size limits to tables produced by refreshable materialized views.
     /// Set the settings on refresh_context itself rather than on a copy: createCopy does not preserve
@@ -1227,6 +1229,12 @@ void StorageMaterializedView::checkMutationIsPossible(const MutationCommands & c
 {
     checkStatementCanBeForwarded();
     getTargetTable()->checkMutationIsPossible(commands, settings);
+}
+
+StoragePtr StorageMaterializedView::getStorageForMutations(const ContextPtr &) const
+{
+    checkStatementCanBeForwarded();
+    return getTargetTable();
 }
 
 Pipe StorageMaterializedView::alterPartition(
@@ -1674,7 +1682,7 @@ void registerStorageMaterializedView(StorageFactory & factory)
             args.columns, args.mode, args.comment, args.is_restore_from_backup);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = "Stores the result of a `SELECT` query and keeps it up to date. "
             "When data is inserted into the source table referenced in the query, the materialized view applies the query to the new rows "

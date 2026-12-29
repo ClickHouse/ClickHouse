@@ -20,6 +20,7 @@
 
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/ProtocolDefines.h>
@@ -96,9 +97,10 @@ public:
 
     [[nodiscard]] String getName() const override { return "ReadFromFile"; }
 
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/) override
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
     {
-        pipeline.init(Pipe(std::make_shared<NativeCompressedSource>(output_header, std::make_unique<ReadBufferFromFile>(file_name), file_name)));
+        pipeline.init(Pipe(std::make_shared<NativeCompressedSource>(
+            output_header, std::make_unique<ReadBufferFromFile>(file_name), file_name, settings.distributed_execution_formats.nativeRevision())));
     }
 
     void serialize(Serialization & ctx) const override
@@ -159,7 +161,7 @@ class PrintTSVStep : public IQueryPlanStep
 public:
     explicit PrintTSVStep(SharedHeader input_header_)
     {
-        updateInputHeaders({input_header_});
+        updateInputHeaders({std::move(input_header_)});
     }
 
     [[nodiscard]] String getName() const override { return "PrintTSV"; }
@@ -218,7 +220,7 @@ static SharedHeader prepareSourceFileInNativeFormat(const String & file_name, co
 
     {
         auto file_buffer = std::make_unique<WriteBufferFromFile>(file_name);
-        NativeCompressedSink sink(shared_header, *file_buffer, file_name);
+        NativeCompressedSink sink(shared_header, *file_buffer, file_name, DistributedExecutionFormatsVersion{}.nativeRevision());
 
         auto reader = std::make_shared<TabSeparatedRowInputFormat>(
             shared_header, read_buffer, IRowInputFormat::Params{}, true, true, false, FormatSettings{});
@@ -762,8 +764,8 @@ TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
     /// In-memory exchanges are kept per query id for the whole process, so a fixed id would make a
     /// repeated run read the exchange the previous run already used.
     auto exchange_lookup = createExchangeLookup(
-        toString(UUIDHelpers::generateV4()), ExchangeDescriptions{}, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr, context,
-        /*execute_locally=*/true, /*cancellation=*/ nullptr);
+        toString(UUIDHelpers::generateV4()), ExchangeDescriptions{}, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr,
+        DistributedExecutionFormatsVersion{}, context, /*execute_locally=*/true, /*cancellation=*/ nullptr);
 
     auto header = std::make_shared<const Block>();
     const ExchangeStreamId stream_id("test_exchange", 0, 0);
@@ -832,7 +834,7 @@ String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiv
     DistributedQueryTaskBatch::Task batch_task;
     batch_task.task.task_id = "t0";
     batch_task.task.runtime_filter_descriptors = std::move(descriptors);
-    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}});
+    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}, nullptr});
     WriteBufferFromOwnString out;
     serializeTaskBatch(batch, out);
     return out.str();
@@ -912,8 +914,8 @@ DistributedQueryTaskBatch makeBatch()
     batch.exchanges[exchange.name] = exchange;
     batch.settings_changes.emplace_back("max_threads", Field(UInt64(4)));
     batch.stages.push_back({"stage_1", std::make_shared<const String>("plan of stage_1"),
-        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}});
-    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}});
+        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}, nullptr});
+    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}, nullptr});
     return batch;
 }
 
@@ -949,4 +951,54 @@ TEST(DistributedTaskSerialization, TaskBatchRoundTrip)
     for (size_t pos = bytes.find("plan of stage_1"); pos != String::npos; pos = bytes.find("plan of stage_1", pos + 1))
         ++plan_occurrences;
     EXPECT_EQ(plan_occurrences, 1u);
+}
+
+/// The payloads of a stage come back with their names and blobs, and a stage without payloads gets none.
+TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
+{
+    auto batch = makeBatch();
+    auto shared_blob = std::make_shared<const String>("a blob that two payloads hold");
+    auto payloads = std::make_shared<WorkerPayloads>();
+    payloads->push_back({"first", {shared_blob, std::make_shared<const String>("")}});
+    payloads->push_back({"second", {shared_blob}});
+    batch.stages[0].worker_payloads = payloads;
+    const String bytes = serializeBatch(batch);
+
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    const auto & restored_payloads = restored.stages.at(0).worker_payloads;
+    ASSERT_TRUE(restored_payloads);
+    ASSERT_EQ(restored_payloads->size(), 2u);
+    EXPECT_EQ((*restored_payloads)[0].name, "first");
+    ASSERT_EQ((*restored_payloads)[0].blobs.size(), 2u);
+    EXPECT_EQ(*(*restored_payloads)[0].blobs[0], *shared_blob);
+    EXPECT_EQ(*(*restored_payloads)[0].blobs[1], "");
+    EXPECT_EQ(*(*restored_payloads)[1].blobs.at(0), *shared_blob);
+    EXPECT_EQ(findWorkerPayload(restored_payloads.get(), "second"), &(*restored_payloads)[1]);
+    EXPECT_EQ(findWorkerPayload(restored_payloads.get(), "third"), nullptr);
+    /// A stage without payloads gets none.
+    EXPECT_FALSE(restored.stages.at(1).worker_payloads);
+    EXPECT_EQ(serializeBatch(restored), bytes);
+}
+
+/// A batch of version 5, which a coordinator of release 26.12 sends, has no payloads after the tasks of its stages.
+TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
+{
+    auto batch = makeBatch();
+    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES;
+    const String bytes = serializeBatch(batch);
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    EXPECT_EQ(restored.serialization_version, DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES);
+    ASSERT_EQ(restored.stages.size(), 2u);
+    EXPECT_FALSE(restored.stages[0].worker_payloads);
+    EXPECT_FALSE(restored.stages[1].worker_payloads);
+    EXPECT_EQ(serializeBatch(restored), bytes);
+    /// The same batch at the current version has one payload count per stage more.
+    batch.serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
+    EXPECT_EQ(serializeBatch(batch).size(), bytes.size() + batch.stages.size());
 }

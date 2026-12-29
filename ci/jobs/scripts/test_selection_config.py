@@ -66,7 +66,7 @@ SELECTION_CONFIG = SelectionConfig()
 # and the targeted job runs its selection once, so it takes fewer tests.
 INTEGRATION_SELECTION_CONFIG = replace(
     SELECTION_CONFIG,
-    version="precise-coverage-v7-integration",
+    version="precise-coverage-v8-integration",
     max_selected_tests_temporary=100,
     coverage_time_budget_ms=90 * 60 * 1000,
     bracket_gap_lines=40,

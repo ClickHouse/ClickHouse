@@ -113,6 +113,42 @@ void DatabaseOverlay::dropTable(ContextPtr context_, const String & table_name, 
         getEngineName());
 }
 
+ASTPtr DatabaseOverlay::tryGetCreateQueryOfTableFailedToLoad(const String & name) const
+{
+    for (const auto & db : databases)
+    {
+        if (auto create_query = db->tryGetCreateQueryOfTableFailedToLoad(name))
+            return create_query;
+    }
+    return nullptr;
+}
+
+void DatabaseOverlay::dropTableFailedToLoad(ContextPtr context_, const String & name, bool sync)
+{
+    for (auto & db : databases)
+    {
+        if (db->tryGetCreateQueryOfTableFailedToLoad(name))
+        {
+            db->dropTableFailedToLoad(context_, name, sync);
+            return;
+        }
+    }
+    throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(name));
+}
+
+void DatabaseOverlay::detachTableFailedToLoad(ContextPtr context_, const String & name, bool permanently)
+{
+    for (auto & db : databases)
+    {
+        if (db->tryGetCreateQueryOfTableFailedToLoad(name))
+        {
+            db->detachTableFailedToLoad(context_, name, permanently);
+            return;
+        }
+    }
+    throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(name));
+}
+
 void DatabaseOverlay::attachTable(
     ContextPtr context_, const String & table_name, const StoragePtr & table, const String & relative_table_path)
 {
@@ -548,77 +584,27 @@ LoadTaskPtr DatabaseOverlay::startupDatabaseAsync(
         getEngineName());
 }
 
+/// Unlike loading, waiting and stopping are supported by every database (the default implementation does nothing), so they are done
+/// in each writable database, and an exception, such as the load error of the table, is propagated.
 void DatabaseOverlay::waitTableStarted(const String & name) const
 {
     for (const auto & db : databases)
-    {
-        if (db->isReadOnly())
-            continue;
-
-        try
-        {
+        if (!db->isReadOnly())
             db->waitTableStarted(name);
-            return;
-        }
-        catch (const std::exception &)
-        {
-            continue;
-        }
-    }
-    throw Exception(
-        ErrorCodes::LOGICAL_ERROR,
-        "There are no databases capable of waiting for table startup `{}` in database `{}` (engine {})",
-        name,
-        getDatabaseName(),
-        getEngineName());
 }
 
 void DatabaseOverlay::waitDatabaseStarted() const
 {
     for (const auto & db : databases)
-    {
-        if (db->isReadOnly())
-            continue;
-
-        try
-        {
+        if (!db->isReadOnly())
             db->waitDatabaseStarted();
-            return;
-        }
-        catch (const std::exception &)
-        {
-            continue;
-        }
-    }
-    throw Exception(
-        ErrorCodes::LOGICAL_ERROR,
-        "There are no databases capable of waiting for startup in database `{}` (engine {})",
-        getDatabaseName(),
-        getEngineName());
 }
 
 void DatabaseOverlay::stopLoading()
 {
     for (auto & db : databases)
-    {
-        if (db->isReadOnly())
-            continue;
-
-        try
-        {
+        if (!db->isReadOnly())
             db->stopLoading();
-            return;
-        }
-        catch (const std::exception &)
-        {
-            continue;
-        }
-    }
-    throw Exception(
-        ErrorCodes::LOGICAL_ERROR,
-        "There are no databases capable of stop loading in database `{}` (engine {})",
-        getDatabaseName(),
-        getEngineName());
 }
 
 void DatabaseOverlay::checkMetadataFilenameAvailability(const String & table_name) const
