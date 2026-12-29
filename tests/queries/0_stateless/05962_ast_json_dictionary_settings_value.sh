@@ -52,6 +52,9 @@ try_create '{"field_type":"UInt64","value":2}' '{"field_type":"Array","value":[{
 echo "--- a tuple"
 try_create '{"field_type":"UInt64","value":2}' '{"field_type":"Tuple","value":[{"field_type":"String","value":"a"},{"field_type":"String","value":"b"}]}'
 
+echo "--- a number with a comment after it, which would hide the closing bracket of the settings"
+try_create '{"field_type":"UInt64","value":2}' '{"field_type":"Number","value":"Number_2--"}'
+
 ${CLICKHOUSE_CLIENT} --query "
 SELECT '--- nothing is created';
 SELECT count() FROM system.tables WHERE database = currentDatabase();

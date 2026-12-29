@@ -68,12 +68,15 @@ String formatSettingValue(const Field & value)
 
 bool isSettingValueParseable(const Field & value)
 {
-    const String text = "x = " + formatSettingValue(value);
+    const String formatted = formatSettingValue(value);
+    const String text = "x = " + formatted;
     Tokens tokens(text.data(), text.data() + text.size());
     IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     Expected expected;
     SettingChange change;
-    return ParserSetQuery::parseNameValuePair(change, pos, expected) && pos->isEnd();
+    /// The value read back must be written the same: a comment in the text of a `NumberLiteral`, as in `2--`, is skipped here,
+    /// but it would hide what follows the value in the whole query.
+    return ParserSetQuery::parseNameValuePair(change, pos, expected) && pos->isEnd() && formatSettingValue(change.value) == formatted;
 }
 
 String convertSettingValueToString(const Field & value)

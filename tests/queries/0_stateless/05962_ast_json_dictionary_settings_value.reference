@@ -12,6 +12,8 @@ The value of the setting `x` of a dictionary must be a literal or a map from str
 The value of the setting `max_threads` of a dictionary must be a literal or a map from strings to strings
 --- a tuple
 The value of the setting `max_threads` of a dictionary must be a literal or a map from strings to strings
+--- a number with a comment after it, which would hide the closing bracket of the settings
+The value of the setting `max_threads` of a dictionary must be a literal or a map from strings to strings
 --- nothing is created
 0
 --- the rejected queries are logged, and without the password of the source

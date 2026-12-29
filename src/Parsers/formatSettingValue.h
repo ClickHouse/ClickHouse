@@ -13,7 +13,7 @@ class Field;
 /// and does not accept `[('a', 'b')]`, so a query that was formatted with the latter cannot be parsed again.
 String formatSettingValue(const Field & value);
 
-/// Whether `ParserSetQuery::parseNameValuePair` can read what `formatSettingValue` writes for the value.
+/// Whether `ParserSetQuery::parseNameValuePair` reads back the same value from what `formatSettingValue` writes.
 /// A JSON AST can have a value that the parser never produces, such as a map with a number in it.
 bool isSettingValueParseable(const Field & value);
 
