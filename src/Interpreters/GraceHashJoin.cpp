@@ -1177,12 +1177,17 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         /// A `break` limit must cut the newest rows, as in a join that does not split. Otherwise the leftover goes first: a bucket
         /// that needs only the keys keeps the first block with new keys, and the leftover is smaller than a concatenated share.
         const bool leftover_last = context.joinChecksLimits() && parameters->getSizeLimits().overflow_mode == OverflowMode::BREAK;
-        bool kept_leftover = !leftover_last && scatter_share(std::move(leftover));
-        /// A block stays charged to the spill budget until it is scattered.
-        while (auto taken_block = released_join->takeStoredBlock())
-            scatter_share(std::move(taken_block.block));
+        auto scatter_stored = [&]
+        {
+            /// A block stays charged to the spill budget until it is scattered.
+            while (auto taken_block = released_join->takeStoredBlock())
+                scatter_share(std::move(taken_block.block));
+        };
         if (leftover_last)
-            kept_leftover = scatter_share(std::move(leftover));
+            scatter_stored();
+        const bool kept_leftover = scatter_share(std::move(leftover));
+        if (!leftover_last)
+            scatter_stored();
         /// Freed before `startInMemoryJoin` makes the tables of the new join.
         released_join.reset();
         /// A last share alone would keep its whole dictionary.
