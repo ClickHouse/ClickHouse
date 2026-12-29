@@ -64,22 +64,22 @@ ColumnsDescription StorageSystemDDLWorkerQueue::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"entry",               std::make_shared<DataTypeString>(), "Query id."},
-        {"entry_version",       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "Version of the entry."},
-        {"initiator_host",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Host that initiated the DDL operation."},
-        {"initiator_port",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Port used by the initiator."},
-        {"cluster",             std::make_shared<DataTypeString>(), "Cluster name, empty if not determined."},
-        {"query",               std::make_shared<DataTypeString>(), "Query executed."},
-        {"settings",            std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Settings used in the DDL operation."},
-        {"query_create_time",   std::make_shared<DataTypeDateTime>(), "Query created time."},
+        {"entry",               make_intrusive<DataTypeString>(), "Query id."},
+        {"entry_version",       make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "Version of the entry."},
+        {"initiator_host",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Host that initiated the DDL operation."},
+        {"initiator_port",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Port used by the initiator."},
+        {"cluster",             make_intrusive<DataTypeString>(), "Cluster name, empty if not determined."},
+        {"query",               make_intrusive<DataTypeString>(), "Query executed."},
+        {"settings",            make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Settings used in the DDL operation."},
+        {"query_create_time",   make_intrusive<DataTypeDateTime>(), "Query created time."},
 
-        {"host",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Hostname."},
-        {"port",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Host Port."},
-        {"status",              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
-        {"exception_code",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Exception code."},
-        {"exception_text",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Exception message."},
-        {"query_finish_time",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "Query finish time."},
-        {"query_duration_ms",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
+        {"host",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Hostname."},
+        {"port",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Host Port."},
+        {"status",              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
+        {"exception_code",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Exception code."},
+        {"exception_text",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Exception message."},
+        {"query_finish_time",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "Query finish time."},
+        {"query_duration_ms",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
     };
 }
 
@@ -142,32 +142,40 @@ static void fillCommonColumns(
     UInt64 query_create_time_ms)
 {
     /// entry
-    res_columns[col++]->insert(task.entry_name);
+    res_columns[col]->insert(task.entry_name);
+    ++col;
 
     /// entry_version
-    res_columns[col++]->insert(task.entry.version);
+    res_columns[col]->insert(task.entry.version);
+    ++col;
 
     if (task.entry.initiator.empty())
     {
         /// initiator_host
-        res_columns[col++]->insert(Field{});
+        res_columns[col]->insert(Field{});
+        ++col;
         /// initiator_port
-        res_columns[col++]->insert(Field{});
+        res_columns[col]->insert(Field{});
+        ++col;
     }
     else
     {
         HostID initiator = HostID::fromString(task.entry.initiator);
         /// initiator_host
-        res_columns[col++]->insert(initiator.host_name);
+        res_columns[col]->insert(initiator.host_name);
+        ++col;
         /// initiator_port
-        res_columns[col++]->insert(initiator.port);
+        res_columns[col]->insert(initiator.port);
+        ++col;
     }
 
     /// cluster
-    res_columns[col++]->insert(cluster_name);
+    res_columns[col]->insert(cluster_name);
+    ++col;
 
     /// query
-    res_columns[col++]->insert(query_for_display);
+    res_columns[col]->insert(query_for_display);
+    ++col;
 
     Map settings_map;
     if (task.entry.settings)
@@ -186,9 +194,11 @@ static void fillCommonColumns(
     }
 
     /// settings
-    res_columns[col++]->insert(settings_map);
+    res_columns[col]->insert(settings_map);
+    ++col;
 
-    res_columns[col++]->insert(query_create_time_ms / 1000);
+    res_columns[col]->insert(query_create_time_ms / 1000);
+    ++col;
 }
 
 static void repeatValuesInCommonColumns(MutableColumns & res_columns, size_t num_filled_columns)
@@ -212,38 +222,50 @@ static void fillHostnameColumns(MutableColumns & res_columns, size_t & col, cons
     /// but seems like it's not really needed, so we show host_id.host_name as is.
 
     /// host
-    res_columns[col++]->insert(host_id.host_name);
+    res_columns[col]->insert(host_id.host_name);
+    ++col;
 
     /// port
-    res_columns[col++]->insert(host_id.port);
+    res_columns[col]->insert(host_id.port);
+    ++col;
 }
 
 static void fillStatusColumnsWithNulls(MutableColumns & res_columns, size_t & col, Status status)
 {
     /// status
-    res_columns[col++]->insert(static_cast<Int8>(status));
+    res_columns[col]->insert(static_cast<Int8>(status));
+    ++col;
     /// exception_code
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
     /// exception_text
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
     /// query_finish_time
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
     /// query_duration_ms
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
 }
 
 static void fillStatusColumnsWithError(MutableColumns & res_columns, size_t & col, const ExecutionStatus & error)
 {
     /// status
-    res_columns[col++]->insert(static_cast<Int8>(Status::UNKNOWN));
+    res_columns[col]->insert(static_cast<Int8>(Status::UNKNOWN));
+    ++col;
     /// exception_code
-    res_columns[col++]->insert(error.code);
+    res_columns[col]->insert(error.code);
+    ++col;
     /// exception_text
-    res_columns[col++]->insert(error.message);
+    res_columns[col]->insert(error.message);
+    ++col;
     /// query_finish_time
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
     /// query_duration_ms
-    res_columns[col++]->insert(Field{});
+    res_columns[col]->insert(Field{});
+    ++col;
 }
 
 static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
@@ -260,19 +282,24 @@ static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
     chassert(finished_data.error == Coordination::Error::ZOK);
 
     /// status
-    res_columns[col++]->insert(static_cast<Int8>(Status::FINISHED));
+    res_columns[col]->insert(static_cast<Int8>(Status::FINISHED));
+    ++col;
 
     auto execution_status = ExecutionStatus::fromText(finished_data.data);
     /// exception_code
-    res_columns[col++]->insert(execution_status.code);
+    res_columns[col]->insert(execution_status.code);
+    ++col;
     /// exception_text
-    res_columns[col++]->insert(execution_status.message);
+    res_columns[col]->insert(execution_status.message);
+    ++col;
 
     UInt64 query_finish_time_ms = finished_data.stat.ctime;
     /// query_finish_time
-    res_columns[col++]->insert(query_finish_time_ms / 1000);
+    res_columns[col]->insert(query_finish_time_ms / 1000);
+    ++col;
     /// query_duration_ms
-    res_columns[col++]->insert(query_finish_time_ms - query_create_time_ms);
+    res_columns[col]->insert(query_finish_time_ms - query_create_time_ms);
+    ++col;
 }
 
 
@@ -429,9 +456,11 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         {
             /// We don't know any hosts, just fill the rest columns with nulls.
             /// host
-            res_columns[col++]->insert(Field{});
+            res_columns[col]->insert(Field{});
+            ++col;
             /// port
-            res_columns[col++]->insert(Field{});
+            res_columns[col]->insert(Field{});
+            ++col;
             if (parse_error)
                 fillStatusColumnsWithError(res_columns, col, *parse_error);
             else

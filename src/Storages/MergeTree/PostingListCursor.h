@@ -1,6 +1,6 @@
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
@@ -17,6 +17,7 @@ namespace DB
 
 struct TokenPostingsInfo;
 class TextIndexPostingsCache;
+enum class TextIndexScoringKind : UInt8;
 class IColumn;
 class MergeTreeReaderStream;
 
@@ -92,7 +93,14 @@ class PostingListCursor
 public:
     /// Compressed posting list, decoded lazily from `.pst`. With a `postings_cache_`, decoded segments are
     /// memoized (keyed by `index_id_for_cache_` + byte offset) and shared; pass `nullptr` to skip caching.
-    PostingListCursor(MergeTreeReaderStream & stream_, const TokenPostingsInfo & info_, TextIndexPostingsCache * postings_cache_ = nullptr, const String & index_id_for_cache_ = {});
+    /// `scoring_` is the scoring kind of the index: with scoring the segment headers carry the sizes of the weights,
+    /// which the cursor does not read.
+    PostingListCursor(
+        MergeTreeReaderStream & stream_,
+        const TokenPostingsInfo & info_,
+        TextIndexScoringKind scoring_,
+        TextIndexPostingsCache * postings_cache_ = nullptr,
+        const String & index_id_for_cache_ = {});
 
     /// Fully-materialized posting list over a pre-flattened, shared, immutable sorted array (analyzer-folded
     /// or already-decoded postings). Cardinality, density and the row-id range derive from the array itself.
@@ -148,8 +156,8 @@ private:
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
     void prepareSegment(size_t segment_idx);
 
-    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
-    /// Invoked on a cache miss (or directly when no posting cache is available).
+    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`, checking only the segment
+    /// itself: `prepareSegment` compares it with the row range of the token. Invoked on a cache miss (or when there is no cache).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
     /// Advance to the first doc_id >= target within the current segment.
@@ -179,6 +187,8 @@ private:
 
     MergeTreeReaderStream * stream = nullptr;
     const TokenPostingsInfo * info = nullptr;
+    /// Scoring kind of the weights stored in the posting list, `None` if it stores no weights.
+    TextIndexScoringKind scoring{};
 
     /// Bounded cache used to memoize decoded segments across per-task cursors.
     TextIndexPostingsCache * postings_cache = nullptr;
@@ -223,7 +233,7 @@ private:
 };
 
 using PostingListCursorPtr = std::shared_ptr<PostingListCursor>;
-using PostingListCursorMap = absl::flat_hash_map<std::string_view, PostingListCursorPtr>;
+using PostingListCursorMap = AbslFlatHashMap<std::string_view, PostingListCursorPtr>;
 
 /// Sorts the cursors for `lazyUnionPostingLists` by descending density, so the densest cursor fills the output first.
 void sortCursorsForUnion(std::vector<PostingListCursor *> & cursors);

@@ -30,6 +30,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int LOGICAL_ERROR;
 }
 
@@ -130,7 +131,7 @@ public:
 
     [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             std::make_shared<AggregateFunctionGroupConvexHull>(this->argument_types, Array{}, correct_geometry),
             this->argument_types,
             Array{});
@@ -259,6 +260,10 @@ public:
             auto global_discr = variant_col.globalDiscriminatorAt(variant_row);
             if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
                 return; /// NULL row, skip
+            /// A collection is not a value of `GeometryColumnType`, and its members cannot be told apart in a `Field`.
+            if (global_discr == static_cast<ColumnVariant::Discriminator>(GeometryDiscriminator::GeometryCollection))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Aggregate function {} does not support the geometry type GeometryCollection", getName());
             geometry_type = static_cast<GeometryColumnType>(global_discr);
         }
 

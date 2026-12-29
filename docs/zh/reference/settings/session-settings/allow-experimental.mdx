@@ -32,7 +32,7 @@ analyzer 是自 v24.3 起默认启用的查询分析与查询计划基础设施�
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-启用Experimental哈希函数
+此设置无任何作用。目前没有哈希函数依赖此设置。保留它是为了让设置了该项的查询和 profile 能继续正常工作。
 
 ## allow_experimental_iceberg_compaction {#allow_experimental_iceberg_compaction}
 
@@ -61,6 +61,8 @@ analyzer 是自 v24.3 起默认启用的查询分析与查询计划基础设施�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "基于读取任务的并行副本功能已进入 Beta 层级。该设置也可通过其别名 `enable_parallel_replicas` 使用。"}]}]} />
 
 对每个分片，SELECT 查询执行时最多可使用 `max_parallel_replicas` 个副本。读取会并行执行，并进行动态协调。0 - 禁用，1 - 启用，失败时静默禁用，2 - 启用，失败时抛出异常
+
+启用 [parallel&#95;replicas&#95;plan&#95;based](/zh/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) 时，只有当 [cluster&#95;for&#95;parallel&#95;replicas](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 中的集群配置了 `secret` (且其所有服务器上的值相同) ，或副本启用了服务器设置 `process_query_plan_packet` 时，副本才会接受发起服务器的执行计划片段。否则，使用并行副本的查询将会失败。对于 `Distributed` 表，或作用于命名集群的 `cluster` 和 `remote` 表函数，副本即为该集群中的副本，需要配置 `secret` 的也是该集群。
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 
