@@ -113,6 +113,8 @@ public:
         return this->argument_types.at(0);
     }
 
+    [[nodiscard]] bool addMergesLargeState() const override { return true; }
+
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         Data & data_lhs = this->data(place);

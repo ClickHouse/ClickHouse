@@ -480,7 +480,7 @@ public:
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
     /// A producer can replace `active_table` before the block and keep its old table for the merge.
-    /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
+    /// Once `is_cancelled` is set, copies of constant arguments and large ready states stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
         AggregatedDataVariantsPtr & active_table,
@@ -640,6 +640,8 @@ public:
         bool has_replicated_argument = false;
         /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
         size_t constant_argument_rows = 0;
+        /// Set if a row can merge a large state: the rows are then added one by one until the query is cancelled.
+        const std::atomic<bool> * is_cancelled = nullptr;
     };
 
     /// Used for optimize_aggregation_in_order:
@@ -2272,7 +2274,8 @@ private:
         AggregateColumns & aggregate_columns,
         Columns & materialized_columns,
         AggregateFunctionInstructions & instructions,
-        NestedColumnsHolder & nested_columns_holder) const;
+        NestedColumnsHolder & nested_columns_holder,
+        const std::atomic<bool> * is_cancelled) const;
 
     /// The instruction-building tail of `prepareAggregateInstructions`: the combinator
     /// unwrapping (-State, -Array) and the batch wiring for one aggregate whose argument

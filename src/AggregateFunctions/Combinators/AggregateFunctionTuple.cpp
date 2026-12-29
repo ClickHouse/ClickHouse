@@ -544,6 +544,14 @@ bool AggregateFunctionTuple::canOptimizeEqualKeysRanges() const
     return true;
 }
 
+bool AggregateFunctionTuple::addMergesLargeState() const
+{
+    for (const auto & func : nested_functions)
+        if (func->addMergesLargeState())
+            return true;
+    return false;
+}
+
 void AggregateFunctionTuple::parallelizeMergePrepare(
     AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const
 {

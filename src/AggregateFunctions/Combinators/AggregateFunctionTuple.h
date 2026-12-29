@@ -139,6 +139,7 @@ public:
     size_t getStateBytesPerDistinctInput() const override;
     bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override;
     bool canOptimizeEqualKeysRanges() const override;
+    bool addMergesLargeState() const override;
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override;
     void mergeImpl(
         AggregateDataPtr __restrict place,
