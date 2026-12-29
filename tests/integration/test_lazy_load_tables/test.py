@@ -24,6 +24,15 @@ node = cluster.add_instance(
     with_kafka=True,
     with_zookeeper=True,
     stay_alive=True,
+    # `configs/lazy.xml` enables transactions, which refuse to start unless Keeper advertises these.
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+        "create_if_not_exists",
+        "try_remove",
+    ],
 )
 
 DB = "lazy"
