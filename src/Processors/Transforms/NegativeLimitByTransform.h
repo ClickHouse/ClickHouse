@@ -120,7 +120,7 @@ private:
 class NegativeLimitBySortedStreamTransform final : public IInflatingTransform
 {
 public:
-    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr);
+    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr);
 
     String getName() const override { return "NegativeLimitBySortedStreamTransform"; }
 

@@ -360,7 +360,7 @@ TEST(LimitBySortedStreamTransform, ClearsOutputSlicesWhenTransformThrows)
     /// Sorted-stream `LIMIT 1 BY key` over the non-constant "key" column.
     SortDescription sort_description;
     sort_description.push_back(SortColumnDescription("key"));
-    LimitBySortedStreamTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, sort_description);
+    LimitBySortedStreamTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, bindSortDescription(sort_description, *makeHeader()));
 
     /// First chunk: a few large contiguous groups (already sorted by key). The sorted-stream
     /// variant has no grouping hash table, so its after-slice throw point is the chunk-sized
