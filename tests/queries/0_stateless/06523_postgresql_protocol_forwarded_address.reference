@@ -1,0 +1,2 @@
+forwarded_only	forwarded_only	1.2.3.4:1111	::ffff:1.2.3.4
+local_only	ErrorResponse C=28P01 M=Invalid user or password
