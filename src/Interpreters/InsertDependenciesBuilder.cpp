@@ -1850,20 +1850,23 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
         const auto select_context = root_applies_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
-        if (auto callback = select_context->getProgressCallback(); callback && materialized_views_ignore_errors)
+        if (materialized_views_ignore_errors)
         {
-            select_context->setProgressCallback([callback, registry = views_error_registry](const Progress & progress)
+            if (auto callback = select_context->getProgressCallback())
             {
-                try
+                select_context->setProgressCallback([callback, registry = views_error_registry](const Progress & progress)
                 {
-                    callback(progress);
-                }
-                catch (...)
-                {
-                    registry->setProgressException(std::current_exception());
-                    throw;
-                }
-            });
+                    try
+                    {
+                        callback(progress);
+                    }
+                    catch (...)
+                    {
+                        registry->setProgressException(std::current_exception());
+                        throw;
+                    }
+                });
+            }
         }
         const auto insert_context = Context::createCopy(select_context);
 

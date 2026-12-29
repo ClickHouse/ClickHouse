@@ -59,7 +59,10 @@ queries = {
     'returning': (
         'INSERT INTO src RETURNING (SELECT k + sleepEachRow(3) FROM src) SELECT 1',
         {
+            # One thread for the view and one for the query that sleeps.
             'max_threads': 2,
+            'max_threads_min_free_memory_per_thread': 0,
+            'use_concurrency_control': 0,
             'parallel_view_processing': 1,
             'output_format_parallel_formatting': 0,
             'http_response_buffer_size': 0,
