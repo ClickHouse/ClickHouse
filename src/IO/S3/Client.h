@@ -346,6 +346,11 @@ private:
     bool checkIfCredentialsChanged(const Aws::S3::S3Error & error) const;
     /// For a `RefreshableCredentialsProvider`: gets new credentials if `error` may mean that S3 does not accept the current ones.
     bool refreshCredentialsAfterAccessError(const Aws::S3::S3Error & error) const;
+    /// The same for `HEAD`. Its error response has no body, so only the status code is known: 400 for an expired token,
+    /// 403 for other access errors.
+    bool refreshCredentialsAfterHeadError(const Aws::S3::S3Error & error) const;
+    /// `false` if the client has no `RefreshableCredentialsProvider`, or if its source gave no new credentials.
+    bool refreshCredentials(std::string_view reason) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;

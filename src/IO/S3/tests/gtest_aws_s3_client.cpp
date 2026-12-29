@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <IO/S3/getObjectInfo.h>
 #include <IO/S3/Credentials.h>
 #include "config.h"
 
@@ -3177,10 +3178,19 @@ struct RefreshableCredentialsTest
                 sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
                 return;
             }
+            const auto status = error_code == "ExpiredToken" ? Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
+                : error_code == "NoSuchKey" ? Poco::Net::HTTPResponse::HTTP_NOT_FOUND
+                : Poco::Net::HTTPResponse::HTTP_FORBIDDEN;
+            if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD)
+            {
+                /// As S3 does: no body, so the client does not get the error code.
+                sendHTTPBody(response, status, "");
+                return;
+            }
             response.setContentType("application/xml");
             sendHTTPBody(
                 response,
-                error_code == "ExpiredToken" ? Poco::Net::HTTPResponse::HTTP_BAD_REQUEST : Poco::Net::HTTPResponse::HTTP_FORBIDDEN,
+                status,
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + error_code + "</Code><Message>Rejected</Message></Error>");
         })
         , uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt")
@@ -3238,6 +3248,34 @@ TEST(IOTestAwsS3Client, AccessDeniedRefreshesOnce)
     EXPECT_THROW(doReadRequestWithRetries(test.client, test.uri, /* max_single_read_retries = */ 4), DB::S3Exception);
     EXPECT_EQ(test.fetches, 1);
     EXPECT_EQ(test.requests, 2);
+}
+
+/// The errors of `HEAD` have no code, only the HTTP status.
+TEST(IOTestAwsS3Client, HeadRefreshesRefreshableCredentials)
+{
+    initializeFiberSchedulerForTests();
+    for (const auto * error_code : {"ExpiredToken", "AccessDenied"})
+    {
+        RefreshableCredentialsTest test(error_code, "refreshed_access_key", 10000);
+        EXPECT_NO_THROW(DB::S3::getObjectInfo(*test.client, test.uri.bucket, test.uri.key)) << error_code;
+        EXPECT_EQ(test.fetches, 1) << error_code;
+        EXPECT_EQ(test.requests, 2) << error_code;
+    }
+}
+
+/// New credentials do not help: one refresh and one more request. No refresh for an object that does not exist.
+TEST(IOTestAwsS3Client, HeadErrorRefreshesAtMostOnce)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest denied("AccessDenied", "other_access_key", 10000);
+    EXPECT_THROW(DB::S3::getObjectInfo(*denied.client, denied.uri.bucket, denied.uri.key), DB::S3Exception);
+    EXPECT_EQ(denied.fetches, 1);
+    EXPECT_EQ(denied.requests, 2);
+
+    RefreshableCredentialsTest missing("NoSuchKey", "other_access_key", 10000);
+    EXPECT_FALSE(DB::S3::objectExists(*missing.client, missing.uri.bucket, missing.uri.key));
+    EXPECT_EQ(missing.fetches, 0);
+    EXPECT_EQ(missing.requests, 1);
 }
 
 /// The source keeps giving expired credentials: the read fails after the retries of the client, and `ReadBufferFromS3` does not

@@ -836,8 +836,9 @@ void S3ObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
             /// If authentication/permissions error occurs then fallthrough to copy with buffer.
             if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED)
                 throw;
-            /// With `credentials_provider`, the client has already refreshed the credentials.
-            if (!credentials_provider && !refreshCredentials())
+            /// With `credentials_provider`, the client has already repeated the copy with new credentials, and S3 still denies it.
+            const bool client_refreshes_credentials = credentials_provider != nullptr;
+            if (!client_refreshes_credentials && !refreshCredentials())
                 throw;
             LOG_WARNING(getLogger("S3ObjectStorage"),
                 "S3-server-side copy object from the disk {} to the disk {} can not be performed: {}\n",
@@ -1105,13 +1106,15 @@ bool S3ObjectStorage::tryRefreshCredentialsViaCallback()
 {
     fiu_do_on(FailPoints::object_storage_force_refresh_callback_success, { return true; });
 
+    /// The caller does not use `client`, so nothing else refreshes the credentials for it.
+    if (credentials_provider)
+        return credentials_provider->refreshNow();
+
     return refreshCredentials();
 }
 
 bool S3ObjectStorage::refreshCredentials() const
 {
-    if (credentials_provider)
-        return credentials_provider->refreshNow();
     if (!credentials_refresh_callback)
         return false;
     auto new_client = credentials_refresh_callback();

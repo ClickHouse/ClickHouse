@@ -441,10 +441,6 @@ bool Client::hasRefreshableCredentials() const
 
 bool Client::refreshCredentialsAfterAccessError(const Aws::S3::S3Error & error) const
 {
-    auto * provider = dynamic_cast<RefreshableCredentialsProvider *>(credentials_provider.get());
-    if (!provider)
-        return false;
-
     const auto type = error.GetErrorType();
     const auto & name = error.GetExceptionName();
     if (type != Aws::S3::S3Errors::ACCESS_DENIED && type != Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID
@@ -452,7 +448,25 @@ bool Client::refreshCredentialsAfterAccessError(const Aws::S3::S3Error & error) 
         && name != "InvalidToken" && name != "TokenRefreshRequired")
         return false;
 
-    LOG_INFO(log, "{} on S3 request, refreshing credentials", name);
+    return refreshCredentials(name);
+}
+
+bool Client::refreshCredentialsAfterHeadError(const Aws::S3::S3Error & error) const
+{
+    const auto code = error.GetResponseCode();
+    if (code != Aws::Http::HttpResponseCode::BAD_REQUEST && code != Aws::Http::HttpResponseCode::FORBIDDEN)
+        return false;
+
+    return refreshCredentials(fmt::format("HTTP status {}", static_cast<int>(code)));
+}
+
+bool Client::refreshCredentials(std::string_view reason) const
+{
+    auto * provider = dynamic_cast<RefreshableCredentialsProvider *>(credentials_provider.get());
+    if (!provider)
+        return false;
+
+    LOG_INFO(log, "{} on S3 request, refreshing credentials", reason);
     return provider->refreshNow();
 }
 
@@ -514,6 +528,8 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
     auto outcome = headObjectInternal(request);
+    if (!outcome.IsSuccess() && refreshCredentialsAfterHeadError(outcome.GetError()))
+        outcome = headObjectInternal(request);
     if (!outcome.IsSuccess())
         CurrentThread::checkIfNotCancelled();
     return outcome;

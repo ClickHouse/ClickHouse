@@ -261,12 +261,12 @@ private:
 
     const bool for_disk_s3;
 
-    /// Gets new credentials from their source now. `false` if the source gave none or there is no source.
+    /// Replaces `client` with the one that `credentials_refresh_callback` makes. `false` if there is no callback or it made none.
     bool refreshCredentials() const;
 
     /// Makes a client with new credentials, which replaces `client`. For the credentials that `credentials_provider` does not cover.
     S3CredentialsRefreshCallback credentials_refresh_callback;
-    /// The credentials of `client`, which refreshes them by itself, except for `HEAD` requests: their errors have no reason.
+    /// The credentials of `client`, which refreshes them by itself for all its requests.
     std::shared_ptr<S3::RefreshableCredentialsProvider> credentials_provider;
 };
 
