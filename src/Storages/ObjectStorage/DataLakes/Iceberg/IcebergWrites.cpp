@@ -356,7 +356,6 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
@@ -667,7 +666,11 @@ void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey &
     else
     {
         MergeSorter merger(
-            header_with_sort_columns, std::move(pending_file.sorted_chunks), sort_order_description, context->getSettingsRef()[Setting::max_block_size], /*limit_=*/0);
+            header_with_sort_columns,
+            std::move(pending_file.sorted_chunks),
+            bindSortDescription(sort_order_description, *header_with_sort_columns),
+            context->getSettingsRef()[Setting::max_block_size],
+            /*limit_=*/ 0);
         while (Chunk merged = merger.read())
             write(std::move(merged));
     }
@@ -1329,7 +1332,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     /* ignore_metadata_pointer_overrides */ true,
                     [this](const String & path) { path_resolver->checkAccess(path); });
                 path_resolver->checkAccess(latest.path);
-                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, std::nullopt);
             };
 
             if (!commitMetadataFile(
