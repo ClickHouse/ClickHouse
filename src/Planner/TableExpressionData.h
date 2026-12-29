@@ -78,6 +78,15 @@ public:
         addColumnImpl(column, column_identifier, is_selected_column);
     }
 
+    /// Register the identifier for index analysis without requesting a physical read.
+    void addIndexHintColumn(const NameAndTypePair & column, const ColumnIdentifier & identifier)
+    {
+        column_name_to_column_identifier.emplace(column.name, identifier);
+        index_hint_columns.emplace(column.name, column);
+    }
+
+    [[nodiscard]] const ColumnNameToColumn & getIndexHintColumns() const { return index_hint_columns; }
+
     /// Add alias column
     void addAliasColumn(const NameAndTypePair & column, const ColumnIdentifier & column_identifier, ActionsDAG actions_dag, bool is_selected_column = true)
     {
@@ -321,6 +330,8 @@ private:
         if (add_to_selected_columns)
             markSelectedColumn(column.name);
 
+        /// A later use outside indexHint needs the column as an ordinary input.
+        index_hint_columns.erase(column.name);
         column_name_to_column.emplace(column.name, column);
         column_name_to_column_identifier.emplace(column.name, column_identifier);
         column_identifier_to_column_name.emplace(column_identifier, column.name);
@@ -353,6 +364,7 @@ private:
 
     /// Valid for table, table function, array join, query, union nodes
     ColumnNameToColumn column_name_to_column;
+    ColumnNameToColumn index_hint_columns;
 
     /// Valid for table, table function, array join, query, union nodes
     ColumnNameToColumnIdentifier column_name_to_column_identifier;

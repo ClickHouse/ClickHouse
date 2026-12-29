@@ -171,14 +171,7 @@ public:
         if (column_identifier)
             return *column_identifier;
 
-        const auto & column = node->as<ColumnNode &>();
-        /// A shard does not register columns used only in `indexHint`. Match the initiator's
-        /// identifier without adding the column to the read list.
-        if (naming_index_hint)
-            if (auto source = column.getColumnSourceOrNull(); source && source->getNodeType() == QueryTreeNodeType::TABLE)
-                return buildColumnIdentifier(column.getColumn(), source);
-
-        return column.getColumnName();
+        return node->as<ColumnNode &>().getColumnName();
     }
 
     /// The name of a column in the body of the lambdas entered.
@@ -223,10 +216,6 @@ public:
                 return result_in_lambdas;
             }
         }
-
-        /// Hint arguments use qualified names only here, not in the hint's index analysis DAG.
-        if (naming_index_hint)
-            return calculateActionNodeNameImpl(node);
 
         const auto & names = getNodeToName();
         auto it = names.find(node);
@@ -561,10 +550,6 @@ private:
                     else
                     {
                         const auto & function_argument_node = function_arguments_nodes[i];
-                        const bool was_naming_hint = naming_index_hint;
-                        if (use_column_identifier_as_action_node_name && function_node.getFunctionName() == "indexHint")
-                            naming_index_hint = true;
-                        SCOPE_EXIT({ naming_index_hint = was_naming_hint; });
                         function_argument_name = calculateActionNodeName(function_argument_node);
                     }
 
@@ -760,7 +745,6 @@ private:
     QueryTreeNodeToName & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
-    bool naming_index_hint = false;
     /// The lambdas whose bodies are being named, outermost first.
     LambdaScopes lambda_scopes;
     /// The nodes that have a column shadowed by a lambda argument, in the body of some lambdas at least.

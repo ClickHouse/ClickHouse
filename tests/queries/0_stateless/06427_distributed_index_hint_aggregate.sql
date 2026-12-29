@@ -15,3 +15,18 @@ SELECT countIf(indexHint(a_alias = 'a')) FROM remote('127.0.0.{1,2}', currentDat
 SELECT sum(arraySum(z -> indexHint(a = z), ['a', 'b'])) FROM remote('127.0.0.{1,2}', currentDatabase(), t_hint_aggregate);
 
 DROP TABLE t_hint_aggregate;
+
+-- A hint on the left side must not prune the other input, even in a self-join.
+CREATE TABLE t_hint_left (k UInt32, a UInt32, v UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 100;
+CREATE TABLE t_hint_right AS t_hint_left;
+INSERT INTO t_hint_left SELECT number, number, 1 FROM numbers(10000);
+INSERT INTO t_hint_right SELECT 9999 - number, number, 1 FROM numbers(10000);
+
+SELECT sum(x.v), sum(y.v) FROM t_hint_left AS x JOIN t_hint_right AS y ON x.k = y.k WHERE indexHint(x.a < 100);
+SELECT sum(x.v), sum(y.v) FROM t_hint_left AS x JOIN t_hint_left AS y ON x.k = 9999 - y.k WHERE indexHint(x.a < 100);
+SELECT sum(v) FROM t_hint_left WHERE indexHint(a < 100);
+SELECT countIf(indexHint(a < 100)), sum(a) FROM t_hint_left;
+SELECT countIf(endsWith(explain, 'Output: v')) FROM (EXPLAIN actions = 1 SELECT sum(v) FROM t_hint_left WHERE indexHint(a < 100));
+
+DROP TABLE t_hint_left;
+DROP TABLE t_hint_right;
