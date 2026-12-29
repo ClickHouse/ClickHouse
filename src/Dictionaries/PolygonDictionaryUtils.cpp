@@ -4,6 +4,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <algorithm>
 #include <numeric>
@@ -103,12 +104,13 @@ FinalCellWithSlabs::FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & 
     VectorWithMemoryTracking<Polygon> intersections;
     if (is_last_covered_)
         first_covered = polygon_ids_.back();
+    CancellationBudget cancellation(check_cancellation);
     for (size_t i = 0; i + is_last_covered_ < polygon_ids_.size(); ++i)
     {
         if (check_cancellation)
             check_cancellation();
         toPolygonF64(polygons_[polygon_ids_[i]], polygon_f64);
-        Geo::intersectionOf<Geo::Cartesian>(box_parts, Geo::GeometryParts(polygon_f64), intersection);
+        Geo::intersectionOf<Geo::Cartesian>(box_parts, Geo::GeometryParts(polygon_f64), intersection, &cancellation);
         for (size_t piece = 0; piece < intersection.polygonCount(); ++piece)
             convertPolygon(intersection, piece, intersections.emplace_back());
         while (corresponding_ids.size() < intersections.size())

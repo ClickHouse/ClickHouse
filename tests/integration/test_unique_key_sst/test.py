@@ -11,6 +11,16 @@ logging.getLogger().setLevel(logging.INFO)
 logging.getLogger().addHandler(logging.StreamHandler())
 
 cluster = ClickHouseCluster(__file__)
+# Transactions refuse to start unless Keeper advertises these. The list is per cluster: the last
+# `add_instance` wins, so every instance passes the full list.
+KEEPER_FEATURE_FLAGS = [
+    "filtered_list",
+    "multi_read",
+    "list_with_stat_and_data",
+    "check_stat",
+    "create_if_not_exists",
+    "try_remove",
+]
 node = cluster.add_instance(
     "node",
     main_configs=["configs/config.d/storage_policy.xml"],
@@ -19,13 +29,7 @@ node = cluster.add_instance(
     # UNIQUE KEY reads and writes both open a transaction, and `TransactionLog` loads from
     # Keeper, so every query here needs one.
     with_zookeeper=True,
-    # Transactions refuse to start unless Keeper advertises these.
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
     # The tests operate on local part/metadata files directly; with the remote
     # database disk ("db disk" CI flavor) the table metadata .sql lives in S3
     # and the metadata edit below would have nothing to sed.
@@ -41,12 +45,7 @@ node_plain_rewritable_default = cluster.add_instance(
     ],
     with_minio=True,
     with_zookeeper=True,
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
 )
 
 # The default profile limits reads, and the dense-index rebuild must not inherit that.
@@ -54,12 +53,7 @@ node_read_limits = cluster.add_instance(
     "node_read_limits",
     user_configs=["configs/users.d/read_limits.xml"],
     with_zookeeper=True,
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
     with_remote_database_disk=False,
 )
 

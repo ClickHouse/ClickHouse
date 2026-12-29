@@ -260,6 +260,13 @@ class ElOraculoDeTablas:
     # A function in such an expression fails the same way on a value of the part: `CANNOT_COMPILE_REGEXP` (a non-constant pattern),
     # `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
     DATA_CONVERSION_ERRORS = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)"
+    # `TYPE_MISMATCH` thrown by a cast to `JSON`, `Array`, `Map`, `Tuple` or `QBit`, in any function: a value in a `Variant` or `Dynamic`
+    # column has a type that cannot be cast to it. Other functions throw it for a mutation that should have been refused, e.g. `equals`
+    # of a `Nullable(Int8)` column and `'2024-01-01'`
+    CAST_TYPE_MISMATCH = (
+        "'^Code: 53[.] DB::Exception: "
+        "(CAST AS|Unsupported types to CAST AS|Cast to .+ can be performed only from) .*while executing.*FUNCTION'"
+    )
     # Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
     # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     # `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
@@ -287,6 +294,7 @@ class ElOraculoDeTablas:
         " AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_FUNCTION_ERRORS} AND "
         "last_exception LIKE '%while executing%FUNCTION%')"
+        f" AND NOT match(last_exception, {CAST_TYPE_MISMATCH})"
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
@@ -306,6 +314,7 @@ class ElOraculoDeTablas:
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
+        f"AND NOT match(exception, {CAST_TYPE_MISMATCH}) "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         # A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         "AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]')) "
@@ -317,19 +326,25 @@ class ElOraculoDeTablas:
     )
     # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     # So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
-    # of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
+    # of the target at the same path. In a `Replicated` database, the `CREATE OR REPLACE TABLE` of the copy logs the error too.
+    # `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     # So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
     # original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
-    # the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`
+    # the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`.
+    # So does an `ATTACH TABLE` after a Keeper interruption: Keeper keeps the `is_active` node of the old session until it times out.
+    # `SYSTEM RESTART REPLICA` retries this, and only its final failure counts, since that leaves the table detached
     EXPECTED_REPLICA_ALREADY_EXISTS = (
         "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
         "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
-        "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') "
+        "(msg ILIKE '%(comment: refresh of %' AND (message ILIKE '%(in query: (create target table))%' "
+        "OR message ILIKE '%(in query: %CREATE OR REPLACE TABLE %')) "
         "OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0))) "
         "AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %') "
         "AND NOT (message ILIKE '%(in query: /* ddl_entry=%' AND query_id IN (SELECT query_id FROM system.text_log "
         "WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' "
-        "AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))"
+        "AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %')) "
+        "AND NOT (msg ILIKE '%There already is an active replica with this replica path %' "
+        "AND message NOT ILIKE '%(in query: %SYSTEM RESTART REPLICA%')"
     )
 
     HEALTH_CHECKS = [
