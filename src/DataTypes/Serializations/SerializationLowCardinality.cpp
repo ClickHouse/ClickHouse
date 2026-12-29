@@ -162,10 +162,10 @@ struct IndexesSerializationType
         TUInt64,
     };
 
-    Type type;
-    bool has_additional_keys;
-    bool need_global_dictionary;
-    bool need_update_dictionary;
+    Type type = TUInt8;
+    bool has_additional_keys = false;
+    bool need_global_dictionary = false;
+    bool need_update_dictionary = false;
 
     static constexpr SerializationType resetFlags(SerializationType type)
     {
@@ -281,7 +281,7 @@ struct DeserializeStateLowCardinality : public ISerialization::DeserializeBinary
     KeysSerializationVersion key_version;
     ColumnUniquePtr global_dictionary;
 
-    IndexesSerializationType index_type;
+    IndexesSerializationType index_type{};
     ColumnPtr additional_keys;
     ColumnPtr null_map;
     UInt64 num_pending_rows = 0;
