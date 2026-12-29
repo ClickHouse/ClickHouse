@@ -72,6 +72,7 @@ namespace ErrorCodes
     DECLARE(Bool, compress_logs, false, "Write compressed coordination logs in ZSTD format", 0) \
     DECLARE(Bool, compress_snapshots_with_zstd_format, true, "Write compressed snapshots in ZSTD format (instead of custom LZ4)", 0) \
     DECLARE(Int64, snapshot_zstd_compression_level, DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL, "ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Used only when compress_snapshots_with_zstd_format is enabled.", 0) \
+    DECLARE(UInt64, snapshot_zstd_window_log, 23, "ZSTD window size of a chunked snapshot (see `snapshot_nodes_per_chunk`), as a power of two: 23 is 8 MiB. A wider window can make the snapshot smaller, but writing and loading it takes more memory. Must be 0 (the window of the compression level) or between 10 and 27. The window is never narrower than that of the compression level. Does not apply when `snapshot_nodes_per_chunk` is 0. Used only when compress_snapshots_with_zstd_format is enabled.", 0) \
     DECLARE(UInt64, snapshot_nodes_per_chunk, 100000, "Number of nodes in each independently compressed ZSTD frame of a written snapshot (a chunk also ends after about 32 MiB of uncompressed data). The frames are followed by a ZSTD skippable frame with an index of them, so that a snapshot can be loaded on several threads (see `snapshot_load_threads`). Any ZSTD decoder, also of older versions, reads such a snapshot as one stream. 0 writes the whole snapshot as one frame. Must be 0 or at least 1000. Used only when compress_snapshots_with_zstd_format is enabled.", 0) \
     DECLARE(UInt64, snapshot_load_threads, 0, "Number of threads that load a snapshot: they read the chunks of a chunked snapshot (see `snapshot_nodes_per_chunk`) and build the in-memory tree. 0 = automatically use the number of CPU cores, at most 16. 1 = use one thread. At most 256.", 0) \
     DECLARE(UInt64, snapshot_load_read_ahead_chunks, 0, "Number of chunks of a chunked snapshot (see `snapshot_nodes_per_chunk`) that each thread loading the snapshot from its file reads ahead of the chunk that it decompresses, each on a thread of its own. Each chunk read ahead holds its compressed bytes, a thread and an open reader of the file (on a remote disk, a connection and its read buffer) for each loading thread. 0 = automatically: 1 on a local disk, 4 on a remote disk, where each read first waits for the response to a request. At most 64.", 0) \
@@ -213,6 +214,13 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
             ErrorCodes::BAD_ARGUMENTS,
             "The Keeper setting `snapshot_nodes_per_chunk` must be 0 or at least 1000, got {}",
             nodes_per_chunk);
+
+    /// A ZSTD decoder with default settings, such as the one of `KeeperSnapshotReader`, refuses a window above 2^27 bytes.
+    if (const UInt64 window_log = (*this)[CoordinationSetting::snapshot_zstd_window_log]; window_log != 0 && (window_log < 10 || window_log > 27))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The Keeper setting `snapshot_zstd_window_log` must be 0 or between 10 and 27, got {}",
+            window_log);
 
     if (const UInt64 load_threads = (*this)[CoordinationSetting::snapshot_load_threads]; load_threads > 256)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `snapshot_load_threads` must be at most 256, got {}", load_threads);
