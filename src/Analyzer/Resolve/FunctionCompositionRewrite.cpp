@@ -7,6 +7,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
 
 #include <Parsers/ASTFunction.h>
@@ -221,6 +222,23 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
     }
 }
 
+/// The columns of a table function are not known here, as those of a real table. The exceptions are `view` and `obfuscate`:
+/// they take only a query and expose its columns, also as an argument of another table function, e.g. `remote`.
+void collectNamesExposedByTableFunction(
+    const String & function_name, const ListNode & arguments, const String & name, BoundNames & bound_names)
+{
+    checkStackSize();
+
+    const bool exposes_query_columns = function_name == "view" || function_name == "obfuscate";
+    for (const auto & argument : arguments.getNodes())
+    {
+        if (exposes_query_columns)
+            collectProjectionNames(argument, name, bound_names);
+        else if (const auto * function_node = argument->as<FunctionNode>())
+            collectNamesExposedByTableFunction(function_node->getFunctionName(), function_node->getArguments(), name, bound_names);
+    }
+}
+
 /// The names a join tree binds: the aliases of its table expressions, which are qualifiers only,
 /// and the columns exposed by the subqueries it selects from and the aliases of `ARRAY JOIN`
 /// expressions, which bind a bare identifier. The
@@ -252,6 +270,21 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
                 bound_names.expression |= join_expression->getAlias() == name;
 
         collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names);
+        return;
+    }
+
+    /// The `ON` condition is not a table expression: a subquery in it exposes no columns to this query.
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        collectNamesBoundInJoinTree(join_node->getLeftTableExpressionNode(), name, bound_names);
+        collectNamesBoundInJoinTree(join_node->getRightTableExpressionNode(), name, bound_names);
+        return;
+    }
+
+    if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
+        collectNamesExposedByTableFunction(
+            table_function_node->getTableFunctionName(), table_function_node->getArguments(), name, bound_names);
         return;
     }
 
