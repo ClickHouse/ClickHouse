@@ -1,109 +1,336 @@
 #include <Common/ReadOnlyAfterInit.h>
 
+#include <Common/ErrnoException.h>
+#include <Common/FramePointers.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/StackTrace.h>
+#include <Common/SymbolIndex.h>
+#include <Common/ThreadPool.h>
+#include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
+#include <base/demangle.h>
+#include <base/getThreadId.h>
+
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 
-#if defined(__linux__)
+#if defined(CLICKHOUSE_READ_ONLY_AFTER_INIT)
 #include <sys/mman.h>
 #include <unistd.h>
 
-/// The bounds of the `.ro_after_init` section, defined by the linker script `programs/ro_after_init.ld`.
-/// In a binary linked without the script both are null.
+/// The linker places the variables of `programs/ro_after_init_variables.txt` at the start of `.data` and
+/// of `.bss`, in the order of the file. The file starts with the `begin` markers and ends with the `end`
+/// markers, so in each of the two sections the variables are between its markers. The markers are aligned
+/// to the largest page size of the platform, so there are whole pages between them.
+#if defined(__aarch64__)
+static constexpr size_t ro_after_init_alignment = 65536;
+#else
+static constexpr size_t ro_after_init_alignment = 4096;
+#endif
+
 extern "C"
 {
-extern char clickhouse_ro_after_init_start[] __attribute__((weak, visibility("hidden")));
-extern char clickhouse_ro_after_init_end[] __attribute__((weak, visibility("hidden")));
+/// A nonzero initializer puts a variable into `.data`.
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_data_begin[1] = {1};
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_data_end[1] = {1};
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_bss_begin[1];
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_bss_end[1];
 }
 #endif
 
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int CANNOT_MPROTECT;
+}
+
+#if defined(CLICKHOUSE_READ_ONLY_AFTER_INIT)
+
 namespace
 {
 
-std::atomic<bool> report_only{false};
+/// A write that the signal handler let through. The handler fills a record and publishes it with `ready`.
+struct Event
+{
+    std::atomic<bool> ready{false};
+    uintptr_t address = 0;
+    UInt64 thread_id = 0;
+    /// The frames of the writer are `frames[first_frame, num_frames)`, the frames before are of the handler.
+    size_t first_frame = 0;
+    size_t num_frames = 0;
+    FramePointers frames{};
+};
+
+/// The handler cannot allocate, so the records are in a fixed array. A variable is reported once,
+/// and a write to an address that is already recorded is only counted.
+constexpr size_t max_events = 256;
+Event events[max_events];
+std::atomic<size_t> num_events{0};
+std::atomic<size_t> num_writes{0};
+
+/// The two ranges of the variables, in `.data` and in `.bss`, while they are read-only, otherwise zeros.
+/// The handler reads only these.
+struct Range
+{
+    std::atomic<uintptr_t> begin{0};
+    std::atomic<uintptr_t> end{0};
+};
+Range sealed_ranges[2];
 std::atomic<uintptr_t> page_size{4096};
 
-constexpr size_t max_violations = 65536;
-std::atomic<uintptr_t> violations[max_violations];
-std::atomic<size_t> num_violations{0};
-
-#if defined(__linux__)
-char * sectionBegin()
+/// Finds the ranges between the markers and stores them for the handler. A range that has nothing but its
+/// `begin` marker is skipped: this is the case in a binary that is linked without the list.
+/// Returns the total size of the ranges.
+size_t findRanges()
 {
-    char * volatile res = clickhouse_ro_after_init_start;
-    return res;
+    /// The writes through `volatile` keep the compiler from deciding that a marker never changes
+    /// and from moving it to the read-only data.
+    for (char * marker : {clickhouse_ro_after_init_data_begin, clickhouse_ro_after_init_data_end,
+                          clickhouse_ro_after_init_bss_begin, clickhouse_ro_after_init_bss_end})
+        *static_cast<volatile char *>(marker) = 1;
+
+    size_t bytes = 0;
+    size_t num_ranges = 0;
+    for (auto [begin, end] : {std::pair{clickhouse_ro_after_init_data_begin, clickhouse_ro_after_init_data_end},
+                              std::pair{clickhouse_ro_after_init_bss_begin, clickhouse_ro_after_init_bss_end}})
+    {
+        if (end <= begin + ro_after_init_alignment)
+            continue;
+        sealed_ranges[num_ranges].begin.store(reinterpret_cast<uintptr_t>(begin));
+        sealed_ranges[num_ranges].end.store(reinterpret_cast<uintptr_t>(end));
+        ++num_ranges;
+        bytes += end - begin;
+    }
+    return bytes;
 }
 
-char * sectionEnd()
+void forgetRanges()
 {
-    char * volatile res = clickhouse_ro_after_init_end;
-    return res;
-}
-#endif
-
-}
-
-ssize_t sealReadOnlyAfterInit()
-{
-#if defined(__linux__)
-    char * begin = sectionBegin();
-    char * end = sectionEnd();
-    if (!begin || end <= begin)
-        return 0;
-    page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
-    if (0 != mprotect(begin, end - begin, PROT_READ))
-        return -1;
-    return end - begin;
-#else
-    return 0;
-#endif
+    for (Range & range : sealed_ranges)
+    {
+        range.begin.store(0);
+        range.end.store(0);
+    }
 }
 
-bool isReadOnlyAfterInitAddress(const void * address)
+void protect(int protection)
 {
-#if defined(__linux__)
-    const char * begin = sectionBegin();
-    return begin && static_cast<const char *>(address) >= begin && static_cast<const char *>(address) < sectionEnd();
-#else
-    (void)address;
-    return false;
-#endif
+    for (const Range & range : sealed_ranges)
+    {
+        const uintptr_t begin = range.begin.load();
+        const uintptr_t end = range.end.load();
+        if (begin != end && 0 != mprotect(reinterpret_cast<void *>(begin), end - begin, protection))
+            throw ErrnoException(ErrorCodes::CANNOT_MPROTECT, "Cannot change the protection of the global variables that are read-only after startup");
+    }
 }
 
-void setReadOnlyAfterInitReportOnly(bool value)
-{
-    report_only.store(value, std::memory_order_relaxed);
 }
 
-bool handleReadOnlyAfterInitViolation(const void * address)
+bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucontext_t & context)
 {
-#if defined(__linux__)
-    if (!report_only.load(std::memory_order_relaxed) || !isReadOnlyAfterInitAddress(address))
+    if (sig != SIGSEGV || info.si_code != SEGV_ACCERR)
         return false;
 
-    uintptr_t page = reinterpret_cast<uintptr_t>(address) & ~(page_size.load(std::memory_order_relaxed) - 1);
-    if (0 != mprotect(reinterpret_cast<void *>(page), page_size.load(std::memory_order_relaxed), PROT_READ | PROT_WRITE))
+    const uintptr_t address = reinterpret_cast<uintptr_t>(info.si_addr);
+    bool found = false;
+    for (const Range & range : sealed_ranges)
+    {
+        if (address >= range.begin.load(std::memory_order_relaxed) && address < range.end.load(std::memory_order_relaxed))
+            found = true;
+    }
+    if (!found)
         return false;
 
-    size_t index = num_violations.fetch_add(1, std::memory_order_relaxed);
-    if (index < max_violations)
-        violations[index].store(
-            reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(sectionBegin()), std::memory_order_relaxed);
+    /// Only a write can be restarted: after an attempt to execute the page the fault would repeat forever.
+    if (getFaultMemoryAccessType(sig, info, context) != "write")
+        return false;
+
+    const uintptr_t page_bytes = page_size.load(std::memory_order_relaxed);
+    if (0 != mprotect(reinterpret_cast<void *>(address & ~(page_bytes - 1)), page_bytes, PROT_READ | PROT_WRITE))
+        return false;
+
+    num_writes.fetch_add(1, std::memory_order_relaxed);
+
+    const size_t recorded = std::min(num_events.load(std::memory_order_relaxed), max_events);
+    for (size_t i = 0; i < recorded; ++i)
+        if (events[i].ready.load(std::memory_order_acquire) && events[i].address == address)
+            return true;
+
+    const size_t index = num_events.fetch_add(1, std::memory_order_relaxed);
+    if (index >= max_events)
+        return true;
+
+    Event & event = events[index];
+    event.address = address;
+    event.thread_id = getThreadId();
+    const StackTrace stack_trace(context);
+    event.first_frame = stack_trace.getOffset();
+    event.num_frames = stack_trace.getSize();
+    event.frames = stack_trace.getFramePointers();
+    event.ready.store(true, std::memory_order_release);
     return true;
-#else
-    (void)address;
-    return false;
-#endif
 }
 
-size_t getReadOnlyAfterInitViolations(size_t from, uintptr_t * offsets, size_t max_offsets)
+struct ReadOnlyAfterInitMonitor::Impl
 {
-    size_t total = std::min(num_violations.load(std::memory_order_relaxed), max_violations);
-    for (size_t i = from; i < total && i - from < max_offsets; ++i)
-        offsets[i - from] = violations[i].load(std::memory_order_relaxed);
-    return total;
+    Impl()
+        : thread([this] { run(); })
+    {
+    }
+
+    ~Impl()
+    {
+        stopThread();
+    }
+
+    void stopThread()
+    {
+        if (!thread.joinable())
+            return;
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+        }
+        stop_event.notify_all();
+        thread.join();
+    }
+
+    void run()
+    {
+        setThreadName(ThreadName::READ_ONLY_AFTER_INIT);
+
+        /// A page that was written stays writable until the next iteration, so a variable that is written
+        /// all the time costs one fault per page per interval.
+        constexpr auto interval = std::chrono::seconds(1);
+
+        std::unique_lock lock(mutex);
+        while (!stop_event.wait_for(lock, interval, [this] { return stop; }))
+        {
+            const size_t writes = num_writes.load(std::memory_order_relaxed);
+            if (writes == num_handled_writes)
+                continue;
+            num_handled_writes = writes;
+
+            try
+            {
+                protect(PROT_READ);
+                report();
+            }
+            catch (...)
+            {
+                tryLogCurrentException("ReadOnlyAfterInit");
+            }
+        }
+    }
+
+    void report()
+    {
+        LoggerPtr log = getLogger("ReadOnlyAfterInit");
+        const size_t recorded = std::min(num_events.load(std::memory_order_relaxed), max_events);
+
+        for (; num_reported_events < recorded; ++num_reported_events)
+        {
+            const Event & event = events[num_reported_events];
+            if (!event.ready.load(std::memory_order_acquire))
+                break;
+
+            String variable = fmt::format("<unknown, at address {:#x}>", event.address);
+            const auto & symbol_index = SymbolIndex::instance();
+            if (const auto * symbol = symbol_index.findSymbolByAddress(reinterpret_cast<const void *>(event.address)))
+            {
+                variable = demangle(symbol_index.getSymbolNameCString(*symbol));
+
+                /// Writes to different addresses of one variable are one finding.
+                if (!reported_variables.insert(variable).second)
+                    continue;
+            }
+
+            /// The `Fatal` level makes the tests in CI fail, although the server continues to work.
+            LOG_FATAL(
+                log,
+                "A write to the global variable `{}` that is expected to be read-only after startup, from thread {}. "
+                "It is either a memory corruption or a variable to be removed from "
+                "`programs/ro_after_init_variables.txt`. The write was allowed. Stack trace of the writer:\n{}",
+                variable,
+                event.thread_id,
+                StackTrace::toString(event.frames.data(), event.first_frame, event.num_frames));
+        }
+
+        if (!overflow_reported && num_events.load(std::memory_order_relaxed) > max_events)
+        {
+            overflow_reported = true;
+            LOG_WARNING(
+                log,
+                "More than {} addresses of global variables that are expected to be read-only after startup were written, "
+                "the rest is not reported",
+                max_events);
+        }
+    }
+
+    size_t num_reported_events = 0;
+    size_t num_handled_writes = 0;
+    SetWithMemoryTracking<String> reported_variables;
+    bool overflow_reported = false;
+
+    std::mutex mutex;
+    std::condition_variable stop_event;
+    bool stop = false;
+    ThreadFromGlobalPool thread;
+};
+
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor()
+{
+    page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
+
+    /// The handler has to know the ranges before the first fault is possible.
+    sealed_bytes = findRanges();
+    if (!sealed_bytes)
+        return;
+
+    protect(PROT_READ);
+    impl = std::make_unique<Impl>();
 }
+
+ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
+{
+    if (!impl)
+        return;
+
+    try
+    {
+        /// Stop the thread first: it would make the variables read-only again.
+        impl->stopThread();
+        protect(PROT_READ | PROT_WRITE);
+        forgetRanges();
+        impl->report();
+    }
+    catch (...)
+    {
+        tryLogCurrentException("ReadOnlyAfterInit");
+    }
+}
+
+#else
+
+struct ReadOnlyAfterInitMonitor::Impl
+{
+};
+
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor() = default;
+ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor() = default;
+
+#if defined(OS_LINUX)
+bool handleWriteToReadOnlyAfterInit(int, const siginfo_t &, const ucontext_t &)
+{
+    return false;
+}
+#endif
+
+#endif
 
 }

@@ -1,33 +1,51 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
-#include <sys/types.h>
+#include <memory>
 
-/// Global variables that are written only during startup are collected by the linker into the `.ro_after_init`
-/// section (see `programs/ro_after_init.ld`), which occupies whole pages. `sealReadOnlyAfterInit` makes these
-/// pages read-only, so a later write to such a variable (a function pointer of a dispatch table, a hook, a
-/// handler) is a segmentation fault that is reported as memory corruption instead of a silent change.
+#if defined(OS_LINUX)
+#include <csignal>
+#include <ucontext.h>
+#endif
+
+/// Many global variables are written only during startup: tables of function pointers that dispatch by
+/// the CPU features, allocator hooks, callbacks, handler tables of libraries. Later they are only read, but
+/// they stay writable, so a stray or malicious write silently changes where the code jumps.
+///
+/// The linker places such variables next to each other, on pages of their own: they are listed in
+/// `programs/ro_after_init_variables.txt`, which is a symbol ordering file of the linker.
+/// When the startup is finished, the server makes these pages read-only.
+///
+/// The list of variables is found by observation, so it can contain a variable that some code writes later.
+/// That is why a write is not fatal: the signal handler records it, makes the page writable and restarts the
+/// instruction, and a background thread reports the variable with the stack trace of the writer and makes the
+/// pages read-only again.
 namespace DB
 {
 
-/// Returns the number of bytes that were made read-only (zero in a binary linked without the section),
-/// or -1 if `mprotect` failed.
-ssize_t sealReadOnlyAfterInit();
+class ReadOnlyAfterInitMonitor
+{
+public:
+    /// Makes the variables read-only and starts the thread that reports writes to them.
+    /// Does nothing in a binary that is linked without the list of variables.
+    ReadOnlyAfterInitMonitor();
 
-bool isReadOnlyAfterInitAddress(const void * address);
+    /// Stops the thread and makes the variables writable again: the shutdown is allowed to write to them.
+    ~ReadOnlyAfterInitMonitor();
 
-/// In the report-only mode a write to the section does not terminate the server: the signal handler records
-/// the address, makes its page writable and lets the write proceed. The pages become read-only again at the
-/// next call of `sealReadOnlyAfterInit`.
-void setReadOnlyAfterInitReportOnly(bool value);
+    /// The size of the pages that were made read-only, zero in a binary that is linked without the list.
+    [[nodiscard]] size_t getSealedBytes() const { return sealed_bytes; }
 
-/// To be called from the handler of SIGSEGV; async-signal-safe. Returns true if the fault was a write to the
-/// section in the report-only mode, and the faulting instruction can be restarted.
-bool handleReadOnlyAfterInitViolation(const void * address);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+    size_t sealed_bytes = 0;
+};
 
-/// Copies the recorded addresses, as offsets from the start of the section, starting from the record
-/// number `from`. Returns the total number of records.
-size_t getReadOnlyAfterInitViolations(size_t from, uintptr_t * offsets, size_t max_offsets);
+#if defined(OS_LINUX)
+/// To be called from the handler of SIGSEGV; async-signal-safe. Returns true if the fault was a write to
+/// one of the variables while they are read-only: its page is writable now, and the instruction can be restarted.
+bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucontext_t & context);
+#endif
 
 }

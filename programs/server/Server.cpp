@@ -1,12 +1,6 @@
 #include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
-#include <Common/ReadOnlyAfterInit.h>
-#include <Common/ErrnoException.h>
-#include <chrono>
-#include <set>
-#include <thread>
-#include <base/clickhouseGetEnv.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 
@@ -149,6 +143,7 @@
 #include <Coordination/KeeperContext.h>
 #include <Common/Config/ConfigReloader.h>
 #include <Server/HTTPHandlerFactory.h>
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/ReplicasReconnector.h>
 #include <FilesystemIsolationPaths.h>
 #include <MetricsTransmitter.h>
@@ -685,7 +680,6 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int CORRUPTED_DATA;
     extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_MPROTECT;
 }
 
 
@@ -4379,43 +4373,13 @@ try
             update_users_without_password_warning(*users_without_password_warning);
             global_context->setServerCompletelyStarted();
 
-            /// Spike: the report-only mode has to be set before the first seal.
-            const bool ro_after_init_report_only = clickhouseGetEnv("CLICKHOUSE_RO_AFTER_INIT_REPORT_ONLY") != nullptr;
-            setReadOnlyAfterInitReportOnly(ro_after_init_report_only);
-            ssize_t sealed = sealReadOnlyAfterInit();
-            if (sealed < 0)
-                throw ErrnoException(ErrorCodes::CANNOT_MPROTECT, "Cannot make the global variables read-only after startup");
-            if (sealed > 0)
-                LOG_INFO(log, "Made {} of global variables read-only after startup", ReadableSize(sealed));
-
-            /// Spike: a write to a sealed variable, to see the report.
-            if (clickhouseGetEnv("CLICKHOUSE_RO_AFTER_INIT_TEST_WRITE"))
-                Exception::callback = {};
-
-            /// Spike: the report-only mode. Writes are logged (as offsets from the start of the section),
-            /// and the section is sealed again every 20 ms.
-            if (sealed > 0 && ro_after_init_report_only)
-            {
-                std::thread([log]
-                {
-                    std::set<uintptr_t> seen;
-                    size_t from = 0;
-                    std::vector<uintptr_t> offsets(4096);
-                    while (true)
-                    {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                        sealReadOnlyAfterInit();
-                        size_t total = getReadOnlyAfterInitViolations(from, offsets.data(), offsets.size());
-                        for (size_t i = 0; i < std::min(total - from, offsets.size()); ++i)
-                            if (seen.insert(offsets[i]).second)
-                                LOG_WARNING(log, "A write to a global variable that is read-only after startup, at offset {} of the section", offsets[i]);
-                        from = std::min(total, from + offsets.size());
-                    }
-                }).detach();
-            }
-
             LOG_INFO(log, "Ready for connections.");
         }
+
+        /// The startup is finished: the global variables that are written only during startup become read-only.
+        ReadOnlyAfterInitMonitor read_only_after_init_monitor;
+        if (size_t sealed_bytes = read_only_after_init_monitor.getSealedBytes())
+            LOG_INFO(log, "Made {} of global variables read-only after startup", ReadableSize(sealed_bytes));
 
 #if defined(OS_LINUX)
         /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the

@@ -25,6 +25,10 @@ second link takes the native objects of ThinLTO from the cache of the first one,
 about a minute and a half, and the trace about ten seconds. If a link or the trace fails, `link.py` removes the binary
 of the first link and the list, so that the next build links again.
 
+The linker takes one symbol ordering file. With `--append=<file>`, `link.py` adds the symbols of that file to the end
+of the list: these are the global variables that the server makes read-only after startup
+(`programs/ro_after_init_variables.txt`), which the linker has to place next to each other.
+
 The list comes from the binary that it orders, because `--symbol-ordering-file` needs the exact names of the
 functions, and other builds name and inline functions differently:
 

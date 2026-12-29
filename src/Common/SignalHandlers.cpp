@@ -1,7 +1,6 @@
 /// Fault and termination handling built on `sigaction`. Windows reports faults through
 /// Structured Exception Handling instead - `AddVectoredExceptionHandler` and friends - which
 /// is a different mechanism, not a renamed one.
-#include <Common/ReadOnlyAfterInit.h>
 #include <Common/SignalHandlers.h>
 
 #if defined(OS_WINDOWS)
@@ -20,6 +19,7 @@ bool isCrashed()
 #include <Common/SymbolIndex.h>
 #include <Common/FramePointers.h>
 #include <Common/ErrnoException.h>
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/setThreadName.h>
 #include <Common/StackTraceServiceSignal.h>
 #include <Daemon/BaseDaemon.h>
@@ -164,13 +164,15 @@ static void signalHandler(int sig, siginfo_t * info, void * context)
     DENY_ALLOCATIONS_IN_SCOPE;
     auto saved_errno = errno;   /// We must restore previous value of errno in signal handler.
 
-    /// A write to a global variable that is read-only after startup, in the report-only mode: the page is
-    /// writable now, restart the instruction.
-    if (sig == SIGSEGV && DB::handleReadOnlyAfterInitViolation(info->si_addr))
+#if defined(OS_LINUX)
+    /// A write to a global variable that is read-only after startup: its page is writable now,
+    /// restart the instruction. The write is reported by `ReadOnlyAfterInitMonitor`.
+    if (DB::handleWriteToReadOnlyAfterInit(sig, *info, *reinterpret_cast<const ucontext_t *>(context)))
     {
         errno = saved_errno;
         return;
     }
+#endif
 
     if (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE)
     {
