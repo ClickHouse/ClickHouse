@@ -126,6 +126,15 @@ def parse_args():
         default="",
     )
     parser.add_argument(
+        "--ephyra-harness",
+        help=(
+            "Optional. Run this Ephyra harness (tests/ephyra) in its `chaos` mode as the load "
+            "generator instead of BuzzHouse, against three replicas"
+        ),
+        type=str,
+        default="",
+    )
+    parser.add_argument(
         "--param",
         help=(
             "Optional. Comma-separated KEY=VALUE pairs to inject as environment "
@@ -481,6 +490,20 @@ def main():
     print(f"Using seed {session_seed} for La Casa del Dolor")
     random.seed(session_seed)
 
+    ephyra_binary = None
+    if args.ephyra_harness:
+        from ci.jobs.ephyra_job import TARGET_DIR, build_harnesses
+
+        ok, build_log = build_harnesses(args.ephyra_harness)
+        if not ok:
+            Result.create_from(
+                status=Result.Status.ERROR,
+                info=f"cargo build of the Ephyra harness {args.ephyra_harness} failed",
+                files=[build_log],
+                stopwatch=sw,
+            ).complete_job()
+        ephyra_binary = TARGET_DIR / "release" / args.ephyra_harness
+
     dolor_log = workspace_path / "dolor.log"  # La Casa del Dolor log file
     buzzconfig = workspace_path / "fuzz.json"  # BuzzHouse config file
     # The node's server and stderr logs, the dolor.py output, dmesg and the fatal log, under
@@ -609,8 +632,15 @@ def main():
         kill_server_prob = 50
         restart_clickhouse_prob = 75
     enabled = [s for s in OPTIONAL_SERVICES if random.randint(1, s[1]) == 1]
+    if ephyra_binary:
+        # The harness checks that the replicas converge, so it needs more than one.
+        generator_args = f"--generator=ephyra --ephyra-binary={ephyra_binary}"
+        topology_args = "--replica-values=0,1,2 --shard-values=1,1,1"
+    else:
+        generator_args = "--generator=buzzhouse"
+        topology_args = "--replica-values=0 --shard-values=1"
     base_command = f"""
-python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generator=buzzhouse
+python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} {generator_args}
 --tmp-files-dir={workspace_path}
 --server-config={config_xml}
 --user-config={users_xml}
@@ -620,7 +650,7 @@ python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generat
 --log-path={dolor_log}
 --timeout={DOLOR_RUN_MINUTES} --server-settings-prob=0
 --kill-server-prob={kill_server_prob} --without-monitoring --without-transactions
---replica-values=0 --shard-values=1
+{topology_args}
 --add-remote-server-settings-prob=0
 --add-disk-settings-prob=80 --number-disks=1,3 --add-policy-settings-prob=70
 --add-filesystem-caches-prob=80 --number-caches=1,1
@@ -782,6 +812,16 @@ python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generat
         buzz_out,
         server_fuzzer=True,
     )
+    if ephyra_binary:
+        from ci.jobs.ephyra_job import findings_results, load_known_failures
+
+        ephyra_results = findings_results(
+            args.ephyra_harness, workspace_path / "ephyra", load_known_failures()
+        )
+        if ephyra_results:
+            result.results.extend(ephyra_results)
+            if any(r.status == Result.Status.FAIL for r in ephyra_results):
+                result.set_status(Result.Status.FAIL)
     if server_died and not result.is_ok() and not result.results:
         # The analysis failed the run without naming it from the current logs.
         failure = _rotated_node_failure(workspace_path, stderr_log, buzz_out)

@@ -1,0 +1,11 @@
+[package]
+name = "p07_casts"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chdriver = { path = "../chdriver" }
+ephyra = { workspace = true }
+ureq = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
