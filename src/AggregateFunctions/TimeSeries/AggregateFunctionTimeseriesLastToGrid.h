@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include <base/defines.h>
 
@@ -22,25 +23,43 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
-/// Traits of timeSeriesLastToGrid (PromQL last_over_time) and timeSeriesTimestampOfLastToGrid (PromQL ts_of_last_over_time).
+/// What a function finding the latest sample returns for a grid point.
+enum class TimeseriesLastReturnKind : UInt8
+{
+    Value,      /// `timeSeriesLastToGrid` (PromQL last_over_time): the value of the latest sample.
+    Timestamp,  /// `timeSeriesTimestampOfLastToGrid` (PromQL ts_of_last_over_time): the timestamp of the latest sample.
+    Sample,     /// `timeSeriesLastSampleToGrid`: both the timestamp and the value of the latest sample.
+};
+
+/// Traits of timeSeriesLastToGrid, timeSeriesTimestampOfLastToGrid and timeSeriesLastSampleToGrid.
 ///
 /// The bucket is its latest sample: the duplicate-timestamp rule keeps the greatest value at a timestamp, which
 /// doesn't change which timestamp is the latest one.
-template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
+template <typename TimestampType_, typename ValueType_, TimeseriesLastReturnKind return_kind_>
 struct AggregateFunctionTimeseriesLastToGridTraits
 {
-    /// Return the timestamp of the latest sample (ts_of_last_over_time) instead of its value.
-    static constexpr bool return_timestamp = return_timestamp_;
+    static constexpr TimeseriesLastReturnKind return_kind = return_kind_;
     using GridScaleTimestampType = DateTime64;
     using ValueType = ValueType_;
     using TimestampType = TimestampType_;
 
     /// The timestamp is returned as is, with the type of the timestamps in the input columns.
-    using ResultType = std::conditional_t<return_timestamp, TimestampType, ValueType>;
+    using ResultType = std::conditional_t<return_kind == TimeseriesLastReturnKind::Sample, std::pair<TimestampType, ValueType>,
+        std::conditional_t<return_kind == TimeseriesLastReturnKind::Timestamp, TimestampType, ValueType>>;
 
     static String getName()
     {
-        return return_timestamp ? "timeSeriesTimestampOfLastToGrid" : "timeSeriesLastToGrid";
+        if constexpr (return_kind == TimeseriesLastReturnKind::Value)
+            return "timeSeriesLastToGrid";
+        else if constexpr (return_kind == TimeseriesLastReturnKind::Timestamp)
+            return "timeSeriesTimestampOfLastToGrid";
+        else
+            return "timeSeriesLastSampleToGrid";
+    }
+
+    static Strings getResultTupleElementNames() requires (return_kind == TimeseriesLastReturnKind::Sample)
+    {
+        return {"timestamp", "value"};
     }
 
     /// The latest sample of a bucket. Of samples at the same timestamp the one preferred by `TimeSeriesDuplicateTimestampRule::compareFloats` is kept.
@@ -143,10 +162,12 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         {
             if (latest.empty())
                 return std::nullopt;
-            if constexpr (return_timestamp)
+            if constexpr (return_kind == TimeseriesLastReturnKind::Value)
+                return latest.value;
+            else if constexpr (return_kind == TimeseriesLastReturnKind::Timestamp)
                 return latest.timestamp;
             else
-                return latest.value;
+                return std::pair{latest.timestamp, latest.value};
         }
     };
 
@@ -154,16 +175,16 @@ struct AggregateFunctionTimeseriesLastToGridTraits
 };
 
 
-/// Aggregate function to calculate PromQL-like last_over_time (or ts_of_last_over_time) on a grid.
+/// Aggregate function to calculate PromQL-like last_over_time (or ts_of_last_over_time, or both of them as one sample) on a grid.
 /// Missing values are filled with NULLs.
-template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
+template <typename TimestampType_, typename ValueType_, TimeseriesLastReturnKind return_kind_>
 class AggregateFunctionTimeseriesLastToGrid final :
     public AggregateFunctionTimeseriesBase<
-        AggregateFunctionTimeseriesLastToGrid<TimestampType_, ValueType_, return_timestamp_>,
-        AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_>>
+        AggregateFunctionTimeseriesLastToGrid<TimestampType_, ValueType_, return_kind_>,
+        AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_kind_>>
 {
 public:
-    using Traits = AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_>;
+    using Traits = AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_kind_>;
 
     using Aggregator = typename Traits::Aggregator;
 
