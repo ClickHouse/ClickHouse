@@ -34,7 +34,7 @@ struct Base58EncodeTraits
         return static_cast<size_t>(ceil(oversize * src_length + 1));
     }
 
-    static size_t perform(std::string_view src, UInt8 * dst, const std::function<void()> & check_cancellation, size_t & work_since_check)
+    ALWAYS_INLINE static size_t perform(std::string_view src, UInt8 * dst, const std::function<void()> & check_cancellation, size_t & work_since_check)
     {
         if (src.size() == 32)
         {

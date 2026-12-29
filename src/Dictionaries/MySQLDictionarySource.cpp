@@ -106,13 +106,13 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory);
 void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 {
     auto create_table_source = [=](const String & /*name*/,
-                                   [[maybe_unused]] const DictionaryStructure & dict_struct,
-                                   [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
-                                   [[maybe_unused]] const std::string & config_prefix,
-                                   [[maybe_unused]] Block & sample_block,
-                                   [[maybe_unused]] ContextPtr global_context,
+                                   const DictionaryStructure & dict_struct,
+                                   const Poco::Util::AbstractConfiguration & config,
+                                   const std::string & config_prefix,
+                                   Block & sample_block,
+                                   ContextPtr global_context,
                                    const std::string & /* default_database */,
-                                   [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr {
+                                   bool created_from_ddl) -> DictionarySourcePtr {
 #if USE_MYSQL
         MySQLStreamSettings mysql_input_stream_settings(
             global_context->getSettingsRef(),
@@ -247,6 +247,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 
         return std::make_unique<MySQLDictionarySource>(dict_struct, *dictionary_configuration, std::move(pool), sample_block, mysql_input_stream_settings);
 #else
+        UNUSED(dict_struct, config, config_prefix, sample_block, global_context, created_from_ddl);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `mysql` is disabled because ClickHouse was built without mysql support.");
 #endif
