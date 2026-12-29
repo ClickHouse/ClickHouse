@@ -1502,10 +1502,10 @@ private:
 
     /// Whether the states of a producer's table have destructors to run. Where they have none, the cells of a
     /// merge unit that goes unread need no visit, and neither does a table that went to disk.
-    bool adaptiveStatesHaveDestructors() const { return !is_simple_count && !all_aggregates_has_trivial_destructor; }
+    [[nodiscard]] bool adaptiveStatesHaveDestructors() const { return !storesStateInline() && !all_aggregates_has_trivial_destructor; }
 
     /// Destroys the states of a source cell whose group cannot reach the top, and clears the cell's slot.
-    void discardAdaptiveSourceState(AggregateDataPtr & place) const;
+    void discardAdaptiveSourceState(AggregateStateSlot & place) const;
 
     /// All contributions to the groups of one run of partitions, shared by the count and merge passes.
     template <typename Method>
@@ -1650,11 +1650,16 @@ private:
     void serializeGroupStates(ConstAggregateDataPtr states, WriteBuffer & out) const;
     void deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in, Arena * arena) const;
 
-    /// Merges the states of a group on disk into `place`, the slot of the group's key in the table of a merge
-    /// unit. A key that is new there (`inserted`) first gets empty states in `arena`, the arena of the unit. Large
-    /// states can wait in `task` for the pool. A group too large for a batch streams directly from `streamed`.
+    /// Merges a group on disk into its `slot` in the table of a merge unit. A new key (`inserted`)
+    /// that needs arena states gets empty ones in the unit's `arena`. Large states can wait in
+    /// `task` for the pool. A group too large for a batch streams directly from `streamed`.
     void takeSpilledStates(
-        AggregateDataPtr & place, bool inserted, const SpilledGroupStates & spilled, SpilledGroupStream * streamed, Arena * arena, AdaptiveMergeTask & task) const;
+        AggregateStateSlot & slot,
+        bool inserted,
+        const SpilledGroupStates & spilled,
+        SpilledGroupStream * streamed,
+        Arena * arena,
+        AdaptiveMergeTask & task) const;
 
     /// Reads the states of a group back from `in` and merges them into those at `place`.
     void mergeSpilledStates(AggregateDataPtr place, ReadBuffer & in, Arena * arena, AdaptiveMergeTask & task) const;

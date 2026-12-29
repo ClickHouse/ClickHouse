@@ -63,7 +63,7 @@ namespace adaptive_producer_detail
         void ALWAYS_INLINE hit(size_t, LookupResult it) const
         {
             if constexpr (with_count)
-                ++getInlineCountState(it->getMapped());
+                ++it->getMapped().count();
         }
         void ALWAYS_INLINE miss(size_t) const { }
         template <typename Data>
@@ -91,7 +91,7 @@ namespace adaptive_producer_detail
         void ALWAYS_INLINE hit(size_t row, LookupResult it) const
         {
             if constexpr (record_places)
-                places[row] = it->getMapped();
+                places[row] = it->getMapped().pointer();
         }
         void ALWAYS_INLINE miss(size_t row) const
         {
@@ -102,7 +102,7 @@ namespace adaptive_producer_detail
         void ALWAYS_INLINE nullRow(size_t row, Data & data) const
         {
             if constexpr (record_places)
-                places[row] = emplace_null_key(data);
+                places[row] = emplace_null_key(data).pointer();
         }
 
         AggregateDataPtr * places;
@@ -735,26 +735,25 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     /// aggregation fills a new cell: with created states (see `executeImplBatch`), a zero inline count for a
     /// lone `count`, or without aggregate functions the sentinel of `executeImplBatchNoAggregates`. Generic,
     /// so that its body compiles only for the methods that keep the slot.
-    const auto emplace_null_key = [&](auto & data) -> AggregateDataPtr &
+    const auto emplace_null_key = [&](auto & data) -> AggregateStateSlot &
     {
         if (!data.hasNullKeyData())
         {
             data.hasNullKeyData() = true;
-            data.getNullKeyData() = nullptr;
-            if (params.aggregates_size == 0)
+            if (usesSimpleCount())
+                data.getNullKeyData().setCount(0);
+            else if (params.aggregates_size == 0)
+                data.getNullKeyData() = AggregateStateSlot::keyOnly();
+            else
             {
-                data.getNullKeyData() = reinterpret_cast<AggregateDataPtr>(0x1);
-            }
-            else if (!is_simple_count)
-            {
+                data.getNullKeyData() = {};
+
                 /// Local state growth belongs to this table, while the staging runs under the aggregator's
                 /// tracker.
                 std::optional<MemoryTrackerSwitcher> local_scope;
                 if (local_memory_tracker)
                     local_scope.emplace(local_memory_tracker);
-                AggregateDataPtr place = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                createAggregateStates(place);
-                data.getNullKeyData() = place;
+                data.getNullKeyData() = AggregateStateSlot{createAggregateStates(*aggregates_pool)};
             }
         }
         return data.getNullKeyData();
@@ -773,11 +772,11 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     {
         /// Applies the whole range, whose rows all carry one key, to the key's place in the table, mirroring
         /// the ordinary all-keys-are-const handling.
-        const auto add_range_to_place = [&](AggregateDataPtr & place)
+        const auto add_range_to_place = [&](AggregateStateSlot & place)
         {
-            if (is_simple_count)
+            if (usesSimpleCount())
             {
-                getInlineCountState(place) += row_end - row_begin;
+                place.count() += row_end - row_begin;
             }
             else if (params.aggregates_size)
             {
@@ -790,7 +789,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
                 {
                     AggregateFunctionInstruction * inst = aggregate_instructions + i;
                     ProfileEvents::increment(ProfileEvents::AggregationOptimizedEqualRangesOfKeys);
-                    addBatchSinglePlace(row_begin, row_end, inst, place + inst->state_offset, aggregates_pool);
+                    addBatchSinglePlace(row_begin, row_end, inst, place.pointer() + inst->state_offset, aggregates_pool);
                 }
             }
         };
@@ -822,7 +821,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             /// rows, a record without aggregate functions carries the key alone, and the record of a row
             /// selection stands for the rows of the block that the selection lets it take.
             using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-            if (is_simple_count)
+            if (usesSimpleCount())
                 adaptive_producer_detail::stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::counts(), KeepKeyBytes>(
                     adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
             else if (selection)
@@ -848,9 +847,9 @@ void NO_INLINE Aggregator::executeFrozenImpl(
 
     /// The records of a lone `count` and those without aggregate functions carry no arguments, so a miss of
     /// the key of its partition's tail combines into the tail (see `AdaptivePartitionTails`).
-    if (is_simple_count || params.aggregates_size == 0)
+    if (usesSimpleCount() || params.aggregates_size == 0)
     {
-        const AdaptiveLocalProbes probes = is_simple_count
+        const AdaptiveLocalProbes probes = usesSimpleCount()
             ? collectCombinedMisses</*with_count=*/true, RecordKey>(
                   local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe, stage_misses)
             : collectCombinedMisses</*with_count=*/false, RecordKey>(
@@ -859,9 +858,9 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         {
             if (probes.null_rows)
             {
-                AggregateDataPtr & place = emplace_null_key(local_method.data);
-                if (is_simple_count)
-                    getInlineCountState(place) += probes.null_rows;
+                AggregateStateSlot & place = emplace_null_key(local_method.data);
+                if (usesSimpleCount())
+                    place.count() += probes.null_rows;
             }
         }
         frozen.recordLocalProbeResults(probes.hits, row_end - row_begin - probes.null_rows);

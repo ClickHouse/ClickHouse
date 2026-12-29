@@ -142,7 +142,7 @@ private:
     struct Group
     {
         typename AdaptiveBucketTable<Method>::key_type key{};
-        AggregateDataPtr mapped = nullptr;
+        AggregateStateSlot mapped{};
         size_t hash = 0;
 
         /// What `serializeStates` found out about the states: where they end in `states_out`, and the fields of
@@ -174,8 +174,8 @@ private:
         if constexpr (MapAggregationMethod<Method>)
         {
             group.mapped = mapped;
-            if (!aggregator.is_simple_count)
-                prefetch({mapped, aggregator.total_size_of_aggregate_states});
+            if (!aggregator.storesStateInline())
+                prefetch({mapped.pointer(), aggregator.total_size_of_aggregate_states});
         }
         ++batch_size;
         if (batch_size == batch.size())
@@ -251,16 +251,16 @@ private:
         {
             if (format.states_field.with_rank)
                 group.rank = getCountState(
-                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
+                    group.mapped.pointer() + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
 
             current_group = &group;
             states_out.startGroup();
             try
             {
-                if (aggregator.is_simple_count)
-                    writeVarUInt(getInlineCountState(group.mapped), states_out);
+                if (aggregator.usesSimpleCount())
+                    writeVarUInt(group.mapped.count(), states_out);
                 else
-                    aggregator.serializeGroupStates(group.mapped, states_out);
+                    aggregator.serializeGroupStates(group.mapped.pointer(), states_out);
                 group.streamed = states_out.finishGroup();
                 if (group.streamed)
                 {
@@ -479,31 +479,33 @@ void Aggregator::deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in
 }
 
 void Aggregator::takeSpilledStates(
-    AggregateDataPtr & place,
+    AggregateStateSlot & slot,
     bool inserted,
     const SpilledGroupStates & spilled,
     SpilledGroupStream * streamed,
     Arena * arena,
     AdaptiveMergeTask & task) const
 {
-    if (is_simple_count)
+    if (usesSimpleCount())
     {
         UInt64 count = 0;
         readVarUInt(count, spilled.bytes.data(), spilled.bytes.size());
+        slot.addCount(count, inserted);
+        return;
+    }
+
+    if (!params.aggregates_size)
+    {
         if (inserted)
-            getInlineCountState(place) = count;
-        else
-            getInlineCountState(place) += count;
+            slot = AggregateStateSlot::keyOnly();
         return;
     }
 
     if (inserted)
     {
         /// The table owns the states once they are created, so a failure later destroys them with the table.
-        place = nullptr;
-        AggregateDataPtr states = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-        createAggregateStates(states);
-        place = states;
+        slot = {};
+        slot = AggregateStateSlot{createAggregateStates(*arena)};
     }
     else if (adaptive_aggregates_take_any_row)
     {
@@ -511,10 +513,7 @@ void Aggregator::takeSpilledStates(
         return;
     }
 
-    /// Without aggregates the group is only its key.
-    if (!params.aggregates_size)
-        return;
-
+    AggregateDataPtr place = slot.pointer();
     if (task.large_state_batch_bytes && (streamed || spilled.large))
     {
         if (streamed)
@@ -561,7 +560,7 @@ void Aggregator::mergeSpilledStates(AggregateDataPtr place, ReadBuffer & in, Are
         task.spilled_states_arena = std::make_shared<Arena>();
 
     AggregateDataPtr states = task.spilled_states.data();
-    createAggregateStates(states);
+    createAggregateStatesAt(states);
     SCOPE_EXIT(destroyAggregateStates(states));
     deserializeGroupStates(states, in, task.spilled_states_arena.get());
     for (size_t i = 0; i < params.aggregates_size; ++i)
@@ -593,8 +592,7 @@ void Aggregator::mergeLargeSpilledStatesOnPool(
         if (is_cancelled.load(std::memory_order_seq_cst))
             return;
         arenas[i] = std::make_shared<Arena>();
-        AggregateDataPtr states = arenas[i]->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-        createAggregateStates(states);
+        AggregateDataPtr states = createAggregateStates(*arenas[i]);
         sources[i] = states;
         const auto & source = waiting[i];
         chassert(!source.stream || waiting.size() == 1);

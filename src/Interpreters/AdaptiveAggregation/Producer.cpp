@@ -62,7 +62,7 @@ namespace
         template <typename LookupResult>
         void ALWAYS_INLINE hit(size_t row, LookupResult it) const
         {
-            getInlineCountState(it->getMapped()) += rows_in_group[row];
+            it->getMapped().count() += rows_in_group[row];
         }
         void ALWAYS_INLINE miss(size_t row) const { *missed_rows += rows_in_group[row]; }
         template <typename Data>
@@ -277,7 +277,7 @@ void Aggregator::executeFrozenCountOfGroups(
     AggregateFunctionInstruction * aggregate_instructions,
     AdaptiveAggregationProducer & adaptive) const
 {
-    chassert(is_simple_count);
+    chassert(usesSimpleCount());
 
     /// The rows of the block, not its groups, are the base of the thaw's staged share, as in `executeFrozen`.
     std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += groups.group_of_row.size();
@@ -413,9 +413,9 @@ void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
                 if (!data.hasNullKeyData())
                 {
                     data.hasNullKeyData() = true;
-                    data.getNullKeyData() = nullptr;
+                    data.getNullKeyData().setCount(0);
                 }
-                getInlineCountState(data.getNullKeyData()) += null_rows;
+                data.getNullKeyData().count() += null_rows;
             }
         }
         frozen.recordLocalProbeResults(probes.hits, num_groups - probes.null_rows);
@@ -433,7 +433,7 @@ bool Aggregator::tryStageFrozenBlockDirectly(
     AdaptiveAggregationProducer & adaptive,
     bool all_keys_are_const) const
 {
-    if (all_keys_are_const || !(is_simple_count || params.aggregates_size == 0)
+    if (all_keys_are_const || !(usesSimpleCount() || params.aggregates_size == 0)
         || !std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).bypassLocalProbe())
         return false;
 
@@ -485,7 +485,7 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
         State local_find_state(key_columns, key_sizes, aggregation_state_cache);
         if constexpr (MapAggregationMethod<LocalMethod>)
         {
-            if (is_simple_count)
+            if (usesSimpleCount())
                 stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
             else
                 stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
@@ -505,18 +505,19 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
 
 std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKBins & bins) const
 {
-    chassert(is_simple_count);
+    chassert(usesSimpleCount());
     std::vector<UInt64> counts;
     const auto append_table_counts = [&](auto & method)
     {
         using Method = std::decay_t<decltype(method)>;
         if constexpr (MapAggregationMethod<Method>)
         {
-            method.data.forEachMapped([&](AggregateDataPtr & mapped) { counts.push_back(getInlineCountState(mapped)); });
+            method.data.forEachMapped([&](const AggregateStateSlot & mapped) { counts.push_back(mapped.count()); });
+
             /// The NULL key is a group of the table outside its cells (see `keeps_null_key_slot`).
             if constexpr (keeps_null_key_slot<Method>)
                 if (method.data.hasNullKeyData())
-                    counts.push_back(getInlineCountState(method.data.getNullKeyData()));
+                    counts.push_back(method.data.getNullKeyData().count());
         }
     };
 #define M(NAME) \

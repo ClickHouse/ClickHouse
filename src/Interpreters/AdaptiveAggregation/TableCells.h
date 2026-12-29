@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <optional>
 
-#include <AggregateFunctions/IAggregateFunction_fwd.h>
+#include <AggregateFunctions/AggregateStateSlot.h>
 
 namespace DB
 {
@@ -29,7 +29,7 @@ void forEachBucketCell(Table & bucket, Callback && callback)
 struct AdaptiveNullKeySlot
 {
     bool & present;
-    AggregateDataPtr & state;
+    AggregateStateSlot & state;
 };
 
 /// Returns the slot only if the table holds the NULL key outside its cells. A two-level table
