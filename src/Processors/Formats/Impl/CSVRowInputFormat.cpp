@@ -582,33 +582,32 @@ bool CSVFormatReader::readFieldImpl(
 
 /// Appends the CSV fields of a value to `text`. A `Tuple` read from separate columns takes the fields of all its elements,
 /// and a nested one that starts with `NULL` is that single field, see `SerializationTuple::deserializeTextCSV`.
+/// Every field of a `Tuple` keeps the delimiter after it: an empty number or `NULL` is not read at the end of the buffer.
 static void appendFieldsOfValue(String & text, ReadBuffer & istr, const DataTypePtr & type, const FormatSettings & settings, bool is_nested)
 {
     const auto & csv = settings.csv;
     if (!isCSVSeparateColumnsTuple(type, settings))
     {
-        String field;
-        readCSVField(field, istr, csv);
-        text += field;
+        readCSVStringInto<String, /*include_quotes=*/ true, /*allow_throw=*/ false>(text, istr, csv);
+        if (is_nested)
+            text += csv.delimiter;
         return;
     }
 
     const size_t start = text.size();
     const bool is_whitespace_delimiter = csv.delimiter == ' ' || csv.delimiter == '\t';
-    const auto & elements = assert_cast<const DataTypeTuple &>(*type).getElements();
-    for (size_t i = 0; i < elements.size(); ++i)
+    for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
     {
-        if (i != 0)
+        if (text.size() != start)
         {
-            if (i == 1 && is_nested && settings.null_as_default && std::string_view(text).substr(start) == csv.null_representation)
+            if (is_nested && settings.null_as_default && std::string_view(text).substr(start) == csv.null_representation + csv.delimiter)
                 return;
             skipWhitespacesAndTabs(istr, is_whitespace_delimiter);
             if (!checkChar(csv.delimiter, istr))
                 return;
             skipWhitespacesAndTabs(istr, is_whitespace_delimiter);
-            text += csv.delimiter;
         }
-        appendFieldsOfValue(text, istr, elements[i], settings, /*is_nested=*/ true);
+        appendFieldsOfValue(text, istr, element, settings, /*is_nested=*/ true);
     }
 }
 
@@ -625,8 +624,8 @@ bool CSVFormatReader::readFieldOrDefault(
     try
     {
         res = readFieldImpl(tmp_buf, column, type, serialization, null_as_default);
-        /// Check if we parsed the whole field successfully.
-        if (!field.empty() && !tmp_buf.eof())
+        /// Check if we parsed the whole field successfully. After a `Tuple`, one delimiter is left.
+        if (tmp_buf.available() != size_t(isCSVSeparateColumnsTuple(type, format_settings)))
             is_bad_value = true;
     }
     catch (const Exception &)

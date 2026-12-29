@@ -23,8 +23,12 @@ SELECT * FROM format(CSV, 't Tuple(UInt64, Tuple(UInt64, UInt64), UInt64), z UIn
 SELECT * FROM format(CSV, 't Tuple(Tuple(UInt64, UInt64)), z UInt64', $$\N,7$$);
 
 SELECT 'row that ends inside the tuple';
-SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64)', $$5
-5,6$$) ORDER BY t;
+SELECT * FROM format(CSV, 't Tuple(UInt64, String)', $$5
+5,x$$) ORDER BY t;
+
+SELECT 'empty last element';
+SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$5,,7$$);
+SELECT * FROM format(CSV, 't Tuple(UInt64, Nullable(UInt64)), z UInt64', $$5,,7$$) SETTINGS format_csv_null_representation = '';
 
 SELECT 'variable number of columns';
 SELECT * FROM format(CSV, 't Tuple(UInt64, UInt64), z UInt64', $$5,6,7$$) SETTINGS input_format_csv_allow_variable_number_of_columns = 1;
