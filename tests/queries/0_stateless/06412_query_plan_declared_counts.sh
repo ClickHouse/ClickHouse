@@ -146,7 +146,8 @@ def input_node(name):   # INPUT, name, type, no children, no column
     return NUL + sb(name) + U64 + vu(0) + NUL
 JOIN = NUL + vu(1) + vu(2) + input_node("l") + input_node("r") + vu(2) + vu(0) + vu(1) + vu(2) + vu(0) + vu(1)
 forge("join expression", "Join", JOIN + vu(MANY) + BAD_NODE, [[("l", U64)], [("r", U64)]])
-forge("actions after join", "Join", JOIN + vu(0) + vu(0) + NUL * 3 + vu(MANY) + BAD_NODE, [[("l", U64)], [("r", U64)]])
+# An `INNER ALL` join: a join with a condition must have a strictness.
+forge("actions after join", "Join", JOIN + vu(0) + vu(0) + NUL + b"\x03" + NUL + vu(MANY) + BAD_NODE, [[("l", U64)], [("r", U64)]])
 
 forge("array join columns", "ArrayJoin", NUL + vu(MANY) + BAD_STRING, [X])
 forge("distinct columns", "Distinct", vu(MANY) + BAD_STRING, [X])
