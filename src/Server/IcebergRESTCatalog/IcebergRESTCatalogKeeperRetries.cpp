@@ -39,33 +39,30 @@ Coordination::Error IcebergRESTCatalogKeeperRetries::tryMulti(
     std::exception_ptr lost_session;
     auto code = Coordination::Error::ZOK;
 
-    const auto give_up = [&]
-    {
-        retries.stopRetries();
-        std::rethrow_exception(lost_session);
-    };
-
-    const auto lost_write_applied = [&](const zkutil::ZooKeeperPtr & zookeeper)
-    {
-        const auto state = read_back(zookeeper);
-        LOG_INFO(log, "Outcome of a lost Keeper transaction: {}", state);
-        if (state == LostWrite::Unclear)
-            give_up();
-        return state == LostWrite::Applied;
-    };
-
     const auto attempt = [&]
     {
         const auto zookeeper = get_zookeeper();
-        if (lost_session && lost_write_applied(zookeeper))
+        if (lost_session)
         {
-            code = Coordination::Error::ZOK;
-            return;
+            const auto state = read_back(zookeeper);
+            LOG_INFO(log, "Outcome of a lost Keeper transaction: {}", state);
+            if (state == LostWrite::Unclear)
+            {
+                retries.stopRetries();
+                std::rethrow_exception(lost_session);
+            }
+            if (state == LostWrite::Applied)
+            {
+                code = Coordination::Error::ZOK;
+                return;
+            }
         }
 
         try
         {
-            code = zookeeper->tryMulti(ops, responses);
+            /// Keeper refuses this transaction once the server has started a newer session.
+            /// So a lost attempt cannot be applied after the read-back.
+            code = zookeeper->tryMulti(ops, responses, /*check_session_valid=*/ true);
         }
         catch (const zkutil::KeeperException & e)
         {
@@ -73,16 +70,6 @@ Coordination::Error IcebergRESTCatalogKeeperRetries::tryMulti(
                 lost_session = std::current_exception();
             throw;
         }
-
-        if (code == Coordination::Error::ZOK || !lost_session)
-            return;
-
-        /// Keeper can apply the lost attempt after the read-back above. Then this conflict is with our own write.
-        if (lost_write_applied(zookeeper))
-            code = Coordination::Error::ZOK;
-        /// Only a changed version rules out the lost attempt for good. After another conflict Keeper could still apply it later.
-        else if (code != Coordination::Error::ZBADVERSION)
-            give_up();
     };
 
     try

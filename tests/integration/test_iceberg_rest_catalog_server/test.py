@@ -38,6 +38,9 @@ WEB_IDENTITY_TOKEN_FILE = "/etc/clickhouse-server/config.d/web_identity_token"
 # Same as the content of `configs/web_identity_token`.
 WEB_IDENTITY_TOKEN = "web-identity-token-of-the-server"
 WEB_IDENTITY_STS_PORT = "8080"
+# `keeper_proxy.py` runs in the same container.
+KEEPER_PROXY_CONTROL_PORT = "8181"
+KEEPER_PROXY_PORT = "2181"
 SERVER_ROLE_ARN = "arn:aws:iam::123456789012:role/server"
 WEB_IDENTITY_ENV = {
     "AWS_ROLE_ARN": SERVER_ROLE_ARN,
@@ -204,6 +207,11 @@ def started_cluster():
         with minio_user(cluster, ["s3:*"]) as (sts_access_key, sts_secret_key):
             run_s3_mocks(cluster, [ROLE_SESSION_NAME, EXTERNAL_ID, sts_access_key, sts_secret_key])
             run_web_identity_sts()
+            start_mock_servers(
+                cluster,
+                os.path.dirname(__file__),
+                [("keeper_proxy.py", "sts.amazonaws.com", KEEPER_PROXY_CONTROL_PORT, [KEEPER_PROXY_PORT, "zoo1"])],
+            )
             # One Keeper session for the whole module. It reconnects on its own if Keeper restarts.
             keeper = cluster.get_kazoo_client("zoo1")
             keeper.ensure_path("/aux_root")
@@ -3575,11 +3583,12 @@ def test_server_vended_credentials_wrong_token(server_warehouse):
     assert "config" in load_server_table(server_warehouse, "events").json()
 
 
-# About 4% of the Keeper requests of the server lose the session: a half before Keeper gets the request, a half after it answers.
+# The server gets a new Keeper session with this config, and one more when the config is removed.
 @contextmanager
-def keeper_faults():
-    config = "/etc/clickhouse-server/config.d/keeper_faults.xml"
-    node.copy_file_to_container(os.path.join(os.path.dirname(__file__), "configs/keeper_faults.xml"), config)
+def keeper_config(file_name):
+    # After `zookeeper.xml` in the merge order.
+    config = f"/etc/clickhouse-server/config.d/zz_{file_name}"
+    node.copy_file_to_container(os.path.join(os.path.dirname(__file__), "configs", file_name), config)
     node.query("SYSTEM RELOAD CONFIG")
     wait_catalog_ready()
     try:
@@ -3588,6 +3597,11 @@ def keeper_faults():
         node.exec_in_container(["rm", config])
         node.query("SYSTEM RELOAD CONFIG")
         wait_catalog_ready()
+
+
+# About 4% of the Keeper requests of the server lose the session: a half before Keeper gets the request, a half after it answers.
+def keeper_faults():
+    return keeper_config("keeper_faults.xml")
 
 
 # How many lost writes the server found applied, and how many not applied, when it read the state back.
@@ -3700,3 +3714,37 @@ def test_lost_keeper_session_concurrent_commits(started_cluster):
                 assert response.status_code == 500, response.text
                 assert_error_shape(response, "CommitStateUnknownException")
     assert applied > 0
+
+
+def keeper_proxy(action, data=None):
+    response = requests.post(f"http://{sts.ip_address}:{KEEPER_PROXY_CONTROL_PORT}/{action}", data=data)
+    assert response.status_code == 200, response.text
+
+
+# Keeper gets a transaction of a lost session only after the server repeated it and another request reverted it.
+def test_late_keeper_transaction(started_cluster):
+    ns = f"late_{uuid.uuid4().hex[:8]}"
+    with keeper_config("keeper_proxy.xml"):
+        keeper_proxy("delay", ns)
+        create_namespace([ns])
+        drop_namespace([ns])
+        keeper_proxy("release")
+        assert [ns] not in list_namespaces()
+
+        create_namespace([ns])
+        table = create_table(ns, "a").json()
+        keeper_proxy("delay", "late_name")
+        rename_table([ns], "a", [ns], "late_name")
+        rename_table([ns], "late_name", [ns], "a")
+        keeper_proxy("release")
+        assert list_tables(ns) == ["a"]
+
+        table_uuid = table["metadata"]["table-uuid"]
+        keeper_proxy("delay", f"/tables/a/{table_uuid}")
+        drop_table(ns, "a")
+        register_table(ns, "a", table["metadata-location"])
+        keeper_proxy("release")
+        assert list_tables(ns) == ["a"]
+
+    drop_table(ns, "a")
+    drop_namespace([ns])
