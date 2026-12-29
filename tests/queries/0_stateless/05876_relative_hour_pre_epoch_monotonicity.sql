@@ -60,8 +60,9 @@ SELECT
 DROP TABLE t_dt_119578;
 
 SELECT '-- 7. Date ORDER BY toRelativeHourNum(d): the key is used for unbounded ranges after the epoch';
--- The key of a `Date` column depends on the session time zone, so the same one must be used for INSERT and SELECT.
-SET session_timezone = 'UTC';
+-- The key of a `Date` column is computed in the server time zone on INSERT, so the query must use it as well.
+-- `Date` values do not decrease across the epoch in any time zone, so the result does not depend on it.
+SET session_timezone = '';
 DROP TABLE IF EXISTS t_date_119578;
 CREATE TABLE t_date_119578 (d Date) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
 INSERT INTO t_date_119578 SELECT toDate('2025-01-01') + number FROM numbers(50);
@@ -80,26 +81,24 @@ SELECT
     (SELECT count() FROM t_kolkata_119578 WHERE d BETWEEN toDateTime64('1969-12-31 00:00:00', 3, 'Asia/Kolkata') AND toDateTime64('1970-01-01 12:00:00', 3, 'Asia/Kolkata') SETTINGS force_primary_key = 1);
 DROP TABLE t_kolkata_119578;
 
-SELECT '-- 9. Date32 in UTC: the values at the starts of days do not decrease across the epoch, so the key is used';
+SELECT '-- 9. Date32 in UTC, ORDER BY d: the values at the starts of days do not decrease across the epoch, so the granule across it is pruned';
 SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS t_d32_utc_119578;
-CREATE TABLE t_d32_utc_119578 (d Date32) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
-INSERT INTO t_d32_utc_119578 SELECT toDate32('1969-12-30') + number FROM numbers(4);
-INSERT INTO t_d32_utc_119578 SELECT toDate32('2025-01-01') + number FROM numbers(50);
-SELECT
-    (SELECT count() FROM t_d32_utc_119578 WHERE d >= toDate32('2025-02-15') SETTINGS force_primary_key = 1),
-    (SELECT count() FROM t_d32_utc_119578 WHERE d < toDate32('1970-01-02') SETTINGS force_primary_key = 1),
-    (SELECT count() FROM t_d32_utc_119578 WHERE d BETWEEN toDate32('1969-12-31') AND toDate32('1970-01-01') SETTINGS force_primary_key = 1);
+CREATE TABLE t_d32_utc_119578 (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
+INSERT INTO t_d32_utc_119578 VALUES ('1969-12-30'), ('1969-12-31'), ('1970-01-01'), ('1970-01-02');
+SELECT toRelativeHourNum(d) FROM t_d32_utc_119578 ORDER BY d;
+-- Only the two granules whose ranges contain the value are read.
+SELECT count() FROM t_d32_utc_119578 WHERE toRelativeHourNum(d) = 24 SETTINGS max_rows_to_read = 2, enable_parallel_replicas = 0;
 DROP TABLE t_d32_utc_119578;
 
-SELECT '-- 10. Date in Europe/Berlin, ORDER BY d: the values at the starts of days do not decrease, so granules across the epoch are pruned';
+SELECT '-- 10. Date in Europe/Berlin, ORDER BY d: the values at the starts of days do not decrease, so the granule across the epoch is pruned';
 SET session_timezone = 'Europe/Berlin';
 DROP TABLE IF EXISTS t_date_berlin_119578;
 CREATE TABLE t_date_berlin_119578 (d Date) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
-INSERT INTO t_date_berlin_119578 SELECT toDate('1970-01-01') + number FROM numbers(4);
+INSERT INTO t_date_berlin_119578 VALUES ('1970-01-01'), ('1970-01-02'), ('1970-01-03'), ('1970-01-04');
 SELECT toRelativeHourNum(d) FROM t_date_berlin_119578 ORDER BY d;
-SELECT count() FROM t_date_berlin_119578 WHERE toRelativeHourNum(d) = 47;
-SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_date_berlin_119578 WHERE toRelativeHourNum(d) = 47) WHERE explain LIKE '%Granules: %/%';
+-- Only the two granules whose ranges contain the value are read.
+SELECT count() FROM t_date_berlin_119578 WHERE toRelativeHourNum(d) = 47 SETTINGS max_rows_to_read = 2, enable_parallel_replicas = 0;
 DROP TABLE t_date_berlin_119578;
 
 SELECT '-- 11. An explicit time zone argument of the key expression is used for its monotonicity';
