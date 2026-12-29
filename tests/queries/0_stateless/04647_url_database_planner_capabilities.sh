@@ -56,5 +56,12 @@ WHERE current_database = currentDatabase()
   AND query_id IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_on', '${CLICKHOUSE_TEST_UNIQUE_NAME}_off')
   AND type = 'QueryFinish' AND event_date >= yesterday()"
 
+MAP_FILE="${CLICKHOUSE_USER_FILES_UNIQUE}/map.parquet"
+${CLICKHOUSE_CLIENT} -q "INSERT INTO TABLE FUNCTION file('${MAP_FILE}', 'Parquet', 'm Map(String, String)') VALUES (map('k', 'v'))"
+
+echo '--- supportsOptimizationToMapKeysAndValuesSubcolumns is forwarded: mapKeys() reads only the keys'
+${CLICKHOUSE_CLIENT} -q "EXPLAIN QUERY TREE SELECT mapKeys(m) FROM ${DB}.\`${MAP_FILE}\` SETTINGS optimize_functions_to_subcolumns = 1" \
+    | grep -o "column_name: m[^,]*"
+
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${DB}"
 rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
