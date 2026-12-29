@@ -1,0 +1,29 @@
+-- a cross join has no condition
+large	blue
+large	green
+large	red
+small	blue
+small	green
+small	red
+-- the document of a query with a cross join
+{"version": 1, "result": "join_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sizes", "columns": ["s_name"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_colors", "columns": ["c_name"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "cross"}]}
+-- a cross join with a condition is not correct
+-- a read node without columns gives only the number of the rows
+2
+-- the document of a query that reads no column
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_colors", "columns": []},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1 AS `count()`"]}]}
+-- one aggregate two times in the result: the document computes it one time
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_colors", "columns": ["c_id"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["min(c_id) AS min_1", "max(c_id) AS max_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["min_1 AS min_2", "max_1 AS largest"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["min_2 AS `min(c_id)`", "min_2 AS `min(c_id)`", "largest"]}]}
+1	1	3
+min(c_id)	min(c_id)	largest
+1	1	3

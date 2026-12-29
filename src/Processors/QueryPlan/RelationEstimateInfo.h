@@ -77,6 +77,9 @@ struct RelationEstimateInfo
     bool composite = false;
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
     bool estimate_assumes_unique_key = false;
+    /// A hash of the content of the plan of a relation that is not a join of this graph (0 when unknown). It tells
+    /// apart relations with the same name, e.g. two copies of a CTE with different filters.
+    UInt64 content_hash = 0;
 
     /// `name[source~rows]`, e.g. `a[no_stats~1000]`, `b[100]`, `c[hint~?]`.
     [[nodiscard]] String displayName() const

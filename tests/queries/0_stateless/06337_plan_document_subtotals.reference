@@ -1,0 +1,75 @@
+-- rollup with `grouping`, then the same query
+0	0	83166	0
+0	1	82834	0
+0	2	83500	0
+1	0	83667	0
+1	1	83333	0
+1	2	83000	0
+0	0	249500	1
+1	0	250000	1
+0	0	499500	3
+0	0	83166	0
+0	1	82834	0
+0	2	83500	0
+1	0	83667	0
+1	1	83333	0
+1	2	83000	0
+0	0	249500	1
+1	0	250000	1
+0	0	499500	3
+-- cube, then the same query
+0	0	167	0
+0	0	333	1
+0	0	334	0
+0	0	667	1
+0	1	166	0
+0	1	333	0
+1	0	167	0
+1	0	334	1
+1	1	167	0
+0	0	167	0
+0	0	333	1
+0	0	334	0
+0	0	667	1
+0	1	166	0
+0	1	333	0
+1	0	167	0
+1	0	334	1
+1	1	167	0
+-- the document of a query with `ROLLUP`
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_region", "s_kind", "s_total"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["s_region", "s_kind"], "aggregates": ["sum(s_total) AS sum_1", "grouping(s_kind) AS grouping_1"], "grouping": "rollup"},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["s_region", "s_kind", "sum_1 AS total", "grouping_1 AS all_kinds"]}]}
+-- nodes that are not correct
+-- two phases: each node makes the states of the groups, one node merges them and makes the subtotals
+0	0	83166	0
+0	1	82834	0
+0	2	83500	0
+1	0	83667	0
+1	1	83333	0
+1	2	83000	0
+0	0	249500	1
+1	0	250000	1
+0	0	499500	3
+Output: s_region, s_kind, sum(s_total), __groupingForRollup(__grouping_set, s_region, s_kind, [0, 1], 2, 1)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Rollup
+      └──GatherExchange
+         └──Aggregating
+            └──Expression (Before GROUP BY)
+               └──Expression (Change column names to column identifiers)
+                  └──Expression (Project names)
+                     └──Expression (Projection)
+                        └──Expression (Change column names to column identifiers)
+                           └──ReadFromMergeTree (ParallelRead default.t_doc_sales)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_region", "s_kind", "s_total"], "mode": "parallel"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["s_region", "s_kind"], "aggregates": ["sum(s_total) AS sum_1", "grouping(s_region, s_kind) AS grouping_1"], "phase": "partial", "grouping": "rollup"},
+  {"id": "exchange_3", "op": "exchange", "input": "aggregate_2", "kind": "gather"},
+  {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": ["s_region", "s_kind"], "aggregates": ["sum(s_total) AS sum_1", "grouping(s_region, s_kind) AS grouping_1"], "phase": "final", "grouping": "rollup"},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["s_region", "s_kind", "sum_1", "grouping_1"]},
+  {"id": "project_6", "op": "project", "input": "project_5", "columns": ["s_region", "s_kind", "sum_1 AS total", "grouping_1 AS level"]}]}

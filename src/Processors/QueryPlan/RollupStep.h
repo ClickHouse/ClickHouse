@@ -21,6 +21,8 @@ public:
 
     [[nodiscard]] const Aggregator::Params & getParams() const { return params; }
 
+    [[nodiscard]] bool isGroupByUseNulls() const { return use_nulls; }
+
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;

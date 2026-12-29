@@ -35,6 +35,7 @@
 #include <Parsers/ASTShowTablesQuery.h>
 #include <Parsers/ASTShowColumnsQuery.h>
 #include <Parsers/ASTShowIndexesQuery.h>
+#include <Parsers/ASTRunPlanQuery.h>
 #include <Parsers/ASTShowSettingQuery.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
@@ -191,6 +192,10 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     else if (query->as<ASTShowSettingQuery>())
     {
         interpreter_name = "InterpreterShowSettingQuery";
+    }
+    else if (query->as<ASTRunPlanQuery>())
+    {
+        interpreter_name = "InterpreterRunPlanQuery";
     }
     else if (query->as<ASTShowEnginesQuery>())
     {

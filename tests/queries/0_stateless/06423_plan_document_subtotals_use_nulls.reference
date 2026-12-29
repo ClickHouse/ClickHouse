@@ -1,0 +1,111 @@
+-- ROLLUP with use_nulls and the setting off, then the query with the setting on
+c0	0	4
+c0	1	8
+c0	\N	12
+c1	0	6
+c1	1	10
+c1	\N	16
+\N	\N	28
+c0	0	4
+c0	1	8
+c0	\N	12
+c1	0	6
+c1	1	10
+c1	\N	16
+\N	\N	28
+-- ROLLUP without use_nulls and the setting on, then the query with the setting off
+	0	28
+c0	0	4
+c0	0	12
+c0	1	8
+c1	0	6
+c1	0	16
+c1	1	10
+	0	28
+c0	0	4
+c0	0	12
+c0	1	8
+c1	0	6
+c1	0	16
+c1	1	10
+-- CUBE with use_nulls and the setting off, then the query with the setting on
+c0	0	4
+c0	1	8
+c0	\N	12
+c1	0	6
+c1	1	10
+c1	\N	16
+\N	0	10
+\N	1	18
+\N	\N	28
+c0	0	4
+c0	1	8
+c0	\N	12
+c1	0	6
+c1	1	10
+c1	\N	16
+\N	0	10
+\N	1	18
+\N	\N	28
+-- GROUPING SETS with use_nulls and the setting off, then the query with the setting on
+c0	\N	12
+c1	\N	16
+\N	0	10
+\N	1	18
+c0	\N	12
+c1	\N	16
+\N	0	10
+\N	1	18
+-- GROUPING SETS without use_nulls and the setting on, then the query with the setting off
+	0	10
+	1	18
+c0	0	12
+c1	0	16
+	0	10
+	1	18
+c0	0	12
+c1	0	16
+-- the documents of queries with the setting on: ROLLUP, CUBE, GROUPING SETS
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_un_sales", "columns": ["city", "day", "total"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "grouping": "rollup", "use_nulls": true},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["city", "day", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["city", "day", "sum_2 AS `sum(total)`"]}]}
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_un_sales", "columns": ["city", "day", "total"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "grouping": "cube", "use_nulls": true},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["city", "day", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["city", "day", "sum_2 AS `sum(total)`"]}]}
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_un_sales", "columns": ["city", "day", "total"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "grouping_sets": [["city"], ["day"]], "use_nulls": true},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["city", "day", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["city", "day", "sum_2 AS `sum(total)`"]}]}
+-- the document of a query with the setting off
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_un_sales", "columns": ["city", "day", "total"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "grouping": "rollup"},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["city", "day", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["city", "day", "sum_2 AS `sum(total)`"]}]}
+-- use_nulls without subtotals
+-- a cluster: ROLLUP in two phases with use_nulls and the setting off
+c0	0	4
+c0	1	8
+c0	\N	12
+c1	0	6
+c1	1	10
+c1	\N	16
+\N	\N	28
+-- a cluster: GROUPING SETS in two phases with use_nulls and the setting off
+c0	\N	12
+c1	\N	16
+\N	0	10
+\N	1	18
+-- the document of that plan
+{"version": 1, "result": "sort_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_un_sales", "columns": ["city", "day", "total"], "mode": "parallel"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "phase": "partial", "grouping_sets": [["city"], ["day"]], "use_nulls": true},
+  {"id": "exchange_3", "op": "exchange", "input": "aggregate_2", "kind": "gather"},
+  {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": ["city", "day"], "aggregates": ["sum(total) AS sum_1"], "phase": "final", "grouping_sets": [["city"], ["day"]], "use_nulls": true},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["city", "day", "sum_1 AS total"]},
+  {"id": "sort_6", "op": "sort", "input": "project_5", "by": ["city ASC", "day ASC"]}]}

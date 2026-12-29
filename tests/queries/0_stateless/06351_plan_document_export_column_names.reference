@@ -1,0 +1,51 @@
+-- a table column has the name that the expression `v + 1` would get
+2	10
+3	20
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["v", "plus_1"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v ASC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["v + 1 AS plus_2", "plus_1"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["plus_2 AS `plus(v, 1)`", "plus_1"]}]}
+2	10
+3	20
+-- a name from the query is the name that the expression `v + 1` would get
+2	2
+3	4
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["v"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v ASC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["v + 1 AS plus_2", "v * 2 AS plus_1"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["plus_2 AS `plus(v, 1)`", "plus_1"]}]}
+2	2
+3	4
+-- a read uses the table column `plus_1` only in `PREWHERE`, after the expression `v + 1` of another read
+2
+2
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["v"], "filter": "v = 1"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["v + 1 AS plus_2"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_names", "columns": ["v", "plus_1"], "filter": "plus_1 > 10"},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["v"]},
+  {"id": "project_5", "op": "project", "input": "project_4", "columns": ["v AS plus_2"]},
+  {"id": "union_6", "op": "union", "inputs": ["project_2", "project_5"]},
+  {"id": "project_7", "op": "project", "input": "union_6", "columns": ["plus_2 AS `plus(v, 1)`"]}]}
+2
+2
+-- the plan of a set of a document has the name `sum_1`, which the expression `sum(plus_1)` of that plan would get
+2	20
+-- the document of that plan
+{"version": 1, "result": "project_12", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (project_10)", "sets": ["project_10"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_names", "columns": ["v", "plus_1"], "mode": "parallel"},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "shuffle", "keys": ["v"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": ["v"], "aggregates": ["sum(plus_1) AS sum_2"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["v", "sum_2 AS sum_1"]},
+  {"id": "filter_6", "op": "filter", "input": "project_5", "condition": "sum_1 > 10"},
+  {"id": "project_7", "op": "project", "input": "filter_6", "columns": ["v"]},
+  {"id": "exchange_8", "op": "exchange", "input": "project_7", "kind": "gather"},
+  {"id": "project_9", "op": "project", "input": "exchange_8", "columns": ["v AS v_2"]},
+  {"id": "project_10", "op": "project", "input": "project_9", "columns": ["v_2 AS v"]},
+  {"id": "aggregate_11", "op": "aggregate", "input": "read_1", "keys": ["v"], "aggregates": ["max(plus_1) AS max_2"]},
+  {"id": "project_12", "op": "project", "input": "aggregate_11", "columns": ["v", "max_2 AS max_1"]}]}
+-- that document gives the rows of the plan
+2	20

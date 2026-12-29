@@ -1,0 +1,34 @@
+-- all rows of the sort but the first 7, then the same query
+4	2
+7	1
+0	0
+4	2
+7	1
+0	0
+-- an offset that is more than the number of rows
+-- the plan has an `Offset` step and no `Limit` step
+Output: s_id, s_value
+
+Expression (Project names)
+└──Offset
+   └──Expression ((Projection + (Change column names to column identifiers + Project names)))
+      └──Sorting (Sorting for ORDER BY)
+         └──Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+            └──ReadFromMergeTree (default.t_doc_steps)
+-- the document of a query with `OFFSET` and no `LIMIT`
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_steps", "columns": ["s_id", "s_value"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["s_value DESC"]},
+  {"id": "limit_3", "op": "limit", "input": "sort_2", "offset": 7},
+  {"id": "project_4", "op": "project", "input": "limit_3", "columns": ["s_id"]}]}
+-- the node needs a limit or an offset
+-- each node of a cluster sorts its rows, a gather merges them, one node drops the first rows
+4	2
+7	1
+0	0
+-- the document of that plan
+{"version": 1, "result": "limit_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_steps", "columns": ["s_id", "s_value"], "mode": "parallel"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["s_value DESC"]},
+  {"id": "exchange_3", "op": "exchange", "input": "sort_2", "kind": "gather", "sorted_by": ["s_value DESC"]},
+  {"id": "limit_4", "op": "limit", "input": "exchange_3", "offset": 7}]}

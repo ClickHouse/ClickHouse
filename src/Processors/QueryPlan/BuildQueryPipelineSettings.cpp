@@ -4,6 +4,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
+#include <Processors/ChunkBuffer.h>
 
 namespace DB
 {
@@ -56,6 +57,7 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     block_marshalling_callback = from->getBlockMarshallingCallback();
 
     query_condition_cache_sink = from->getQueryConditionCacheSink();
+    chunk_buffer_lookup = std::make_shared<ChunkBufferLookup>();
 }
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const

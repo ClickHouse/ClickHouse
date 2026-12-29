@@ -1,0 +1,17 @@
+-- all conditions are in PREWHERE: the document has no filter node
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c", "a", "b"], "filter": "(a < b) AND (b < 10)"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["c"]}]}
+-- the rows of such a document, then of the query
+22	9
+22	9
+-- one condition stays in WHERE: the document has it in a filter node
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c", "a", "b"], "filter": "b < 10"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["b", "b < 10 AS less_1", "c", "a"]},
+  {"id": "filter_3", "op": "filter", "input": "project_2", "condition": "(a < b) AND less_1"},
+  {"id": "project_4", "op": "project", "input": "filter_3", "columns": ["c"]}]}
+-- the chain is below an OR: the document has no call of indexHint
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c", "a", "b"], "filter": "((a < b) AND (b < 10)) OR (a = 50)"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["c"]}]}

@@ -1,0 +1,97 @@
+-- one row for each tag, then the same query
+1	t0
+2	t0
+2	t1
+3	t0
+3	t1
+3	t2
+1	t0
+2	t0
+2	t1
+3	t0
+3	t1
+3	t2
+-- two columns: the elements with the same position are in one row, then the same query
+1	t0	1
+2	t0	2
+2	t1	12
+3	t0	3
+3	t1	13
+3	t2	23
+1	t0	1
+2	t0	2
+2	t1	12
+3	t0	3
+3	t1	13
+3	t2	23
+-- a column that is not in the list keeps its arrays
+2	t0	[2,12]
+2	t1	[2,12]
+-- with `left` a row with empty arrays stays, then the same query
+0	
+1	t0
+0	
+1	t0
+-- the elements as the input of an aggregation, then the same query
+t0	6	24
+t1	4	58
+t2	2	50
+t0	6	24
+t1	4	58
+t2	2	50
+-- the plan has one `ArrayJoin` step above the read
+Output: a_id, a_tags
+
+Expression ((Project names + Projection))
+└──ArrayJoin (ARRAY JOIN)
+   └──Expression ((DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+      └──ReadFromMergeTree (default.t_doc_articles)
+-- the document of a query with `ARRAY JOIN` and a condition on the elements
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_articles", "columns": ["a_id", "a_tags"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["a_id", "a_tags AS element_1"]},
+  {"id": "array_join_3", "op": "array_join", "input": "project_2", "columns": ["element_1"]},
+  {"id": "filter_4", "op": "filter", "input": "array_join_3", "condition": "element_1 != \'t0\'"},
+  {"id": "project_5", "op": "project", "input": "filter_4", "columns": ["a_id", "element_1 AS tag"]}]}
+-- the document of a query with `LEFT ARRAY JOIN` of two columns
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_articles", "columns": ["a_id", "a_tags", "a_weights"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["a_id", "a_tags AS element_1", "a_weights AS element_2"]},
+  {"id": "array_join_3", "op": "array_join", "input": "project_2", "columns": ["element_1", "element_2"], "left": true},
+  {"id": "project_4", "op": "project", "input": "array_join_3", "columns": ["a_id", "element_1 AS tag", "element_2 AS weight"]}]}
+-- the document of a query with the function `arrayJoin`
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_articles", "columns": ["a_id", "a_tags"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["a_tags AS arrayJoin_1", "a_id"]},
+  {"id": "array_join_3", "op": "array_join", "input": "project_2", "columns": ["arrayJoin_1"]},
+  {"id": "project_4", "op": "project", "input": "array_join_3", "columns": ["a_id", "arrayJoin_1 AS tag"]}]}
+-- arrays with different sizes in one row have no form in a document
+-- a column that the input does not have
+-- a column that has no arrays
+-- the node needs the columns
+-- a runtime filter on a column that keeps its values passes the node, then the same query
+1	t0	1
+2	t0	2
+2	t1	2
+5	t0	5
+1	t0	1
+2	t0	2
+2	t1	2
+5	t0	5
+-- a runtime filter on a column of the node does not pass it: below the node the column has the arrays
+-- one node of a cluster gets the rows of all nodes and makes the rows of the elements
+t0	6	24
+t1	4	58
+t2	2	50
+-- the document of that plan
+{"version": 1, "result": "sort_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_articles", "columns": ["a_tags", "a_weights"], "mode": "parallel"},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "gather"},
+  {"id": "project_3", "op": "project", "input": "exchange_2", "columns": ["a_tags AS a_tags_2", "a_weights AS a_weights_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["a_tags_2", "a_weights_2", "a_tags_2 AS element_1", "a_weights_2 AS element_2"]},
+  {"id": "project_5", "op": "project", "input": "project_4", "columns": ["element_1", "element_2"]},
+  {"id": "array_join_6", "op": "array_join", "input": "project_5", "columns": ["element_1", "element_2"]},
+  {"id": "project_7", "op": "project", "input": "array_join_6", "columns": ["element_1 AS a_tags", "element_2 AS a_weights"]},
+  {"id": "aggregate_8", "op": "aggregate", "input": "project_7", "keys": ["a_tags"], "aggregates": ["count() AS count_1", "sum(a_weights) AS sum_1"]},
+  {"id": "project_9", "op": "project", "input": "aggregate_8", "columns": ["a_tags", "count_1 AS articles", "sum_1 AS weight"]},
+  {"id": "sort_10", "op": "sort", "input": "project_9", "by": ["a_tags ASC"]}]}
