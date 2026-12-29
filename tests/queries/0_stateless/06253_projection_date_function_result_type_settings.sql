@@ -1,0 +1,187 @@
+-- A projection over a function whose result type depends on a setting is calculated with the server's values of the
+-- setting, whatever the settings of the INSERT; a query whose settings give another result type does not use it.
+
+DROP TABLE IF EXISTS t_date_trunc;
+DROP TABLE IF EXISTS t_date_trunc_alter;
+DROP TABLE IF EXISTS t_start_of_hour;
+DROP TABLE IF EXISTS t_geo_distance;
+DROP TABLE IF EXISTS t_json_value;
+DROP TABLE IF EXISTS t_if_strings;
+DROP TABLE IF EXISTS t_tuple_element;
+DROP TABLE IF EXISTS t_minmax_count_alter;
+DROP TABLE IF EXISTS t_minmax_count_trunc;
+
+SELECT 'dateTrunc, INSERT with another value';
+
+CREATE TABLE t_date_trunc
+(
+    dt DateTime64(3, 'UTC'),
+    v UInt64,
+    PROJECTION p (SELECT dateTrunc('hour', dt) AS b, sum(v) GROUP BY b)
+)
+ENGINE = MergeTree ORDER BY dt;
+
+INSERT INTO t_date_trunc SETTINGS function_date_trunc_return_type_behavior = 1
+VALUES ('2022-12-12 12:00:00', 1), ('2022-12-12 12:30:00', 2), ('2022-12-12 13:10:00', 4);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_date_trunc' AND active AND column_position = 1;
+
+SELECT dateTrunc('hour', dt) AS b, toTypeName(b), sum(v) FROM t_date_trunc GROUP BY b ORDER BY b
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, function_date_trunc_return_type_behavior = 0, enable_extended_results_for_datetime_functions = 0;
+
+SELECT 'dateTrunc, defined with another value';
+
+CREATE TABLE t_date_trunc_alter (dt DateTime64(3, 'UTC'), v UInt64)
+ENGINE = MergeTree ORDER BY dt;
+
+ALTER TABLE t_date_trunc_alter ADD PROJECTION p (SELECT dateTrunc('hour', dt) AS b, sum(v) GROUP BY b)
+SETTINGS function_date_trunc_return_type_behavior = 1;
+
+INSERT INTO t_date_trunc_alter VALUES ('2022-12-12 12:00:00', 1), ('2022-12-12 12:30:00', 2), ('2022-12-12 13:10:00', 4);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_date_trunc_alter' AND active AND column_position = 1;
+
+SELECT dateTrunc('hour', dt) AS b, toTypeName(b), sum(v) FROM t_date_trunc_alter GROUP BY b ORDER BY b
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, function_date_trunc_return_type_behavior = 0,
+    enable_extended_results_for_datetime_functions = 0;
+
+SELECT 'toStartOfHour, INSERT with another value';
+
+CREATE TABLE t_start_of_hour
+(
+    dt DateTime64(3, 'UTC'),
+    v UInt64,
+    PROJECTION p (SELECT toStartOfHour(dt) AS b, sum(v) GROUP BY b)
+)
+ENGINE = MergeTree ORDER BY dt;
+
+INSERT INTO t_start_of_hour SETTINGS enable_extended_results_for_datetime_functions = 1
+VALUES ('2022-12-12 12:00:00', 1), ('2022-12-12 12:30:00', 2), ('2022-12-12 13:10:00', 4);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_start_of_hour' AND active AND column_position = 1;
+
+SELECT toStartOfHour(dt) AS b, toTypeName(b), sum(v) FROM t_start_of_hour GROUP BY b ORDER BY b
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, function_date_trunc_return_type_behavior = 0, enable_extended_results_for_datetime_functions = 0;
+
+SELECT 'greatCircleDistance, INSERT with another value';
+
+CREATE TABLE t_geo_distance
+(
+    lon1 Float64,
+    lat1 Float64,
+    lon2 Float64,
+    lat2 Float64,
+    v UInt64,
+    PROJECTION p (SELECT greatCircleDistance(lon1, lat1, lon2, lat2) AS c, sum(v) GROUP BY c)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_geo_distance SETTINGS geo_distance_returns_float64_on_float64_arguments = 0
+VALUES (0, 0, 0, 0, 1), (0, 0, 0, 0, 2), (0, 0, 0, 0, 4);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_geo_distance' AND active AND column_position = 1;
+
+SELECT greatCircleDistance(lon1, lat1, lon2, lat2) AS c, toTypeName(c), sum(v) FROM t_geo_distance GROUP BY c ORDER BY c
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, geo_distance_returns_float64_on_float64_arguments = 1;
+
+SELECT 'JSON_VALUE, INSERT with another value';
+
+CREATE TABLE t_json_value
+(
+    s String,
+    v UInt64,
+    PROJECTION p (SELECT JSON_VALUE(s, '$.a') AS c, sum(v) GROUP BY c)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_json_value SETTINGS function_json_value_return_type_allow_nullable = 1
+VALUES ('{"a":"x"}', 1), ('{"a":"x"}', 2), ('{"a":"y"}', 4);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_json_value' AND active AND column_position = 1;
+
+SELECT JSON_VALUE(s, '$.a') AS c, toTypeName(c), sum(v) FROM t_json_value GROUP BY c ORDER BY c
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, function_json_value_return_type_allow_nullable = 0;
+
+SELECT 'if of constant strings, INSERT with another value';
+
+CREATE TABLE t_if_strings
+(
+    c UInt8,
+    v UInt64,
+    PROJECTION p (SELECT if(c, 'a', 'b') AS k, sum(v) GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY tuple();
+SYSTEM STOP MERGES t_if_strings;
+
+INSERT INTO t_if_strings SETTINGS optimize_if_transform_strings_to_enum = 1 VALUES (1, 4);
+INSERT INTO t_if_strings SETTINGS compatibility = '26.11' VALUES (0, 8);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_if_strings' AND active AND column_position = 1;
+SELECT count(), sum(parent_rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_if_strings' AND name = 'p' AND active;
+
+SELECT if(c, 'a', 'b') AS k, toTypeName(k), sum(v) FROM t_if_strings GROUP BY k ORDER BY k
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_if_transform_strings_to_enum = 0;
+
+SELECT 'tupleElement with a default, INSERT with another value';
+
+CREATE TABLE t_tuple_element
+(
+    x UInt64,
+    PROJECTION p (SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, count() GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY tuple();
+SYSTEM STOP MERGES t_tuple_element;
+
+INSERT INTO t_tuple_element SETTINGS enable_named_columns_in_function_tuple = 1 VALUES (1), (2);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_tuple_element' AND active AND column_position = 1;
+SELECT count(), sum(parent_rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_tuple_element' AND name = 'p' AND active;
+
+SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, toTypeName(k), count() FROM t_tuple_element GROUP BY k ORDER BY k
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, enable_named_columns_in_function_tuple = 0;
+
+SELECT 'implicit minmax_count projection of dateTrunc, read with another value';
+
+CREATE TABLE t_minmax_count_trunc (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dateTrunc('hour', dt);
+INSERT INTO t_minmax_count_trunc VALUES ('2022-12-12 12:00:00'), ('2022-12-12 14:30:00');
+
+SELECT min(dateTrunc('hour', dt)) AS a, max(dateTrunc('hour', dt)), toTypeName(a), count()
+FROM t_minmax_count_trunc SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection = 1,
+    function_date_trunc_return_type_behavior = 0;
+
+SELECT min(dateTrunc('hour', dt)) AS a, max(dateTrunc('hour', dt)), toTypeName(a), count()
+FROM t_minmax_count_trunc SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1,
+    function_date_trunc_return_type_behavior = 1;
+
+SELECT min(dateTrunc('hour', dt)) FROM t_minmax_count_trunc
+SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection = 1,
+    function_date_trunc_return_type_behavior = 1; -- { serverError PROJECTION_NOT_USED }
+
+SELECT 'implicit minmax_count projection, ALTER with another value';
+
+CREATE TABLE t_minmax_count_alter (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dateTrunc('hour', dt);
+INSERT INTO t_minmax_count_alter VALUES ('2022-12-12 12:00:00'), ('2022-12-12 14:30:00');
+ALTER TABLE t_minmax_count_alter ADD COLUMN w UInt8 SETTINGS function_date_trunc_return_type_behavior = 1;
+
+SELECT min(dateTrunc('hour', dt)) AS a, max(dateTrunc('hour', dt)), toTypeName(a), count()
+FROM t_minmax_count_alter SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection = 1,
+    function_date_trunc_return_type_behavior = 0;
+
+DROP TABLE t_date_trunc;
+DROP TABLE t_date_trunc_alter;
+DROP TABLE t_start_of_hour;
+DROP TABLE t_geo_distance;
+DROP TABLE t_json_value;
+DROP TABLE t_if_strings;
+DROP TABLE t_tuple_element;
+DROP TABLE t_minmax_count_trunc;
+DROP TABLE t_minmax_count_alter;

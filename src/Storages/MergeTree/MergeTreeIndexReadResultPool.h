@@ -32,6 +32,7 @@ public:
         UncompressedCachePtr uncompressed_cache_,
         VectorSimilarityIndexCachePtr vector_similarity_index_cache_,
         MergeTreeReaderSettings reader_settings_,
+        ContextPtr context_,
         LoggerPtr log_);
 
     SkipIndexReadResultPtr read(const RangesInDataPart & part);
@@ -46,6 +47,7 @@ private:
     UncompressedCachePtr uncompressed_cache;
     VectorSimilarityIndexCachePtr vector_similarity_index_cache;
     MergeTreeReaderSettings reader_settings;
+    ContextPtr context;
     LoggerPtr log;
 
     std::atomic_bool is_cancelled = false;
