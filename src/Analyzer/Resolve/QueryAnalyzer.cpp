@@ -6625,6 +6625,11 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(
                     matcher_node->getColumnTransformers().getNodes(),
                     [](const QueryTreeNodePtr & transformer) { return transformer->as<ApplyColumnTransformerNode>() != nullptr; });
             const bool node_has_explicit_alias = !node->getAlias().empty();
+
+            /// The same as in `resolveExpressionNodeList`: the replacement of a node does not carry the alias quote.
+            if (node_has_explicit_alias && node->getAliasQuote() == IdentifierPartQuote::DoubleQuoted)
+                scope.pinned_projection_alias_names.insert(node->getAlias());
+
             auto node_to_resolve = node;
             auto names = resolveExpressionNode(
                 node_to_resolve, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/,
