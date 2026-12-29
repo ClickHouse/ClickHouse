@@ -19,5 +19,12 @@ SELECT sipHash64(b::Variant(Array(Tuple()), UInt8)), sipHash64(arrayWithConstant
 FROM numbers(1)
 SETTINGS ast_fuzzer_runs = 0;
 
+-- Reading: the elements take no bytes in the input, so 5 bytes declare 2^30 of them.
+SELECT count(), sum(length(a)), sum(length(b)), sum(length(m))
+FROM format('RowBinary', 'a Array(Tuple()), b Array(Tuple(Tuple(), Tuple())), m Map(Tuple(), Tuple())', unhex(repeat('8080808004', 3000)))
+SETTINGS ast_fuzzer_runs = 0;
+
+SELECT * FROM format('RowBinary', 'a Array(Tuple()), b Array(Tuple(Tuple(), Tuple())), m Map(Tuple(), Tuple()), x UInt8', unhex('000000050101010603020207'));
+
 -- Elements of type Nothing are still not serializable.
 SELECT formatRowNoNewline('RowBinary', arrayResize(CAST([] AS Array(Nothing)), 3)); -- { serverError NOT_IMPLEMENTED }
