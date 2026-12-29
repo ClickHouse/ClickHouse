@@ -10,6 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}_148026"
 rm -rf "$data_dir"
+mkdir -p "$data_dir"
 trap 'rm -rf "$data_dir"' EXIT
 
 # Variant A: CREATE with `disk = 'default'`, persist `storage_policy = '__default'`,
@@ -24,12 +25,15 @@ $CLICKHOUSE_LOCAL --path "$data_dir/a" --query "
 $CLICKHOUSE_LOCAL --path "$data_dir/a" --query "SELECT 'variant_a', x FROM db.t_poison ORDER BY x"
 
 # Variant B: Failed CREATE leaks `__default` in the same process, persist `storage_policy = '__default'`, then reopen.
+# Write stderr/stdout to a file instead of piping into `grep -m1` so `grep` cannot exit early
+# and kill `clickhouse-local` with SIGPIPE before the subsequent CREATE/INSERT queries run.
 $CLICKHOUSE_LOCAL --path "$data_dir/b" --ignore-error --query "
     CREATE DATABASE db ENGINE = Atomic;
     CREATE TABLE db.t_fail (x Nullable(UInt8)) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default', allow_nullable_key = 0;
     CREATE TABLE db.t_poison (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__default';
     INSERT INTO db.t_poison VALUES (42);
-" 2>&1 | grep -o -m1 'ILLEGAL_COLUMN'
+" > "$data_dir/b.log" 2>&1 || true
+grep -o -m1 'ILLEGAL_COLUMN' "$data_dir/b.log"
 $CLICKHOUSE_LOCAL --path "$data_dir/b" --query "SELECT 'variant_b', x FROM db.t_poison"
 
 # Variant C: ALTER TABLE ... MODIFY SETTING storage_policy = '__default', then reopen.
@@ -60,10 +64,12 @@ $CLICKHOUSE_LOCAL --path "$data_dir/d" --query "
 $CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
     CREATE DATABASE db ENGINE = Atomic;
     CREATE TABLE db.t_empty (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__';
-" 2>&1 | grep -o -m1 'UNKNOWN_POLICY'
+" > "$data_dir/e1.log" 2>&1 || true
+grep -o -m1 'UNKNOWN_POLICY' "$data_dir/e1.log"
 $CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
     CREATE TABLE db.t_missing (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__nonexistent_disk_148026';
-" 2>&1 | grep -o -m1 'UNKNOWN_POLICY'
+" > "$data_dir/e2.log" 2>&1 || true
+grep -o -m1 'UNKNOWN_POLICY' "$data_dir/e2.log"
 
 # Variant F: Named configured disk + explicitly configured `__*` policy must not be shadowed.
 mkdir -p "$data_dir/f_disk_extra" "$data_dir/f_disk_other"
