@@ -166,7 +166,8 @@ DROP TABLE t_partition SYNC;
 -- The attached parts are merged while the CLEAR is still pending.
 DROP TABLE IF EXISTS t_merged SYNC;
 CREATE TABLE t_merged (k UInt32, b UInt32, a UInt32 MATERIALIZED b + 1)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged', 'r1') ORDER BY k;
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged', 'r1') ORDER BY k
+SETTINGS merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 SYSTEM STOP MERGES t_merged;
 INSERT INTO t_merged (k, b) VALUES (1, 41);
 INSERT INTO t_merged (k, b) VALUES (2, 41);
@@ -187,7 +188,7 @@ DROP TABLE t_merged SYNC;
 DROP TABLE IF EXISTS t_merged_marker SYNC;
 CREATE TABLE t_merged_marker (k UInt32, b UInt32, a UInt32 MATERIALIZED if(isNull(b), 1, 42))
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged_marker', 'r1') ORDER BY k
-SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 SYSTEM STOP MERGES t_merged_marker;
 INSERT INTO t_merged_marker (k, b) VALUES (1, 0);
 INSERT INTO t_merged_marker (k, b) VALUES (2, 0);
