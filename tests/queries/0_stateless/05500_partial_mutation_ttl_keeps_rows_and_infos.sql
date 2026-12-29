@@ -235,6 +235,19 @@ SYSTEM START TTL MERGES t16;
 OPTIMIZE TABLE t16 FINAL;
 SELECT 'T16 merged', count(), countIf(k % 2 = 1) FROM t16;
 
+-- T17: the `DEFAULT`s read stored columns through `EPHEMERAL` and `ALIAS` columns, and a whole `Nested` structure.
+CREATE TABLE t17 (k UInt64, d DateTime('UTC'), v String, n Nested(a String, b String), a String ALIAS upper(v), e String EPHEMERAL a || '!',
+    w String DEFAULT e TTL d + INTERVAL 1 DAY, y String DEFAULT toString(n) TTL d + INTERVAL 1 DAY)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SYSTEM STOP TTL MERGES t17;
+INSERT INTO t17 (k, d, v, n.a, n.b, w, y) SELECT number, toDateTime('2090-01-01 00:00:00', 'UTC'), 'v' || toString(number), [toString(number)], ['b'], 'old', 'old'
+FROM numbers(100) SETTINGS max_block_size = 1000, min_insert_block_size_rows = 1000, max_insert_block_size = 1000;
+SELECT 'T17 parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't17' AND active;
+ALTER TABLE t17 UPDATE d = toDateTime('2020-01-01 00:00:00', 'UTC') WHERE k % 2 = 1 SETTINGS mutations_sync = 2;
+SELECT 'T17', count(), countIf(k % 2 = 0 AND w = 'old' AND y = 'old'),
+    countIf(k % 2 = 1 AND w = 'V' || toString(k) || '!' AND y = '[(\'' || toString(k) || '\',\'b\')]') FROM t17;
+
 -- Every mutation above rewrote only some columns of its part.
 SYSTEM FLUSH LOGS part_log;
 SELECT 'partial', table, ProfileEvents['MutationSomePartColumns'] > 0, ProfileEvents['MutationAllPartColumns'] = 0
@@ -257,3 +270,4 @@ DROP TABLE t13;
 DROP TABLE t14;
 DROP TABLE t15;
 DROP TABLE t16;
+DROP TABLE t17;

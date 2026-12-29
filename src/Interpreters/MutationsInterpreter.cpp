@@ -14,7 +14,7 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/replaceAliasColumnsInQuery.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
@@ -2070,6 +2070,12 @@ void MutationsInterpreter::prepare(bool dry_run)
         written_columns.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
         written_columns.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
 
+        /// The default of a column that is not stored is evaluated in place, so its inputs are read instead.
+        Block stored_columns;
+        for (const auto & column : columns_desc.getAllPhysical())
+            stored_columns.insert({column.type, column.name});
+        const auto column_defaults = columns_desc.getDefaults();
+
         NameSet ttl_inputs;
         for (const auto & [name, ttl] : metadata_snapshot->getColumnTTLs())
         {
@@ -2079,19 +2085,23 @@ void MutationsInterpreter::prepare(bool dry_run)
             for (const auto & column : ttl.expression_columns)
                 ttl_inputs.insert(column.name);
 
-            if (auto column_default = columns_desc.getDefault(name); column_default && column_default->expression)
-            {
-                auto default_ast = column_default->expression->clone();
-                replaceAliasColumnsInQuery(default_ast, columns_desc, {}, context);
-                auto syntax_result = TreeRewriter(context).analyze(default_ast, columns_desc.getAll());
-                for (const auto & column : syntax_result->requiredSourceColumns())
-                    ttl_inputs.insert(column);
-            }
+            if (column_defaults.contains(name))
+                ttl_inputs.merge(getColumnsReadByDefault(name, columns_desc, column_defaults, stored_columns));
         }
 
         for (const auto & name : ttl_inputs)
+        {
             if (auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+            {
                 dependencies.emplace(column->getNameInStorage(), ColumnDependency::TTL_EXPRESSION);
+                continue;
+            }
+
+            /// `name` can be a whole `Nested` structure, which is stored as its members.
+            for (const auto & member : columns_desc.getNested(name))
+                if (columns_desc.hasPhysical(member.name))
+                    dependencies.emplace(member.name, ColumnDependency::TTL_EXPRESSION);
+        }
     }
 
     if (!read_columns.empty())
