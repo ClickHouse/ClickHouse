@@ -44,6 +44,35 @@ SYSTEM STOP MERGES t;
 ALTER TABLE t UPDATE c = arraySum(`n.a`) WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;
 ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t;
+CREATE TABLE t (x UInt8, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t VALUES (1, [1], [2]), (2, [], []);
+SYSTEM STOP MERGES t;
+ALTER TABLE t DELETE WHERE empty(n) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t CLEAR COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t;
+ALTER TABLE t DELETE WHERE 0;
+SELECT * FROM t;
+DROP TABLE t;
+CREATE TABLE t (x UInt8, n Nested(a UInt8, b UInt8), `n.s` UInt8, c UInt8) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t VALUES (1, [1], [2], 3, 4);
+SYSTEM STOP MERGES t;
+ALTER TABLE t UPDATE c = `n.s` WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t;
+ALTER TABLE t DELETE WHERE 0;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'a part that would lose all its columns';
+CREATE TABLE t (n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t VALUES ([1], [2]);
+ALTER TABLE t CLEAR COLUMN n; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t RENAME COLUMN `n.a` TO `n.z`, CLEAR COLUMN n; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t RENAME COLUMN `n.a` TO `n.z`, DROP COLUMN n, ADD COLUMN x UInt8; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t RENAME COLUMN `n.a` TO `n.z`, CLEAR COLUMN `n.z`;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
 
 SELECT 'a DEFAULT outside the group';
 CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), l UInt64 DEFAULT length(`n.a`)) ENGINE = MergeTree ORDER BY p;
@@ -84,6 +113,7 @@ CREATE ROW POLICY policy_06507 ON t USING notEmpty(n) TO ALL;
 ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t ADD COLUMN `n.c` Array(UInt8), DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t RENAME COLUMN `n.x` TO `n.z`, DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n, ADD COLUMN `n.x` Array(UInt8), DROP COLUMN `n.x`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t DROP COLUMN n.x;
 SELECT * FROM t;
 ALTER TABLE t DROP COLUMN n, ADD COLUMN `n.c` Array(UInt8) DEFAULT [1];
@@ -97,6 +127,13 @@ ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(y UInt8); -- { serverError ALTE
 SELECT * FROM t;
 ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(x UInt8);
 SELECT count() FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+CREATE TABLE t (id UInt8, p Tuple(q UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, (1));
+CREATE ROW POLICY policy_06507 ON t USING p.q = 0 TO ALL;
+ALTER TABLE t ADD COLUMN `p.q` UInt8, DROP COLUMN p;
+SELECT * FROM t;
 DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
 

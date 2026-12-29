@@ -19,7 +19,6 @@
 #include <base/range.h>
 
 #include <algorithm>
-#include <span>
 
 namespace DB
 {
@@ -78,12 +77,23 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
     return Nested::getNestedGroupMembers(columns, name);
 }
 
-/// the names of the columns that the commands create
-Names createdColumns(std::span<const AlterCommand> commands)
+/// the names of the columns that the whole alter creates and leaves
+Names createdColumns(const AlterCommands & commands)
 {
     Names created;
     for (const auto & command : commands)
     {
+        /// a later command can remove what an earlier one created
+        if (removesColumn(command))
+        {
+            /// next to a column that was there before, `p.q` is a column of its own and stays
+            const bool with_elements = std::ranges::contains(created, command.column_name);
+            std::erase_if(created, [&](const auto & name)
+            {
+                return name == command.column_name || name == command.getColumnNameInQuery()
+                    || (with_elements && name.starts_with(command.column_name + "."));
+            });
+        }
         if (command.ignore)
             continue;
         if (command.type == AlterCommand::RENAME_COLUMN)
@@ -131,6 +141,7 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
     if (isSecondaryDDLReplay(context) || std::ranges::none_of(commands, removesColumn))
         return;
 
+    const Names created = createdColumns(commands);
     const auto & access_control = context->getAccessControl();
     for (const auto & id : access_control.findAll<RowPolicy>())
     {
@@ -161,13 +172,10 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
             collectNames(ast, names);
         }
 
-        for (size_t i = 0; i < commands.size(); ++i)
+        for (const auto & command : commands)
         {
-            const auto & command = commands[i];
             if (!removesColumn(command))
                 continue;
-            /// the drop of a nested group also removes the members that an earlier command creates
-            const Names created = createdColumns(std::span<const AlterCommand>(commands).subspan(command.nested_group ? i + 1 : 0));
             if (std::ranges::none_of(names, [&](const auto & name) { return mentions(name, table_id, command, columns, created); }))
                 continue;
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,

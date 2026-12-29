@@ -8517,6 +8517,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     NameSet dropped_columns;
+    /// A part has a column that this ALTER renames under its old name. One ALTER cannot rename a column twice.
+    std::unordered_map<String, String> renamed_from;
 
     std::map<String, const IDataType *> old_types;
     for (const auto & column : old_metadata.getColumns().getAllPhysical())
@@ -8650,6 +8652,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     backQuoteIfNeed(command.column_name),
                     it->second);
             }
+
+            if (!command.ignore)
+                renamed_from[command.rename_to] = command.column_name;
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
@@ -8689,8 +8694,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 }
             }
 
-            if (old_metadata.columns.has(command.column_name))
-                dropped_columns.emplace(command.column_name);
+            auto renamed = renamed_from.find(command.column_name);
+            const String & name_in_part = renamed != renamed_from.end() ? renamed->second : command.column_name;
+            if (old_metadata.columns.has(name_in_part))
+                dropped_columns.emplace(name_in_part);
         }
         else if (command.type == AlterCommand::RESET_SETTING)
         {
@@ -17877,6 +17884,8 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return;
 
     NameSet dropped_columns;
+    /// A mutation can read a whole Nested structure by its name.
+    NameSet dropped_groups;
     NameSet cleared_columns;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
@@ -17884,6 +17893,8 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         if (command.type == AlterCommand::DROP_COLUMN)
         {
             dropped_columns.insert(command.column_name);
+            if (command.nested_group)
+                dropped_groups.insert(command.nested_group->name);
             if (command.clear)
                 cleared_columns.insert(command.column_name);
         }
@@ -17955,6 +17966,11 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
                         for (const auto & read_column : *read)
                             if (affects(read_column, column))
                                 throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+
+                for (const auto * read : {&old_read, &new_read})
+                    for (const auto & read_column : *read)
+                        if (dropped_groups.contains(read_column))
+                            throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", read_column);
             }
 
             if (pending_cleared_columns.empty())
