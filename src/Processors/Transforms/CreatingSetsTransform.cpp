@@ -11,6 +11,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 
 #include <exception>
@@ -80,6 +81,7 @@ CreatingSetsTransform::CreatingSetsTransform(
     , spill_settings(std::move(spill_settings_))
     , recoverable_build(recoverable_build_)
 {
+    set_spillables.add(set_and_key->spill_state);
 }
 
 IProcessor::Status CreatingSetsTransform::prepare()
@@ -111,7 +113,11 @@ void CreatingSetsTransform::work()
             /// set_exception can also throw
             try
             {
-                promise_to_build->set_exception(std::current_exception());
+                /// A build stopped by the cancellation of this task is abandoned, not failed: the tasks waiting for the set build it.
+                if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+                    promise_to_build->set_value(nullptr);
+                else
+                    promise_to_build->set_exception(std::current_exception());
                 promise_to_build.reset();
             }
             catch (...)
@@ -134,6 +140,8 @@ void CreatingSetsTransform::startSubquery()
         {
             try
             {
+                /// A cancelled task must not take over the build of a set another task abandoned.
+                CurrentThread::checkIfNotCancelled();
                 auto from_cache = prepared_sets_cache->findOrPromiseToBuild(set_and_key->key);
                 if (from_cache.index() == 0)
                 {
@@ -144,7 +152,11 @@ void CreatingSetsTransform::startSubquery()
                 {
                     LOG_TRACE(log, "Waiting for set to be built by another thread, key: {}", set_and_key->key);
                     SharedSet set_built_by_another_thread = std::move(std::get<1>(from_cache));
+                    while (set_built_by_another_thread.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+                        CurrentThread::checkIfNotCancelled();
                     const SetPtr & ready_set = set_built_by_another_thread.get();
+                    /// The set may become ready after this task was cancelled.
+                    CurrentThread::checkIfNotCancelled();
                     if (!ready_set)
                     {
                         LOG_TRACE(log, "Failed to use set from cache, key: {}", set_and_key->key);
@@ -191,7 +203,10 @@ void CreatingSetsTransform::startSubquery()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Nothing to do with subquery");
 
     if (!done_with_set)
+    {
         set_and_key->set->setSpillSettings(std::move(spill_settings));
+        set_and_key->spill_state->bind(set_and_key->set);
+    }
 
     if (table_out.initialized())
     {
@@ -261,14 +276,13 @@ Chunk CreatingSetsTransform::generate()
 {
     if (set_and_key->set && !set_from_cache)
     {
-        /// Simulate a silent in-place build failure: skip `finishInsert`, leaving the set not created
-        /// (as a subquery timeout with `overflow_mode = 'break'` does). Only a recoverable build may be
+        /// Simulate a silent in-place build failure: stop as if the pipeline never reached `generate`, leaving the set
+        /// not created (as a subquery timeout with `overflow_mode = 'break'` does). Only a recoverable build may be
         /// abandoned, and the check precedes the injection so another build cannot spend the one shot.
         if (recoverable_build)
         {
             fiu_do_on(FailPoints::prepared_sets_build_ordered_set_inplace_fail,
             {
-                finishSubquery();
                 return {};
             });
         }

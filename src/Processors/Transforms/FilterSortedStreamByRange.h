@@ -18,11 +18,12 @@ public:
     FilterSortedStreamByRange(
         SharedHeader header_,
         ExpressionActionsPtr expression_,
-        String filter_column_name_,
+        const String & filter_column_name_,
         bool remove_filter_column_,
         bool on_totals_ = false);
 
     String getName() const override { return "FilterSortedStreamByRange"; }
+    std::span<ISpillable * const> getSpillables() override { return filter_transform.getSpillables(); }
 
     void transform(Chunk & chunk) override;
 

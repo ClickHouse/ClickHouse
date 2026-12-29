@@ -4,6 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Use statistics regardless of the size of the read.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --min_marks_per_part_to_load_statistics 0"
+
 # `ConditionSelectivityEstimator` must bound what it spends on `col IN (set)`: it must not run a
 # subquery to fill a set, and above `statistics_max_set_size_for_exact_selectivity_estimation` it
 # must estimate from the size and bounds of the set instead of deriving every range.
@@ -87,11 +90,13 @@ expr_exact=$($CLICKHOUSE_CLIENT --use_statistics=1 --optimize_move_to_prewhere=1
 
 # A set nobody has built cannot be analysed, because filling it would mean running the subquery
 # during planning. `k1` is not the sort key here, so no index analysis builds the set first.
+# The implicit min-max index would be one, though: skip-index analysis over `k1` builds the set
+# before the estimator runs, and `SelectivityEstimatorInSetNotBuilt` would never be incremented.
 echo '--- an unbuilt set is skipped rather than filled ---'
 $CLICKHOUSE_CLIENT -m --query "
 DROP TABLE IF EXISTS probe_unindexed;
 CREATE TABLE probe_unindexed (k1 UInt64, k2 UInt64, payload String) ENGINE = MergeTree ORDER BY tuple()
-SETTINGS auto_statistics_types = 'basic, uniq_v2';
+SETTINGS auto_statistics_types = 'basic, uniq_v2', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO probe_unindexed SELECT number, number, repeat('x', 20) FROM numbers(20000);
 INSERT INTO probe_unindexed SELECT number + 20000, number, repeat('x', 20) FROM numbers(20000);
 OPTIMIZE TABLE probe_unindexed FINAL;

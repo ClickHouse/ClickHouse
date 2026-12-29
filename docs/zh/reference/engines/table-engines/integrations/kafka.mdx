@@ -19,7 +19,7 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 * 构建容错存储。
 * 在流可用时立即处理。
 
-## 创建表
+## 创建表 {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -56,15 +56,18 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 必需参数：
 
-* `kafka_broker_list` — 以逗号分隔的 broker 列表 (例如 `localhost:9092`) 。
+* `kafka_broker_list` — 以逗号分隔的消息代理列表 (例如 `localhost:9092`) 。
 * `kafka_topic_list` — topic 列表。
-* `kafka_group_name` — 一组 Kafka 消费者。系统会分别跟踪每个组的读取偏移量。如果不希望消息在集群中重复，请在所有地方使用相同的组名。
+* `kafka_group_name` — 一组 Kafka 消费者。系统会分别跟踪每个组的读取偏移量。如果不希望消息在集群中重复，请在所有地方使用相同的组名。支持宏展开 (例如 `'consumers_{replica}'`) ，从而让每个副本使用各自的消费者组，并读取全部消息。
 * `kafka_format` — 消息格式。使用与 SQL `FORMAT` 函数相同的表示法，例如 `JSONEachRow`。更多信息，请参见 [格式](/zh/reference/formats/index) 部分。
+
+`kafka_broker_list`、`kafka_topic_list`、`kafka_group_name`、`kafka_client_id` 和 `kafka_schema` 的值均支持宏展开：`{database}` 和 `{table}` 会分别替换为该表所在的数据库名和表名，其他宏 (如 `{shard}` 和 `{replica}`) 则取自服务器的 `macros` 配置。
 
 可选参数：
 
@@ -88,8 +91,8 @@ SETTINGS
 * `kafka_handle_error_mode` — Kafka 引擎的错误处理方式。可能的值：default (如果消息解析失败，则抛出异常) 、stream (异常消息和原始消息将保存在虚拟列 `_error` 和 `_raw_message` 中) 、dead&#95;letter&#95;queue (与错误相关的数据将保存在 system.dead&#95;letter&#95;queue 中) 。
 * `kafka_commit_on_select` — 执行 select 查询时提交消息。默认值：`false`。
 * `kafka_consumer_acquire_timeout_ms` — 在 `Kafka2` 表上执行直接 `SELECT` 查询 (使用基于 Keeper 的偏移量存储) 时，获取 Kafka 消费者的超时时长 (以毫秒为单位) 。当在同一张表上同时运行多个并发的直接 `SELECT` 查询时，每个查询都必须等待消费者可用。该超时时长可防止因查询分别持有不同的消费者子集而导致死锁。默认值：`30000`。
-* `kafka_max_rows_per_message` — 对于基于行的格式，一条 Kafka 消息中可写入的最大行数。默认值：`1`。
-* `kafka_autodetect_client_rack` — 自动为 `librdkafka` 设置 `client.rack` 参数，以优先使用最近的 Kafka 副本。
+* `kafka_max_rows_per_message` — 对于按行组织的格式，单条 kafka 消息中写入的最大行数。默认值：`1`。
+* `kafka_autodetect_client_rack` — 自动设置 Kafka 客户端的 `client.rack` 属性，以优先使用最近的 Kafka 副本。
   支持的来源：
   `AWS_ZONE_ID` 表示 AWS IMDSv2 可用区 ID，例如 `euc1-az1`；
   `AWS_ZONE_NAME` 表示 AWS IMDSv2 可用区名称，例如 `eu-central-1a`；
@@ -99,11 +102,124 @@ SETTINGS
   默认值：空字符串，即禁用。
   提示：不同环境使用的可用区格式不同。亚马逊 MSK 通常使用可用区 ID，因此优先选择 `AWS_ZONE_ID`。Confluent Cloud 通常使用可用区名称，因此优先选择 `AWS_ZONE_NAME`。如果不确定，请使用 `AWS_ZONE_NAME_THEN_GCP_ZONE`，或检查集群中的 `broker.rack` 值。
   注意：Kafka 消息代理必须配置 `broker.rack` 和 `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`。
-* `kafka_compression_codec` — 用于生产消息的压缩编解码器。支持：空字符串、`none`、`gzip`、`snappy`、`lz4`、`zstd`。如果为空字符串，则该表不会设置压缩编解码器，因此会使用配置文件中的值或 `librdkafka` 的默认值。默认值：空字符串。
-* `kafka_compression_level` — 由 kafka&#95;compression&#95;codec 所选算法决定的压缩级别参数。值越高，压缩效果越好，但 CPU 使用量也会越高。可用范围取决于具体算法：`gzip` 为 `[0-9]`；`lz4` 为 `[0-12]`；`snappy` 仅支持 `0`；`zstd` 为 `[0-12]`；`-1` = 由 codec 决定的默认压缩级别。默认值：`-1`。
-* `kafka_map_virtual_columns_on_write` — 如果启用，表 schema 中名称为 `_key`、`_timestamp`、`_headers.name` 和 `_headers.value` 的特殊列会在 `INSERT` 时映射到相应的 Kafka 消息元数据，且不会包含在消息载荷中。请参阅[将列映射到 Kafka 消息元数据](#mapping-columns-to-kafka-message-metadata)。默认值：`false`。
-* `kafka_partition_shard_num` — 用于静态分区与分片关联的当前分片编号。必须介于 1 和 `kafka_shard_count` 之间 (含两端) 。分区按公式 `partition_id % kafka_shard_count == kafka_partition_shard_num - 1` 分配。支持宏展开 (例如 `'{shard}'`) 。必须与 `kafka_shard_count` 一起使用。仅 StorageKafka2 支持 (需要 `kafka_keeper_path` 和 `kafka_replica_name`) 。默认值：`''` (禁用) 。
-* `kafka_shard_count` — 参与消费的分片总数。与 `kafka_partition_shard_num` 一起使用以静态分配分区。必须与 `kafka_partition_shard_num` 一起使用。仅 StorageKafka2 支持。默认值：`0` (禁用) 。
+* `kafka_compression_codec` — 生产消息时使用的压缩编解码器。支持：空字符串、`none`、`gzip`、`snappy`、`lz4`、`zstd`。如果为空字符串，则表不设置压缩编解码器，此时使用配置文件中的值；若配置文件中也未设置，则消息不会被压缩。默认值：空字符串。
+* `kafka_compression_level` — 由 kafka&#95;compression&#95;codec 所选算法的压缩级别参数。值越高，压缩效果越好，但 CPU 占用也越高。可用范围取决于算法：`gzip` 为 `[0-9]`；`lz4` 为 `[0-12]`；`snappy` 仅支持 `0`；`zstd` 为 `[0-12]`；`-1` 表示使用编解码器的默认压缩级别。默认值：`-1`。
+* `kafka_map_virtual_columns_on_write` — 启用后，表结构中具有特殊名称 `_key`、`_timestamp`、`_headers.name` 和 `_headers.value` 的列会在 `INSERT` 时映射到对应的 Kafka 消息元数据，并从消息载荷中排除。参见[将列映射到 Kafka 消息元数据](#mapping-columns-to-kafka-message-metadata)。默认值：`false`。
+* `kafka_partition_shard_num` — 静态分区-分片亲和性中的当前分片编号。取值必须在 1 到 `kafka_shard_count` 之间 (含边界) 。分区按公式 `partition_id % kafka_shard_count == kafka_partition_shard_num - 1` 分配。支持宏展开 (例如 `'{shard}'`) 。必须与 `kafka_shard_count` 配合使用。仅 StorageKafka2 支持 (需要 `kafka_keeper_path` 和 `kafka_replica_name`) 。默认值：`''` (已禁用) 。
+* `kafka_shard_count` — 参与数据消费的分片总数。与 `kafka_partition_shard_num` 配合，用于静态分配分区。必须与 `kafka_partition_shard_num` 配合使用。仅 StorageKafka2 支持。默认值：`0` (已禁用) 。
+
+## SQL 安全性 {#sql-security}
+
+当 [`format_schema_source`](/zh/reference/settings/formats/format-schema#format_schema_source) 设置为 `query` 时，`Protobuf` 或 `CapnProto` 等格式的 schema 由查询提供。
+该查询必须以某个用户的身份运行，而负责将消息推送到 materialized view 的后台消费者并不关联任何用户。
+`DEFINER` 用于指定运行该查询的用户：
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+* 只有后台消费者的 schema 查询会以定义者身份运行。读取该表的 materialized view 以及向该表执行的 `INSERT` 仍按原有方式运行。
+* 由用户执行的查询 (例如 `INSERT` 或直接的 `SELECT`) 会以该用户身份运行 schema 查询。
+* 定义者需要对 schema 查询所读取的对象拥有 `SELECT` 权限。若要指定其他用户，则需要 `SET DEFINER` 特权。
+* 请为 schema 查询中的表加上数据库名限定：对于未指定数据库的表，消费者会在服务器的默认数据库中查找。
+* 若要为现有表设置定义者，请使用 `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`。使用 `MODIFY SQL SECURITY INVOKER` 可将其移除。
+* `format_schema` 优先于 `kafka_schema`，表定义中的值优先于其命名集合中的值。
+* 当 schema 来自命名集合且消费者的 `format_schema_source` 为 `query` 时，定义者会被拒绝。消费者会从表、其命名集合或服务器的 `system_profile` (默认为 `default_profile`) 中获取该设置。将 schema 移至命名集合后，表在下次重新加载时将不再使用定义者。
+* 不支持 `SQL SECURITY NONE`。
+
+## 结合命名集合使用 TLS 和 SASL {#kafka-tls-sasl-named-collections}
+
+Kafka 表引擎仅将 [Kafka 客户端属性](#configuration)中的一部分公开为表级 `kafka_*` 参数(例如 `kafka_security_protocol`、`kafka_sasl_mechanism`、`kafka_sasl_username` 和 `kafka_sasl_password`)。**TLS 证书路径、私钥以及私钥密码都不属于表设置**;请将它们作为 Kafka 客户端属性进行配置。
+
+对于 `ENGINE = Kafka(named_collection)`:
+
+* 命名集合中的顶层 `kafka_*` 键属于 Kafka 表引擎设置(消息代理、topic、格式,以及上文列出的协议/SASL 设置)。
+* 在 `CREATE NAMED COLLECTION` 中带有 `kafka.` 前缀的键,或在 XML 中嵌套于 `<kafka>` 下的键,属于 Kafka 客户端属性。键名中的下划线会被转换为点号(例如 `kafka.ssl_ca_location` → `ssl.ca.location`,或 `<kafka>` 下的 `<ssl_ca_location>` → `ssl.ca.location`)。
+
+使用命名集合时,**`config.xml` 中服务器全局的 `<kafka>` 块不会被合并**。每个集合都必须包含该表所需的全部扩展属性(包括 TLS 文件;若未通过非空的表 `SETTINGS` 设置 `security.protocol`,则还需包含该属性)。
+
+通过 `CREATE NAMED COLLECTION` 创建的命名集合仅接受[允许列表](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)中的属性。允许列表包含 Kafka 客户端的所有属性,但会占用 ClickHouse 服务器资源的属性除外:
+
+* 文件、库和命令的路径,例如 `ssl.ca.location`、`sasl.kerberos.keytab`、`sasl.oauthbearer.assertion.file` 和 `plugin.library.paths`。
+* `offset.store.method`,它会选择一个本地文件来存储偏移量。
+* `sasl.oauthbearer.metadata.authentication.type`,它会将服务器所在云实例的令牌发送给 broker。
+* `internal.termination.signal` 和 `log.queue`。
+
+如果表所用的集合包含上述任一属性,ClickHouse 会返回 `BAD_ARGUMENTS`。如需使用这些属性,请在服务器配置文件中定义该集合。此限制同样适用于在表创建后通过 `ALTER NAMED COLLECTION` 添加的属性。
+
+在通过 SQL 创建的命名集合中,`sasl.oauthbearer.token.endpoint.url` 的主机与消息代理一样,必须在 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 中获得允许。
+
+在通过 SQL 创建的命名集合中,以下属性应直接传入文件内容而非文件路径:`ssl.key.pem`、`ssl.certificate.pem`、`ssl.ca.pem`、`https.ca.pem` 和 `sasl.oauthbearer.assertion.private.key.pem`。`ssl.ca.location` 和 `https.ca.location` 也可取值 `probe`,因为它并非路径。
+
+对于使用客户端证书的 `SASL_SSL`,常见的做法是:将证书、私钥和 `ssl.key.password` 存储在命名集合中;在表的 `SETTINGS` 子句中设置 `kafka_broker_list`、`kafka_topic_list`、`kafka_group_name`、`kafka_format`,并视需要设置 `kafka_sasl_username` / `kafka_sasl_password`。`kafka.security_protocol` 和 `kafka_security_protocol` 都会设置 `security.protocol`,两者同时存在时以非空的表设置为准。如果集合中已存储该属性,则表设置即构成对命名集合的覆盖:这需要对该集合拥有 `SHOW NAMED COLLECTIONS SECRETS` 权限;若该键被标记为 `NOT OVERRIDABLE`,则会报错 `Override not allowed`。`kafka_sasl_mechanism`、`kafka_sasl_username` 和 `kafka_sasl_password` 同样遵循此规则。
+
+以下示例使用通过 SQL 创建的命名集合,其中包含 PEM 格式的证书和私钥:
+
+```sql
+CREATE NAMED COLLECTION kafka_mtls AS
+    kafka.security_protocol = 'SASL_SSL',
+    kafka.sasl_mechanism = 'PLAIN',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
+    kafka.ssl_key_password = 'secret';
+
+CREATE TABLE queue (
+    id UInt64,
+    payload String
+) ENGINE = Kafka(kafka_mtls)
+SETTINGS
+    kafka_broker_list = 'broker:9092',
+    kafka_topic_list = 'topic',
+    kafka_group_name = 'group',
+    kafka_format = 'JSONEachRow',
+    kafka_sasl_username = 'user',
+    kafka_sasl_password = 'password';
+```
+
+在 XML 中定义的命名集合里配置相同的扩展设置，也可以改为引用这些文件 (这些文件必须存在于每台为该表运行消费者的 ClickHouse 服务器上) ：
+
+```xml
+<clickhouse>
+    <named_collections>
+        <kafka_mtls>
+            <kafka>
+                <security_protocol>SASL_SSL</security_protocol>
+                <sasl_mechanism>PLAIN</sasl_mechanism>
+                <ssl_ca_location>/etc/clickhouse/certs/ca.pem</ssl_ca_location>
+                <ssl_certificate_location>/etc/clickhouse/certs/client.pem</ssl_certificate_location>
+                <ssl_key_location>/etc/clickhouse/certs/client.key</ssl_key_location>
+                <ssl_key_password>secret</ssl_key_password>
+            </kafka>
+        </kafka_mtls>
+    </named_collections>
+</clickhouse>
+```
+
+如需了解所有与 TLS 相关的属性，以及在不使用命名集合的情况下设置服务器级默认值，请参阅下文的[配置](#configuration)。
+
+## OAUTHBEARER/OIDC 身份验证 {#oauthbearer-oidc-authentication}
+
+`OAUTHBEARER` 身份验证通过 [Kafka 客户端的属性](#configuration)进行配置。如需使用 OIDC 客户端凭证流程，请配置 `sasl.oauthbearer.method`、`sasl.oauthbearer.client.id`、`sasl.oauthbearer.client.secret`、`sasl.oauthbearer.token.endpoint.url` 和 `sasl.oauthbearer.scope`。
+
+在 ClickHouse XML 中定义这些属性时，需将属性名中的句点替换为下划线。例如，`sasl.oauthbearer.client.id` 应写作 `<sasl_oauthbearer_client_id>`。
+
+对于 `ENGINE = Kafka(named_collection)`，Kafka 客户端的属性 (包括 OIDC) 使用的 `kafka.` / `<kafka>` 命名空间与[通过命名集合配置 TLS 和 SASL](#kafka-tls-sasl-named-collections) 中所述相同。使用命名集合时，服务器的全局 `<kafka>` 配置不会被合并进来，因此每个 集合 都必须包含所有必需的 OIDC 属性。完整示例请参阅 [Kafka 命名集合](/zh/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication)。
 
 示例：
 
@@ -144,7 +260,7 @@ CREATE TABLE queue3 (
 
   ```sql
   Kafka(kafka_broker_list, kafka_topic_list, kafka_group_name, kafka_format
-        [, kafka_row_delimiter, kafka_schema, kafka_num_consumers, kafka_max_block_size,  kafka_skip_broken_messages, kafka_commit_every_batch, kafka_client_id, kafka_poll_timeout_ms, kafka_poll_max_batch_size, kafka_flush_interval_ms, kafka_consumer_reschedule_ms, kafka_thread_per_consumer, kafka_handle_error_mode, kafka_commit_on_select, kafka_max_rows_per_message]);
+        [, kafka_row_delimiter, kafka_schema, kafka_num_consumers, kafka_max_block_size, kafka_skip_broken_messages, kafka_commit_every_batch, kafka_client_id, kafka_poll_timeout_ms, kafka_poll_max_batch_size, kafka_flush_interval_ms, kafka_consumer_reschedule_ms, kafka_thread_per_consumer, kafka_handle_error_mode, kafka_commit_on_select, kafka_max_rows_per_message]);
   ```
 </details>
 
@@ -152,7 +268,7 @@ CREATE TABLE queue3 (
   Kafka 表引擎不支持带有[默认值](/zh/reference/statements/create/table#default_values)的列。如果需要带默认值的列，可以在 materialized view 层添加它们 (见下文) 。
 </Info>
 
-## 说明
+## 说明 {#description}
 
 已传递的消息会被自动跟踪，因此组中的每条消息只会被计数一次。如果你希望将数据获取两次，请使用另一个组名创建一个表副本。
 
@@ -160,16 +276,16 @@ CREATE TABLE queue3 (
 
 建议每个 Kafka topic 都使用自己专用的消费者组，以确保 topic 与组之间保持独占的一对一对应关系，尤其是在 topic 可能被动态创建和删除的环境中 (例如测试或暂存环境) 。
 
-`SELECT` 对读取消息并不是特别有用 (调试除外) ，因为每条消息只能被读取一次。更实用的做法是使用 materialized view 创建实时处理线程。为此：
+`SELECT` 对读取消息并不是特别有用 (调试除外) ，因为每条消息只能被读取一次。更实用的做法是使用物化视图创建实时处理线程。为此：
 
 1. 使用该引擎创建一个 Kafka 消费者，并将其视为数据 stream。
 2. 创建一个具有所需结构的表。
-3. 创建一个 materialized view，将来自该引擎的数据转换后写入先前创建的表中。
+3. 创建一个物化视图，将来自该引擎的数据转换后写入先前创建的表中。
 
 当 `MATERIALIZED VIEW` 关联到该引擎时，它就会开始在后台收集数据。这使你能够持续从 Kafka 接收消息，并使用 `SELECT` 将其转换为所需格式。
-一个 Kafka 表可以拥有任意多个 materialized view。它们不会直接从 Kafka 表中读取数据，而是接收新的记录 (以块的形式) 。通过这种方式，你可以将数据写入多个明细粒度不同的表中 (包括聚合和非聚合) 。
+一个 Kafka 表可以拥有任意多个物化视图。它们不会直接从 Kafka 表中读取数据，而是接收新的记录 (以块的形式) 。通过这种方式，你可以将数据写入多个明细粒度不同的表中 (包括聚合和非聚合) 。
 
-示例，使用 [named collections](/zh/concepts/features/configuration/server-config/named-collections) 来存储 connection 参数：
+示例，使用 [命名集合](/zh/concepts/features/configuration/server-config/named-collections) 来存储连接参数：
 
 ```sql
   CREATE NAMED COLLECTION kafka_creds AS
@@ -201,16 +317,34 @@ CREATE TABLE queue3 (
 
 为提高性能，接收到的消息会按 [max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size) 的大小分组成块。如果在 [stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms) 毫秒内仍未形成一个完整的块，则无论该块是否完整，数据都会被刷写到表中。
 
-要停止接收 topic 数据或更改转换逻辑，请分离该 materialized view：
+以下表设置控制已消费的数据写入物化视图的频率：
+
+* `kafka_max_block_size` — 块中的行数达到此值时，立即刷写该块。默认值：`max_insert_block_size` 除以 `kafka_num_consumers`。
+* `kafka_flush_interval_ms` — 经过指定时长后，即使块未满也会刷写。默认值：[stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 毫秒) 。减小此值可缩短从消息生成到在 target table 中可见的延迟。
+* `kafka_consumer_reschedule_ms` — 没有新消息时，引擎会等待指定时长再进行轮询。默认值：`500` 毫秒。
+
+这些设置属于 Kafka 表，需在该表的 `SETTINGS` 子句中指定，不能在服务器配置文件的 `<kafka>` 部分中设置：该部分中的每个键都是 Kafka 客户端的属性 (参见[配置](#configuration)) ，因此，在该部分中，`<flush_interval_ms>` 等配置项并不被视为 ClickHouse 设置。
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
+
+要停止接收 topic 数据或更改转换逻辑，请分离该物化视图：
 
 ```sql
 DETACH TABLE consumer;
 ATTACH TABLE consumer;
 ```
 
-如果你想使用 `ALTER` 修改目标表，我们建议先禁用materialized view，以避免目标表与视图数据之间出现不一致。
+如果你想使用 `ALTER` 修改目标表，我们建议先禁用物化视图，以避免目标表与视图数据之间出现不一致。
 
-## 配置
+## 配置 {#configuration}
 
 与 GraphiteMergeTree 类似，Kafka 引擎支持通过 ClickHouse 配置文件进行扩展配置。可使用两类配置键：全局级别 (位于 `<kafka>` 下) 和 topic 级别 (位于 `<kafka><kafka_topic>` 下) 。系统会先应用全局配置，再应用 topic 级别的配置 (如果存在) 。
 
@@ -254,9 +388,19 @@ ATTACH TABLE consumer;
 </kafka>
 ```
 
-有关可用配置项的完整列表，请参阅 [librdkafka configuration reference](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)。在 ClickHouse 配置中，请使用下划线 (`_`) 而非点号 (`.`) 。例如，`check.crcs=true` 应写为 `<check_crcs>true</check_crcs>`。
+ClickHouse 使用其自有的 Kafka 客户端实现。其配置项沿用了 ClickHouse 此前所用库 librdkafka 的[配置属性](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)的名称和含义，因此现有配置可以继续使用。在 ClickHouse 配置中，请使用下划线 (`_`) 而非点号。例如，`check.crcs=true` 应写为 `<check_crcs>true</check_crcs>`。
 
-### AWS MSK IAM 身份验证
+每个属性都属于以下类别之一：
+
+* 已支持。包括连接 (含 TLS 和 SASL) 、消费者组、拉取以及生产相关的属性。
+* 接受但不使用。此类属性用于调整 librdkafka 中某些该客户端并不具备的内部机制，例如其队列和套接字 (`queued.min.messages`、`socket.keepalive.enable`) 或其调试上下文 (`debug`) 。系统会校验其值，并将此类属性的名称写入服务器日志。
+* 拒绝并抛出异常。此类属性所要求的功能是该客户端无法实现的：事务和幂等生产者 (`transactional.id`、`enable.idempotence`) 、`cooperative-sticky` 分配策略、`consumer` 组协议、keystore (`ssl.keystore.location`) 、指定密码套件 (`ssl.cipher.suites`) ，以及除 `oidc` 之外的 `OAUTHBEARER` 方法。未知属性和无效值同样会被拒绝。
+
+当消息代理不可访问时，向 Kafka 表执行的 `INSERT` 不会立即失败：其消息会等待消息代理，最长等待 `message.timeout.ms` (默认 5 分钟) ；若消息代理不识别该 topic，则最长等待 `topic.metadata.propagation.max.ms` (默认 30 秒) 。生产者不维护消息队列：当消息代理接收消息的速度跟不上 `INSERT` 生产消息的速度时，`INSERT` 会等待。因此，`queue.buffering.max.messages` 和 `queue.buffering.max.kbytes` 会被接受但不使用。
+
+该客户端兼容 Kafka 0.11 及更高版本的消息代理。不支持订阅与正则表达式匹配的 topic。
+
+### AWS MSK IAM 身份验证 {#kafka-aws-msk-iam}
 
 <Note>
   AWS MSK IAM 身份验证要求 ClickHouse 在构建时启用 AWS S3 支持。
@@ -290,7 +434,7 @@ AWS 区域会通过模式匹配从 broker 端点中自动提取：
 
 **AWS 凭证：**
 
-如果存在，凭证始终会从 `~/.aws/credentials` 和 `~/.aws/config` (AWS profile 文件) 中加载。若还要启用 EC2 实例 profile、环境变量 (`AWS_ACCESS_KEY_ID` 等) 、ECS 任务角色以及其他自动凭证来源，请在服务器配置中添加：
+默认情况下，服务器不会为 `AWS_MSK_IAM` 解析任何 AWS 凭证，身份验证将失败并报错 `AWS credentials are empty or expired`。如需让服务器使用由运行环境提供的 AWS 身份进行身份验证，请在服务器配置中添加：
 
 ```xml
 <kafka>
@@ -298,7 +442,15 @@ AWS 区域会通过模式匹配从 broker 端点中自动提取：
 </kafka>
 ```
 
+由运行环境提供的凭证来源包括：环境变量 (`AWS_ACCESS_KEY_ID` 等) 、EC2 实例配置文件 (IMDS) 、服务账号的 IAM 角色 (IRSA) 、ECS 任务角色、SSO，以及 `~/.aws/credentials` 和 `~/.aws/config` profile 文件。
+
 此设置只能由服务器管理员进行配置。默认值：`false`。
+
+<Warning>
+  此设置存在安全风险。启用后，任何拥有 `KAFKA` 数据源授权和 `CREATE TABLE` 权限的用户都可以在表设置中指定 `AWS_MSK_IAM` 机制、broker 列表和 AWS 区域。随后，服务器会使用自身的 AWS 身份对 `kafka-cluster:Connect` 令牌进行签名，并将该令牌发送到用户指定的 broker。该令牌包含 AWS 访问密钥 ID 和完整的 STS 会话令牌，接收方主机可以冒用该服务器的身份，对该区域内的 MSK 集群重放此令牌。
+
+  仅当您信任所有能够创建 Kafka 表的用户、愿意让其使用服务器的 AWS 身份时，才应启用此设置。请使用 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 限制 Kafka 表可连接的主机；该设置默认为空 (即允许所有主机) 。
+</Warning>
 
 **PrivateLink 和自定义 DNS：**
 
@@ -364,7 +516,7 @@ SETTINGS
 }
 ```
 
-### Kerberos 支持
+### Kerberos 支持 {#kafka-kerberos-support}
 
 要处理支持 Kerberos 的 Kafka，请添加值为 `sasl_plaintext` 的 `security_protocol` 子元素。只要操作系统机制已获取并缓存 Kerberos ticket-granting ticket 即可。
 ClickHouse 还可以使用 keytab 文件维护 Kerberos 凭据。请考虑使用 `sasl_kerberos_service_name`、`sasl_kerberos_keytab` 和 `sasl_kerberos_principal` 子元素。
@@ -380,7 +532,7 @@ ClickHouse 还可以使用 keytab 文件维护 Kerberos 凭据。请考虑使用
 </kafka>
 ```
 
-## 虚拟列
+## 虚拟列 {#virtual-columns}
 
 * `_topic` — Kafka topic。数据类型：`LowCardinality(String)`。
 * `_key` — 消息的键。数据类型：`String`。
@@ -398,7 +550,7 @@ ClickHouse 还可以使用 keytab 文件维护 Kerberos 凭据。请考虑使用
 
 注意：`_raw_message` 和 `_error` 这两个虚拟列仅在解析过程中发生异常时才会填充；消息成功解析时，它们始终为空。
 
-## 将列映射到 Kafka 消息元数据
+## 将列映射到 Kafka 消息元数据 {#mapping-columns-to-kafka-message-metadata}
 
 使用 `INSERT INTO` 生成消息时，如果表中存在名为 `_key` (类型为 `String`) 的列，Kafka 引擎始终会将其用作 Kafka 消息键；如果存在名为 `_timestamp` (类型为 `DateTime`) 的列，则会将其用作 Kafka 消息时间戳。默认情况下，这些列也会和其他列一起出现在生成的消息载荷中。
 
@@ -435,7 +587,7 @@ INSERT INTO kafka_out VALUES
 
 生成的 Kafka 消息包含载荷 `{"event_json":"{\"a\":1}"}`、键 `session-42`、当前时间戳，以及两个请求头 `source=api` 和 `trace_id=abc-123`。
 
-## 数据格式支持
+## 数据格式支持 {#data-formats-support}
 
 Kafka 引擎支持 ClickHouse 支持的所有[格式](/zh/reference/formats/index)。
 单条 Kafka 消息中的行数取决于所用格式是基于行还是基于块：
@@ -443,7 +595,7 @@ Kafka 引擎支持 ClickHouse 支持的所有[格式](/zh/reference/formats/inde
 * 对于基于行的格式，单条 Kafka 消息中的行数可通过设置 `kafka_max_rows_per_message` 进行控制。
 * 对于基于块的格式，我们无法将块拆分为更小的部分，但单个块中的行数可通过通用设置 [max&#95;block&#95;size](/zh/reference/settings/session-settings/max#max_block_size) 进行控制。
 
-## 在 ClickHouse Keeper 中存储已提交偏移量的引擎
+## 在 ClickHouse Keeper 中存储已提交偏移量的引擎 {#engine-to-store-committed-offsets-in-clickhouse-keeper}
 
 <ExperimentalBadge />
 
@@ -454,7 +606,7 @@ Kafka 引擎支持 ClickHouse 支持的所有[格式](/zh/reference/formats/inde
 
 这两个设置要么都指定，要么都不指定。当两者都指定时，将使用一个新的 Experimental Kafka 引擎。这个新引擎不依赖将已提交偏移量存储在 Kafka 中，而是将其存储在 ClickHouse Keeper 中。它仍会尝试将偏移量提交到 Kafka，但只有在创建表时才会依赖这些偏移量。在其他任何情况下 (例如表重启，或在发生错误后恢复) ，都会使用存储在 ClickHouse Keeper 中的偏移量继续消费消息。除了已提交偏移量外，它还会存储上一批次消费的消息数量，因此如果插入失败，就会再次消费相同数量的消息，从而在需要时实现去重。
 
-### 静态分区与分片亲和性
+### 静态分区与分片亲和性 {#static-partition-to-shard-affinity}
 
 使用 `StorageKafka2` 时，可通过指定 `kafka_partition_shard_num` 和 `kafka_shard_count` 选择性启用静态分区与分片亲和性。这样，多个 ClickHouse 实例 (分片) 可以从同一 topic 消费数据，并且每个分片仅根据以下公式处理确定的分区子集：
 
@@ -503,7 +655,7 @@ kafka_replica_name = '{replica}'
 SETTINGS allow_kafka_offsets_storage_in_keeper=1;
 ```
 
-### 已知限制
+### 已知限制 {#known-limitations}
 
 由于这个新引擎仍处于 Experimental 阶段，因此尚未准备好用于生产环境。目前该实现存在一些已知限制：
 
@@ -511,7 +663,7 @@ SETTINGS allow_kafka_offsets_storage_in_keeper=1;
 * 为了实现可重复读取，单个线程不能从多个分区消费消息。另一方面，Kafka 消费者又必须定期执行 poll 才能保持存活。基于这两个目标，我们决定只有在启用 `kafka_thread_per_consumer` 时才允许创建多个消费者，否则很难避免与定期 poll 消费者相关的问题。
 * 使用分区亲和性时，所有分片必须使用相同的 `kafka_shard_count`；否则，某些分区可能被多个分片消费，或始终未被消费。
 
-## 数据持久性
+## 数据持久性 {#data-durability}
 
 如果已插入的数据尚未写入磁盘，OS 页面缓存就被丢弃，`Kafka` 引擎可能会静默丢失已消费的行。批次推送到依赖的 materialized view 后，已消费的偏移量会被提交 (提交到 broker，或者在设置了 `kafka_keeper_path` 时提交到 ClickHouse Keeper) ，消费者因此会从这些消息之后继续消费。但是，只有目标 part 完成 fsync 后，插入的行才会持久化；默认情况下，此操作不会同步执行 (`fsync_after_insert = 0`) 。如果偏移量已提交但目标 part 尚未完成 fsync 时页面缓存丢失，消费者重启后会跳过这些消息继续消费，因此这些行会在不报错的情况下丢失，`count()` 的结果只会变小。普通的进程终止不会暴露此问题，因为内核会保留页面缓存并最终将其写回。页面缓存丢失则会暴露此问题，例如设备级断电、主机或内核异常重置。
 
