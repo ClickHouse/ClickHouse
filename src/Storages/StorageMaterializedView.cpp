@@ -866,6 +866,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
         ClientInfo refresh_client_info = refresh_context->getClientInfo();
         refresh_client_info.interface = ClientInfo::Interface::BACKGROUND;
         refresh_client_info.client_name = "refreshable materialized view";
+        /// A refresh does not go through `executeQuery`, which sets this flag for other internal queries.
+        refresh_client_info.is_internal = true;
         refresh_context->setClientInfo(refresh_client_info);
     }
     refresh_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
@@ -1465,7 +1467,7 @@ bool StorageMaterializedView::supportsQuantizedCodec() const
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     /// We backup the target table's data only if it's inner.
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
     {
         if (auto table = tryGetTargetTable())
             table->backupData(backup_entries_collector, data_path_in_backup, partitions);
@@ -1477,7 +1479,7 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
 
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         getTargetTable()->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
 }
 
@@ -1489,7 +1491,7 @@ void StorageMaterializedView::finalizeRestoreFromBackup()
 
 bool StorageMaterializedView::supportsBackupPartition() const
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         return getTargetTable()->supportsBackupPartition();
     return false;
 }

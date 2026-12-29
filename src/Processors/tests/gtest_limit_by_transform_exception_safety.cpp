@@ -3,7 +3,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <Core/Names.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -131,7 +131,7 @@ TEST(LimitByTransform, ClearsOutputSlicesWhenTransformThrows)
     });
 
     /// `LIMIT 1 BY key` over the non-constant "key" column -> hash-map variant.
-    LimitByTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, Names{"key"});
+    LimitByTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, ColumnNumbers{0});
 
     /// First chunk: many distinct groups. Clamp the hard limit just above the current
     /// usage so that growing the grouping hash table overshoots and throws part way
@@ -191,7 +191,7 @@ TEST(LimitByTransform, KeepsAGroupForEveryKeyWhenGroupStorageGrowthThrows)
     SCOPE_EXIT({ restore_limits(); });
 
     /// `LIMIT 2 BY key` over the non-constant "key" column -> hash-map variant.
-    LimitByTransform transform(makeHeader(), /*group_length_=*/ 2, /*group_offset_=*/ 0, Names{"key"});
+    LimitByTransform transform(makeHeader(), /*group_length_=*/ 2, /*group_offset_=*/ 0, ColumnNumbers{0});
 
     auto throws_memory_limit_exceeded = [&](Chunk chunk)
     {
@@ -276,7 +276,7 @@ TEST(LimitByTransform, KeepsAGroupForEveryLowCardinalityKeyWhenAnAllocationThrow
             ASSERT_LT(allowance, 1 << 20) << "the second chunk does not succeed, nullable " << nullable;
 
             /// `LIMIT 2 BY key` over the non-constant "key" column -> hash-map variant.
-            LimitByTransform transform(header, /*group_length_=*/ 2, /*group_offset_=*/ 0, Names{"key"});
+            LimitByTransform transform(header, /*group_length_=*/ 2, /*group_offset_=*/ 0, ColumnNumbers{header->getPositionByName("key")});
 
             Chunk first_chunk = makeKeyChunk(key_type, {"a"});
             runTransform(transform, first_chunk);
@@ -323,8 +323,8 @@ TEST(LimitByGroupFilter, GrowthEstimateCoversFingerprints)
 {
     const DataTypePtr key_type = make_intrusive<DataTypeDynamic>();
     const SharedHeader header = makeHeader(key_type);
-    LimitByTransform owner(header, /*group_length_=*/ 1, /*group_offset_=*/ 0, Names{"key"});
-    LimitByGroupFilter filter(*header, Names{"key"}, /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, owner, /*keep_fingerprints_=*/ true);
+    LimitByTransform owner(header, /*group_length_=*/ 1, /*group_offset_=*/ 0, ColumnNumbers{header->getPositionByName("key")});
+    LimitByGroupFilter filter(*header, ColumnNumbers{header->getPositionByName("key")}, /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, owner, /*keep_fingerprints_=*/ true);
     ASSERT_EQ(filter.getKeyRepresentation(), SpillKeyRepresentation::Hash128);
 
     /// The first chunk also allocates the initial fingerprints.
@@ -360,7 +360,7 @@ TEST(LimitBySortedStreamTransform, ClearsOutputSlicesWhenTransformThrows)
     /// Sorted-stream `LIMIT 1 BY key` over the non-constant "key" column.
     SortDescription sort_description;
     sort_description.push_back(SortColumnDescription("key"));
-    LimitBySortedStreamTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, sort_description);
+    LimitBySortedStreamTransform transform(makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, bindSortDescription(sort_description, *makeHeader()));
 
     /// First chunk: a few large contiguous groups (already sorted by key). The sorted-stream
     /// variant has no grouping hash table, so its after-slice throw point is the chunk-sized
