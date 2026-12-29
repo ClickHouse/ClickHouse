@@ -88,9 +88,10 @@ void TableFunctionGenerateSeries<alias_num>::parseArguments(const ASTPtr & ast_f
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'length' or 'offset, length'.", getName());
 
-    start = evaluateArgument(context, arguments[0]);
-    UInt64 stop = evaluateArgument(context, arguments[1]);
-    step = (arguments.size() == 3) ? parseStep(context, arguments[2]) : StepWithSign{1, false};
+    const auto arguments_context = getContextToEvaluateArguments(context);
+    start = evaluateArgument(arguments_context, arguments[0]);
+    UInt64 stop = evaluateArgument(arguments_context, arguments[1]);
+    step = (arguments.size() == 3) ? parseStep(arguments_context, arguments[2]) : StepWithSign{1, false};
 
     /// Check whether the series direction matches the step sign.
     /// Otherwise, nothing to generate.

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 
 # The dates and times of SQL Server that have no time zone, in sessions with different time zones:
 # a table that is created in one session and read in another one shows the same values, and a filter gives the same rows.

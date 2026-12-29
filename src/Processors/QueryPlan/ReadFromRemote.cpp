@@ -25,6 +25,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -44,6 +46,8 @@
 #include <Columns/ColumnString.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/thread_local_rng.h>
+#include <Core/Joins.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Client/ConnectionPool.h>
@@ -57,6 +61,8 @@
 
 #include <fmt/format.h>
 #include <Common/StackWithMemoryTracking.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -78,6 +84,7 @@ namespace Setting
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
+    extern const SettingsMap additional_table_filters;
 }
 
 namespace ErrorCodes
@@ -196,14 +203,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN` and `system.query_log`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     ast->format(buf, ast_format_settings);
     return buf.str();
 }
@@ -244,12 +257,13 @@ ReadFromRemote::ReadFromRemote(
 
 void ReadFromRemote::enableMemoryBoundMerging()
 {
-    DB::enableMemoryBoundMerging(stage, &shards, *context);
+    DB::enableMemoryBoundMerging(stage, aggregation_in_order_enforced ? nullptr : &shards, *context);
 }
 
 void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, aggregation_in_order_enforced ? nullptr : &shards, sort_description, use_explicit_sorting, *context);
+    aggregation_in_order_enforced = true;
 }
 
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
@@ -371,7 +385,7 @@ ASTPtr tryBuildAdditionalFilterAST(
         if (node->column)
         {
             ASTPtr literal;
-            if (typeNeedsExactLiteralSerialization(*node->result_type))
+            if (constantNeedsExactLiteralSerialization(*node->column, *node->result_type))
                 /// Serialize decimal-backed constants (`Decimal`/`DateTime64`/`Time64`, incl. nested) and the
                 /// active member of a `Variant` exactly, so the shard cannot re-parse either into another type.
                 literal = columnConstantToExactLiteralAST(node->column, 0, node->result_type, /*date_time_as_numbers=*/true);
@@ -566,7 +580,8 @@ static bool addFilters(
         return false;
 
     const auto & settings = rewrite_context->getSettingsRef();
-    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
+    /// A filter pushed from an enclosing scope may have been built with other settings than the remote query runs with.
+    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries] || rewrite_context->settingsDifferFromEnclosingScope())
         return false;
 
     /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.
@@ -890,6 +905,60 @@ void ReadFromRemote::addLazyPipe(
     addConvertingActions(pipes.back(), *out_header, context);
 }
 
+namespace
+{
+
+/// Counts the tables that a shard query reads, except for the external ones, which every replica gets in full.
+struct ShardQueryTablesMatcher
+{
+    struct Data
+    {
+        const Tables & external_tables;
+        size_t tables = 0;
+        bool only_rows_of_left_table = true;
+    };
+
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+
+    static void visit(const ASTPtr & ast, Data & data)
+    {
+        if (const auto * table = ast->as<ASTTableIdentifier>())
+        {
+            if (table->compound() || !data.external_tables.contains(table->name()))
+                ++data.tables;
+        }
+        else if (const auto * table_expression = ast->as<ASTTableExpression>())
+        {
+            if (table_expression->table_function)
+                ++data.tables;
+        }
+        else if (const auto * join = ast->as<ASTTableJoin>())
+        {
+            if (join->kind != JoinKind::Left && !(join->kind == JoinKind::Inner && join->strictness == JoinStrictness::All))
+                data.only_rows_of_left_table = false;
+        }
+    }
+};
+
+/// The offset of a replica applies to every table of the query. So the results of several replicas cannot add up to
+/// the result of the shard if the query reads more than one table, or if a join returns rows that are not from it.
+bool shardQueryReadsOneTable(const ASTPtr & query, const Tables & external_tables, const ContextPtr & context)
+{
+    /// These filters are sent as a setting, not in the text of the query, and they can read other tables.
+    if (!context->getSettingsRef()[Setting::additional_table_filters].value.empty())
+        return false;
+
+    /// The filter by a custom key applies to external tables too.
+    if (context->canUseParallelReplicasCustomKey() && !external_tables.empty())
+        return false;
+
+    ShardQueryTablesMatcher::Data data{.external_tables = external_tables};
+    ConstInDepthNodeVisitor<ShardQueryTablesMatcher, true>(data).visit(query);
+    return data.tables == 1 && data.only_rows_of_left_table;
+}
+
+}
+
 void ReadFromRemote::addPipe(
     Pipes & pipes,
     const ClusterProxy::SelectStreamFactory::Shard & shard,
@@ -1019,10 +1088,17 @@ void ReadFromRemote::addPipe(
         //   * with parallel replicas disabled, or not applicable for any other reason (e.g. by
         //     `automatic_parallel_replicas_mode`), a replica just executes the query over all of its
         //     data.
-        if (context->canUseOffsetParallelReplicas() && allow_reading_shard_from_several_replicas)
+        const bool may_read_from_several_replicas = context->canUseOffsetParallelReplicas() && allow_reading_shard_from_several_replicas;
+        if (may_read_from_several_replicas && shardQueryReadsOneTable(shard.query, external_tables, context))
+        {
             remote_query_executor->setPoolMode(PoolMode::GET_MANY);
+        }
         else
+        {
+            if (may_read_from_several_replicas)
+                LOG_DEBUG(log, "Reading shard {} from one replica, the parts of the result of its query cannot be combined", shard.shard_info.shard_num);
             remote_query_executor->setPoolMode(PoolMode::GET_ONE);
+        }
 
         if (!table_func_ptr)
             remote_query_executor->setMainTable(shard.main_table ? shard.main_table : main_table);
@@ -1058,6 +1134,23 @@ void ReadFromRemote::initializePipeline(QueryPipelineBuilder & pipeline, const B
 {
     if (context->canUseOffsetParallelReplicas() && !allow_reading_shard_from_several_replicas)
         LOG_DEBUG(log, "Reading every shard from one replica, the consumers of the read may depend on the order of its streams");
+
+    /// A shard gets its remote query only when its source first runs, and a query that fails is cancelled
+    /// before the shards that have not got it yet. With the sources in the order of the cluster definition,
+    /// the first shards also run the remote queries of every distributed query that fails later, and they
+    /// get overloaded while the last shards are idle. Creating the sources in random order spreads that work.
+    ///
+    /// Whole shards are shuffled, not the resulting pipes: with a custom key for parallel replicas, `addPipe`
+    /// adds several pipes for one shard. So the order of the streams of one shard, which the memory efficient
+    /// merge of two-level aggregation and the aggregation in order rely on, does not change.
+    ///
+    /// With totals, the order of the shards is kept: `uniteTotals` in `Pipe.cpp` returns the totals of the
+    /// first shard that has any instead of combining them.
+    if (shards.size() > 1 && !hasTotals())
+    {
+        std::shuffle(shards.begin(), shards.end(), thread_local_rng);
+        LOG_TRACE(log, "Reading from {} shards in random order", shards.size());
+    }
 
     Pipes pipes = addPipes(shards, output_header, unavailable_shard_tracker);
 
@@ -1222,8 +1315,8 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     , context(context_)
     , filter_rewrite_context(std::move(filter_rewrite_context_))
     , throttler(throttler_)
-    , scalars(scalars_)
-    , external_tables{external_tables_}
+    , scalars(std::move(scalars_))
+    , external_tables{std::move(external_tables_)}
     , storage_limits(std::move(storage_limits_))
     , log(log_)
     , pools_to_use(std::move(pools_to_use_))
@@ -1244,7 +1337,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
         replicas.push_back(pools_to_use[i]->getAddress());
     }
 
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
