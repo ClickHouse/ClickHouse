@@ -80,10 +80,13 @@ StringDeduplicationStats::Expectation StringDeduplicationStats::getExpectedToBeS
         return {};
 
     /// The counters are updated one after another, so they may be a batch apart: it is an estimate.
-    const double share = static_cast<double>(values) / static_cast<double>(total_read);
+    /// It is not extrapolated beyond the values read so far: the number of values asked for may be much greater
+    /// than the number of values in the stream, and a few long values read first would make it expect gigabytes
+    /// (a column of strings of a few megabytes, of which only a couple were read, and a batch of thousands of values).
+    const double share = std::min(1.0, static_cast<double>(values) / static_cast<double>(total_read));
     return {
         .values = std::min(values, static_cast<size_t>(share * static_cast<double>(values_stored.load(std::memory_order_relaxed)))),
-        .bytes = static_cast<size_t>(share * static_cast<double>(bytes_stored.load(std::memory_order_relaxed)))};
+        .bytes = std::min(MAX_EXPECTED_BYTES, static_cast<size_t>(share * static_cast<double>(bytes_stored.load(std::memory_order_relaxed))))};
 }
 
 StringDeduplicationController::StringDeduplicationController(double min_compression_ratio_, std::optional<Uses> uses_)

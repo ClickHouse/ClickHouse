@@ -76,6 +76,8 @@ private:
     /// After this many values went through the match finder, it is disabled if more than
     /// `max_stored_values_percent` of them had to be stored.
     static constexpr size_t MIN_VALUES_TO_EVALUATE = 16384;
+    /// The expected bytes are used to reserve memory for a batch. Above this, the column grows by doubling as usual.
+    static constexpr size_t MAX_EXPECTED_BYTES = 16 * 1024 * 1024;
     const StringDeduplicationUse use;
     const size_t max_stored_values_percent;
 
