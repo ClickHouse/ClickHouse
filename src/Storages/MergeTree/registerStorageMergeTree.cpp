@@ -1995,7 +1995,7 @@ The following data types are supported:
 - `Map`
 
 <Note title="Map data type: specifying index creation with keys or values">
-For the `Map` data type, the index can be created for keys or for values, either on the `keys`/`values` [subcolumn](/reference/data-types/map#reading-subcolumns-of-map) or using the [`mapKeys`](/reference/functions/regular-functions/tuple-map-functions#mapKeys) or [`mapValues`](/reference/functions/regular-functions/tuple-map-functions#mapValues) functions. Both forms are used by `map_column['key'] = 'value'`, `map_column['key'] IN (...)`, `mapContains` and `mapContainsValue`. An index on a subcolumn is built from the stored keys or values, while `mapKeys` and `mapValues` convert `LowCardinality` keys or values to their full type for every row, so for such a map the subcolumn index needs less memory on `INSERT`.
+For the `Map` data type, the index can be created for keys or for values, either on the `keys`/`values` [subcolumn](/reference/data-types/map#reading-subcolumns-of-map) or using the [`mapKeys`](/reference/functions/regular-functions/tuple-map-functions#mapKeys) or [`mapValues`](/reference/functions/regular-functions/tuple-map-functions#mapValues) functions. Since version 27.1, both forms are used by `map_column['key'] = 'value'`, `map_column['key'] IN (...)`, `mapContains` and `mapContainsValue`. An index on a subcolumn is built from the stored keys or values, while `mapKeys` and `mapValues` convert `LowCardinality` keys or values to their full type for every row, so for such a map the subcolumn index needs less memory on `INSERT`.
 </Note>
 
 <Note title="JSON data type: indexing JSON paths">

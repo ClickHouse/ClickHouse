@@ -1206,7 +1206,7 @@ ALTER TABLE logs MATERIALIZE INDEX attributes_vals_idx;
 ```
 
 Instead of `mapKeys` or `mapValues`, the index can be created on the `keys` or `values` subcolumn of the map.
-It is used by the same `attributes['key']`, `mapContainsKey` and `mapContainsValue` queries:
+Since version 27.1, it is used by the same `attributes['key']`, `mapContainsKey` and `mapContainsValue` queries:
 
 ```sql
 ALTER TABLE logs ADD INDEX attributes_keys_idx attributes.keys TYPE text(tokenizer = array);

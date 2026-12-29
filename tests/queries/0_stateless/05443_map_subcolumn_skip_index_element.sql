@@ -104,14 +104,14 @@ SELECT count() FROM t_nullable WHERE m['zz'] = '100';
 CREATE TABLE t_json
 (
     id UInt64,
-    `j.m` Map(String, String),
     j JSON(`m.keys` Array(String)),
+    `j.m` Map(String, String),
     INDEX i j.m.keys TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, map_serialization_version = 'with_buckets';
-INSERT INTO t_json SELECT number, map('a', toString(number), concat('k', toString(intDiv(number, 64))), 'x'),
-    concat('{"m.keys":["zzz', toString(intDiv(number, 64)), '"]}') FROM numbers(6400);
+INSERT INTO t_json SELECT number, concat('{"m.keys":["zzz', toString(intDiv(number, 64)), '"]}'),
+    map('a', toString(number), concat('k', toString(intDiv(number, 64))), 'x') FROM numbers(6400);
 OPTIMIZE TABLE t_json FINAL;
 SELECT 'json parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_json' AND active;
 

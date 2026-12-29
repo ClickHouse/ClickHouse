@@ -131,8 +131,8 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
 namespace
 {
 
-/// A part computes the index column `name` as `Block::findSubcolumnByName` does: from a column named `name`,
-/// else from the shortest column prefix that has the rest as a subcolumn.
+/// Server versions differ in which column a part takes a subcolumn `name` from when several columns have it,
+/// so the Map must be the only one.
 bool isMapSubcolumnIndexColumn(
     const ActionsDAG & dag, const ColumnsDescription & columns, const String & name, const String & map_column_name)
 {
