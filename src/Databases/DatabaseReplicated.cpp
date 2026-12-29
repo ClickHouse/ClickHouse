@@ -3194,8 +3194,8 @@ void DatabaseReplicated::commitAlterTableDefinition(const StorageID & table_id,
     std::lock_guard lock{metadata_mutex};
     String local_statement = readMetadataFile(table_id.table_name);
     UInt64 new_digest = tables_metadata_digest;
-    new_digest -= DB::getMetadataHash(table_id.table_name, local_statement);
-    new_digest += DB::getMetadataHash(table_id.table_name, statement);
+    new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(table_id.table_name, local_statement));
+    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(table_id.table_name, statement));
 
     String metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_id.table_name);
     auto zookeeper = getZooKeeper();
