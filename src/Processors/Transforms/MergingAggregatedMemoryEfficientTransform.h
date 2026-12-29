@@ -87,9 +87,20 @@ private:
     VectorWithMemoryTracking<VectorWithMemoryTracking<Int32>> input_out_of_order_buckets; /// Out of order bucket ids for each input.
     UnorderedMapWithMemoryTracking<Int32, size_t> out_of_order_buckets; /// Mapping bucket_id -> number of inputs delayed that bucket.
 
-    MapWithMemoryTracking<Int32, Chunks> chunks_map; /// bucket -> chunks
-    Chunks overflow_chunks;
-    Chunks single_level_chunks;
+    struct InputChunk
+    {
+        size_t input;
+        size_t arrival;
+        Chunk chunk;
+    };
+    using InputChunks = VectorWithMemoryTracking<InputChunk>;
+
+    /// The chunks of a bucket go out in the order of their inputs, and of arrival within an input: the parts one producer
+    /// writes to disk are its inputs in order, so each key's states merge in the order of its rows.
+    MapWithMemoryTracking<Int32, InputChunks> chunks_map; /// bucket -> chunks
+    InputChunks overflow_chunks;
+    InputChunks single_level_chunks;
+    size_t next_arrival = 0;
     Int32 current_bucket = 0; /// Currently processing bucket.
     Int32 next_bucket_to_push = 0; /// Always <= current_bucket.
     bool has_two_level = false;
@@ -119,14 +130,19 @@ private:
     bool tryPushOverflowData();
     /// Push chunks from bucket to output port.
     void pushData(Chunks chunks, Int32 bucket, bool is_overflows);
+    /// Sort by (input, arrival) and move the chunks out.
+    static Chunks takeInInputOrder(InputChunks & chunks);
 };
 
 /// Merge aggregated data from single bucket.
 class MergingAggregatedBucketTransform final : public ISimpleTransform
 {
 public:
-    explicit MergingAggregatedBucketTransform(
+    /// `output_is_sorted_by_bucket`: the next processor puts the merged buckets in order, so it needs their
+    /// `AggregatedChunkInfo` also when the aggregation is final.
+    MergingAggregatedBucketTransform(
         AggregatingTransformParamsPtr params,
+        bool output_is_sorted_by_bucket,
         const SortDescription & required_sort_description_ = {},
         RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_ = nullptr);
     String getName() const override { return "MergingAggregatedBucketTransform"; }
@@ -136,6 +152,7 @@ protected:
 
 private:
     AggregatingTransformParamsPtr params;
+    const bool set_aggregated_chunk_info;
     const SortDescription required_sort_description;
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
 };

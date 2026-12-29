@@ -36,7 +36,8 @@ SETTINGS transform_null_in = {{ mode }}, max_block_size = 2;
 {% endfor %}
 DROP TABLE nullable_tuple_low_cardinality;
 
--- Stored sets retain their null-matching policy independently of the querying session setting.
+-- A stored set holds NULLs, and the querying session's `transform_null_in` decides whether an outer NULL
+-- matches them; a NULL inside a non-NULL tuple is a value.
 DROP TABLE IF EXISTS nullable_tuple_stored_set;
 CREATE TABLE nullable_tuple_stored_set (k Nullable(Tuple(Nullable(UInt8))), tag Nullable(UInt8)) ENGINE = Set SETTINGS persistent = 0;
 INSERT INTO nullable_tuple_stored_set VALUES ((NULL), 1), ((1), 1), (NULL, 1), ((NULL), NULL);

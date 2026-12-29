@@ -139,10 +139,10 @@ private:
 
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,
-        const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const override;
+        const std::string & table_name, const String & compression_method_, bool is_insert_query, const ColumnsDescription & cached_columns) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    std::string_view getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };
