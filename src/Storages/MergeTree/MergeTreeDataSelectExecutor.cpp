@@ -161,6 +161,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char slowdown_index_analysis_per_part[];
+    extern const char pause_before_primary_key_exclusion_search[];
 }
 
 namespace ErrorCodes
@@ -434,7 +435,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    QueryStatus * query_status)
 {
     size_t rows_count = 0;
 
@@ -449,7 +451,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     for (const auto & part : parts)
     {
         MarkRanges part_ranges = markRangesFromPKRange(
-            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log);
+            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
+            /*stop_at_first_match=*/false, query_status);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -686,7 +689,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         /// read) into the relative `SAMPLE 0.1` (how much data to read).
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
-            approx_total_rows = getApproximateTotalRowsToRead(parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log);
+            approx_total_rows = getApproximateTotalRowsToRead(
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get());
 
         if (relative_sample_size > 1)
         {
@@ -1683,7 +1687,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.pk_to_minmax_slot,
             params.settings,
             log,
-            params.stop_at_first_match);
+            params.stop_at_first_match,
+            params.query_status.get());
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -3013,7 +3018,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         part_with_ranges.data_part,
@@ -3027,7 +3033,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -3042,7 +3049,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         LoadedMergeTreeDataPartInfoForReader(part, /*alter_conversions_=*/ nullptr),
@@ -3056,7 +3064,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -3071,7 +3080,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     MarkRanges res;
 
@@ -3555,12 +3565,39 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             part.getIndexGranularityInfo().fixed_index_granularity,
             part.getIndexGranularityInfo().index_granularity_bytes);
 
+        /// Set when the query reaches its execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit`
+        /// returns false instead of throwing, and the search accepts the remaining ranges whole.
+        bool deadline_reached = false;
+
         GenericExclusionSearchSettings search_settings
         {
             .coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity],
             .max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps],
             .min_marks_for_seek = min_marks_for_seek,
             .stop_at_first_match = stop_at_first_match,
+            .stop_requested = &deadline_reached,
+        };
+
+        FailPointInjection::pauseFailPoint(FailPoints::pause_before_primary_key_exclusion_search);
+
+        /// A single part can take a long time to analyze. Check the cancellation flag at each probe,
+        /// but amortize the clock and mutex in `checkTimeLimit` when the query is still running.
+        static constexpr size_t probes_per_time_limit_check = 256;
+        size_t probes = 0;
+        auto check_range_with_cancellation = [&](const MarkRange & mark_range)
+        {
+            if (query_status)
+            {
+                const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
+                ++probes;
+                if (need_time_limit_check && !query_status->checkTimeLimit())
+                {
+                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                    deadline_reached = true;
+                    return BoolMask(true, true);
+                }
+            }
+            return check_in_range(mark_range, BoolMask());
         };
 
         GenericExclusionSearchResult search_result;
@@ -3570,7 +3607,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         {
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ true);
 
@@ -3600,7 +3637,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ false);
         }
@@ -3612,11 +3649,15 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchStepLimitReached);
         LOG_TRACE(
             log,
-            "Used generic exclusion search {}over index for part {} with {} steps{}",
+            "Used generic exclusion search {}over index for part {} with {} steps{}{}",
             exact_ranges ? "with exact ranges " : "",
             part_name,
             search_result.num_steps,
-            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "",
+            search_result.stopped ? " (execution deadline reached, remaining ranges were accepted without checks)" : "");
+
+        if (query_status)
+            query_status->checkTimeLimit();
     }
     else
     {

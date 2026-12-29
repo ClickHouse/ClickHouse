@@ -374,7 +374,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*exact_ranges=*/nullptr,
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
-                    log), ranges);
+                    log,
+                    /*stop_at_first_match=*/false,
+                    context->getProcessListElementSafe().get()), ranges);
                 total_granules = ranges.getNumberOfMarks();
             }
 

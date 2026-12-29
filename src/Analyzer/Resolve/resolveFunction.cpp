@@ -975,7 +975,11 @@ static DataTypePtr getLeastSupertypeForInArrayElements(
     for (const auto & arg : array_elements)
         arg_types.push_back(arg->getResultType());
 
-    return tryGetLeastSupertype(arg_types);
+    auto common_type = tryGetLeastSupertype(arg_types);
+    if (!common_type)
+        return nullptr;
+
+    return promoteBoolForComparison(std::move(common_type), arg_types);
 }
 
 template <typename CastNodeToType>
@@ -1593,7 +1597,10 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const DataTypePtr & target_type,
     IdentifierResolveScope & scope)
 {
-    if (node->getResultType()->equals(*target_type))
+    /// `equals` does not tell `Bool` from `UInt8`, so a cast of a `Bool` to an `UInt8` is kept: a function that infers its
+    /// type from the arguments, such as `array`, would otherwise take the `Bool` back.
+    const auto & node_type = node->getResultType();
+    if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
     auto cast_node = std::make_shared<FunctionNode>("CAST");
@@ -3377,7 +3384,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             argument_types = window_function_factory.bindArgumentTypes(function_name, std::move(argument_types), scope.context->getSettingsRef());
             for (size_t i = 0; i < function_arguments.size(); ++i)
                 if (!function_arguments[i]->getResultType()->equals(*argument_types[i]))
-                    function_arguments[i] = castNodeToType(function_arguments[i], argument_types[i], scope);
+                    function_arguments[i] = createCastFunction(function_arguments[i], argument_types[i], scope.context);
 
             function_node.resolveAsWindowFunction(window_function_factory.get(function_name, action, argument_types, parameters));
         }
