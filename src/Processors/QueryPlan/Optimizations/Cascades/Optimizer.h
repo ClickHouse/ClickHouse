@@ -4,6 +4,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/StatisticsDerivation.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Task.h>
@@ -77,6 +79,10 @@ private:
     StackWithMemoryTracking<OptimizationTaskPtr> tasks;
     CostEstimator cost_estimator;
     StatisticsDerivation statistics_derivation;
+    /// The statistics of `_internal_cascades_statistics`, and the identities of the groups, which name the groups for the
+    /// import, the export of `EXPLAIN cascades_choices = 3` and the pins.
+    std::optional<ImportedStatistics> imported_statistics;
+    std::optional<Fingerprints> group_identities;
 };
 
 }

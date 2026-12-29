@@ -17,8 +17,9 @@ namespace DB
 {
 
 /// What one execution of a query folded its non-deterministic constants to, such as `now() - INTERVAL 1 DAY`.
-/// It serves automatic parallel replicas (`automatic_parallel_replicas_mode`): the interpreter of a query they
-/// consider creates it, and every context copied from the interpreter's shares it.
+/// It serves automatic parallel replicas (`automatic_parallel_replicas_mode`) and the labels of the Cascades choices
+/// (`EXPLAIN cascades_choices` and the pins parameter): the interpreter of such a query creates it, and every context
+/// copied from the interpreter's shares it.
 ///
 /// Only values of a fixed size are kept: the keys of the statistics leave out the others.
 class QueryFoldedConstantsCache

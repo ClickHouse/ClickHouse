@@ -1,0 +1,10 @@
+exported conditions: 2
+the export with the reversed order pinned has the reversed order
+271
+1	0
+an order that names no condition of the read:
+271
+0	1
+a condition that can throw, before the conditions in front of it in the query:
+exported conditions: 3
+Code: 36
