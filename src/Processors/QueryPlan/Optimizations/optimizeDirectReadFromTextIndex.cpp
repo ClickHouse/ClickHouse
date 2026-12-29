@@ -158,7 +158,8 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getTruthOnlyNodes(const
 
         for (const auto * child : node->children)
         {
-            if (++truth_uses[child] == uses[child])
+            ++truth_uses[child];
+            if (truth_uses[child] == uses[child])
             {
                 truth_only_nodes.insert(child);
                 stack.push_back(child);
