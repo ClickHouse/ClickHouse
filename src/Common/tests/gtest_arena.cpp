@@ -148,7 +148,7 @@ TEST(Arena, GrowthEstimationSaturatesBufferSizing)
     EXPECT_EQ(large_growth_factor.usedBytes(), before_used);
 }
 
-TEST(Arena, ClearKeepsTheFirstChunk)
+TEST(Arena, ClearReusesSmallChunk)
 {
     DB::Arena arena;
     arena.clear();

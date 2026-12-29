@@ -24,7 +24,7 @@ namespace DB
 /** Memory pool to append something. For example, short strings.
   * Usage scenario:
   * - put lot of strings inside pool, keep their addresses;
-  * - addresses remain valid during lifetime of pool;
+  * - addresses remain valid until the pool is cleared or destroyed, unless rolled back;
   * - at destruction of pool, all memory is freed;
   * - memory is allocated and freed by large MemoryChunks;
   * - freeing parts of data is not possible (but look at ArenaWithFreeLists if you need);
@@ -380,8 +380,8 @@ public:
         return res;
     }
 
-    /// Invalidates all allocations and resets `used_bytes` to zero.
-    /// Keeps `head` if its size does not exceed the initial `MemoryChunk` size, and frees larger chunks.
+    /// Invalidate all allocations and reset `used_bytes` to zero. Keep only the most recent chunk,
+    /// and only if it fits within the initial size rounded up to at least one page.
     void clear()
     {
         head.prev.reset();
