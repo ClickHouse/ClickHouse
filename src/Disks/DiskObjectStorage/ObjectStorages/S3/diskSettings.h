@@ -24,7 +24,8 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
     bool is_loading_from_existing_metadata = false,
     bool force_anonymous_load_fallback = false,
-    bool is_replayed_definition = false);
+    bool is_replayed_definition = false,
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider = nullptr);
 
 std::unique_ptr<S3::Client> getClient(
     const S3::URI & url_,
@@ -35,7 +36,8 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
     bool is_loading_from_existing_metadata = false,
     bool force_anonymous_load_fallback = false,
-    bool is_replayed_definition = false);
+    bool is_replayed_definition = false,
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider = nullptr);
 }
 
 #endif

@@ -296,6 +296,10 @@ struct CredentialsConfiguration
     /// All other credential sources are ignored. Overrides `forbid_implicit_credentials`.
     bool use_server_web_identity = false;
 
+    /// Used as is instead of resolving a provider, e.g. a `RefreshableCredentialsProvider` with the credentials that a data lake catalog
+    /// vended. They are explicit credentials, so `forbid_implicit_credentials` does not apply.
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider{};
+
     /// The region of the S3 client: its `region` setting, or the region from its endpoint. Only `ClientFactory::create`
     /// sets it. If neither `AWS_DEFAULT_REGION` nor the AWS profile sets a region, the web identity credentials
     /// provider calls STS in this region instead of `us-east-1`.

@@ -2176,6 +2176,8 @@ The server successfully detected this situation and will download merged part fr
     \
     M(S3CachedCredentialsProvidersReused, "Total number of reused credentials provider from the cache", ValueType::Number) \
     M(S3CachedCredentialsProvidersAdded, "Total number of newly added credentials providers to the cache", ValueType::Number) \
+    M(S3RefreshableCredentialsRefreshes, "Number of times the temporary S3 credentials from a source that can renew them, such as a data lake catalog that vends credentials, were replaced with new ones", ValueType::Number) \
+    M(S3RefreshableCredentialsRefreshFailures, "Number of failed attempts to get new temporary S3 credentials from a source that can renew them, such as a data lake catalog that vends credentials", ValueType::Number) \
     \
     M(RuntimeFiltersCreated, "Number of distinct JOIN Runtime Filters created within a query", ValueType::Number) \
     M(RuntimeFilterBlocksProcessed, "Number of blocks processed by JOIN Runtime Filters", ValueType::Number) \

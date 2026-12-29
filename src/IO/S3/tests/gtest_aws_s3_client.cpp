@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -67,6 +68,7 @@
 #include <IO/S3/deleteFileFromS3.h>
 #include <Common/Exception.h>
 #include <IO/S3/PocoHTTPClient.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3Settings.h>
 #include <IO/S3RequestSettings.h>
@@ -3072,6 +3074,82 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesCredentialsAndRetriesInFiber)
     EXPECT_GE(get_requests, 2);
     /// The cached credentials were still valid, so only the invalidation after `ExpiredToken` makes the fiber call STS.
     EXPECT_EQ(sts.requests, sts_requests_before + 1);
+}
+
+/// A write in a fiber with a `RefreshableCredentialsProvider`, as for the credentials that a data lake catalog vends: S3 answers
+/// `ExpiredToken` to the first credentials, so the client gets new ones from the provider and sends the body again, signed with them.
+TEST(IOTestAwsS3Client, ExpiredTokenRefreshesRefreshableCredentialsOnWrite)
+{
+    /// The provider is created after the scheduler, so its `std::mutex` makes fibers wait without blocking the thread.
+    initializeFiberSchedulerForTests();
+
+    const std::string body = "the body of the object";
+    std::mutex requests_mutex;
+    std::vector<std::pair<std::string, std::string>> put_requests;
+    FunctionHTTPServer http([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    {
+        std::string request_body;
+        DB::readStringUntilEOF(request_body, *request.getStream());
+        const auto credential_string = getCredentialString(request);
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_PUT)
+        {
+            std::lock_guard lock(requests_mutex);
+            put_requests.emplace_back(credential_string, request_body);
+        }
+        if (credential_string.starts_with("Credential=first_access_key/"))
+        {
+            response.setContentType("application/xml");
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_BAD_REQUEST,
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>ExpiredToken</Code>"
+                "<Message>The provided token has expired.</Message></Error>");
+            return;
+        }
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
+    });
+    const DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt");
+
+    std::atomic<size_t> fetches = 0;
+    DB::S3::CredentialsConfiguration credentials_configuration;
+    credentials_configuration.credentials_provider = std::make_shared<DB::S3::RefreshableCredentialsProvider>(
+        Aws::Auth::AWSCredentials("first_access_key", "first_secret_key", "first_session_token"),
+        [&]() -> std::optional<Aws::Auth::AWSCredentials>
+        {
+            ++fetches;
+            return Aws::Auth::AWSCredentials("refreshed_access_key", "refreshed_secret_key", "refreshed_session_token");
+        });
+
+    auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
+    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.expired_token_retry_timeout_ms = 10000;
+    DB::S3::ClientSettings client_settings{.use_virtual_addressing = uri.is_virtual_hosted_style};
+    std::shared_ptr<const DB::S3::Client> client = DB::S3::ClientFactory::instance().create(
+        client_configuration,
+        client_settings,
+        /* access_key_id = */ "",
+        /* secret_access_key = */ "",
+        /* server_side_encryption_customer_key_base64 = */ "",
+        {},
+        {},
+        credentials_configuration);
+    ASSERT_TRUE(client);
+
+    EXPECT_EQ(Silk::runBlocking([&]
+    {
+        DB::S3::S3RequestSettings request_settings;
+        request_settings[DB::S3RequestSetting::max_unexpected_write_error_retries] = 1;
+        DB::WriteBufferFromS3 write_buffer(client, uri.bucket, uri.key, DB::DBMS_DEFAULT_BUFFER_SIZE, request_settings, {});
+        write_buffer.write(body.data(), body.size());
+        write_buffer.finalize();
+        return 0;
+    }), 0);
+
+    EXPECT_EQ(fetches, 1);
+    std::lock_guard lock(requests_mutex);
+    ASSERT_EQ(put_requests.size(), 2);
+    validateCredential(put_requests[0].first, "s3", "first_access_key", "eu-west-1");
+    validateCredential(put_requests[1].first, "s3", "refreshed_access_key", "eu-west-1");
+    EXPECT_EQ(put_requests[0].second, body);
+    EXPECT_EQ(put_requests[1].second, body);
 }
 
 /// Concurrent fibers that need assumed role credentials wait for one `AssumeRole` refresh, which the STS endpoint holds

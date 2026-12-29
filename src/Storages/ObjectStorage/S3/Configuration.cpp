@@ -20,6 +20,8 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/diskSettings.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
+#include <Databases/DataLake/StorageCredentials.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -207,6 +209,22 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
+/// The refresh callback of a catalog as the source of a `RefreshableCredentialsProvider`.
+static std::optional<Aws::Auth::AWSCredentials>
+fetchCatalogCredentials(const std::function<std::shared_ptr<DataLake::IStorageCredentials>()> & callback)
+{
+    const auto credentials = callback();
+    if (!credentials)
+        return std::nullopt;
+    const auto * s3_credentials = dynamic_cast<const DataLake::S3Credentials *>(credentials.get());
+    if (!s3_credentials)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected credentials type for S3 storage");
+    return Aws::Auth::AWSCredentials(
+        Aws::String(std::string_view(s3_credentials->getAccessKeyId())),
+        Aws::String(std::string_view(s3_credentials->getSecretAccessKey())),
+        Aws::String(std::string_view(s3_credentials->getSessionToken())));
+}
+
 ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
 {
     assertInitialized();
@@ -214,13 +232,43 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
     if (!headers_from_ast.empty())
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
+    /// The keys that a catalog vended are shared by all clients of the storage through a provider, which gets new keys from the
+    /// catalog after S3 rejects them, also in the middle of a write.
+    std::shared_ptr<S3::RefreshableCredentialsProvider> credentials_provider;
+    const auto & auth_settings = s3_settings->auth_settings;
+    const String access_key_id = auth_settings[S3AuthSetting::access_key_id];
+    const SecretString secret_access_key = auth_settings[S3AuthSetting::secret_access_key];
+    if (refresh_credentials_callback && has_catalog_credentials && !access_key_id.empty()
+        && !std::string_view(secret_access_key).empty() && !auth_settings[S3AuthSetting::no_sign_request]
+        && auth_settings[S3AuthSetting::http_client].value.empty() && auth_settings[S3AuthSetting::role_arn].value.empty())
+    {
+        const SecretString session_token = auth_settings[S3AuthSetting::session_token];
+        credentials_provider = std::make_shared<S3::RefreshableCredentialsProvider>(
+            Aws::Auth::AWSCredentials(
+                Aws::String(access_key_id),
+                Aws::String(std::string_view(secret_access_key)),
+                Aws::String(std::string_view(session_token))),
+            [callback = *refresh_credentials_callback] { return fetchCatalogCredentials(callback); });
+    }
+
     auto client = getClient(
         url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
         is_loading_from_existing_metadata, force_anonymous_load_fallback,
-        is_replayed_definition || arguments_from_stored_definition);
+        is_replayed_definition || arguments_from_stored_definition, credentials_provider);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
+    if (credentials_provider)
+    {
+        client_refresher = [credentials_provider, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
+        {
+            credentials_provider->refreshNow();
+            return getClient(
+                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
+                is_loading_from_existing_metadata, force_anonymous_load_fallback,
+                is_replayed_definition || arguments_from_stored_definition, credentials_provider);
+        };
+    }
+    else if (refresh_credentials_callback)
     {
         client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
         {

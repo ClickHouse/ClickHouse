@@ -1049,6 +1049,9 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             {
                 LOG_DEBUG(log, "Has credentials");
                 storage_credentials->addCredentialsToEngineArgs(result.args);
+                /// Also the keys of a provider chain (Glue).
+                const auto * s3_credentials = dynamic_cast<const DataLake::S3Credentials *>(storage_credentials.get());
+                result.vended_s3_credentials_applied = s3_credentials && !s3_credentials->isEmpty();
             }
             else
             {
@@ -1771,6 +1774,13 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     {
         if (auto * s3_configuration = dynamic_cast<StorageS3Configuration *>(configuration.get()))
             s3_configuration->s3_settings->request_settings[S3RequestSetting::use_idempotency_id] = false;
+    }
+
+    /// The S3 storage refreshes the vended keys through the refresh callback of the catalog.
+    if (table_engine_args.vended_s3_credentials_applied)
+    {
+        if (auto * s3_configuration = dynamic_cast<StorageS3Configuration *>(configuration.get()))
+            s3_configuration->setCatalogCredentials();
     }
 #endif
 

@@ -192,6 +192,8 @@ private:
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
         bool static_credentials_applied = false;
+        /// The args have non-empty S3 keys from the catalog.
+        bool vended_s3_credentials_applied = false;
     };
 
     TableEngineArgs buildTableEngineArgs(

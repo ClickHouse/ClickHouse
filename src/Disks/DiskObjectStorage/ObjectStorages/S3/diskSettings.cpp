@@ -95,6 +95,12 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 }
 
+/// `expired_token_retry_timeout_ms` of the clients with a ready credentials provider. Shorter than the default of
+/// `backup_s3_expired_token_retry_timeout_ms`, which waits for credentials that rotate on their own: a provider such as
+/// `RefreshableCredentialsProvider` gets new credentials with one request to their source, so if the retry right after it is
+/// rejected too, the source keeps giving credentials that S3 rejects, and more retries rarely help.
+static constexpr UInt64 CREDENTIALS_PROVIDER_EXPIRED_TOKEN_RETRY_TIMEOUT_MS = 10000;
+
 std::unique_ptr<S3::Client> getClient(
     const std::string & endpoint,
     const S3Settings & settings,
@@ -104,17 +110,18 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback,
     bool is_loading_from_existing_metadata,
     bool force_anonymous_load_fallback,
-    bool is_replayed_definition)
+    bool is_replayed_definition,
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider)
 
 {
     auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
+    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition, std::move(credentials_provider));
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition, std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -214,6 +221,15 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// server credentials. Server disks may; user dynamic S3 disks are handled earlier in getDiskConfigurationFromAST.
     credentials_configuration.forbid_implicit_credentials = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
     credentials_configuration.use_server_web_identity = auth_settings.use_server_web_identity;
+
+    /// The provider fetches new credentials itself, so they are not also taken from the callback.
+    chassert(!(credentials_provider && refresh_credentials_callback));
+    if (credentials_provider)
+    {
+        credentials_configuration.credentials_provider = std::move(credentials_provider);
+        /// On `ExpiredToken` the client asks the provider for new credentials and retries, also in the middle of a write.
+        client_configuration.expired_token_retry_timeout_ms = CREDENTIALS_PROVIDER_EXPIRED_TOKEN_RETRY_TIMEOUT_MS;
+    }
 
     /// A Google credential counts as explicit below only when the query, a named collection or a BigLake catalog supplied
     /// it (see `S3AuthSettings::google_credentials_explicit`). One merged from the server `<s3>`/endpoint config, e.g.

@@ -130,6 +130,10 @@ public:
         biglake_service_account_key = service_account_key_;
     }
 
+    /// The keys in the arguments were vended by a data lake catalog, which gives new ones through the `refresh_credentials_callback`
+    /// of `createObjectStorage`.
+    void setCatalogCredentials() { has_catalog_credentials = true; }
+
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
 
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
@@ -209,6 +213,8 @@ protected:
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context) override;
 
 private:
+    bool has_catalog_credentials = false;
+
     void initializeFromParsedArguments(S3StorageParsedArguments && parsed_arguments);
 };
 }

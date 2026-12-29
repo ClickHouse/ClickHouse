@@ -1589,6 +1589,9 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     const Aws::Auth::AWSCredentials & credentials,
     const CredentialsConfiguration & credentials_configuration_)
 {
+    if (credentials_configuration_.credentials_provider)
+        return credentials_configuration_.credentials_provider;
+
     if (credentials_configuration_.use_server_web_identity)
     {
         auto provider = createWebIdentityProvider(configuration, credentials_configuration_, /*role_arn*/ "");
