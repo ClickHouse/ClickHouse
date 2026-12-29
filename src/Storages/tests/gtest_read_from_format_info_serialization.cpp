@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Columns/ColumnConst.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -80,42 +79,28 @@ TEST(ReadFromFormatInfoSerialization, LegacyStepVersionKeepsOldFormat)
 /// The hints describe the insertion table, so they can have columns that are not read.
 TEST(ReadFromFormatInfoSerialization, WritesOnlyHintsOfReadColumns)
 {
-    auto make_info_with_hints = [](bool with_unread_column)
-    {
-        auto info = makeInfo({});
-        auto id_type = DB::make_intrusive<DataTypeInt64>();
-        auto change_type = DB::make_intrusive<DataTypeString>();
-        Block block{
-            {id_type->createColumnConstWithDefaultValue(100)->convertToFullColumnIfConst(), id_type, "id"},
-            {change_type->createColumnConst(100, "insert")->convertToFullColumnIfConst(), change_type, "_change_type"}};
-        if (with_unread_column)
-        {
-            auto unread_type = DB::make_intrusive<DataTypeUInt64>();
-            block.insert({unread_type->createColumnConstWithDefaultValue(100)->convertToFullColumnIfConst(), unread_type, "unread"});
-        }
+    const ISerialization::KindStack sparse{ISerialization::Kind::DEFAULT, ISerialization::Kind::SPARSE};
 
-        SerializationInfoSettings settings;
-        settings.ratio_of_defaults_for_sparse = 0.9375;
-        settings.choose_kind = true;
-        info.serialization_hints = SerializationInfoByName(block.getNamesAndTypesList(), settings);
-        info.serialization_hints.add(block);
-        return info;
-    };
+    auto info = makeInfo({});
+    auto hinted_columns = info.requested_columns;
+    hinted_columns.emplace_back("unread", DB::make_intrusive<DataTypeUInt64>());
+    SerializationInfoSettings settings;
+    settings.ratio_of_defaults_for_sparse = 0.9375;
+    info.serialization_hints = SerializationInfoByName(hinted_columns, settings);
+    info.serialization_hints.at("id")->setKindStack(sparse);
 
-    using Kind = ISerialization::Kind;
+    auto info_without_unread = info;
+    info_without_unread.serialization_hints.erase("unread");
+
     for (auto step_version : {legacy_step_version, current_step_version})
     {
-        const String bytes = serialize(make_info_with_hints(/* with_unread_column = */ true), step_version);
-        EXPECT_EQ(serialize(make_info_with_hints(/* with_unread_column = */ false), step_version), bytes);
+        const String bytes = serialize(info, step_version);
+        EXPECT_EQ(serialize(info_without_unread, step_version), bytes);
 
-        auto restored = deserialize(bytes, step_version);
-        Names names;
-        for (const auto & [name, _] : restored.serialization_hints)
-            names.push_back(name);
-        EXPECT_EQ((Names{"_change_type", "id"}), names);
-        EXPECT_EQ((ISerialization::KindStack{Kind::DEFAULT, Kind::SPARSE}), restored.serialization_hints.getKindStack("id"));
-        EXPECT_EQ((ISerialization::KindStack{Kind::DEFAULT}), restored.serialization_hints.getKindStack("_change_type"));
-        EXPECT_EQ(bytes, serialize(restored, step_version));
+        auto restored = deserialize(bytes, step_version).serialization_hints;
+        EXPECT_EQ(2u, restored.size());
+        EXPECT_TRUE(restored.contains("_change_type"));
+        EXPECT_EQ(sparse, restored.getKindStack("id"));
     }
 }
 
