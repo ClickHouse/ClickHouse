@@ -495,6 +495,8 @@ namespace Setting
     extern const SettingsFloat query_condition_cache_time_condition_grid_factor;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 parallel_replicas_batches_per_replica;
+    extern const SettingsUInt64 parallel_replicas_min_bytes_per_task;
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool apply_row_policy_after_final;
     extern const SettingsBool apply_prewhere_after_final;
@@ -654,9 +656,15 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         }
     }
 
+    return admitToConcurrentQueries(context_, data_, data_settings_, selected_marks);
+}
+
+std::shared_ptr<QueryIdHolder> ReadFromMergeTree::admitToConcurrentQueries(
+    const Context & context_, const MergeTreeData & data_, const MergeTreeSettings & data_settings_, UInt64 marks)
+{
     if (data_settings_[MergeTreeSetting::max_concurrent_queries] > 0
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
-        && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
+        && marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
         /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
         /// query of one client query, and is empty only when the client itself sent a secondary query.
@@ -942,24 +950,33 @@ static void setAnalyzedSkipIndexReadRanges(
 /// The upper bound of the task size of a read by parallel replicas.
 /// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
 /// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
-/// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
-/// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
-/// requests to the coordinator.
-static size_t minMarksPerTaskCapForParallelReplicas(size_t sum_marks, size_t threads, size_t replicas, size_t min_read_task_size)
+/// a part of the share of a replica (`sum_marks / replicas`): one of as many parts as there are replicas, which leaves
+/// something to steal for every other replica, but of no more than `batches_per_replica` parts
+/// (`parallel_replicas_batches_per_replica`; zero is no limit). Without that limit the replicas make as many requests
+/// to the coordinator as the square of their number, and as many times more reads from an object storage, where every
+/// task is a read of its own. A replica may always take the smallest segment, though: a read too small for that is
+/// not worth balancing, and smaller tasks would only add requests to the coordinator.
+static size_t minMarksPerTaskCapForParallelReplicas(
+    size_t sum_marks, size_t threads, size_t replicas, size_t batches_per_replica, size_t min_read_task_size)
 {
+    const size_t batches = batches_per_replica ? std::min(replicas, batches_per_replica) : replicas;
     const size_t max_marks_per_batch
-        = std::max<size_t>(sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
+        = std::max<size_t>(sum_marks / replicas / batches, MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
     return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
 }
 
-/// Applies that bound to the settings of a pool of such a read, in order or not.
+/// Applies the bound to the settings of a pool of such a read, in order or not.
 static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
     if (pool_settings.total_query_nodes <= 1)
         return;
 
     pool_settings.max_min_marks_per_task = minMarksPerTaskCapForParallelReplicas(
-        pool_settings.sum_marks, pool_settings.threads, pool_settings.total_query_nodes, settings[Setting::merge_tree_min_read_task_size]);
+        pool_settings.sum_marks,
+        pool_settings.threads,
+        pool_settings.total_query_nodes,
+        settings[Setting::parallel_replicas_batches_per_replica],
+        settings[Setting::merge_tree_min_read_task_size]);
     pool_settings.min_marks_for_concurrent_read
         = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
 }
@@ -991,6 +1008,9 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     }
 
     boundTaskSizeForParallelReplicas(pool_settings, context->getSettingsRef());
+    /// The tasks of a read in order are not raised: the pool of such a read has one task size for all its parts.
+    if (pool_settings.total_query_nodes > 1)
+        pool_settings.min_bytes_per_task = context->getSettingsRef()[Setting::parallel_replicas_min_bytes_per_task];
 
     auto pool = std::make_shared<MergeTreeReadPoolParallelReplicas>(
         extension,
@@ -1269,7 +1289,7 @@ Pipe ReadFromMergeTree::readFromPool(
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
-        if (i == 0)
+        if (i == 0 && !lazy_materializing_rows)
             source->addTotalRowsApprox(total_rows);
 
         pipes.emplace_back(std::move(source));
@@ -1528,7 +1548,8 @@ Pipe ReadFromMergeTree::readInOrder(
     /// If parallel replicas enabled, set total rows in progress here only on initiator with local plan
     /// Otherwise rows will counted multiple times
     const UInt64 in_order_limit = query_info.input_order_info ? query_info.input_order_info->limit : 0;
-    const bool set_total_rows_approx = !is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator();
+    const bool set_total_rows_approx
+        = !lazy_materializing_rows && (!is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator());
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
@@ -1797,15 +1818,19 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & 
         streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
 
     const size_t min_read_task_size = settings[Setting::merge_tree_min_read_task_size];
-    const size_t bound
-        = replicas > 1 ? minMarksPerTaskCapForParallelReplicas(info.sum_marks, streams, replicas, min_read_task_size) : 0;
+    const size_t bound = replicas > 1
+        ? minMarksPerTaskCapForParallelReplicas(
+              info.sum_marks, streams, replicas, settings[Setting::parallel_replicas_batches_per_replica], min_read_task_size)
+        : 0;
 
     size_t min_marks_per_task = info.min_marks_for_concurrent_read;
     if (bound)
     {
         /// For a part on a remote disk a pool raises the task by the size of the columns it reads
         /// (`merge_tree_min_bytes_per_task_for_remote_reading`), but to no more than
-        /// `sum_marks / (threads * replicas) / 2` (see `calculateMinMarksPerTask`). The sizes are not looked at here.
+        /// `sum_marks / (threads * replicas) / 2` (see `calculateMinMarksPerTask`), and with
+        /// `parallel_replicas_min_bytes_per_task` a task of a read not in order is not smaller than a size in bytes,
+        /// limited the same way. The sizes are not looked at here.
         /// A read not in order with raised tasks still has two of them for every stream of every replica, so it passes
         /// the check with either size and is counted in the smallest tasks. The pool of a read in order uses the biggest
         /// task of any of its parts for all of them, and a request of a small read is limited by the task, not by the
@@ -3543,7 +3568,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
         allow_query_condition_cache,
         allow_top_k_prewhere_query_condition_cache,
         supportsSkipIndexesOnDataRead(),
-        /*check_row_limits=*/true,
+        /// the row limit bounds what the estimates of EXPLAIN WHATIF read, it does not fail the analysis
+        /*check_row_limits=*/!context->isExplainWhatIf(),
         skip_ranges_analysis,
         /*report_index_usage=*/true,
         /*stop_at_first_match=*/false,
