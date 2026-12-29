@@ -3,7 +3,7 @@
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 
 namespace DB
@@ -16,7 +16,7 @@ class JoinSwitcher : public IJoin
 {
 public:
     JoinSwitcher(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block_,
         bool any_take_last_row_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
@@ -24,22 +24,22 @@ public:
     [[nodiscard]] std::string getName() const override { return "JoinSwitcher"; }
 
     [[nodiscard]] std::string getAlgorithm() const override { return join->getAlgorithm(); }
-    [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
+    [[nodiscard]] const JoinParameters & getParameters() const override { return *parameters; }
     [[nodiscard]] bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 
-    /// Add block of data from right hand of JOIN into current join object.
+    /// Add chunk of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
 
-    void checkTypesOfKeys(const Block & block) const override
+    JoinResultPtr joinChunk(Chunk chunk) override
     {
-        join->checkTypesOfKeys(block);
+        return join->joinChunk(std::move(chunk));
     }
 
-    JoinResultPtr joinBlock(Block block) override
+    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
     {
-        return join->joinBlock(block);
+        return join->getResultSources();
     }
 
     [[nodiscard]] size_t getTotalRowCount() const override
@@ -62,10 +62,9 @@ public:
         return join->getAnalysisReport();
     }
 
-    [[nodiscard]] IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override
+    [[nodiscard]] ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override
     {
-        return join->getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
+        return join->getNonJoinedChunks(max_block_size);
     }
 
     /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
@@ -90,7 +89,7 @@ private:
     SizeLimits limits;
     bool switched;
     bool keep_left_block_order = false;
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.

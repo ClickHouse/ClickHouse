@@ -13,7 +13,7 @@ namespace DB
 {
 
 struct ColumnWithTypeAndName;
-class TableJoin;
+struct JoinParameters;
 class IColumn;
 struct JoinSettings;
 
@@ -60,8 +60,6 @@ public:
         , size(col ? col->size() : 0)
         , kind(Kind::Unknown)
     {}
-
-    bool hasData() { return column != nullptr || kind != Kind::Unknown; }
 
     [[nodiscard]] size_t getSize() const { return size; }
 
@@ -134,27 +132,26 @@ ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
 /// representations or `LowCardinality` (with `keep_low_cardinality` only `LowCardinality(Nullable(T))` is expanded),
 /// and with `-0.` replaced by `0.`.
 ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality);
-void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names_right);
+ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
+/// `block` has the layout of `sample_block`.
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
+/// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
+Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
 
-/// Throw an exception if join condition column cannot be used in boolean context
-void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,
-                       const Block & block_right, const String & condition_name_right);
-
-/// Throw an exception if blocks have different types of key columns. Compare up to Nullability.
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
-                      const Block & block_right, const Names & key_names_right);
-
-/// Check both keys and conditions
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left, const String & condition_name_left,
-                      const Block & block_right, const Names & key_names_right, const String & condition_name_right);
+/// The type that the algorithms compare a key by: two keys match when they differ only in `Nullable` and `LowCardinality`.
+DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
 
 void createMissedColumns(Block & block);
-void joinTotals(Block left_totals, Block right_totals, const TableJoin & table_join, Block & out_block);
+/// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
+void joinTotals(
+    Block left_totals,
+    Block right_totals,
+    const JoinParameters & parameters,
+    const VectorWithMemoryTracking<JoinColumnSource> & sources,
+    Block & out_block);
 
 /// The single row of a totals column: `arrayJoin` in the totals expression can leave more or fewer rows than one.
 /// An empty column that is not constant gets the default of `type` where it differs from the column zero (an `Enum`'s smallest value).
@@ -178,15 +175,18 @@ bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
-JoinMask getColumnAsMask(const Block & block, const String & column_name);
+/// Without a position, every row passes.
+JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
-/// Split key and other columns by keys name list
-void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others);
-
-void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
+/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the position in `sample_block`
+/// of each column of its block.
+void splitAdditionalColumns(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
+    Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
+    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions);
 
 /// The bucket among `std::bit_floor(max_buckets)` that every row of `block` hashes to, if all rows agree. `block` has rows.
-std::optional<size_t> singleScatterBucket(const Strings & key_columns_names, const Block & block, size_t max_buckets);
+std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t max_buckets);
 
 /// `singleScatterBucket` of the rows that `scatterBlockByHash` puts in shard `shard`, if it has rows.
 struct ShardDestination
@@ -198,7 +198,8 @@ struct ShardDestination
 
 /// `num_shards` is a power of two. Releases each column once scattered if `block` held the last reference. With
 /// `destination`, also sets its `bucket`.
-Blocks scatterBlockByHash(const Strings & key_columns_names, Block block, size_t num_shards, ShardDestination * destination = nullptr);
+Blocks scatterBlockByHash(
+    const VectorWithMemoryTracking<size_t> & key_positions, Block block, size_t num_shards, ShardDestination * destination = nullptr);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {
@@ -215,7 +216,6 @@ constexpr bool canSplitLeftInput(JoinKind kind, JoinStrictness strictness)
     return isInner(kind) && strictness != JoinStrictness::Any;
 }
 
-bool hasNonJoinedBlocks(const TableJoin & table_join);
 
 /// Insert default values for rows marked in filter; the defaults of `default_type` if it is set.
 ColumnPtr filterWithBlanks(
@@ -224,11 +224,9 @@ ColumnPtr filterWithBlanks(
 }
 
 /// Creates result from right table data in RIGHT and FULL JOIN when keys are not present in left table.
-class NotJoinedBlocks final : public IBlocksStream
+class NotJoinedBlocks final : public IChunksStream
 {
 public:
-    using LeftToRightKeyRemap = std::unordered_map<String, String>;
-
     /// Returns non joined columns from right part of join
     class RightColumnsFiller
     {
@@ -241,12 +239,13 @@ public:
         virtual ~RightColumnsFiller() = default;
     };
 
+    /// `right_positions[i]` is the position in the block of the filler of column `left_columns_count_ + i` of the result.
     NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
               const Block & result_sample_block_,
-              size_t left_columns_count,
-              const TableJoin & table_join);
+              size_t left_columns_count_,
+              const VectorWithMemoryTracking<size_t> & right_positions);
 
-    Block nextImpl() override;
+    std::optional<Chunk> nextImpl() override;
 
 private:
     void extractColumnChanges(size_t right_pos, size_t result_pos);
@@ -263,8 +262,8 @@ private:
     /// Output of join
     Block result_sample_block;
 
-    /// Indices of columns in result_sample_block that should be generated
-    std::vector<size_t> column_indices_left;
+    /// The first columns of `result_sample_block` are the left columns. They get default values.
+    size_t left_columns_count;
     /// Indices of columns that come from the right-side table: right_pos -> result_pos
     std::unordered_map<size_t, size_t> column_indices_right;
 

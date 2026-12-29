@@ -8,14 +8,17 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const Block & block, const Names & key_names, const String & cond_column_name, bool keep_lowcardinality, std::span<ColumnPtr> prepared)
-    : join_mask_column(JoinCommon::getColumnAsMask(block, cond_column_name))
+    const Block & block,
+    const VectorWithMemoryTracking<size_t> & key_positions,
+    std::optional<size_t> condition_position,
+    bool keep_lowcardinality,
+    std::span<ColumnPtr> prepared)
+    : join_mask_column(JoinCommon::getColumnAsMask(block, condition_position))
 {
-    materialized_keys_holder.reserve(key_names.size());
-    key_columns.reserve(key_names.size());
-    for (const auto & name : key_names)
+    materialized_keys_holder.reserve(key_positions.size());
+    key_columns.reserve(key_positions.size());
+    for (size_t pos : key_positions)
     {
-        const size_t pos = block.getPositionByName(name);
         auto key = prepared.empty() ? ColumnPtr{} : prepared[pos];
         if (!key)
         {
