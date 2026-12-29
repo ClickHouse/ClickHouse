@@ -170,8 +170,8 @@ std::optional<TableExpressionModifiers> getStreamModifiersForShard(const std::op
         return {};
 
     StreamSettings stream_settings = *modifiers->getStreamSettings();
-    if (stream_settings.watermark)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a distributed table");
+    if (stream_settings.time || stream_settings.window)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK, PROCTIME, TUMBLE and HOP are not supported for STREAM from a distributed table");
 
     /// A shard without an entry is read from the beginning: a new shard has no entry in a cursor saved before it was added.
     /// The key is the ordinal shard number of the cluster definition, the same identity of a shard as for `_shard_num`
