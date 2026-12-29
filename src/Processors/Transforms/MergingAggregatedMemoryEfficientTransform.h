@@ -138,9 +138,12 @@ private:
 class MergingAggregatedBucketTransform final : public ISimpleTransform
 {
 public:
-    explicit MergingAggregatedBucketTransform(
+    /// `output_is_sorted_by_bucket`: the next processor puts the merged buckets in order, so it needs their
+    /// `AggregatedChunkInfo` also when the aggregation is final.
+    MergingAggregatedBucketTransform(
         AggregatingTransformParamsPtr params,
-        const SortDescription & required_sort_description_ = {},
+        bool output_is_sorted_by_bucket,
+        const PositionalSortDescription & required_sort_description_ = {},
         RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_ = nullptr);
     String getName() const override { return "MergingAggregatedBucketTransform"; }
 
@@ -149,7 +152,8 @@ protected:
 
 private:
     AggregatingTransformParamsPtr params;
-    const SortDescription required_sort_description;
+    const bool set_aggregated_chunk_info;
+    const PositionalSortDescription required_sort_description;
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
 };
 
