@@ -181,6 +181,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
+/// A rewrite that finds its columns by names cannot tell two columns of one name apart.
+bool hasDuplicatedNames(const Block & header);
+
 /// How many bytes less are read and copied if the aggregation takes the row index instead of `lazy_columns`, which a second read
 /// then reads for `max_rows` rows only. Includes the overhead of that read; not positive if it does not make the query faster.
 double estimateBytesSavedByLazyRead(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows);
