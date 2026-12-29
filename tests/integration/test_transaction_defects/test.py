@@ -46,6 +46,8 @@ node = cluster.add_instance(
         "multi_read",
         "list_with_stat_and_data",
         "check_stat",
+        "create_if_not_exists",
+        "try_remove",
     ],
 )
 
@@ -1163,139 +1165,46 @@ def test_mutation_covers_part_of_unloaded_commit(start_cluster):
 
 
 # https://github.com/ClickHouse/ClickHouse/issues/124488
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Known bug #124488: the cleanup thread removes a part that a lowered snapshot still sees",
-)
-def test_lowered_snapshot_keeps_the_part_it_sees(start_cluster):
-    table = "t_snapshot_keeps_part"
+# The cleanup thread used to remove a part that a lowered snapshot still saw. A snapshot can no
+# longer be lowered below the watermark, and the watermark is what cleanup protects parts up to,
+# so a lowered snapshot can no longer see a part that cleanup is free to remove.
+def test_snapshot_below_watermark_is_refused(start_cluster):
+    table = "t_snapshot_below_watermark"
     q(f"DROP TABLE IF EXISTS {table} SYNC")
-    q(
-        f"CREATE TABLE {table} (n UInt64) ENGINE = MergeTree ORDER BY n SETTINGS "
-        "old_parts_lifetime = 3600, cleanup_delay_period = 1, max_cleanup_delay_period = 1, "
-        "cleanup_delay_period_random_add = 0"
-    )
+    q(f"CREATE TABLE {table} (n UInt64) ENGINE = MergeTree ORDER BY n")
 
-    def parts_on_disk(timeout=QUERY_TIMEOUT):
-        return int(
-            q(
-                "SELECT count() FROM system.parts WHERE database = currentDatabase() "
-                f"AND table = '{table}'",
-                timeout=timeout,
-            ).strip()
-        )
-
-    def last_removal_attempt(timeout=QUERY_TIMEOUT):
-        """The newest `last_removal_attempt_time` over the parts of `table`, in epoch seconds.
-
-        Taken as a baseline for `kept_as_visible`, because the setup leaves a stamp of its own:
-        `StorageMergeTree::truncate` cleans up synchronously, in a round that ran while the
-        truncating transaction still protected the part.
-        """
-        return int(
-            q(
-                "SELECT max(toUnixTimestamp(last_removal_attempt_time)) FROM system.parts "
-                f"WHERE database = currentDatabase() AND table = '{table}'",
-                timeout=timeout,
-            ).strip()
-            or 0
-        )
-
-    def kept_as_visible(since, timeout=QUERY_TIMEOUT):
-        """Whether a cleanup round after `since` kept the part because a transaction still sees it.
-
-        `grabOldParts` stamps the attempt time first, then tests visibility, then unique ownership,
-        and `removal_state` says which test stopped it. A fresh attempt time on its own would also
-        accept a round that found the part removable and skipped it under `NON_UNIQUE_OWNERSHIP` --
-        the reference this poll's own read of `system.parts` holds -- which leaves the same part on
-        disk as the snapshot protecting it, and would report a server that still removes it as one
-        that does not.
-        """
-        return int(
-            q(
-                "SELECT countIf(removal_state = 'VISIBLE_TO_TRANSACTIONS' AND "
-                f"toUnixTimestamp(last_removal_attempt_time) > {since}) FROM system.parts "
-                f"WHERE database = currentDatabase() AND table = '{table}'",
-                timeout=timeout,
-            ).strip()
-            or 0
-        )
+    tx(1, "BEGIN TRANSACTION")
+    tx(1, f"INSERT INTO {table} VALUES (1)")
+    tx(1, "COMMIT")
+    snapshot = int(q("SELECT transactionLatestSnapshot()").strip())
 
     # Nothing protects the part between the truncating commit and the lowered snapshot below: the
-    # transactional `TRUNCATE` hands it to `removePartsFromWorkingSet` with `clear_without_timeout`,
-    # which sets `remove_time = 0`, and `grabOldParts` then ignores `old_parts_lifetime`.
-    q(f"SYSTEM STOP CLEANUP {table}")
+    # transactional `TRUNCATE` hands it to `removePartsFromWorkingSet` with `clear_without_timeout`.
+    tx(2, "BEGIN TRANSACTION")
+    tx(2, f"TRUNCATE TABLE {table}")
+    tx(2, "COMMIT")
+
+    tx(3, "BEGIN TRANSACTION")
     try:
-        wait_for_no_cleanup(table)
-
-        tx(1, "BEGIN TRANSACTION")
-        tx(1, f"INSERT INTO {table} VALUES (1)")
-        tx(1, "COMMIT")
-        snapshot = int(q("SELECT transactionLatestSnapshot()").strip())
-
-        tx(2, "BEGIN TRANSACTION")
-        tx(2, f"TRUNCATE TABLE {table}")
-        tx(2, "COMMIT")
-
-        tx(3, "BEGIN TRANSACTION")
-        tx(3, f"SET TRANSACTION SNAPSHOT {snapshot}")
-        seen = tx(3, f"SELECT count() FROM {table}").strip()
-        require(seen == "1", f"the lowered snapshot does not see the row: {seen}")
-
-        q(f"ALTER TABLE {table} MODIFY SETTING old_parts_lifetime = 1")
-        attempted = last_removal_attempt()
-
-        def cleanup_had_its_chance(remaining):
-            """Lets cleanup run one round, then reads what that finished round decided.
-
-            The attempt time is written at the top of `grabOldParts` and the reason only after the
-            test that stopped it, and `system.parts` reads the two columns separately: a read taken
-            while a round is in flight can pair this round's attempt time with the reason of the
-            round before it. So the read happens with cleanup stopped and its round drained, which
-            is also why the chance is given one round at a time.
-
-            A round that found the part removable and skipped it under `NON_UNIQUE_OWNERSHIP` -- the
-            reference these reads hold -- is not the chance the defect needs, so the next round has
-            to beat the attempt time of this one.
-            """
-            nonlocal attempted
-            q(f"SYSTEM START CLEANUP {table}")
-            try:
-                poll(
-                    lambda left: parts_on_disk(left) == 0 or last_removal_attempt(left) > attempted,
-                    min(10, remaining),
-                )
-            finally:
-                q(f"SYSTEM STOP CLEANUP {table}")
-                wait_for_no_cleanup(table)
-            if parts_on_disk() == 0:
-                return True
-            kept = kept_as_visible(attempted)
-            attempted = last_removal_attempt()
-            return kept
-
-        # Stop early once the part is gone: that is the defect the assertions below report.
-        require(
-            poll(cleanup_had_its_chance, 60, step=0),
-            "no cleanup round since the snapshot was lowered got as far as deciding that the part "
-            "is still visible to a transaction, so this run says nothing about what it skips",
-        )
-
-        assert tx(3, f"SELECT count() FROM {table}").strip() == "1"
-        assert parts_on_disk() == 1, "the cleanup removed a part the transaction still sees"
+        accepted, error = tx_answer_with_error(3, f"SET TRANSACTION SNAPSHOT {snapshot}")
     finally:
-        q(f"SYSTEM START CLEANUP {table}")
-        # The setup can fail before this session has a transaction; teardown reports a rollback
-        # that is genuinely stuck.
         with contextlib.suppress(Exception):
             tx(3, "ROLLBACK")
 
-    # Once no transaction can see it, the part goes.
-    require(
-        poll(lambda remaining: parts_on_disk(remaining) == 0, 60),
-        "the part was never cleaned up, so this run says nothing about what cleanup skipped",
+    assert error, f"a snapshot {snapshot} below the watermark was accepted: {accepted!r}"
+    assert "INVALID_TRANSACTION" in error and "below the watermark" in error, (
+        f"the snapshot was refused for an unrelated reason: {error}"
     )
+
+    # The latest snapshot stays acceptable.
+    tx(4, "BEGIN TRANSACTION")
+    try:
+        tx(4, f"SET TRANSACTION SNAPSHOT {int(q('SELECT transactionLatestSnapshot()').strip())}")
+        seen = tx(4, f"SELECT count() FROM {table}").strip()
+    finally:
+        with contextlib.suppress(Exception):
+            tx(4, "ROLLBACK")
+    require(seen == "0", f"the latest snapshot sees rows of a truncated table: {seen}")
 
 
 # https://github.com/ClickHouse/ClickHouse/issues/124486
