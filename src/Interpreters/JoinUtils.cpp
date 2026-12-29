@@ -7,6 +7,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
@@ -732,9 +733,14 @@ static Chunks scatterChunkByHashImpl(
     }
     const auto selector = hashToSelector(hash, sharder);
 
-    VectorWithMemoryTracking<size_t> shard_rows(num_shards, 0);
-    for (size_t shard : selector)
-        ++shard_rows[shard];
+    Chunks result;
+    result.reserve(num_shards);
+    if (columns.empty())
+    {
+        for (size_t rows : countColumnsSizeInSelector(num_shards, selector))
+            result.emplace_back(Columns{}, rows);
+        return result;
+    }
 
     VectorWithMemoryTracking<Columns> shard_columns(num_shards);
     for (auto & shard : shard_columns)
@@ -748,10 +754,11 @@ static Chunks scatterChunkByHashImpl(
             shard_columns[shard].push_back(std::move(scattered[shard]));
     }
 
-    Chunks result;
-    result.reserve(num_shards);
-    for (size_t shard = 0; shard < num_shards; ++shard)
-        result.emplace_back(std::move(shard_columns[shard]), shard_rows[shard]);
+    for (auto & shard : shard_columns)
+    {
+        const size_t rows = shard.front()->size();
+        result.emplace_back(std::move(shard), rows);
+    }
     return result;
 }
 
