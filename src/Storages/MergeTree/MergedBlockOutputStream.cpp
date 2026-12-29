@@ -144,6 +144,14 @@ MergedBlockOutputStream::MergedBlockOutputStream(
 
     writer_settings.stream_base_manifest = std::move(stream_base_manifest);
     writer_settings.low_cardinality_raised_max_dictionary_size_by_column = std::move(low_cardinality_raised_max_dictionary_size_by_column);
+    writer_settings.temporary_data_scope = data_part->storage.getContext()->getSerializationSpillsParentScope();
+    if (auto disk = data_part->storage.getStoragePolicy()->tryGetDiskByName(data_part_storage->getDiskName()))
+    {
+        writer_settings.create_part_disk_temporary_data_scope = [&storage = data_part->storage, disk](const TemporaryDataOnDiskSettings & settings)
+        {
+            return storage.createPartDiskTemporaryDataScope(disk, settings);
+        };
+    }
 
     data_part_storage->createDirectories();
 
@@ -300,11 +308,6 @@ void MergedBlockOutputStream::finalizePart(
     finalizePartAsync(new_part, gathered_data, sync, total_columns_list).finish();
 }
 
-void MergedBlockOutputStream::finalizeIndexGranularity()
-{
-    writer->finalizeIndexGranularity();
-}
-
 const MergedBlockOutputStream::FinishedColumns & MergedBlockOutputStream::finalizeDataFiles(const MergeTreeMutableDataPartPtr & part, bool sync)
 {
     if (const auto * finished = dynamic_cast<const FinishedColumnsWriter *>(writer.get()))
@@ -368,8 +371,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         auto serialization_infos = new_part->getSerializationInfos();
 
         serialization_infos.replaceData(new_serialization_infos);
+        auto columns_substreams = ColumnsSubstreams::merge(writer->getColumnsSubstreams(), gathered_data.columns_substreams, part_columns.getNames());
         files_to_remove_after_sync
-            = removeEmptyColumnsFromPart(new_part, part_columns, new_part->expired_columns, serialization_infos, checksums);
+            = removeEmptyColumnsFromPart(new_part, part_columns, columns_substreams, new_part->expired_columns, serialization_infos, checksums);
 
         new_part->setColumns(part_columns, serialization_infos, metadata_snapshot->getMetadataVersion());
     }

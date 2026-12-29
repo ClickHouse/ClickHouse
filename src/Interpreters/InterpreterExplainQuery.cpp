@@ -8,7 +8,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -28,7 +28,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
@@ -1058,6 +1058,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     inner_options.setExplain();
 
     auto planning_context = Context::createCopy(getContext());
+    planning_context->setIsExplain(true);
     inner_options.max_step_description_length = planning_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
     InterpreterSetQuery::applySettingsFromQuery(query, planning_context);
 
@@ -1065,6 +1066,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
 
     const auto analyze_settings = checkAndGetSettings<QueryAnalyzeSettings>(ast.getSettings());
     result->query_plan_options = analyze_settings.query_plan_options;
+    result->query_plan_options.mask_secrets = !canDisplaySecrets(getContext());
     result->time = analyze_settings.query_plan_options.time;
 
     /// Turns join statistics on for this query. It must happen before any interpreter is built: every
@@ -1120,7 +1122,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     bool single_record = false;
     bool insert_buf = true;
 
-    ContextPtr query_context = getContext();
+    /// The queries planned here are only described, which `StorageView::readImpl` needs to know.
+    auto explain_context = Context::createCopy(getContext());
+    explain_context->setIsExplain(true);
+    ContextPtr query_context = explain_context;
 
     options.setExplain();
     options.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
@@ -1234,6 +1239,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
 
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
+            settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
             if (settings.query_plan_options.tree)
             {
@@ -1390,7 +1396,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             }
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
-                auto insert_context = Context::createCopy(getContext());
+                auto insert_context = Context::createCopy(query_context);
                 /// Mirror the factory's provenance so EXPLAIN PIPELINE plans the same route the
                 /// real query would take (async INSERT ... SELECT is gated on is_initial_insert).
                 const bool is_initial_insert
@@ -1436,6 +1442,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // it (through QueryPlanResourceHolder).
             auto optimization_settings = QueryPlanOptimizationSettings(context);
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
+            optimization_settings.make_distributed_plan = false;
             auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);
