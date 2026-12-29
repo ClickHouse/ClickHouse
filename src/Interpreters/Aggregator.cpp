@@ -4186,6 +4186,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     places.reserve(keep);
     for (const auto & candidate : top)
     {
+        chassert(candidate.mapped);
         if (candidate.mapped == null_key_place)
             out_cols.key_columns[0]->insertDefault();
         else
@@ -4193,7 +4194,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         if (inline_count)
             assert_cast<ColumnUInt64 &>(*out_cols.final_aggregate_columns[0]).getData().push_back(candidate.value);
         else
-            places.push_back(candidate.mapped->pointer()); // NOLINT(clang-analyzer-core.NonNullParamChecker): `mapped` points into the table
+            places.push_back(candidate.mapped->pointer());
     }
 
     Chunk chunk;
@@ -4379,11 +4380,12 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     places.reserve(keep);
     for (const auto & candidate : kept)
     {
+        chassert(candidate.mapped);
         if (candidate.mapped == null_key_place)
             out_cols.key_columns[0]->insertDefault();
         else
             method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
-        places.push_back(candidate.mapped->pointer()); // NOLINT(clang-analyzer-core.NonNullParamChecker): `mapped` points into the table
+        places.push_back(candidate.mapped->pointer());
     }
 
     /// All keys are materialized before the table gives up the winners' states, so it still owns every state if a key
@@ -7184,10 +7186,8 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
 {
     const bool use_cache = useConsecutiveKeysCache(consecutive_keys_cache_stats);
 
-    /// Without a separate arena for keys, use the last arena of `aggregates_pools`, which
-    /// always has at least one. Clang-tidy can miss this on an ARM host, even though the
-    /// same check passes when cross-compiling from x86_64.
-    Arena & key_arena = arena_for_keys ? *arena_for_keys : *aggregates_pool; /// NOLINT(clang-analyzer-core.NonNullParamChecker)
+    chassert(aggregates_pool);
+    Arena & key_arena = arena_for_keys ? *arena_for_keys : *aggregates_pool;
 
     auto merge_counts = [&](auto & state)
     {
