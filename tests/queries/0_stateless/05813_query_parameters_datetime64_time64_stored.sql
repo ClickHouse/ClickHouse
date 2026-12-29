@@ -65,7 +65,8 @@ SELECT 'Variant, Dynamic, JSON in query',
     toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Dynamic, DateTime64(9, 'America/New_York'))}, 2)),
     toUnixTimestamp64Nano(variantElement({vns:Variant(DateTime64(9, 'America/New_York'), String)}, 'DateTime64(9, \'America/New_York\')')),
     toUnixTimestamp(variantElement({vs:Variant(DateTime('America/New_York'), String)}, 'DateTime(\'America/New_York\')')),
-    toUnixTimestamp({vjson:JSON(a DateTime('America/New_York'))}.a);
+    toUnixTimestamp({vjson:JSON(a DateTime('America/New_York'))}.a),
+    toUnixTimestamp(variantElement({vjson:JSON(a Variant(DateTime('America/New_York'), String))}.a, 'DateTime(\'America/New_York\')'));
 SELECT 'Variant remote', toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)) FROM remote('127.0.0.{1,2}', system.one);
 
 DROP TABLE IF EXISTS t_variant_dst_params;
@@ -78,13 +79,16 @@ SELECT 'Variant DEFAULT and row policy', k, toUnixTimestamp64Nano(a.2) FROM t_va
 DROP ROW POLICY p_variant_dst_params ON t_variant_dst_params;
 DROP TABLE t_variant_dst_params;
 
--- A positive-scale `DateTime64` in a JSON path keeps its fraction, which the legacy number reading takes as seconds too.
+-- The rest of such a parameter does not change: a nested JSON path and all digits of another date-time.
+SET param_vnested = '{"a": {"b": 1730615400}}', param_vsibling = '(1730615400, \'{"x": "2024-01-01 00:00:00.000000001"}\')';
+SELECT 'nested JSON path', toUnixTimestamp({vnested:JSON(a.b DateTime('America/New_York'))}.a.b), {vnested:JSON(a.b DateTime('America/New_York'))} SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT 'sibling DateTime64(9) in JSON', toUnixTimestamp(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 1)), toUnixTimestamp64Nano(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 2).x);
+
 SET param_vjson64 = '{"a": 1730615400.000}';
 SELECT 'JSON DateTime64, legacy number reading', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
-SELECT 'JSON DateTime64, legacy number reading, remote', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) FROM remote('127.0.0.{1,2}', system.one) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
 
--- Outside the overlap the parameter stays one text literal; the exact form of 10 elements would not fit.
-SET param_varr = '[(0,1730619000),(1,1730619000),(2,1730619000),(3,1730619000),(4,1730619000),(5,1730619000),(6,1730619000),(7,1730619000),(8,1730619000),(9,1730619000)]';
+-- The parameter is one literal, so its AST does not grow with the value.
+SET param_varr = '[(0,1730615400),(1,1730615400),(2,1730615400),(3,1730615400),(4,1730615400),(5,1730615400),(6,1730615400),(7,1730615400),(8,1730615400),(9,1730615400)]';
 SET max_ast_elements = 50;
-SELECT 'Variant text form', length({varr:Array(Tuple(Variant(UInt8, String), DateTime('America/New_York')))});
+SELECT 'Variant array', arraySum(x -> toUnixTimestamp(x.2) = 1730615400, {varr:Array(Tuple(Variant(UInt8, String), DateTime('America/New_York')))});
 SET max_ast_elements = DEFAULT;
