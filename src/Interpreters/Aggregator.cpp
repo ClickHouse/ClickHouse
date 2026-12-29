@@ -1416,8 +1416,12 @@ bool NO_INLINE Aggregator::executeDirectIndexBlock(
     const size_t rows = row_end - row_begin;
     if (rows < min_rows || max_cells == 0 || rows > std::numeric_limits<UInt32>::max())
         return false;
-    if (backoff.failed_blocks >= max_failed_blocks && ++backoff.skipped_blocks % retry_period != 0)
-        return false;
+    if (backoff.failed_blocks >= max_failed_blocks)
+    {
+        ++backoff.skipped_blocks;
+        if (backoff.skipped_blocks % retry_period != 0)
+            return false;
+    }
 
     const size_t keys_size = direct_index_keys.size();
     chassert(keys_size == params.keys_size && keys_size <= 16);
@@ -1468,7 +1472,8 @@ bool NO_INLINE Aggregator::executeDirectIndexBlock(
         if (num_used_cells == max_used_cells)
             return false;
         first_rows[cell] = static_cast<UInt32>(row);
-        used_cells[num_used_cells++] = cell;
+        used_cells[num_used_cells] = cell;
+        ++num_used_cells;
         return true;
     };
     const auto give_up = [&]
@@ -1529,14 +1534,18 @@ bool NO_INLINE Aggregator::executeDirectIndexBlock(
                 for (size_t k = i; k < i + direct_index_count_group_rows; ++k)
                 {
                     const UInt32 row_cell = row_cells[k];
-                    if (counts[row_cell]++ == 0 && !use_cell(row_cell, k))
+                    const UInt32 count = counts[row_cell];
+                    counts[row_cell] = count + 1;
+                    if (count == 0 && !use_cell(row_cell, k))
                         return give_up();
                 }
             }
             for (; i < chunk_end; ++i)
             {
                 const UInt32 cell = row_cells[i];
-                if (counts[cell]++ == 0 && !use_cell(cell, i))
+                const UInt32 count = counts[cell];
+                counts[cell] = count + 1;
+                if (count == 0 && !use_cell(cell, i))
                     return give_up();
             }
         }
