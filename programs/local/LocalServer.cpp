@@ -233,6 +233,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_server_memory_usage;
     extern const ServerSettingsDouble max_server_memory_usage_to_ram_ratio;
     extern const ServerSettingsUInt64 max_temporary_data_on_disk_size;
+    extern const ServerSettingsUInt64 max_temporary_data_on_disk_size_for_serialization_spills;
+    extern const ServerSettingsDouble max_temporary_data_on_disk_ratio_for_serialization_spills;
     extern const ServerSettingsUInt64 max_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_thread_pool_size;
     extern const ServerSettingsUInt64 max_unexpected_parts_loading_thread_pool_size;
@@ -376,15 +378,11 @@ void LocalServer::processError(std::string_view query) const
             message = client_exception->message();
         }
 
-        /// musl defines `stderr` as `(stderr)` which triggers `-Wdisabled-macro-expansion`.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        fmt::print(stderr, "Received exception:\n{}\n", message);
+        error_stream << fmt::format("Received exception:\n{}\n", message) << flush;
         if (is_interactive)
-            fmt::print(stderr, "\n");
+            error_stream << "\n" << flush;
         else
-            fmt::print(stderr, "(query: {})\n", query);
-#pragma clang diagnostic pop
+            error_stream << fmt::format("(query: {})\n", query) << flush;
     }
     else
     {
@@ -823,6 +821,9 @@ void LocalServer::tryInitPath()
     const auto & max_temporary_data_on_disk_size = server_settings[ServerSetting::max_temporary_data_on_disk_size];
     global_context->setTemporaryStoragePath(
         pathToGenericString(path / "tmp" / ""), max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
+    global_context->setSerializationSpillsLimit(
+        server_settings[ServerSetting::max_temporary_data_on_disk_size_for_serialization_spills],
+        server_settings[ServerSetting::max_temporary_data_on_disk_ratio_for_serialization_spills]);
     global_context->setFlagsPath(pathToGenericString(path / "flags" / ""));
 
     global_context->setUserFilesPath(""); /// user's files are everywhere

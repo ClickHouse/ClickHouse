@@ -6,8 +6,11 @@
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
+
 namespace DB::ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
 
@@ -145,6 +148,9 @@ CSNEntryData CSNEntryData::deserialize(const String & data)
         MergeTreeTransaction::AffectedSMTTable row{};
         readText(row.cross_replica_id, buf);
         parseAffectedRowLists(buf, row.zk_path, row.added_part_names, row.removed_part_names);
+        if (std::ranges::any_of(result.smt, [&](const auto & seen) { return seen.cross_replica_id == row.cross_replica_id; }))
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Duplicate cross_replica_id {} in CSN entry of {}", row.cross_replica_id, result.tid);
         result.smt.push_back(std::move(row));
     }
     assertEOF(buf);
