@@ -175,7 +175,11 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
             = should_produce_results_in_order_of_bucket_number ? group_by_sort_description : SortDescription{};
 
         pipeline.addSimpleTransform(
-            [&](const SharedHeader &) { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description); });
+            [&](const SharedHeader &)
+            {
+                return std::make_shared<MergingAggregatedBucketTransform>(
+                    transform_params, should_produce_results_in_order_of_bucket_number, required_sort_description);
+            });
 
         if (should_produce_results_in_order_of_bucket_number)
         {
