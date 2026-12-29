@@ -678,6 +678,7 @@ namespace
 
     void mergeVariantObjectTypes(DataTypes & types, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
+        checkStackSize();
         TypeIndexesSet indexes;
         updateTypeIndexes(types, indexes);
         mergeJSONPaths(types, indexes, settings, json_info);
@@ -687,23 +688,48 @@ namespace
 
         /// Scalar alternatives prevent the ordinary recursive pass from descending into arrays.
         /// Merge only object alternatives at corresponding depths, leaving other array types distinct.
-        DataTypes elements;
-        for (const auto & type : types)
-            if (isArray(type))
-                elements.push_back(assert_cast<const DataTypeArray &>(*type).getNestedType());
-
-        if (elements.size() < 2)
+        if (std::ranges::count_if(types, [](const auto & type) { return isArray(type); }) < 2)
             return;
 
+        /// A sampled array may itself contain a Variant. Expose its alternatives at this
+        /// depth, then restore the original array boundaries and element nullability.
+        DataTypes elements;
+        for (const auto & type : types)
+        {
+            if (!isArray(type))
+                continue;
+            const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+            {
+                const auto & alternatives = variant->getVariants();
+                elements.insert(elements.end(), alternatives.begin(), alternatives.end());
+            }
+            else
+                elements.push_back(removeNullable(nested));
+        }
+
         mergeVariantObjectTypes(elements, settings, json_info);
-        size_t i = 0;
+        auto it = elements.begin();
         for (auto & type : types)
         {
             if (!isArray(type))
                 continue;
-            if (elements[i] != assert_cast<const DataTypeArray &>(*type).getNestedType())
-                type = make_intrusive<DataTypeArray>(elements[i]);
-            ++i;
+            const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            DataTypePtr merged;
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+            {
+                auto end = it + variant->getVariants().size();
+                merged = make_intrusive<DataTypeVariant>(DataTypes(it, end));
+                it = end;
+            }
+            else
+            {
+                merged = *it++;
+                if (nested->isNullable())
+                    merged = makeNullable(merged);
+            }
+            if (merged != nested)
+                type = make_intrusive<DataTypeArray>(merged);
         }
     }
 
@@ -731,7 +757,7 @@ namespace
         /// A previous sample may have put an object inside a Variant. Merge its paths
         /// with the new objects too, or a permissive named tuple parser can accept a
         /// different object alternative and silently discard its fields.
-        if (json_settings && json_settings->json.try_infer_objects_as_tuples && type_indexes.contains(TypeIndex::Variant))
+        if (json_settings && json_settings->json.try_infer_objects_as_tuples)
             mergeVariantObjectTypes(variant_types, *json_settings, json_info);
 
         auto variant_type = make_intrusive<DataTypeVariant>(variant_types);

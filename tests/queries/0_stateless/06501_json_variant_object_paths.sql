@@ -14,3 +14,15 @@ INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_union_1.jsonl'), L
 INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_union_2.jsonl'), LineAsString, 'line String') SELECT '{"d":{"b":3}}\n{"d":4}';
 SELECT d FROM file(concat(currentDatabase(), '_variant_union_{1,2}.jsonl'), JSONEachRow)
 ORDER BY _file, toJSONString(d) SETTINGS schema_inference_mode = 'union' FORMAT JSONEachRow;
+SELECT d FROM format(JSONEachRow, '{"d":[{"a":1},1]}, {"d":2}, {"d":[{"b":3},1]}') FORMAT JSONEachRow;
+SELECT d FROM format(JSONEachRow, '{"d":[[{"a":1}],2,[{"b":3}]]}') FORMAT JSONEachRow;
+
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_object_1.json'), LineAsString, 'line String') SELECT '{"row1":{"d":{"a":1}},"row2":{"d":2}}';
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_object_2.json'), LineAsString, 'line String') SELECT '{"row3":{"d":{"b":3}},"row4":{"d":4}}';
+SELECT d FROM file(concat(currentDatabase(), '_variant_object_{1,2}.json'), JSONObjectEachRow)
+ORDER BY _file, toJSONString(d) SETTINGS schema_inference_mode = 'union' FORMAT JSONEachRow;
+
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_arr_1.jsonl'), LineAsString, 'line String') SELECT '{"d":[{"a":1}]}\n{"d":2}';
+INSERT INTO FUNCTION file(concat(currentDatabase(), '_variant_arr_2.jsonl'), LineAsString, 'line String') SELECT '{"d":[{"b":3}]}\n{"d":4}';
+SELECT d FROM file(concat(currentDatabase(), '_variant_arr_{1,2}.jsonl'), JSONEachRow)
+ORDER BY _file, toJSONString(d) SETTINGS schema_inference_mode = 'union' FORMAT JSONEachRow;
