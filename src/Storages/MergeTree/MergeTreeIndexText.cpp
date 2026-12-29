@@ -1225,6 +1225,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             matched_indices.clear();
 
+            /// The analyzer keeps every match, so a phrase word stops at the first one above the budget: the scan is given up then.
+            const size_t max_matches = charge_every_token ? max_postings_to_read - postings_to_read : num_tokens;
+
             if (intersect_dictionary)
             {
                 auto lower_bound = [&](size_t begin, std::string_view key)
@@ -1241,7 +1244,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                     return begin;
                 };
                 size_t token_idx = lower_bound(0, seek_token);
-                while (token_idx < num_tokens)
+                while (token_idx < num_tokens && matched_indices.size() <= max_matches)
                 {
                     auto token = block_tokens.getDataAt(token_idx);
                     auto result = analyzer->nextPatternToken(token, next_token);
@@ -1267,11 +1270,11 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             }
             else if (filter_tokens_by_literals)
             {
-                analyzer->matchTokensByLiterals(block_tokens, candidate_marks, matched_indices);
+                analyzer->matchTokensByLiterals(block_tokens, max_matches, candidate_marks, matched_indices);
             }
             else
             {
-                for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
+                for (size_t token_idx = 0; token_idx < num_tokens && matched_indices.size() <= max_matches; ++token_idx)
                 {
                     const auto & token = block_tokens.getDataAt(token_idx);
                     if (analyzer->addTokenToPatterns(token))

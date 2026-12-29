@@ -235,3 +235,34 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_databa
 ORDER BY log_comment;
 
 DROP TABLE tab_many;
+
+-- A search that is given up does not keep all the tokens it matched, in any of the 50 parts.
+DROP TABLE IF EXISTS tab_parts;
+
+CREATE TABLE tab_parts
+(
+    id UInt32,
+    message String,
+    INDEX idx(message) TYPE text(tokenizer = splitByNonAlpha, dictionary_block_size = 8192)
+)
+ENGINE = MergeTree
+ORDER BY id
+PARTITION BY intDiv(id, 8000);
+
+INSERT INTO tab_parts SELECT number, concat('error user', toString(number), repeat(' padding', 10)) FROM numbers(400000);
+OPTIMIZE TABLE tab_parts FINAL;
+
+SELECT 'like, memory limit', count() FROM tab_parts WHERE message LIKE '%error user%'
+SETTINGS log_comment = '05315_parts_like', text_index_like_max_postings_to_read = 50, max_block_size = 8192, max_memory_usage = '25M';
+SELECT 'ilike, memory limit', count() FROM tab_parts WHERE message ILIKE '%ERROR USER%'
+SETTINGS log_comment = '05315_parts_ilike', text_index_like_max_postings_to_read = 50, max_block_size = 8192, max_memory_usage = '25M';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT log_comment, ProfileEvents['TextIndexDiscardPatternScan'] AS parts_given_up
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
+  AND type = 'QueryFinish' AND log_comment IN ('05315_parts_like', '05315_parts_ilike')
+ORDER BY log_comment;
+
+DROP TABLE tab_parts;
