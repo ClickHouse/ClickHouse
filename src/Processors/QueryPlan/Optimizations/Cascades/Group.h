@@ -69,7 +69,7 @@ public:
         const UnorderedSetWithMemoryTracking<GroupExpression *> & excluded = {}) const;
 
 
-    void dump(WriteBuffer & out, const CostConfig & cost_config, String indent = {}) const;
+    void dump(WriteBuffer & out, const CostConfig & cost_config, const String & indent = {}) const;
     [[nodiscard]] String dump(const CostConfig & cost_config) const;
 
     GroupExpressions logical_expressions;
