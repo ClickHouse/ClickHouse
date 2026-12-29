@@ -94,7 +94,7 @@ name 1	6882
 3
 = SELECT count() FROM (SELECT DISTINCT customer, price % 3 FROM orders)
 33
-= SELECT x FROM (SELECT c_id AS x FROM customers UNION ALL SELECT customer FROM orders WHERE id < 4) ORDER BY x SETTINGS optimize_read_in_order = 0
+= SELECT x FROM (SELECT c_id AS x FROM customers UNION ALL SELECT customer FROM orders WHERE id < 4) ORDER BY x
 0
 0
 0
@@ -110,6 +110,11 @@ name 1	6882
 5
 6
 7
+= SELECT DISTINCT x FROM ((SELECT c_id AS x FROM customers ORDER BY x LIMIT 5) UNION ALL (SELECT id FROM orders ORDER BY id LIMIT 4)) ORDER BY x
+0
+1
+2
+3
 = SELECT x FROM (SELECT c_id AS x FROM customers INTERSECT SELECT customer FROM orders WHERE id < 4) ORDER BY x
 0
 1

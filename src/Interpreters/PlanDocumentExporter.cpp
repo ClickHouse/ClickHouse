@@ -2321,7 +2321,7 @@ private:
     Relation exportUnion(const UnionStep & union_step, VectorWithMemoryTracking<Relation> inputs)
     {
         /// The server also makes unions of its own, for example of the parts of one aggregation.
-        if (!union_step.isNarrowingAllowed())
+        if (!union_step.isUnionOfQuery())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a union that is not a `UNION ALL` of the query has no form in a plan document");
 

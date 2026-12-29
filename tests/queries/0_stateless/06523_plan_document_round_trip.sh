@@ -32,7 +32,8 @@ SELECT customer, id % 2 AS parity, count() FROM orders WHERE customer < 3 GROUP 
 SELECT customer, id % 2 AS parity, count() FROM orders WHERE customer < 3 GROUP BY GROUPING SETS ((customer), (parity)) ORDER BY ALL
 SELECT DISTINCT customer % 4 AS d FROM orders ORDER BY d
 SELECT count() FROM (SELECT DISTINCT customer, price % 3 FROM orders)
-SELECT x FROM (SELECT c_id AS x FROM customers UNION ALL SELECT customer FROM orders WHERE id < 4) ORDER BY x SETTINGS optimize_read_in_order = 0
+SELECT x FROM (SELECT c_id AS x FROM customers UNION ALL SELECT customer FROM orders WHERE id < 4) ORDER BY x
+SELECT DISTINCT x FROM ((SELECT c_id AS x FROM customers ORDER BY x LIMIT 5) UNION ALL (SELECT id FROM orders ORDER BY id LIMIT 4)) ORDER BY x
 SELECT x FROM (SELECT c_id AS x FROM customers INTERSECT SELECT customer FROM orders WHERE id < 4) ORDER BY x
 SELECT x FROM (SELECT customer AS x FROM orders WHERE id < 12 EXCEPT SELECT c_id FROM customers) ORDER BY x
 SELECT id, row_number() OVER (PARTITION BY customer ORDER BY id) AS n, sum(price) OVER (PARTITION BY customer ORDER BY id) AS s FROM orders WHERE id < 25 ORDER BY id

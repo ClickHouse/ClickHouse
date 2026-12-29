@@ -32,6 +32,8 @@ public:
     [[nodiscard]] size_t getMaxThreads() const { return max_threads; }
     [[nodiscard]] bool isNarrowingAllowed() const { return allow_narrowing; }
     void disableNarrowing() { allow_narrowing = false; }
+    /// True for a union that was made with `allow_narrowing`, also after `disableNarrowing`: it unites branches of the query.
+    [[nodiscard]] bool isUnionOfQuery() const { return is_union_of_query; }
 
     /// Makes the union concatenate the streams of every input with a set flag. They are consecutive ranges of one data part
     /// read in order, and the sorting above then merges one stream of that input. See `useConcatForReadInOrderOfSinglePart`.
@@ -56,6 +58,7 @@ private:
 
     size_t max_threads;
     bool allow_narrowing;
+    bool is_union_of_query;
 
     /// See `concatStreamsOfInputs`. Not copied by `clone` and not serialized: without it the sorting above merges all the streams.
     VectorWithMemoryTracking<bool> inputs_to_concat;
