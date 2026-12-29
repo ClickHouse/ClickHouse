@@ -265,7 +265,10 @@ void TopKThresholdCollector::addToGroup(const IColumn & source, size_t source_ro
     UInt32 * rows = &slot_rows[it->getMapped() * group_length];
     UInt32 & count = slot_counts[it->getMapped()];
     if (count < group_length)
-        rows[count++] = static_cast<UInt32>(values->size());
+    {
+        rows[count] = static_cast<UInt32>(values->size());
+        ++count;
+    }
     else
     {
         size_t last = 0;
