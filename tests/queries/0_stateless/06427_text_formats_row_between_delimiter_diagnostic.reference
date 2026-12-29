@@ -18,3 +18,7 @@ Using format string (from format_schema_rows):
 Trying to parse next row, because suffix does not match:
 Column 0,   name: a, type: UInt64, ERROR: text "x<LINE FEED>" is not like UInt64
 Maybe it's not possible to deserialize field 0 as CSV
+2	2
+3	3
+2	2
+3	3
