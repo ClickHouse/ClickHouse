@@ -175,7 +175,7 @@ public:
     static void fullSortStreams(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
@@ -235,22 +235,22 @@ private:
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         UInt64 read_ahead_limit);
     void finishSorting(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & input_sort_desc,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & input_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_);
     void fullSort(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
         bool skip_partial_sort = false);
