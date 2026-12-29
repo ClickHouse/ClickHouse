@@ -6,6 +6,7 @@
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Processors/ForkProcessor.h>
 #include <Processors/ISink.h>
 #include <Processors/ResizeProcessor.h>
@@ -134,6 +135,7 @@ namespace Setting
     extern const SettingsBool materialized_views_ignore_errors;
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
+    extern const SettingsString additional_result_filter;
 }
 
 namespace MergeTreeSetting
@@ -151,6 +153,10 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_DEEP_RECURSION;
 }
+
+/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
+/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
+static constexpr size_t max_insert_forwarding_depth = 16;
 
 namespace
 {
@@ -197,6 +203,27 @@ StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
     if (!insert || insert->table_function || insert->table_id.database_name.empty() || insert->table_id.table_name.empty())
         return table_id;
     return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
+}
+
+/// The table that an `Alias` finally writes to decides: its nested INSERT checks the sizes again.
+bool sharesNestedOffsets(const StoragePtr & storage, size_t depth = 0)
+{
+    if (depth > max_insert_forwarding_depth)
+        return true;
+
+    if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+    {
+        auto target = alias->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+    if (auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load))
+    {
+        auto target = materialized_view->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+
+    auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+    return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 }
 }
 
@@ -703,17 +730,14 @@ private:
                 ActionsDAG::MatchColumnsMode::Name,
                 local_context);
 
-            bool inner_share_nested_offsets = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-                inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
             auto adding_missing_defaults_dag = addMissingDefaults(
                 Block(to_convert),
                 result_metadata->getSampleBlock().getNamesAndTypesList(),
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                sharesNestedOffsets(inner_storage),
+                /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -770,10 +794,6 @@ private:
     std::optional<State> state;
 };
 
-
-/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
-/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
-static constexpr size_t max_insert_forwarding_depth = 16;
 
 bool InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(const StoragePtr & storage, size_t depth)
 {
@@ -1293,6 +1313,11 @@ private:
 
 }
 
+bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
+{
+    return sharesNestedOffsets(storages.at(inner_tables.at(root_view)));
+}
+
 StorageWriteSessionPtr InsertDependenciesBuilder::getWriteSession(const StorageIDMaybeEmpty & view_id) const
 {
     if (auto it = write_sessions.find(view_id); it != write_sessions.end())
@@ -1373,7 +1398,13 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
     bool has_squashing_transforms = false;
     for (size_t i = 0; i < sink_stream_size; ++i)
     {
-        insert_chains.emplace_back(createChainWithDependencies(returning_output ? &*returning_input_it++ : nullptr));
+        InputPort * returning_input = nullptr;
+        if (returning_output)
+        {
+            returning_input = &*returning_input_it;
+            ++returning_input_it;
+        }
+        insert_chains.emplace_back(createChainWithDependencies(returning_input));
         if (squash_parallel_inserts)
         {
             /// Collect total amount of squashing transforms for each destination table so we can create
@@ -1558,7 +1589,20 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
+    {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+        /// An `INSERT` has no result to filter.
+        if (!select_context->getSettingsRef()[Setting::additional_result_filter].value.empty())
+            select_context->setSetting("additional_result_filter", Field{""});
+        /// Nor does the caller's constraint on it apply to the `SETTINGS` of the view's own query.
+        auto caller_constraints = select_context->getSettingsConstraintsAndCurrentProfiles();
+        if (caller_constraints->constraints.has("additional_result_filter"))
+        {
+            auto view_constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*caller_constraints);
+            view_constraints->constraints.erase("additional_result_filter");
+            select_context->setSettingsConstraintsAndCurrentProfiles(std::move(view_constraints));
+        }
+    }
     // Processing of blocks for MVs is done block by block, and there will
     // be no parallel reading after (plus it is not a costless operation)
     select_context->setSetting("parallelize_output_from_storages", Field{false});
@@ -2020,10 +2064,6 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
     auto output_header = output_headers.at(view_id);
     auto insert_context = insert_contexts.at(view_id);
 
-    bool inner_share_nested_offsets = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(storages.at(inner_table_id), DeferredTable::Load).get())
-        inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
     /// Widen Enum columns to their target type before adding defaults, so the valid Enum-widening
     /// conversion is applied here rather than tripping the structure-equality check when this chain
     /// connects to the sink built from the target header. addMissingDefaults only fills columns that
@@ -2084,7 +2124,8 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        sharesNestedOffsets(storages.at(inner_table_id)),
+        /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
@@ -2156,13 +2197,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     /// We have to make this assertion before writing to table, because storage engine may assume that they have equal sizes.
     /// NOTE It'd better to do this check in serialization of nested structures (in place when this assumption is required),
     /// but currently we don't have methods for serialization of nested structures "as a whole".
-    {
-        bool skip_nested_validation = false;
-        if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-            skip_nested_validation = !(*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-        if (!skip_nested_validation)
-            result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
-    }
+    if (sharesNestedOffsets(inner_storage))
+        result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
 
     if (!inner_storage->supportsSparseSerialization())
         result.addSink(std::make_shared<RemovingSparseTransform>(header));
