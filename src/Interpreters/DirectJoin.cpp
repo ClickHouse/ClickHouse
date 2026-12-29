@@ -1,4 +1,6 @@
 #include <Interpreters/DirectJoin.h>
+#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -11,17 +13,9 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
     extern const int UNSUPPORTED_JOIN_KEYS;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
-}
-
-static Block originalRightBlock(const Block & block, const TableJoin & table_join)
-{
-    Block original_right_block;
-    for (const auto & col : block)
-        original_right_block.insert({col.column, col.type, table_join.getOriginalName(col.name)});
-    return original_right_block;
+    extern const int TYPE_MISMATCH;
 }
 
 /// Converts `columns` from `source_sample_block` structure to `result_sample_block`.
@@ -29,6 +23,10 @@ static Block originalRightBlock(const Block & block, const TableJoin & table_joi
 static MutableColumns convertBlockStructure(
     const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, PaddedSpan<const UInt8> null_map)
 {
+    if (columns.size() != source_sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The storage of a direct join returned {} columns for the header [{}]", columns.size(), source_sample_block.dumpNames());
+
     MutableColumns result_columns;
     for (const auto & out_sample_col : result_sample_block)
     {
@@ -68,64 +66,47 @@ static MutableColumns convertBlockStructure(
     return result_columns;
 }
 
-DirectKeyValueJoin::DirectKeyValueJoin(std::shared_ptr<TableJoin> table_join_,
-                                       const Block & right_sample_block_,
-                                       std::shared_ptr<const IKeyValueEntity> storage_)
-    : table_join(table_join_)
-    , storage(storage_)
-    , right_sample_block(right_sample_block_)
-    , log(getLogger("DirectKeyValueJoin"))
-{
-    if (!table_join->oneDisjunct() ||
-        table_join->getOnlyClause().key_names_left.size() != 1 ||
-        table_join->getOnlyClause().key_names_right.size() != 1)
-    {
-        throw DB::Exception(ErrorCodes::UNSUPPORTED_JOIN_KEYS, "Not supported by direct JOIN");
-    }
-
-    bool allowed_inner = isInner(table_join->kind()) && (table_join->strictness() == JoinStrictness::All ||
-                                                         table_join->strictness() == JoinStrictness::Any ||
-                                                         table_join->strictness() != JoinStrictness::RightAny);
-
-    bool allowed_left = isLeft(table_join->kind()) && (table_join->strictness() == JoinStrictness::Any ||
-                                                       table_join->strictness() == JoinStrictness::All ||
-                                                       table_join->strictness() == JoinStrictness::Semi ||
-                                                       table_join->strictness() == JoinStrictness::Anti);
-    if (!allowed_inner && !allowed_left)
-    {
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Strictness {} and kind {} is not supported by direct JOIN",
-            table_join->strictness(), table_join->kind());
-    }
-
-    /// This join looks rows up by the equality key only, so a mixed `ON` condition reaching here
-    /// would be dropped instead of applied.
-    if (table_join->getMixedJoinExpression())
-        throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
-
-    LOG_TRACE(log, "Using direct join");
-}
-
 DirectKeyValueJoin::DirectKeyValueJoin(
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     const Block & right_sample_block_,
     std::shared_ptr<const IKeyValueEntity> storage_,
     const Block & right_sample_block_with_storage_column_names_)
-    : DirectKeyValueJoin(table_join_, right_sample_block_, storage_)
+    : parameters(parameters_)
+    , storage(storage_)
+    , right_sample_block(right_sample_block_)
+    , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
+    , log(getLogger("DirectKeyValueJoin"))
 {
-    right_sample_block_with_storage_column_names = right_sample_block_with_storage_column_names_;
-}
+    const auto & join_spec = parameters->spec;
+    if (!join_spec)
+        throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "DirectKeyValueJoin has no join specification");
 
-bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
-{
-    throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Unreachable code reached");
-}
+    if (join_spec->clauses.size() != 1 || join_spec->clauses.front().keys.size() != 1)
+        throw DB::Exception(ErrorCodes::UNSUPPORTED_JOIN_KEYS, "Not supported by direct JOIN");
 
-void DirectKeyValueJoin::checkTypesOfKeys(const Block & block) const
-{
-    for (const auto & onexpr : table_join->getClauses())
-    {
-        JoinCommon::checkTypesOfKeys(block, onexpr.key_names_left, right_sample_block, onexpr.key_names_right);
-    }
+    left_key_position = join_spec->clauses.front().keys.front().left;
+
+    const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
+    const auto & right_key = right_sample_block.safeGetByPosition(join_spec->clauses.front().keys.front().right);
+    const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
+    const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
+    if (!left_type->equals(*right_type))
+        throw Exception(ErrorCodes::TYPE_MISMATCH,
+            "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
+            left_key.name, left_type->getName(), right_key.name, right_type->getName());
+
+    /// This join looks rows up by the equality key only, so a mixed `ON` condition reaching here
+    /// would be dropped instead of applied.
+    if (parameters->spec->mixed)
+        throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
+
+    /// The storage can reject the type of the key. A lookup of no keys finds this before the query has rows.
+    NullMap null_map;
+    IColumn::Offsets offsets;
+    storage->getByKeys(
+        {left_key.cloneEmpty()}, right_sample_block_with_storage_column_names.getNames(), null_map, offsets);
+
+    LOG_TRACE(log, "Using direct join");
 }
 
 static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)
@@ -150,26 +131,22 @@ static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColu
     null_map = std::move(filtered_null_map);
 }
 
-JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
+JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 {
-    const String & key_name = table_join->getOnlyClause().key_names_left[0];
-    const ColumnWithTypeAndName & key_col = block.getByName(key_name);
-    if (!key_col.column)
-        return {};
+    Block block = makeLeftBlock(std::move(chunk));
+    const ColumnWithTypeAndName & key_col = block.getByPosition(left_key_position);
 
-    Block original_right_block = originalRightBlock(right_sample_block, *table_join);
-    Block right_block_to_use = !right_sample_block_with_storage_column_names.empty() ? right_sample_block_with_storage_column_names : original_right_block;
-    const Names & attribute_names = right_block_to_use.getNames();
+    const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
-    bool is_all_join = table_join->strictness() == JoinStrictness::All;
-    bool is_semi_join = table_join->strictness() == JoinStrictness::Semi;
-    bool is_anti_join = table_join->strictness() == JoinStrictness::Anti;
+    bool is_all_join = parameters->spec->strictness == JoinStrictness::All;
+    bool is_semi_join = parameters->spec->strictness == JoinStrictness::Semi;
+    bool is_anti_join = parameters->spec->strictness == JoinStrictness::Anti;
 
     NullMap null_map;
     IColumn::Offsets offsets;
     Chunk joined_chunk = storage->getByKeys({key_col}, attribute_names, null_map, offsets);
 
-    if (table_join->collectAnalyzeStats())
+    if (parameters->collectAnalyzeStats())
     {
         /// One lookup per probed left row; a missed key contributes exactly one zero to `null_map`, so
         /// the number of matched left rows is `total - zeros`. Holds for both one-to-one stores (one
@@ -183,7 +160,8 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 
     /// Expected right block may differ from structure in storage, because of `join_use_nulls` or we just select not all joined attributes
     Block sample_storage_block = storage->getSampleBlock(attribute_names);
-    MutableColumns result_columns = convertBlockStructure(sample_storage_block, right_block_to_use, joined_chunk.mutateColumns(), null_map);
+    MutableColumns result_columns = convertBlockStructure(
+        sample_storage_block, right_sample_block_with_storage_column_names, joined_chunk.mutateColumns(), null_map);
 
     if (!offsets.empty())
     {
@@ -219,7 +197,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 
     size_t non_null_rows = countBytesInFilter(null_map);
     bool has_null_matches = non_null_rows < null_map.size();
-    bool need_filtering = (isInner(table_join->kind()) || (isLeft(table_join->kind()) && (is_semi_join || is_anti_join)));
+    bool need_filtering = (isInner(parameters->spec->kind) || (isLeft(parameters->spec->kind) && (is_semi_join || is_anti_join)));
     /// Filter non joined rows
     if (has_null_matches && need_filtering)
     {
@@ -229,7 +207,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
         block.setColumns(std::move(dst_columns));
     }
 
-    return IJoinResult::createFromBlock(std::move(block));
+    return IJoinResult::createFromChunk(Chunk(block.getColumns(), block.rows()));
 }
 
 StepAnalysisReport DirectKeyValueJoin::getAnalysisReport() const
