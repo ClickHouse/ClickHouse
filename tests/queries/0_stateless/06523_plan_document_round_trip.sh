@@ -89,14 +89,24 @@ $CLICKHOUSE_CLIENT -q "
 SETTINGS="--allow_experimental_query_plan_document=1 --allow_experimental_correlated_subqueries=1
     --enable_parallel_replicas=0 --automatic_parallel_replicas_mode=0
     --max_rows_to_group_by=0 --max_rows_in_distinct=0 --max_bytes_in_distinct=0"
-WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
-mkdir -p "$WORK_DIR"
+TEST_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+mkdir -p "$TEST_DIR"
 
 # Runs the statements of the standard input, one in each line. The statement that fails is in the message of the client.
+# Four clients share the statements, because in a slow build they take minutes one after another.
 function run()
 {
-    # shellcheck disable=SC2086
-    $CLICKHOUSE_CLIENT $SETTINGS "$@"
+    local dir
+    local part
+    dir=$(mktemp -d -p "$TEST_DIR")
+    cat > "$dir/statements"
+    split -n l/4 "$dir/statements" "$dir/part_"
+    for part in "$dir"/part_*; do
+        # shellcheck disable=SC2086
+        $CLICKHOUSE_CLIENT $SETTINGS "$@" < "$part" > "$part.result" &
+    done
+    wait
+    cat "$dir"/part_*.result
 }
 
 # The operators of each document with the properties that select how they work. A `project` node only names and computes
@@ -109,17 +119,19 @@ function operators()
 function round_trip()
 {
     local mode=$1
+    local WORK_DIR="$TEST_DIR/$mode"
     shift
     local query
     local document
-
-    for query in "${QUERIES[@]}"; do
-        echo "SELECT arrayStringConcat(groupArray(explain), '\n') FROM (EXPLAIN plan_document = 1 $query) FORMAT TSV;"
-    done | run "$@" > "$WORK_DIR/documents"
+    mkdir -p "$WORK_DIR"
 
     for query in "${QUERIES[@]}"; do
         echo "SELECT '= ' || \$query\$$query\$query\$ FORMAT TSVRaw; $query;"
     done | run "$@" > "$WORK_DIR/rows"
+
+    for query in "${QUERIES[@]}"; do
+        echo "SELECT arrayStringConcat(groupArray(explain), '\n') FROM (EXPLAIN plan_document = 1 $query) FORMAT TSV;"
+    done | run "$@" > "$WORK_DIR/documents"
 
     paste -d '\n' <(printf '%s\n' "${QUERIES[@]}") "$WORK_DIR/documents" | while IFS= read -r query && IFS= read -r document; do
         echo "SELECT '= ' || \$query\$$query\$query\$ FORMAT TSVRaw; RUN PLAN '$document';"
@@ -147,11 +159,17 @@ function round_trip()
     diff <(operators "$WORK_DIR/readable_documents") <(operators "$WORK_DIR/documents_of_documents") || true
 }
 
-round_trip "one node" --make_distributed_plan=0
+round_trip "one node" --make_distributed_plan=0 > "$TEST_DIR/one_node" &
+ONE_NODE_PID=$!
 # The tables are small. Without these costs and row counts the optimizer would keep most of the plans on one node.
 round_trip "four nodes" --make_distributed_plan=1 --enable_cascades_optimizer=1 --distributed_plan_execute_locally=1 \
     --param__internal_cascades_cluster_node_count=4 \
     --param__internal_cascades_cost_config='{"exchange_fixed_overhead":0,"row_cost":1,"task_start_overhead":0,"network_weight":0.001,"filter_column_read_weight":0}' \
-    --param__internal_join_table_stat_hints='{"orders":{"cardinality":100000000},"customers":{"cardinality":10000000},"prices":{"cardinality":10000000}}'
+    --param__internal_join_table_stat_hints='{"orders":{"cardinality":100000000},"customers":{"cardinality":10000000},"prices":{"cardinality":10000000}}' > "$TEST_DIR/four_nodes"
+wait "$ONE_NODE_PID"
+cat "$TEST_DIR/one_node" "$TEST_DIR/four_nodes"
 
-rm -r "$WORK_DIR"
+rm -r "$TEST_DIR"
+$CLICKHOUSE_CLIENT -q "
+    DROP VIEW order_totals; DROP TABLE orders; DROP TABLE customers; DROP TABLE prices; DROP TABLE names; DROP TABLE ids; DROP TABLE one_id;
+"

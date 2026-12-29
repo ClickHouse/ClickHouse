@@ -158,3 +158,5 @@ paste -d '\n' <(grep '^-- ' <<< "$DOCUMENTS") <(
         --distributed_plan_execute_locally 1 --param__internal_cascades_cluster_node_count 4 \
         --max_rows_to_group_by 0 --max_rows_in_distinct 0 --max_bytes_in_distinct 0 <<< "$DOCUMENTS" 2>&1 \
         | sed -n 's/^Code: .*DB::Exception: Received from [^ ]* DB::Exception: //p')
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE orders; DROP TABLE customers; DROP TABLE empty_orders"
