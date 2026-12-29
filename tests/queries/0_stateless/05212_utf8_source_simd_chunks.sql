@@ -81,3 +81,34 @@ CROSS JOIN
 FORMAT Null;
 
 SELECT 'OK';
+
+-- Requests below 8 code points are walked inline, longer ones out of line. Oracle: the same request with 8 ASCII
+-- code points of padding on the side the walk starts from, which takes the out-of-line walks checked above.
+-- Column offsets and lengths take the dynamic paths, constant ones the constant-offset paths.
+WITH
+    concat(repeat('a', 8), s) AS sl,
+    concat(s, repeat('a', 8)) AS sr
+SELECT throwIf(
+    substringUTF8(s, o, l) != if(o > 0, substringUTF8(sl, o + 8, l), substringUTF8(sr, o - 8, if(l < 0, l - 8, least(l, -o))))
+    OR substringUTF8(s, o) != if(o > 0, substringUTF8(sl, o + 8), substringUTF8(sr, o - 8, -o))
+    OR leftUTF8(s, l) != substringUTF8(sl, 9, l)
+    OR rightUTF8(s, l) != if(l >= 0, substringUTF8(sr, -(l + 8), l), substringUTF8(sl, 9 - l))
+    OR substringUTF8(s, 2, 5) != substringUTF8(sl, 10, 5)
+    OR substringUTF8(s, -5, 3) != substringUTF8(sr, -13, 3)
+    OR substringUTF8(s, -3, 5) != substringUTF8(sr, -11, 3)
+    OR substringUTF8(s, 3) != substringUTF8(sl, 11)
+    OR substringUTF8(s, -2) != substringUTF8(sr, -10, 2)
+    OR leftUTF8(s, 5) != substringUTF8(sl, 9, 5)
+    OR leftUTF8(s, -2) != substringUTF8(sl, 9, -2)
+    OR rightUTF8(s, 3) != substringUTF8(sr, -11, 3)
+    OR rightUTF8(s, -2) != substringUTF8(sl, 11)
+    , 'UTF-8 source short slice mismatch')
+FROM
+    (SELECT arrayJoin(['', 'a', 'hello 世界', 'привет', unhex('F09F9880F09F9880'), unhex('80'), concat('ab', unhex('80'), 'cd'),
+        unhex('C3'), concat('ab', unhex('C3')), concat(unhex('C3'), 'a'), concat('a', unhex('E4BD')),
+        concat(unhex('8080'), unhex('C3A9'))]) AS s) AS strings
+CROSS JOIN
+    (SELECT arrayJoin(arrayFilter(x -> x != 0, range(-9, 10))) AS o) AS offsets
+CROSS JOIN
+    (SELECT arrayJoin(range(-9, 10)) AS l) AS lengths
+FORMAT Null;
