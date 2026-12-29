@@ -5,6 +5,10 @@ title: 'External disks for storing data'
 doc_type: 'guide'
 ---
 
+<Note>
+  ClickHouse Cloud separates compute and storage and keeps data in object storage, so you don't configure disks or size storage upfront. See [ClickHouse Cloud architecture](/products/cloud/guides/cloud-compatibility#clickhouse-cloud-architecture), or [get started free](https://clickhouse.cloud/signUp?loc=docs-selfhost-pilot-storing-data).
+</Note>
+
 Data processed in ClickHouse is usually stored in the local file system of the 
 machine on which ClickHouse server is running. That requires large-capacity disks,
 which can be expensive. To avoid storing data locally, various storage options are supported:

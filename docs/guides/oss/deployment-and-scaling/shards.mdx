@@ -10,6 +10,10 @@ doc_type: 'guide'
 This topic doesn't apply to ClickHouse Cloud, where [Parallel Replicas](/products/cloud/features/infrastructure/parallel-replicas) function like multiple shards in traditional shared-nothing ClickHouse clusters, and object storage [replaces](https://clickhouse.com/blog/clickhouse-cloud-boosts-performance-with-sharedmergetree-and-lightweight-updates#shared-object-storage-for-data-availability) replicas, ensuring high availability and fault tolerance.
 </Note>
 
+<Note>
+  In ClickHouse Cloud you don't shard data manually or size a cluster upfront. See [ClickHouse Cloud architecture](/products/cloud/guides/cloud-compatibility#clickhouse-cloud-architecture), or [get started free](https://clickhouse.cloud/signUp?loc=docs-selfhost-pilot-shards).
+</Note>
+
 ## What are table shards in ClickHouse? {#what-are-table-shards-in-clickhouse}
 In traditional [shared-nothing](https://en.wikipedia.org/wiki/Shared-nothing_architecture) ClickHouse clusters, sharding is used when ① the data is too large for a single server or ② a single server is too slow for processing the data. The next figure illustrates case ①, where the [uk_price_paid_simple](/concepts/core-concepts/parts) table exceeds a single machine's capacity:
 
