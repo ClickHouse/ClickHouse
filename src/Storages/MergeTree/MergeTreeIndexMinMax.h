@@ -36,6 +36,7 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     /// Whether the index column is or contains a `Bool`, whose stored bytes need not be 0 or 1
     /// (see `widenBoolBounds`). The values are of `BoolBoundsKind`.
     std::vector<UInt8> bool_columns;
+    VectorWithMemoryTracking<UInt8> has_runtime_typed_type;
     FormatSettings format_settings;
     /// For the `Bool` columns: the bounds are read as the stored bytes.
     FormatSettings bool_format_settings;

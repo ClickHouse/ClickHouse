@@ -323,6 +323,7 @@ void MergeTreeIndexGranuleMinMax::initSerializations()
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
         bool_columns.push_back(getBoolBoundsKind(type));
+        has_runtime_typed_type.push_back(hasRuntimeTypedType(type));
     }
     datatypes = index_sample_block.getDataTypes();
     /// A `Bool` column can hold any byte (e.g. `INSERT ... SELECT toUInt8(2)`), so its bounds are read as the stored
@@ -414,6 +415,14 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
 
         widenBoolBounds(i, min_ref, max_ref);
 
+        /// The bounds of values whose type is known only at runtime may not cover the rows of the granule: `getExtremes`
+        /// orders such values by type name, or ignores them, and `Range` orders the resulting `Field`s by type tag.
+        if (has_runtime_typed_type[i])
+        {
+            min_ref = NEGATIVE_INFINITY;
+            max_ref = POSITIVE_INFINITY;
+        }
+
         if (update_in_place)
         {
             hyperrectangle[i].left_included = true;
@@ -465,7 +474,15 @@ void MergeTreeIndexGranuleMinMax::widenBoolBounds(size_t i, Field & min, Field &
 void MergeTreeIndexGranuleMinMax::adjustLikeDeserialized()
 {
     for (size_t i = 0; i < hyperrectangle.size(); ++i)
+    {
         widenBoolBounds(i, static_cast<Field &>(hyperrectangle[i].left), static_cast<Field &>(hyperrectangle[i].right));
+        /// See `deserializeBinary`.
+        if (has_runtime_typed_type[i])
+        {
+            static_cast<Field &>(hyperrectangle[i].left) = NEGATIVE_INFINITY;
+            static_cast<Field &>(hyperrectangle[i].right) = POSITIVE_INFINITY;
+        }
+    }
 }
 
 MergeTreeIndexAggregatorMinMax::MergeTreeIndexAggregatorMinMax(const String & index_name_, const Block & index_sample_block_)
@@ -717,6 +734,9 @@ ExpressionActionsPtr tryBuildMinMaxActions(
         /// seen as `true` by some functions (`b IN (true)`), so the bounds have to be widened as in
         /// `MergeTreeIndexGranuleMinMax::widenBoolBounds`. Leave such columns on the scalar path.
         if (getBoolBoundsKind(index_data_types[i]) != NO_BOOL_BOUNDS)
+            return nullptr;
+        /// `MergeTreeIndexGranuleMinMax::deserializeBinary` discards the bounds of such types, this path would use them.
+        if (hasRuntimeTypedType(index_data_types[i]))
             return nullptr;
         /// A `LowCardinality` input would make every comparison node return `LowCardinality(UInt8)`,
         /// and `can_be_true` is consumed as a plain `ColumnUInt8`. The bounds are read as full columns
