@@ -1264,7 +1264,7 @@ MergeTreeData::MergeTreeData(
                               (*settings)[MergeTreeSetting::check_sample_column_is_correct] && sanity_checks);
     }
 
-    checkColumnFilenamesForCollision(metadata_.getColumns(), *settings, sanity_checks);
+    checkColumnFilenamesForCollision(metadata_.getColumns(), *settings, sanity_checks, /*other_replicas_may_have_basic_parts=*/ false);
     checkTTLExpressions(metadata_, metadata_);
 
     /// UNIQUE KEY — sidecar lifecycle helper. Constructed unconditionally;
@@ -16143,7 +16143,8 @@ void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetada
         settings->applyChangesLeavingDiskUnresolved(changes);
     }
 
-    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error);
+    /// Other replicas apply a committed `ALTER` without this check and can hold `basic` parts this replica does not have.
+    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error, /*other_replicas_may_have_basic_parts=*/ supportsReplication());
 }
 
 namespace
@@ -16339,7 +16340,8 @@ std::optional<StreamFileNameCollisionMessage> findStreamFileNameCollisionMessage
 
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error, bool other_replicas_may_have_basic_parts) const
 {
     /// Physical columns, because that is what the writer renders stream names from.
     auto columns_list = columns.getAllPhysical();
@@ -16371,9 +16373,14 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
 
     /// A part keeps its naming scheme until it is merged, mutations included, so the schema applies to the parts of
     /// every scheme the active parts have. `tryLoadPartsToAttach` checks the schemes of the parts it attaches.
-    SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> naming_versions{settings[MergeTreeSetting::substream_naming_version]};
+    SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> local_part_naming_versions;
     for (const auto & part : getDataPartsVectorForInternalUsage())
-        naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
+        local_part_naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
+
+    SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> naming_versions = local_part_naming_versions;
+    naming_versions.insert(settings[MergeTreeSetting::substream_naming_version]);
+    if (other_replicas_may_have_basic_parts)
+        naming_versions.insert(MergeTreeSubstreamNamingVersion::BASIC);
 
     auto collision = findStreamFileNameCollisionMessage(columns_list, settings, naming_versions);
     if (!collision)
@@ -16382,9 +16389,10 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     String message = std::move(collision->message);
     if (collision->naming_version != settings[MergeTreeSetting::substream_naming_version])
         message += fmt::format(
-            ". The collision is in the naming scheme '{}' of existing parts (setting 'substream_naming_version'), which they keep "
+            ". The collision is in the naming scheme '{}' of {} (setting 'substream_naming_version'), which they keep "
             "until they are merged",
-            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision->naming_version));
+            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision->naming_version),
+            local_part_naming_versions.contains(collision->naming_version) ? "existing parts" : "parts other replicas may have");
 
     if (throw_on_error)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);

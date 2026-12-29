@@ -2325,7 +2325,8 @@ protected:
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
 
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+    void checkColumnFilenamesForCollision(
+        const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error, bool other_replicas_may_have_basic_parts) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
