@@ -1766,10 +1766,6 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
 
         if (dag)
         {
-            /// the filter can merge into the step, and then e.g. blockSize sees fewer rows
-            if (isSensitiveToEvaluationCount(*dag))
-                return false;
-
             NameSet inputs;
             for (const auto & name : names)
             {
@@ -1804,13 +1800,6 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
 template <typename Step>
 concept RollupOrCubeStep = std::same_as<Step, RollupStep> || std::same_as<Step, CubeStep>;
 
-/// true if no row with the default value in the column passes the filter
-static bool rejectsDefaultOf(const ColumnWithTypeAndName & column, const FilterStep & filter)
-{
-    return filterResultForNotMatchedRows(filter.getExpression(), filter.getFilterColumnName(), Block{column}, /*allow_unknown_function_arguments=*/ true)
-        == FilterResult::FALSE;
-}
-
 /// a subtotal row has the default value in each key that its level removes
 static Names keysWithRejectedSubtotals(const RollupOrCubeStep auto & step, const FilterStep & filter)
 {
@@ -1823,37 +1812,49 @@ static Names keysWithRejectedSubtotals(const RollupOrCubeStep auto & step, const
     auto has_rejected_subtotals = [&](const String & key)
     {
         const auto & column = output_header.getByName(key);
+
+        /// the key is not used in the filter
+        if (!read.contains(key))
+            return false;
+
         /// group_by_use_nulls changes the type of a key
-        if (!read.contains(key) || !column.type->equals(*input_header.getByName(key).type))
+        if (!column.type->equals(*input_header.getByName(key).type))
             return false;
 
         /// the aggregation turns a float -0 into 0, and a condition like 1 / k > 0 tells them apart
         if (anyInTypeTree(*column.type, [](const IDataType & type) { return isFloat(type); }))
             return false;
 
-        return rejectsDefaultOf(column, filter);
+        /// no row with the default value in the key passes the filter
+        return filterResultForNotMatchedRows(
+            filter.getExpression(), filter.getFilterColumnName(), Block{column}, /*allow_unknown_function_arguments=*/ true)
+            == FilterResult::FALSE;
     };
 
     return step.getParams().keys | std::views::filter(has_rejected_subtotals) | std::ranges::to<Names>();
 }
 
-/// and/or cannot throw, but canThrowIfKnown does not say it
-static bool isSafeOnOtherRows(const ActionsDAG::Node * node)
-{
-    const bool is_logical = node->type == ActionsDAG::ActionType::FUNCTION
-        && (node->function_base->getName() == "and" || node->function_base->getName() == "or");
-    return is_logical ? std::ranges::all_of(node->children, isSafeOnOtherRows) : canBeMovedToTheFrontOfAndChain(node);
-}
-
 /// a copy below the step changes the aggregates of the subtotals that the filter rejects
-static bool canThrowOnOtherSubtotals(const ActionsDAG & dag, const AggregateDescriptions & aggregates)
+static bool hasOutputUnsafeOnChangedAggregates(const ActionsDAG & dag, const AggregateDescriptions & aggregates)
 {
     auto is_aggregate = [&](const ActionsDAG::Node * node)
     {
-        return node->type == ActionsDAG::ActionType::INPUT && std::ranges::contains(aggregates, node->result_name, &AggregateDescription::column_name);
+        return node->type == ActionsDAG::ActionType::INPUT
+            && std::ranges::contains(aggregates, node->result_name, &AggregateDescription::column_name);
     };
 
-    return std::ranges::any_of(dag.getOutputs(), [&](const auto * output) { return anyReachableNode({output}, is_aggregate) && !isSafeOnOtherRows(output); });
+    /// and/or cannot throw, but canThrowIfKnown does not say it
+    auto is_safe_on_any_values = [](this const auto & self, const ActionsDAG::Node * node) -> bool
+    {
+        const bool is_logical = node->type == ActionsDAG::ActionType::FUNCTION
+            && (node->function_base->getName() == "and" || node->function_base->getName() == "or");
+        return is_logical ? std::ranges::all_of(node->children, self) : canBeMovedToTheFrontOfAndChain(node);
+    };
+
+    return std::ranges::any_of(dag.getOutputs(), [&](const auto * output)
+    {
+        return anyReachableNode({output}, is_aggregate) && !is_safe_on_any_values(output);
+    });
 }
 
 /// the optimizer visits a filter again, so take only the conditions without a copy
@@ -1907,7 +1908,7 @@ static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan
 
     const auto & filter = assert_cast<const FilterStep &>(*filter_node->step);
     /// the filter stays above the step, on fewer rows and on other subtotals
-    if (isSensitiveToEvaluationCount(filter.getExpression()) || canThrowOnOtherSubtotals(filter.getExpression(), step->getParams().aggregates))
+    if (isSensitiveToEvaluationCount(filter.getExpression()) || hasOutputUnsafeOnChangedAggregates(filter.getExpression(), step->getParams().aggregates))
         return 0;
 
     /// a copy can merge with the expression of a key and go below a step that removes rows
