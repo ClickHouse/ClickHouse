@@ -38,3 +38,5 @@ SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY toDateTime64(number / 4
 
 SELECT 'An offset that a Decimal column cannot hold is rejected';
 SELECT count() OVER (ORDER BY toDecimal32(number, 8) RANGE BETWEEN 30 PRECEDING AND CURRENT ROW) FROM numbers(3); -- { serverError ARGUMENT_OUT_OF_BOUND }
+
+DROP TABLE edges;
