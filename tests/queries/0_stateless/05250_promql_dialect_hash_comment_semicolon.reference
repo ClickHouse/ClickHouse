@@ -63,6 +63,7 @@ mixed comments skipped
 {}	4
 -- a same-line SQL test hint applies to the preceding PromQL statement
 hint applied
+CRLF hint applied
 -- malformed PromQL after a #comment is rejected
 malformed PromQL rejected
 -- a standard SQL # comment is unchanged

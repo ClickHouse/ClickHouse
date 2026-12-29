@@ -993,8 +993,8 @@ void ClientBase::adjustQueryEnd(
                 const char * comment_end = skipPromQLComment(pos, all_queries_end);
                 if (comment_end == pos)
                     break;
-                /// Never split a block comment across two statements.
-                if (!line_end && find_first_symbols<'\r', '\n'>(pos, comment_end) != comment_end)
+                /// Never split a block comment. A SQL line comment can include the CR of a CRLF terminator.
+                if (!line_end && *pos == '/' && find_first_symbols<'\r', '\n'>(pos, comment_end) != comment_end)
                     line_end = pos;
                 pos = comment_end;
             }
