@@ -1797,6 +1797,7 @@ void AggregatingTransform::work()
             /// Honor `params->final`: when this transform is the first stage of a two-level (e.g. distributed)
             /// aggregation, it must produce intermediate states instead of finalized values, otherwise the
             /// merging stage would receive plain columns where it expects aggregate function states.
+            auto & variants = *activeTable();
             for (auto & agg_chunk : params->aggregator.convertToChunks(variants, params->final))
             {
                 if (agg_chunk.chunk.getNumRows() > 0)
