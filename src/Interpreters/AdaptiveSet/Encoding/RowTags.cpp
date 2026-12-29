@@ -17,11 +17,10 @@ namespace
 /// column.
 constexpr size_t chunk_rows = 256;
 
-/// Returns a mix of the `size` bytes at `data` and of `size`: its first 16 bytes and, past 16 bytes, its last
-/// 16 bytes. No branch depends on the size. The caller guarantees that 16 bytes before `data` and 16 bytes
-/// after `data + size` can be read, as the padding of a `PaddedPODArray` allows: the windows of a short value
-/// reach past it, and the bytes outside the value are masked off or not selected. The loads are
-/// little-endian, so the masks keep the bytes of the value on every platform.
+/// Mixes the length with the first 16 bytes and, for longer values, the last 16 bytes. For a short
+/// value both windows start at `data`, so the loads never reach before the start of the column.
+/// The caller guarantees 16 readable bytes after `data + size`, as provided by `PaddedPODArray`.
+/// Little-endian loads let the same masks discard the excess bytes on every platform.
 ALWAYS_INLINE UInt64 mixBytes(const UInt8 * data, size_t size)
 {
     const auto load = [](const UInt8 * address) { return unalignedLoadLittleEndian<UInt64>(address); };
@@ -29,7 +28,8 @@ ALWAYS_INLINE UInt64 mixBytes(const UInt8 * data, size_t size)
     const UInt64 low_mask = head >= 8 ? ~UInt64(0) : (UInt64(1) << (8 * head)) - 1;
     const UInt64 high_mask = head <= 8 ? 0 : (head == 16 ? ~UInt64(0) : (UInt64(1) << (8 * (head - 8))) - 1);
     const UInt64 first = wyhash_detail::mix((load(data) & low_mask) ^ wyhash_detail::secret[0], (load(data + 8) & high_mask) ^ wyhash_detail::secret[1]);
-    const UInt64 last = wyhash_detail::mix(load(data + size - 16) ^ wyhash_detail::secret[2], load(data + size - 8) ^ size);
+    const UInt8 * tail = data + (size - head);
+    const UInt64 last = wyhash_detail::mix(load(tail) ^ wyhash_detail::secret[2], load(tail + 8) ^ size);
     return first ^ (size > 16 ? last : size);
 }
 
