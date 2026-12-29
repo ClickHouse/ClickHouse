@@ -38,7 +38,9 @@ $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table', 'payload
 
 # `joinGet` through an `Alias` needs the same access as a read through it: on the alias and on the `Join` table.
 $CLICKHOUSE_CLIENT -m -q "
+DROP TABLE IF EXISTS join_table_alias_outer;
 DROP TABLE IF EXISTS join_table_alias;
+CREATE TABLE join_table_alias_outer ENGINE = Alias('join_table_alias');
 CREATE TABLE join_table_alias ENGINE = Alias('join_table');
 REVOKE ALL ON *.* FROM $user;
 GRANT SELECT ON $db.join_table_alias TO $user;
@@ -63,6 +65,13 @@ done
 $CLICKHOUSE_CLIENT -m -q "REVOKE SELECT(id) ON $db.join_table_alias FROM $user;"
 $CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias', 'payload', 1); -- { serverError ACCESS_DENIED }"
 
+# In a chain, the alias in the middle needs it as well. `SHOW TABLES` lets the lookup pass, so that the `SELECT` check decides.
+$CLICKHOUSE_CLIENT -m -q "GRANT SELECT ON $db.join_table_alias TO $user; GRANT SELECT ON $db.join_table_alias_outer TO $user;"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias_outer', 'secret', 1)"
+$CLICKHOUSE_CLIENT -m -q "REVOKE SELECT ON $db.join_table_alias FROM $user; GRANT SHOW TABLES ON $db.join_table_alias TO $user;"
+$CLICKHOUSE_CLIENT --user $user -m -q "SELECT joinGet('$db.join_table_alias_outer', 'secret', 1); -- { serverError ACCESS_DENIED }"
+
+$CLICKHOUSE_CLIENT -m -q "DROP TABLE join_table_alias_outer"
 $CLICKHOUSE_CLIENT -m -q "DROP TABLE join_table_alias"
 
 $CLICKHOUSE_CLIENT -m -q "DROP USER $user"

@@ -20,6 +20,12 @@ SELECT 'identifier or null', joinGetOrNull(t_join_alias, 'v', toUInt64(1)), join
 SELECT 'qualified identifier', joinGet({CLICKHOUSE_DATABASE:Identifier}.t_join_alias, 'v', toUInt64(1));
 SELECT 'keys from a table', number, joinGet(t_join_alias, 'v', number), joinGetOrNull('t_join_alias', 'v', number) FROM numbers(3) ORDER BY number;
 
+-- The tables of an `Overlay` database are aliases as well.
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Overlay({CLICKHOUSE_DATABASE:String});
+SELECT 'overlay', joinGet({CLICKHOUSE_DATABASE_1:String} || '.t_join', 'v', toUInt64(1)), joinGetOrNull({CLICKHOUSE_DATABASE_1:Identifier}.t_join, 'v', toUInt64(3));
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
 -- A chain of aliases. The outer one is created first, because an `Alias` of an existing `Alias` is refused.
 DROP TABLE t_join_alias;
 CREATE TABLE t_join_alias_outer ENGINE = Alias('t_join_alias');
