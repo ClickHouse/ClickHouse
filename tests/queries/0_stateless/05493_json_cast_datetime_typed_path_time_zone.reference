@@ -26,6 +26,11 @@ SELECT toUnixTimestamp(j.d), j.s FROM (SELECT CAST(tuple(toDateTime('2026-01-01 
 1767225600	2026-01-01 00:00:00
 SELECT toUnixTimestamp(j.d), j.s FROM (SELECT CAST(tuple(toDateTime('2026-01-01 00:00:00', 'UTC'), toDateTime('2026-01-01 00:00:00', 'Asia/Tokyo'))::Tuple(d DateTime('UTC'), s DateTime('Asia/Tokyo')), 'JSON(d DateTime64(3, ''UTC''), s String)') AS j) SETTINGS date_time_output_format = 'iso', date_time_input_format = 'best_effort';
 1767225600	2026-01-01 00:00:00
+-- A DateTime drops the fraction of a DateTime64 with every date_time_input_format, and a String keeps it. The object at a String path makes the first cast leave the optimized conversion.
+SELECT toUnixTimestamp(j.d), j.s FROM (SELECT CAST('{"d":"2026-01-01 00:00:00.123","s":{"b":1}}'::JSON(d DateTime64(3, 'UTC')), 'JSON(d DateTime(''Asia/Tokyo''), s String)') AS j) SETTINGS date_time_output_format = 'unix_timestamp', date_time_input_format = 'basic';
+1767225600	{"b":1}
+SELECT toUnixTimestamp(j.d), toUnixTimestamp(j.a[1]), j.s FROM (SELECT accurateCastOrNull('{"d":"2026-01-01 00:00:00.123","a":["2026-01-01 00:00:00.123"],"s":"2026-01-01 00:00:00.123"}'::JSON(d Nullable(DateTime64(3, 'UTC')), a Array(DateTime64(3, 'UTC')), s DateTime64(3, 'UTC')), 'JSON(d DateTime(''Asia/Tokyo''), a Array(DateTime(''Asia/Tokyo'')), s String)') AS j) SETTINGS date_time_output_format = 'unix_timestamp', date_time_input_format = 'basic';
+1767225600	1767225600	2026-01-01 00:00:00.123
 -- Also inside Array, Tuple, Map, Nested and JSON typed paths.
 SELECT toUnixTimestamp(j.a[1]), toUnixTimestamp(tupleElement(j.t, 'd')), toUnixTimestamp(j.m['k']), toUnixTimestamp(j.n[1].d), toUnixTimestamp(j.o[1].d)
 FROM (SELECT CAST('{"a":["2026-01-01 00:00:00"],"t":{"d":"2026-01-01 00:00:00"},"m":{"k":"2026-01-01 00:00:00"},"n":[{"d":"2026-01-01 00:00:00"}],"o":[{"d":"2026-01-01 00:00:00"}]}'::JSON(a Array(DateTime('UTC')), t Tuple(d DateTime('UTC')), m Map(String, DateTime('UTC')), n Nested(d DateTime('UTC')), o Array(JSON(d DateTime('UTC')))),

@@ -2,13 +2,16 @@
 #include <DataTypes/transformTypesRecursively.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/NaNUtils.h>
+#include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <Common/re2.h>
 #include <DataTypes/NullableUtils.h>
+#include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/Serializations/SerializationWrapper.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/JSONExtractTree.h>
@@ -3514,6 +3517,28 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_types);
 }
 
+/// Writes a `DateTime64` in whole seconds: a `DateTime` does not read a fraction with `date_time_input_format = 'basic'`.
+class SerializationDateTime64InSeconds final : public SerializationWrapper
+{
+public:
+    explicit SerializationDateTime64InSeconds(const SerializationPtr & nested_)
+        : SerializationWrapper(nested_)
+    {
+        SipHash hash;
+        hash.update("DateTime64InSeconds");
+        hash.update(nested_->getHash());
+        cached_hash = hash.get128();
+    }
+
+    void serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override
+    {
+        WriteBufferFromOwnString buf;
+        nested_serialization->serializeText(column, row_num, buf, settings);
+        const std::string_view text = buf.stringView();
+        writeJSONString(text.substr(0, text.find('.')), ostr, settings);
+    }
+};
+
 /// The text of a `DateTime` has no time zone, so a cast between two JSON types writes and parses the `DateTime`s that pair up
 /// in UTC: returns both types with them in UTC, which does not change their columns.
 /// A typed path overlapping another typed path is kept, because an object at either one can be written or read whole.
@@ -3530,6 +3555,9 @@ std::pair<DataTypePtr, DataTypePtr> withPairedDateTimesInUTC(const DataTypeObjec
             else
                 leaf = make_intrusive<DataTypeDateTime>("UTC");
         }
+        if (isDateTime64(leaves[0]) && isDateTime(leaves[1]))
+            leaves[0]->setCustomization(std::make_unique<DataTypeCustomDesc>(
+                nullptr, std::make_shared<SerializationDateTime64InSeconds>(leaves[0]->getDefaultSerialization())));
     };
     auto nested_json = [](DataTypes & types, TypeIndexesSet & type_indexes)
     {
