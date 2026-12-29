@@ -181,7 +181,7 @@ class CompiledSortDescriptionFunctionHolder final : public CompiledExpressionCac
 public:
     explicit CompiledSortDescriptionFunctionHolder(CompiledSortDescriptionFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
-        , compiled_sort_description_function(compiled_function_)
+        , compiled_sort_description_function(std::move(compiled_function_))
         , jit_owner(std::move(jit_owner_))
     {}
 
@@ -550,9 +550,10 @@ void deserializeSortDescription(
 {
     size_t size = 0;
     readVarUInt(size, in);
-    sort_description.resize(size);
-    for (auto & desc : sort_description)
+    sort_description.clear();
+    for (size_t i = 0; i < size; ++i)
     {
+        auto & desc = sort_description.emplace_back();
         readStringBinary(desc.column_name, in);
         UInt8 flags = 0;
         readIntBinary(flags, in);

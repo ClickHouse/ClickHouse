@@ -7,29 +7,67 @@
 namespace DB
 {
 
-AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(AdaptiveTopKCountBins && counts)
+AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerBins(AdaptiveTopKBins && bins)
 {
-    ProducerBins producer{.counts = std::move(counts)};
-    for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+    ProducerBins producer{.bins = std::move(bins)};
+    const auto maxima = [&](const auto * values, size_t bins_per_bucket)
     {
-        const UInt16 * bucket_bins = producer.counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
-        producer.max_bin_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_count_bins_per_bucket);
-    }
+        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+        {
+            const auto * first = values + bucket * bins_per_bucket;
+            producer.max_per_bucket[bucket] = *std::max_element(first, first + bins_per_bucket);
+        }
+    };
+    if (producer.bins.extremes)
+        maxima(producer.bins.extremes.get(), adaptive_extreme_bins_per_bucket);
+    else if (producer.bins.sums)
+        maxima(producer.bins.sums.get(), adaptive_count_bins_per_bucket);
+    else
+        maxima(producer.bins.row_counts.get(), adaptive_count_bins_per_bucket);
     return producer;
 }
 
-void AdaptiveTopKPruning::orderBuckets()
+void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 {
+    chassert(producer_bins.size() + merge_counted_tables.size() == producers);
+
+    /// The bound of a positive-sum rank is a key, which the bucket's bound takes in the units of the values.
+    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], adaptiveSumMagnitudeOfKey(null_key_bound, bound_kind == Bound::SignedSum));
     iota(bucket_order.data(), bucket_order.size(), UInt8{0});
-    std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return count_bound_per_bucket[lhs] > count_bound_per_bucket[rhs]; });
+    std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return rank_bound_per_bucket[lhs] > rank_bound_per_bucket[rhs]; });
 }
 
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const
 {
     BucketBounds bounds{};
-    for (const auto & counts : producer_bins)
+    if (usesSumBins())
     {
-        const UInt16 * bins = counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
+        for (const auto & producer : producer_bins)
+        {
+            const UInt32 * sums = producer.sums.get() + bucket * adaptive_count_bins_per_bucket;
+            for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
+            {
+                if (sums[bin] == std::numeric_limits<UInt32>::max())
+                    bounds[bin] = std::numeric_limits<UInt64>::max();
+                else if (bounds[bin] != std::numeric_limits<UInt64>::max())
+                    addSaturating(bounds[bin], sums[bin]);
+            }
+        }
+        return bounds;
+    }
+    if (bound_kind == Bound::Maximum)
+    {
+        for (const auto & producer : producer_bins)
+        {
+            const UInt64 * extremes = producer.extremes.get() + bucket * adaptive_extreme_bins_per_bucket;
+            for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
+                bounds[bin] = std::max(bounds[bin], extremes[bin >> adaptive_extreme_bin_shift]);
+        }
+        return bounds;
+    }
+    for (const auto & producer : producer_bins)
+    {
+        const UInt16 * bins = producer.row_counts.get() + bucket * adaptive_count_bins_per_bucket;
         for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
         {
             if (bins[bin] == std::numeric_limits<UInt16>::max())
@@ -41,19 +79,28 @@ AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bu
     return bounds;
 }
 
-AdaptiveTopKPruning::UnitSelection
-AdaptiveTopKPruning::selectUnit(const BucketBounds & bounds, size_t unit, size_t units, UInt64 threshold, AliveBins & alive) const
+AdaptiveTopKPruning::BinSelection AdaptiveTopKPruning::selectBins(
+    const BucketBounds & bounds,
+    const AdaptivePartitionLayout & layout,
+    size_t first_partition,
+    size_t end_partition,
+    UInt64 threshold,
+    AliveBins & alive)
 {
-    const size_t bins_per_unit = adaptive_count_bins_per_bucket / units;
+    chassert(first_partition < end_partition && layout.bucketOf(first_partition) == layout.bucketOf(end_partition - 1));
+    chassert(adaptive_count_bins_per_bucket % layout.partitionsPerBucket() == 0);
+    const size_t bins_per_partition = adaptive_count_bins_per_bucket / layout.partitionsPerBucket();
+    const size_t first_bin = layout.subOf(first_partition) * bins_per_partition;
+    const size_t bin_count = (end_partition - first_partition) * bins_per_partition;
     size_t alive_count = 0;
-    for (size_t bin = unit * bins_per_unit; bin < (unit + 1) * bins_per_unit; ++bin)
+    for (size_t bin = first_bin; bin < first_bin + bin_count; ++bin)
     {
         alive[bin] = bounds[bin] >= threshold;
         alive_count += alive[bin];
     }
     if (!alive_count)
-        return UnitSelection::Skip;
-    return alive_count == bins_per_unit ? UnitSelection::KeepAll : UnitSelection::Filter;
+        return BinSelection::Skip;
+    return alive_count == bin_count ? BinSelection::KeepAll : BinSelection::Filter;
 }
 
 }
