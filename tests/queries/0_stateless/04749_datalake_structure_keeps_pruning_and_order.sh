@@ -266,6 +266,7 @@ SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}', 'Parquet', 'F_INT Null
 SELECT count(), sum(F_INT) FROM paimonLocal('${PAIMONP}_renamed', 'Parquet', 'F_INT Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
 SELECT count(), sum(F_INT), sum(f_int) FROM paimonLocal('${PAIMONP}', 'Parquet', 'F_INT Nullable(Int32), f_int Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
 SELECT count(), sum(F_INT), sum(f_int) FROM paimonLocal('${PAIMONP}_renamed', 'Parquet', 'F_INT Nullable(Int32), f_int Nullable(Int32)') SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
+DROP TABLE ice13, ice15, ice22, ice23, ice24, ice27, ice28, ice29, ice30, ice31;
 SQL
 
 # The manifest has identity partition values for the integer field `address.geo.code`, which the file of row 7 does not

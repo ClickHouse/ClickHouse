@@ -261,5 +261,6 @@ batch <<SQL
 SELECT toTypeName(c0), c0 FROM deltaLakeLocal('${DELTA}', 'Parquet', 'c0 Nullable(Int64)') ORDER BY c0;
 SELECT '-- control: deltaLake with an explicit schema reload still prefers the metadata schema';
 SELECT DISTINCT toTypeName(c1) FROM deltaLakeLocal('${DELTA}', 'Parquet', 'c1 String') SETTINGS delta_lake_reload_schema_for_consistency = 1;
+DROP TABLE ice, ice16, ice17, ice18, ice19, ice20, ice21, ice25, ice26, pt, t7, u7, t11, t12;
 SQL
 rm -rf "${PAIMON}" "${DELTA}" "${ICE}" "${ICE}7" "${ICE}11" "${ICE}12" "${ICE}16" "${ICE}17" "${ICE}18" "${ICE}20" "${ICE}21" "${ICE}25" "${ICE}26"
