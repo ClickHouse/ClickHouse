@@ -172,8 +172,7 @@ public:
             // `g + delta - 1` of the next sample of the other side, at most the bound of that side.
             // Samples from one side that are lesser (or greater) than all samples from the other side are
             // just copied unmodified.
-            // Two samples with the same value, one from each side, become one sample with the sums of `g` and
-            // `delta`, unless one of them is already over the bound of its side.
+            // Two samples with the same value, one from each side, are joined when both are within their bound.
             // If the merging instances have different `relativeError`, the resulting instance will carry
             // the largest one: `eps_ab = max(eps_a, eps_b)`.
             // The main invariant of the GK algorithm is kept:
@@ -186,7 +185,7 @@ public:
             backup_sampled.reserve_exact(sampled.size() + other.sampled.size());
             double merged_relative_error = std::max(relative_error, other.relative_error);
             size_t merged_count = count + other.count;
-            /// The largest `g + delta` that a sample of each side may have.
+            /// The bound of `g + delta` for the samples of each side.
             const Int64 max_self_gap = static_cast<Int64>(std::floor(2 * relative_error * static_cast<double>(count)));
             const Int64 max_other_gap = static_cast<Int64>(std::floor(2 * other.relative_error * static_cast<double>(other.count)));
             auto added_delta = [](const Stats & next, Int64 max_gap) { return std::clamp<Int64>(next.g + next.delta - 1, 0, max_gap); };
