@@ -32,15 +32,15 @@ while IFS= read -r _; do
 done
 SCRIPT
 
-# Writes two results without being asked, each after its number of rows, the second one after the first was read.
+# Writes the number of its start again and again without being asked. A table reads the number of rows before each result.
 cat > "${WORK_DIR}/stream.sh" <<'SCRIPT'
 #!/usr/bin/env bash
-state="$(dirname "$0")/no_input"
-printf '1\n1\n'
-until [[ -e "${state}.read" ]]; do sleep 0.01; done
-printf '1\n2\n'
-touch "${state}.written"
-read -r _
+starts="$(dirname "$0")/$1.starts"
+echo >> "${starts}"
+number=$(($(wc -l < "${starts}")))
+rows=""
+[[ "$1" == no_input ]] && rows=$'1\n'
+while printf '%s%s\n' "${rows}" "${number}"; do :; done
 SCRIPT
 
 cat > "${WORK_DIR}/sync.sh" <<'SCRIPT'
@@ -83,8 +83,26 @@ SELECT '${name}', 'call 3', ${name}(3);
 done
 
 $CLICKHOUSE_LOCAL --config-file="${WORK_DIR}/config.xml" --query "
-CREATE TABLE no_input (x UInt64) ENGINE = ExecutablePool('stream.sh', 'TSV') SETTINGS pool_size = 1, command_read_timeout = 60000;
+CREATE TABLE no_input (x UInt64) ENGINE = ExecutablePool('stream.sh no_input', 'TSV') SETTINGS pool_size = 1, command_read_timeout = 60000;
 SELECT 'no_input', 'read 1', x FROM no_input;
-SELECT * FROM executable('sync.sh no_input', 'TSV', 'x UInt8', SETTINGS command_read_timeout = 60000);
 SELECT 'no_input', 'read 2', x FROM no_input;
+" < /dev/null
+
+cat > "${WORK_DIR}/no_arguments_function.xml" <<EOF
+<functions>
+    <function>
+        <type>executable_pool</type>
+        <name>no_arguments</name>
+        <return_type>UInt64</return_type>
+        <format>TabSeparated</format>
+        <command>stream.sh no_arguments</command>
+        <pool_size>1</pool_size>
+        <command_read_timeout>60000</command_read_timeout>
+    </function>
+</functions>
+EOF
+
+$CLICKHOUSE_LOCAL --config-file="${WORK_DIR}/config.xml" --query "
+SELECT 'no_arguments', 'call 1', no_arguments();
+SELECT 'no_arguments', 'call 2', no_arguments();
 " < /dev/null

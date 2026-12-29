@@ -198,7 +198,7 @@ static bool pollFd(int fd, size_t timeout_milliseconds, int events)
 }
 
 /// Whether the pipe still holds output of the previous request, which the next one would read as its own reply.
-/// Whitespace does not count: `JSONEachRow` does not read the line feed after the last row.
+/// Less than 64 bytes of whitespace do not count: `JSONEachRow` does not read the line feed after the last row.
 static bool hasUnreadOutput(int fd)
 {
     if (!pollFd(fd, 0, POLLIN))
@@ -971,7 +971,9 @@ Pipe ShellCommandSourceCoordinator::createPipe(
                 "Could not get process from pool, max command execution timeout exceeded {} seconds",
                 configuration.max_command_execution_time_seconds);
 
-        process = process_holder->buildCommand(/*has_input=*/ !input_pipes.empty());
+        /// The input pipe of a function without arguments has no columns, so its process gets no input either.
+        const bool has_input = !input_pipes.empty() && input_pipes.front().getHeader().columns() != 0;
+        process = process_holder->buildCommand(has_input);
 
         /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
         /// runs here so `clear_refs` and the utime/stime baseline cover only
