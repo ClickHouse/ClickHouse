@@ -134,7 +134,11 @@ public:
         const size_t old_size = keys.size();
         keys.resize(old_size + size());
         Key * out = keys.data() + old_size;
-        forEachValue([&](Key key) { *out++ = key; });
+        forEachValue([&](Key key)
+        {
+            *out = key;
+            ++out;
+        });
         chassert(out == keys.data() + keys.size());
     }
 

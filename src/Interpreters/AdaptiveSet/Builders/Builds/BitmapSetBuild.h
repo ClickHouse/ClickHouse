@@ -129,7 +129,9 @@ private:
             for (size_t i = 0; i < num_fingerprints; ++i)
             {
                 const Key fingerprint = unalignedLoad<Key>(data + i * sizeof(Key));
-                out[positions[sliceOf(fingerprint)]++] = fingerprint;
+                size_t & position = positions[sliceOf(fingerprint)];
+                out[position] = fingerprint;
+                ++position;
             }
         });
         releaseBucket(streams, bucket);

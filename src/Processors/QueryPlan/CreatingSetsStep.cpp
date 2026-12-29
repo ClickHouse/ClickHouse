@@ -207,7 +207,9 @@ void CreatingSetStep::buildAdaptiveSet(
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<AdaptiveCreatingSetsTransform>(header, getOutputHeader(), build_state, stream++);
+        auto transform = std::make_shared<AdaptiveCreatingSetsTransform>(header, getOutputHeader(), build_state, stream);
+        ++stream;
+        return transform;
     });
 
     /// The transform that completes the build adds the processors that build the form of the keys only when

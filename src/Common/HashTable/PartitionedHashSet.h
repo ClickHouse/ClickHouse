@@ -272,7 +272,10 @@ public:
         keys.resize(old_size + total_size + 1);
         Key * end = keys.data() + old_size;
         if (has_zero_key)
-            *end++ = Key{};
+        {
+            *end = Key{};
+            ++end;
+        }
         const Key smallest_key = min_key;
         for (const BucketCells & bucket : buckets)
         {
@@ -633,7 +636,8 @@ private:
                 const size_t index = regionOf(key, all_regions) - first;
                 if (chunk_ends[index] == chunk_limits[index]) [[unlikely]]
                     growRegionKeys(region_keys[index], chunk_ends[index], chunk_limits[index]);
-                *chunk_ends[index]++ = key;
+                *chunk_ends[index] = key;
+                ++chunk_ends[index];
             }
         });
         for (size_t i = 0; i < num_regions; ++i)

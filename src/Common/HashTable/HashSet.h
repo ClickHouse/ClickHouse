@@ -172,7 +172,10 @@ public:
         keys.resize(old_size + this->size() + 1);
         Key * end = keys.data() + old_size;
         if (this->hasZero())
-            *end++ = this->zeroValue()->getKey();
+        {
+            *end = this->zeroValue()->getKey();
+            ++end;
+        }
         const Cell * cells = this->buf;
         const size_t num_cells = this->grower.bufSize();
         for (size_t i = 0; i < num_cells; ++i)

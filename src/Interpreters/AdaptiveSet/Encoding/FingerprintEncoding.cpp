@@ -217,9 +217,16 @@ void copyAnswersOfRepeats(const UInt8 * skip, size_t begin, std::span<UInt8> fou
 void scatterKeptAnswers(const UInt8 * skip, size_t begin, const UInt8 * kept_found, std::span<UInt8> found_block)
 {
     chassert(!skip[begin]);
-    size_t kept = 0;
     for (size_t i = 0; i < found_block.size(); ++i)
-        found_block[i] = skip[begin + i] ? found_block[i - 1] : kept_found[kept++];
+    {
+        if (skip[begin + i])
+            found_block[i] = found_block[i - 1];
+        else
+        {
+            found_block[i] = *kept_found;
+            ++kept_found;
+        }
+    }
 }
 
 /// The numbers of the rows of a block that `computeStringFingerprintsOrTags` lists, by their kind.

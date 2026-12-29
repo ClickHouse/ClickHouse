@@ -88,7 +88,8 @@ public:
         UInt64 & word = words[bit / 64];
         sample_repeats += (word & mask) != 0;
         word |= mask;
-        return ++sample_keys == sample_keys_to_judge && judgeSample();
+        ++sample_keys;
+        return sample_keys == sample_keys_to_judge && judgeSample();
     }
 
     /// The exact number of distinct keys in the set.

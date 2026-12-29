@@ -87,7 +87,8 @@ public:
     /// keys at the same time only of different buckets (see the class comment).
     ALWAYS_INLINE void add(Batch & batch, UInt64 hash)
     {
-        batch.hashes[batch.size++] = hash;
+        batch.hashes[batch.size] = hash;
+        ++batch.size;
         if (batch.size == batch_size) [[unlikely]]
             flush(batch);
     }

@@ -52,8 +52,6 @@
 #include <base/sort.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
-#include <algorithm>
-
 
 namespace ProfileEvents
 {
