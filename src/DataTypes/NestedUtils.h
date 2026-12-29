@@ -114,8 +114,7 @@ namespace Nested
     /// Extract all column names that are nested for specifying table.
     Names getAllNestedColumnsForTable(const Block & block, const std::string & table_name);
 
-    /// The members of the flattened Nested structure `group`, in table order: the columns `group.<rest>` of an `Array` type that
-    /// is not `Nested`, at any position and of any default kind. Empty if `group` is a column itself.
+    /// The columns `group.<rest>` of an `Array` type that is not `Nested`, at any position. Empty if `group` is a column itself.
     /// With `share_nested_offsets = 0` such columns are independent: the caller checks that.
     Names getNestedGroupMembers(const ColumnsDescription & columns, const String & group);
 

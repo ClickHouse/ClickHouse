@@ -7697,7 +7697,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
 
-    /// `columns_to_sum` can name a flattened Nested structure, so a command made from it is checked by the name in the query too.
+    /// `columns_to_sum` can name a flattened Nested structure.
     auto check_columns_to_sum = [&](const AlterCommand & command)
     {
         const auto & columns_to_sum = merging_params.columns_to_sum;

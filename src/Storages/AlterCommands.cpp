@@ -2343,7 +2343,6 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     auto columns = metadata->columns;
 
-    /// Skips what cannot be applied: `validate` reports it.
     const auto apply_to_columns = [&](const AlterCommand & command)
     {
         if (command.type == AlterCommand::ADD_COLUMN)
@@ -2389,7 +2388,7 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
             auto & member_command = expanded.emplace_back(command);
             set_column(member_command, member);
             member_command.nested_group = group;
-            /// The member exists here. `prepare` would ignore a member that a previous command of this ALTER adds.
+            /// `prepare` would ignore a member that a previous command of this ALTER adds.
             member_command.if_exists = false;
             apply_to_columns(member_command);
         }
@@ -2974,10 +2973,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             {
                 /// A replayed entry may have been committed by a server that did not check the members of the group.
                 const bool is_replayed_group = command.nested_group && is_secondary_replay;
-                /// The members of a group are dropped together, so they are checked together and may depend on each other.
                 const bool is_checked_with_previous = command.nested_group && i > 0 && (*this)[i - 1].nested_group == command.nested_group;
-                /// CLEAR column is Ok even if there are dependencies.
-                if (!command.clear && !is_replayed_group && !is_checked_with_previous)
+                if (!command.clear && !is_replayed_group && !is_checked_with_previous) /// CLEAR column is Ok even if there are dependencies.
                 {
                     const NameSet dropped = command.nested_group ? command.nested_group->members : NameSet{command.column_name};
                     /// Check if we are going to DROP a column that some other columns depend on.

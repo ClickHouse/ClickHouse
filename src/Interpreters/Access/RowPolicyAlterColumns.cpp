@@ -83,7 +83,6 @@ Names createdColumns(const AlterCommands & commands)
     Names created;
     for (const auto & command : commands)
     {
-        /// a later command can remove what an earlier one created
         if (removesColumn(command))
         {
             /// next to a column that was there before, `p.q` is a column of its own and stays
