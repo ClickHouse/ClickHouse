@@ -3,6 +3,7 @@
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
 #include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
+#include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/HashTable/PartitionedHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -47,6 +48,8 @@ struct FormPlan
     {
         /// A partitioned hash table (`PartitionedHashSet`), which `narrow` and `layout` describe. It holds any
         /// fingerprints, so it takes every key that the bitmap does not:
+        /// - one `String`, or keys with a `String` or of more than 32 bytes, whose fingerprints are hashes
+        ///   that span all values;
         /// - fixed-size keys of more than 8 bytes, such as a `UUID` or a tuple of two `UInt64` (see
         ///   `tracks_bounds`);
         /// - sparse fixed-size keys of up to 8 bytes, with fewer than one key in 64 values of their range,
@@ -125,8 +128,18 @@ FormPlan planForm(const FingerprintStats<Key> & stats)
         using Table = PartitionedHashSet<Key, Cell, Hashes>;
         plan.layout = Table::chooseLayout(stats.estimated_distinct, route_bucket_bits);
         plan.build_bytes = Table::estimateBuildBytes(plan.layout);
-        plan.hash_filter = HashFilter::choose(stats.estimated_distinct, plan.layout.numCells(), plan.layout.bucket_bits);
-        plan.build_bytes += plan.hash_filter.bytes();
+
+        /// Keys with tags also take the filter of their tags and the notes of its fill (see
+        /// `TagFilter::estimateBuildBytes`). When some keys have no tag, the table takes a filter of their
+        /// hashes, which the threads fill with the buckets. Strings take both filters, because the short ones
+        /// have no tag.
+        if constexpr (Hashes::has_tags)
+            plan.build_bytes += TagFilter::estimateBuildBytes(plan.layout.numCells(), stats.estimated_distinct);
+        if constexpr (Hashes::has_untagged_keys)
+        {
+            plan.hash_filter = HashFilter::choose(stats.estimated_distinct, plan.layout.numCells(), plan.layout.bucket_bits);
+            plan.build_bytes += plan.hash_filter.bytes();
+        }
     });
     return plan;
 }

@@ -25,21 +25,34 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --config-file "${LOCAL_DIR}/query-log.
     2> "${LOCAL_DIR}/log" <<'SQL'
 SET max_bytes_before_external_set = 1;
 
--- Both `IN` and `NOT IN` look up numbers in a set on disk.
+-- Routed keys of each encoding go to disk, and the lookups read them there: numbers, probed by `NULL` and other
+-- values with `IN` and `NOT IN`, strings of up to 15 bytes and longer, and keys of a number and a string.
 WITH keys AS (SELECT number * 3 FROM numbers(300000))
 SELECT 'numbers', countIf(x IN keys), countIf(x NOT IN keys) FROM (SELECT if(number % 10 = 0, NULL, number) AS x FROM numbers(1000000))
 SETTINGS log_comment = 'numbers';
+SELECT 'strings', count() FROM numbers(300000)
+WHERE if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number)))
+    IN (SELECT if(number % 2 = 0, toString(number * 3), concat('a_long_common_prefix_', toString(number * 3))) FROM numbers(100000))
+SETTINGS log_comment = 'strings';
+SELECT 'row hashes', count() FROM numbers(300000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(100000))
+SETTINGS log_comment = 'row hashes';
 
 -- The streams buffer 20 MB of fingerprints, within the threshold of 64 MiB, but their hash table would take more
 -- than 64 MiB, so the fingerprints go to disk before the table is built.
 SELECT 'form over the threshold', count() FROM numbers(1000000) WHERE intHash64(number) IN (SELECT intHash64(number * 3) FROM numbers(2500000))
 SETTINGS max_bytes_before_external_set = 67108864, log_comment = 'form over the threshold';
 
--- On the first probe a small set writes its table, bitmap or flags for the short keys to disk.
+-- A small set goes to disk when it is first probed, so each of its forms gives its keys to the disk: a table of
+-- numbers, a bitmap, a table of strings, and the tables of keys of 1 and 2 bytes. The later chunks of probes read the
+-- disk.
 SELECT 'small table', count() FROM numbers(100000) WHERE number IN (SELECT number * 1003 FROM numbers(1000))
 SETTINGS max_block_size = 10000, log_comment = 'small table';
 SELECT 'small bitmap', count() FROM numbers(100000) WHERE number IN (SELECT 1000 + number * 3 FROM numbers(1000))
 SETTINGS max_block_size = 10000, log_comment = 'small bitmap';
+SELECT 'small strings', count() FROM numbers(100000)
+WHERE if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number)))
+    IN (SELECT if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number))) FROM numbers(1000))
+SETTINGS max_block_size = 10000, log_comment = 'small strings';
 SELECT 'keys of 1 byte', count() FROM numbers(100000) WHERE toUInt8(number) IN (SELECT toUInt8(number * 3) FROM numbers(1000))
 SETTINGS max_block_size = 10000, log_comment = 'keys of 1 byte';
 SELECT 'keys of 2 bytes', count() FROM numbers(100000) WHERE toInt16(number) IN (SELECT toInt16(number * 3 - 1000) FROM numbers(1000))

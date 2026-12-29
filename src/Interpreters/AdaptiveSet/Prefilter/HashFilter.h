@@ -106,9 +106,10 @@ public:
         batch.size = 0;
     }
 
-    /// Lists the rows whose hash passes the filter and returns their number.
-    template <typename HashOf>
-    size_t listPassed(size_t count, HashOf && hash_of, UInt32 * rows) const
+    /// Lists in `rows` the keys `0 .. count - 1` that `always_passes(i)` passes or that the filter may hold
+    /// by their hashes `hash_of(i)`, and returns their number.
+    template <typename HashOf, typename AlwaysPasses>
+    size_t listPassed(size_t count, HashOf && hash_of, AlwaysPasses && always_passes, UInt32 * rows) const
     {
         size_t num_passed = 0;
 
@@ -118,7 +119,7 @@ public:
             for (size_t i = 0; i < count; ++i)
             {
                 rows[num_passed] = static_cast<UInt32>(i);
-                num_passed += bit_filter->passes(hash_of(i));
+                num_passed += always_passes(i) || bit_filter->passes(hash_of(i));
             }
             return num_passed;
         }
@@ -136,7 +137,7 @@ public:
             for (size_t i = begin; i < end; ++i)
             {
                 rows[num_passed] = static_cast<UInt32>(i);
-                num_passed += passed[i - begin];
+                num_passed += always_passes(i) || passed[i - begin];
             }
         }
         return num_passed;

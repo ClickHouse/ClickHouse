@@ -276,7 +276,7 @@ size_t Set::spillAfterBuild(std::string_view reason, bool requested) const
         if (adaptive_set)
         {
             const auto builder = createDiskSetBuilderWithLimits(
-                adaptive_set->getKeyBytes(), /*fixed_size_keys=*/true, SizeLimits{}, requested);
+                adaptive_set->getKeyBytes(), adaptive_set->hasFixedSizeKeys(), SizeLimits{}, requested);
             new_adaptive_set = adaptive_set->spill(*builder, spill_settings.max_block_size);
         }
         else
