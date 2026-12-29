@@ -274,7 +274,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     /// Test-only: an S3 authentication error, as with an expired or rotated credential.
     fiu_do_on(FailPoints::check_data_part_s3_access_denied,
     {
-        throw S3Exception(Aws::S3::S3Errors::ACCESS_DENIED, "Injected S3 access denied error into checkDataPart");
+        throw S3Exception(S3::ErrorType::ACCESS_DENIED, "Injected S3 access denied error into checkDataPart");
     });
 #endif
 
