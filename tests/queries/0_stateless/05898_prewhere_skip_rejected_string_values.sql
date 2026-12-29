@@ -11,6 +11,7 @@ SET use_columns_cache = 0, use_query_condition_cache = 0, use_uncompressed_cache
 DROP TABLE IF EXISTS t_size;
 DROP TABLE IF EXISTS t_single;
 DROP TABLE IF EXISTS t_sparse;
+DROP TABLE IF EXISTS t_zstd;
 
 CREATE TABLE t_size (id UInt64, n UInt32, flag UInt8, short String, s String CODEC(LZ4), z String CODEC(ZSTD(1)), ns Nullable(String), arr Array(String))
 ENGINE = MergeTree ORDER BY tuple()
@@ -97,6 +98,18 @@ SELECT 'short rejected values';
 SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_size PREWHERE id = 3 * 8192 + 1000;
 SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_single PREWHERE id = 3 * 8192 + 1000;
 
+SELECT 'ZSTD blocks decompressed partially';
+-- A granule takes about 600 KB and a compressed block 1 MiB, so the skipped values end in a block whose beginning the previous
+-- granule has decompressed, or in the next block.
+CREATE TABLE t_zstd (id UInt64, z String CODEC(ZSTD(1)))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, index_granularity = 2048, index_granularity_bytes = '10Mi', serialization_info_version = 'with_types',
+    string_serialization_version = 'with_size_stream', ratio_of_defaults_for_sparse_serialization = 1,
+    min_compress_block_size = 1048576, max_compress_block_size = 1048576, min_columns_to_activate_adaptive_write_buffer = 0, auto_statistics_types = '';
+INSERT INTO t_zstd SELECT number, concat(toString(number), ':', repeat(hex(cityHash64(number)), 18)) FROM numbers(16 * 2048);
+OPTIMIZE TABLE t_zstd FINAL;
+SELECT id, z = concat(toString(id), ':', repeat(hex(cityHash64(id)), 18)) FROM t_zstd PREWHERE id % 2048 = (intDiv(id, 2048) * 777 + 10) % 2048 ORDER BY id;
+
 -- The skipped values are counted as read, but are not decompressed (q3 has no rejected head).
 SYSTEM FLUSH LOGS query_log;
 SELECT splitByChar('_', log_comment)[2] AS query,
@@ -117,3 +130,4 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND typ
 DROP TABLE t_size;
 DROP TABLE t_single;
 DROP TABLE t_sparse;
+DROP TABLE t_zstd;
