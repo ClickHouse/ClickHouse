@@ -1,0 +1,4 @@
+<clickhouse>
+    <s3_max_delete_objects_per_second>30</s3_max_delete_objects_per_second>
+    <s3_max_delete_objects_burst>10</s3_max_delete_objects_burst>
+</clickhouse>

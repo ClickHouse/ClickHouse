@@ -978,6 +978,8 @@ void S3ObjectStorage::applyNewSettings(
     for (const auto & [name, value] : options.explicit_request_settings)
         modified_settings->request_settings.setByName(name, value);
 
+    modified_settings->request_settings.updateDeleteObjectThrottler(&context->getGlobalContext()->getServerSettings());
+
     modified_settings->request_settings.proxy_resolver = DB::ProxyConfigurationResolverProvider::getFromOldSettingsFormat(
         ProxyConfiguration::protocolFromString(uri.uri.getScheme()), config_prefix, config);
 

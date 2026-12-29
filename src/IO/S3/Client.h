@@ -251,6 +251,7 @@ public:
 
     ThrottlerPtr getPutRequestThrottler() const { return client_configuration.request_throttler.put_throttler; }
     ThrottlerPtr getGetRequestThrottler() const { return client_configuration.request_throttler.get_throttler; }
+    ThrottlerPtr getDeleteObjectThrottler() const { return client_configuration.request_throttler.delete_object_throttler; }
 
     std::string getRegionForBucket(std::string_view bucket, bool force_detect = false) const;
 

@@ -180,3 +180,32 @@ TEST_F(MetadataPlainDiskTest, RemoveRecursiveInvalidatesObjectMetadataCache)
     EXPECT_FALSE(metadata->existsFile("part_id/file.txt"));
     EXPECT_TRUE(listAllBlobs(object_storage).empty());
 }
+
+TEST_F(MetadataPlainDiskTest, RemoveRecursiveMultiLevelAndSiblingIsolation)
+{
+    auto metadata = getMetadataStorage("RemoveRecursiveMultiLevelAndSiblingIsolation", /*object_metadata_cache_size=*/1024 * 1024);
+    auto object_storage = getObjectStorage("RemoveRecursiveMultiLevelAndSiblingIsolation");
+
+    writeFile(metadata, object_storage, "uuid-12345/top.txt", "1");
+    writeFile(metadata, object_storage, "uuid-12345/part_0/data.bin", "22");
+    writeFile(metadata, object_storage, "uuid-12345/part_0/proj.proj/data.bin", "333");
+    writeFile(metadata, object_storage, "uuid-12345/a/b/c/deep.txt", "4444");
+    writeFile(metadata, object_storage, "uuid-12345-sibling/keep.txt", "keep");
+
+    ASSERT_EQ(metadata->getFileSize("uuid-12345/a/b/c/deep.txt"), 4u);
+    ASSERT_EQ(listAllBlobs(object_storage).size(), 5u);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("uuid-12345", {});
+        tx->commit(NoCommitOptions{});
+    }
+
+    EXPECT_FALSE(metadata->existsFile("uuid-12345/top.txt"));
+    EXPECT_FALSE(metadata->existsFile("uuid-12345/part_0/data.bin"));
+    EXPECT_FALSE(metadata->existsFile("uuid-12345/part_0/proj.proj/data.bin"));
+    EXPECT_FALSE(metadata->existsFile("uuid-12345/a/b/c/deep.txt"));
+    EXPECT_FALSE(metadata->getFileSizeIfExists("uuid-12345/a/b/c/deep.txt").has_value());
+    EXPECT_TRUE(metadata->existsFile("uuid-12345-sibling/keep.txt"));
+    EXPECT_EQ(listAllBlobs(object_storage).size(), 1u);
+}

@@ -81,6 +81,9 @@ namespace ProfileEvents
     extern const Event DiskS3PutRequestThrottlerCount;
     extern const Event DiskS3PutRequestThrottlerBlocked;
     extern const Event DiskS3PutRequestThrottlerSleepMicroseconds;
+    extern const Event DiskS3DeleteObjectThrottlerCount;
+    extern const Event DiskS3DeleteObjectThrottlerBlocked;
+    extern const Event DiskS3DeleteObjectThrottlerSleepMicroseconds;
 }
 
 namespace CurrentMetrics
@@ -207,6 +210,9 @@ PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
         request_throttler.disk_put_amount = ProfileEvents::DiskS3PutRequestThrottlerCount;
         request_throttler.disk_put_blocked = ProfileEvents::DiskS3PutRequestThrottlerBlocked;
         request_throttler.disk_put_sleep_us = ProfileEvents::DiskS3PutRequestThrottlerSleepMicroseconds;
+        request_throttler.disk_delete_object_amount = ProfileEvents::DiskS3DeleteObjectThrottlerCount;
+        request_throttler.disk_delete_object_blocked = ProfileEvents::DiskS3DeleteObjectThrottlerBlocked;
+        request_throttler.disk_delete_object_sleep_us = ProfileEvents::DiskS3DeleteObjectThrottlerSleepMicroseconds;
     }
 }
 
@@ -617,6 +623,11 @@ void PocoHTTPClient::makeRequestInternalImpl(
         case Aws::Http::HttpMethod::HTTP_PUT:
         case Aws::Http::HttpMethod::HTTP_POST:
         case Aws::Http::HttpMethod::HTTP_PATCH:
+            /// DeleteObjects is an HTTP POST with `?delete` query parameter. It is throttled by
+            /// `delete_object_throttler` in `deleteFilesFromS3` (object-count weighted) rather than `put_throttler`.
+            if (request.GetMethod() == Aws::Http::HttpMethod::HTTP_POST
+                && request.GetQueryStringParameters().contains("delete"))
+                break;
             /// Limits put request per second rate for PUT, COPY, POST, LIST requests
             /// (i.e. throttles PutObject, CopyObject, ListObjects, CreateMultipartUpload, UploadPartCopy, UploadPart, CompleteMultipartUpload)
             request_throttler.throttleHTTPPut();
