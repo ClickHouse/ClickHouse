@@ -4,10 +4,11 @@
 SET optimize_and_compare_chain = 1;
 
 DROP TABLE IF EXISTS t_chain;
-CREATE TABLE t_chain (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_chain (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 100;
 INSERT INTO t_chain SELECT number, number + 1 FROM numbers(1000);
 
-SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500 SETTINGS force_primary_key = 1;
+-- throws unless the bound limits the read to the granules with a < 500
+SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500 SETTINGS max_rows_to_read = 600;
 
 SELECT 'prewhere and where', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500) WHERE explain LIKE '%Condition:%';
 SELECT 'subquery and outer where', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT * FROM t_chain WHERE a < b) WHERE b < 500) WHERE explain LIKE '%Condition:%';
@@ -32,3 +33,18 @@ SELECT 'OR is not a chain', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT c
 SELECT 'executed bounds', count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500) WHERE explain LIKE '%a < 500%';
 
 DROP TABLE t_chain;
+
+-- with FINAL the filter before the merge and the filter after it see different values of b
+DROP TABLE IF EXISTS t_chain_final;
+CREATE TABLE t_chain_final (a UInt64, b UInt64) ENGINE = SummingMergeTree ORDER BY a;
+SYSTEM STOP MERGES t_chain_final;
+INSERT INTO t_chain_final VALUES (1, 1);
+INSERT INTO t_chain_final VALUES (1, 1);
+
+SELECT 'final, prewhere', * FROM t_chain_final FINAL PREWHERE a >= b WHERE b > 1 SETTINGS apply_prewhere_after_final = 0;
+
+CREATE ROW POLICY 06413_chain_final ON t_chain_final USING a >= b TO ALL;
+SELECT 'final, row policy', * FROM t_chain_final FINAL WHERE b > 1 SETTINGS apply_row_policy_after_final = 0;
+DROP ROW POLICY 06413_chain_final ON t_chain_final;
+
+DROP TABLE t_chain_final;
