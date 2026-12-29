@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 
 #include <Common/Geometry/ConvexHull.h>
@@ -15,7 +16,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace
@@ -267,7 +268,7 @@ void convexHullToMinimumRotatedRectangle(Geo::Ring & ring)
 
 /// `polygonConvexHullCartesian`, or `polygonMinimumRotatedRectangleCartesian` if `minimum_rotated_rectangle` is true.
 template <bool minimum_rotated_rectangle>
-class FunctionPolygonConvexHull final : public IFunction
+class FunctionPolygonConvexHull final : public FunctionGeometryDomainChecked
 {
 public:
     static const char * name;
@@ -301,13 +302,22 @@ public:
         return "(Any) -> Polygon";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0]), getName());
+        return DataTypeFactory::instance().get("Polygon");
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         PolygonSerializer serializer;
 
         const GeometryKind kind = getGeometryKind(arguments[0].type);
         if (kind == GeometryKind::Point)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of function {} must not be a Point", getName());
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be a Point", getName());
 
         ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
 
