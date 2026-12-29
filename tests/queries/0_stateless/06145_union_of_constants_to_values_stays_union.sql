@@ -25,6 +25,8 @@ SELECT sleepEachRow(x), y FROM (SELECT 0 AS x, 1 AS y UNION ALL SELECT 0, 2 UNIO
 SELECT isConstant(x), isConstant(y), isConstant(z), x, y, z FROM (SELECT 0 AS x, 1 AS y, 'a' AS z UNION ALL SELECT 0, 2, 'a' UNION ALL SELECT 0, 3, 'a') ORDER BY y;
 SELECT isConstant(x), x FROM (SELECT 7 AS x UNION DISTINCT SELECT 7 UNION DISTINCT SELECT 7);
 SELECT isConstant(x), x FROM (SELECT 1 AS x UNION ALL SELECT 1.0 UNION ALL SELECT 1);
+-- The constants are compared after the conversion to the common type, as `UNION` compares them: `1` and `1.0` are the same, `0.` and `-0.` are not
+SELECT isConstant(x), x FROM (SELECT 0. AS x UNION ALL SELECT -0. UNION ALL SELECT 0.) ORDER BY toString(x);
 EXPLAIN QUERY TREE
 SELECT 0 AS x, 1 AS y, 'a' AS z UNION ALL SELECT 0, 2, 'a' UNION ALL SELECT 0, 3, 'a';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1

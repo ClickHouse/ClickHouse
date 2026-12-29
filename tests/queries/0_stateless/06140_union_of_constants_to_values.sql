@@ -176,8 +176,8 @@ SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTIN
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS additional_table_filters = {'system.one': 'dummy != 0'};
 
-SELECT '-- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns';
-SELECT 1 AS x, 2 AS y UNION ALL SELECT 5 AS y, 1 AS x UNION ALL SELECT 3 AS x, 3 AS y SETTINGS additional_result_filter = 'x = 1 AND y = 5';
+SELECT '-- Not replaced: the filter of the result is applied to the result of the chain, with the names of the columns of its first query';
+SELECT 1 AS x, 2 AS y UNION ALL SELECT 5 AS y, 1 AS x UNION ALL SELECT 3 AS x, 3 AS y SETTINGS additional_result_filter = 'x = 5 AND y = 1';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS x UNION ALL SELECT 2 AS x UNION ALL SELECT 3 AS x SETTINGS additional_result_filter = 'x != 2';
 

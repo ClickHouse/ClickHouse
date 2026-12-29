@@ -28,6 +28,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/CastOverloadResolver.h>
@@ -168,12 +169,6 @@ struct ValuesOfColumn
     /// fits `Int64`, and the common type of equal types is the first of them, with what it remembers.
     DataTypes types_of_rows;
 
-    /// Whether the values of all rows are the same constant, as `getLeastSuperColumn` compares them:
-    /// the column of `UNION` is a constant then, and there are functions that require a constant argument
-    /// when they are executed (`sleep`).
-    bool is_constant = true;
-    Field first_value;
-
     /// Returns false if there are too many types.
     bool add(const ConstantNode & constant)
     {
@@ -181,14 +176,6 @@ struct ValuesOfColumn
         String type_name = type->getName();
 
         types_of_rows.push_back(type);
-        if (is_constant)
-        {
-            auto value = constant.getColumn()->getField();
-            if (rows == 0)
-                first_value = std::move(value);
-            else if (value != first_value)
-                is_constant = false;
-        }
 
         size_t index = 0;
         while (index < values_of_types.size() && values_of_types[index].type_name != type_name)
@@ -326,8 +313,9 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     if (!settings[Setting::additional_table_filters].value.empty())
         return {};
 
-    /// The filter of the result is applied to every query of a chain that is not a subquery,
-    /// and it refers to the columns by the names that they have in that query, not in the first one.
+    /// The filter of the result is applied to the result of a chain that is not a subquery, which is wrapped into
+    /// `SELECT * FROM (<query>)` for it (`applyQueryConstructionSettings`). The chain is not replaced with the filter:
+    /// it is a rare setting, and the query with it is not rewritten further.
     if (!settings[Setting::additional_result_filter].value.empty())
         return {};
 
@@ -410,10 +398,20 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     is_constant.reserve(columns_size);
     for (auto & values : values_of_columns)
     {
-        is_constant.push_back(values.is_constant);
         auto column = convertToCommonType(std::move(values), context);
         if (!column)
             return {};
+
+        /// Whether the values of all rows are the same constant, as `getLeastSuperColumn` compares them: after the conversion
+        /// to the common type, with `isSameValue` (`1` and `1.0` are the same `Float64` value, `0.` and `-0.` are other values).
+        /// The column of `UNION` is a constant then, and there are functions that require a constant argument when they are
+        /// executed (`sleep`). The supported types have no conversion that depends on the settings, which `getLeastSuperColumn`
+        /// has to take into account.
+        bool same = true;
+        for (size_t row = 1; same && row < rows; ++row)
+            same = isSameValue(*column->column, *column->type, 0, *column->column, *column->type, row);
+        is_constant.push_back(same);
+
         columns.push_back(std::move(*column));
     }
 
