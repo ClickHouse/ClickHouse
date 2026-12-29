@@ -51,17 +51,17 @@ function same_as_owner()
 }
 
 echo "--- SHOW TABLES"
-as_user "DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'samples')"
+as_user "DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'id_samples')"
 # The owner gets BAD_ARGUMENTS here: a table of version 11 stores no histograms.
-as_user "DESCRIBE TABLE timeSeriesSelector(ts_v11, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')"
+as_user "DESCRIBE TABLE timeSeriesSelector(ts_v11, 'up', min_time = 0, max_time = 1, return_columns = 'id_histograms')"
 
 # A missing table must look the same as an existing one without access.
 echo "--- missing table"
-as_user "DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')"
+as_user "DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', min_time = 0, max_time = 1, return_columns = 'id_histograms')"
 
 echo "--- SHOW COLUMNS"
 ${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.ts TO ${username}"
-same_as_owner "DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')"
+same_as_owner "DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'id_histograms')"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER ${username};
