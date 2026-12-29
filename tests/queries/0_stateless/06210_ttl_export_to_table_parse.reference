@@ -1,0 +1,5 @@
+CREATE TABLE t (`ts` DateTime) ENGINE = MergeTree ORDER BY ts TTL ts + toIntervalMonth(3) EXPORT TO TABLE cold
+CREATE TABLE t (`ts` DateTime) ENGINE = MergeTree ORDER BY ts TTL ts + toIntervalMonth(3) EXPORT TO TABLE db.cold
+CREATE TABLE t (`ts` DateTime) ENGINE = MergeTree ORDER BY ts TTL ts + toIntervalMonth(1) EXPORT TO TABLE cold, ts + toIntervalYear(1)
+ALTER TABLE t (MODIFY TTL ts + toIntervalMonth(3) EXPORT TO TABLE cold)
+1

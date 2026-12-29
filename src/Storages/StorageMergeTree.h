@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 
 #include <Disks/StoragePolicy.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SimpleIncrement.h>
 
 
@@ -322,6 +323,52 @@ private:
 
     /// Remove the block ids of parts whose data is discarded from the deduplication log.
     void dropDeduplicationLogParts(const DataPartsVector & parts);
+
+    /// `TTL ... EXPORT TO TABLE`. While an `ExportClaim` exists its part is in `currently_merging_mutating_parts`,
+    /// so merges and mutations leave the part alone and `stopMergesAndWait` waits for the export.
+    struct ExportClaim
+    {
+        ExportClaim(
+            StorageMergeTree & storage_, DataPartPtr part_, String destination_name_, UInt64 mutations_version_, bool rows_must_match_)
+            : storage(storage_)
+            , part(std::move(part_))
+            , destination_name(std::move(destination_name_))
+            , mutations_version(mutations_version_)
+            , rows_must_match(rows_must_match_)
+        {
+        }
+        ~ExportClaim();
+
+        StorageMergeTree & storage;
+        DataPartPtr part;
+        String destination_name;
+        /// The newest mutation when the part was claimed. A newer one means the export may have missed it.
+        UInt64 mutations_version;
+        /// The part has no deleted rows and no mutation is waiting for it, so a read of it must give exactly `rows_count`
+        /// rows. Fewer rows mean that something hides rows from the export, for example a row policy.
+        bool rows_must_match;
+    };
+    using ExportClaimPtr = std::shared_ptr<ExportClaim>;
+
+    /// Parts whose export failed are not tried again at once, so one part that always fails does not stop the others.
+    /// The delay doubles with every failure. Protected by `currently_processing_in_background_mutex`.
+    struct ExportRetry
+    {
+        size_t failures = 0;
+        time_t retry_after = 0;
+    };
+    MapWithMemoryTracking<String, ExportRetry> export_retries;
+
+    /// Finds a part whose rows have all expired for an export rule and claims it. Returns nullptr if there is none.
+    ExportClaimPtr selectPartForExport(const StorageMetadataPtr & metadata_snapshot);
+    bool scheduleExportJob(BackgroundJobsAssignee & assignee);
+    /// Writes the claimed part to the destination, then drops it. Returns true if the part was exported and dropped.
+    bool exportPart(const ExportClaimPtr & claim, const StorageMetadataPtr & metadata_snapshot);
+    /// Removes the claimed part from the working set after its export, without waiting for merges.
+    /// Does nothing and returns the reason if the part has to stay: the table or the partition of the part is being
+    /// stopped (`DROP PARTITION`, `TRUNCATE`, `DROP TABLE`, ...), the part is no longer active, or a mutation was
+    /// added after the part was claimed. Returns an empty string if the part was removed.
+    String removeExportedPart(const ExportClaimPtr & claim);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
