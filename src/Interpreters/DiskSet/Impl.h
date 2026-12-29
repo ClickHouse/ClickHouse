@@ -1,11 +1,14 @@
 #pragma once
 
 #include <Interpreters/DiskSet/DiskSet.h>
+#include <Interpreters/DiskSet/AnswerCache.h>
+#include <Common/ObjectPool.h>
 #include <Interpreters/DiskSet/BlockCache.h>
 #include <Interpreters/DiskSet/BlockFilters.h>
 #include <Interpreters/DiskSet/BlockFormat.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
+#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
@@ -13,6 +16,30 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+/// Calls `f.template operator()<Key>()` with the key type of a `DiskSet` that has `key_bytes` bytes, an
+/// unsigned integer of 8 to 256 bits, and returns its result. The factories that know only the width of the
+/// keys use it.
+template <typename F>
+decltype(auto) callWithDiskSetKeyType(size_t key_bytes, F && f)
+{
+    switch (key_bytes)
+    {
+        case 1: return f.template operator()<UInt8>();
+        case 2: return f.template operator()<UInt16>();
+        case 4: return f.template operator()<UInt32>();
+        case 8: return f.template operator()<UInt64>();
+        case 16: return f.template operator()<UInt128>();
+        case 32: return f.template operator()<UInt256>();
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected width {} of a key of a set on disk", key_bytes);
+    }
+}
 
 /// Implements `DiskSet` for keys of type `Key`, an unsigned integer of 8 to 256 bits. It stores the distinct
 /// keys in ascending order, in the blocks of one temporary file that `DiskSetBlockFormat` defines. Each block
@@ -64,6 +91,21 @@ public:
 
 private:
     using BlockFormat = DiskSetBlockFormat<Key>;
+
+    /// A key of a lookup call that needs a lookup in the file, and its row.
+    struct Probe
+    {
+        Key key;
+        size_t row;
+    };
+
+    /// Sets `found[probe.row]` for the probes of `keys`, which the caller sorted by key: steps 3 and 4 of
+    /// `containsBatch`.
+    void lookUpProbes(std::span<const Probe> probes, std::span<const Key> keys, std::span<UInt8> found) const;
+
+    /// Returns the number of rows that the answer of row `row` of `keys` serves: the row and the rows after
+    /// it that repeat its key, which take its answer in step 6 of `containsBatch`.
+    static size_t countRowsOfKey(std::span<const Key> keys, size_t row);
 
     /// The encoder calls this before it writes each block, and writes the block into the returned buffer. It
     /// ends the frame of the previous block, so that a lookup can read each block alone. It also records the
@@ -154,6 +196,10 @@ private:
     /// that it reads to the cache if the cache admits them. The lookup calls of all threads share the cache,
     /// which synchronizes them. The set has no cache when `max_bytes_for_cache` is 0.
     std::unique_ptr<DiskSetBlockCache> block_cache;
+
+    /// The answer caches of the lookup calls, one for each concurrent call, so that a key that comes back
+    /// takes its answer without a lookup (see `DiskSetAnswerCache`). Keys of 32 bytes have none.
+    mutable SimpleObjectPool<DiskSetAnswerCache<Key>> answer_caches;
 
     std::optional<typename BlockFormat::Encoder> encoder;
 

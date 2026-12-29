@@ -1,0 +1,6 @@
+fan-in 2	1000000
+any fan-in	1000000
+fan-in 2, keys in order	1000000
+06075 any fan-in	0	1
+06075 fan-in 2	1	1
+06075 fan-in 2, keys in order	0	1
