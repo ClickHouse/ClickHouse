@@ -17,8 +17,8 @@ CREATE TABLE t_dense (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_dense SELECT number FROM numbers(1000);
 -- one row in 10 matches in the first 200000 rows: 20000 rows; then none
 CREATE TABLE t_dense_first (k UInt64, v String) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
-INSERT INTO t_dense_first SELECT number < 200000 AND number % 10 = 7 ? 7 : 8, toString(number) FROM numbers(2000000);
--- one part, so that the dense rows are read first
+INSERT INTO t_dense_first SELECT number < 200000 AND number % 10 = 7 ? 7 : 8, toString(number) FROM numbers(2000000) SETTINGS max_insert_threads = 1;
+-- one part in the order of the insert, so that the dense rows are read first
 OPTIMIZE TABLE t_dense_first FINAL;
 CREATE TABLE t_many (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_many SELECT 7 FROM numbers(1000);
@@ -117,6 +117,14 @@ SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threa
     log_comment = '05629_join_limit_stops_reading_dense_first_input';
 SELECT v FROM t_dense_first AS p LEFT JOIN t_build AS b ON p.k < b.k WHERE p.k = 7 LIMIT 16000 FORMAT Null
 SETTINGS max_threads = 1, log_comment = '05629_join_limit_stops_reading_dense_first_nested_loop';
+-- a block nested loop join reads its right input till the end, so a join there squashes its input as without a LIMIT
+SELECT min(bs) > 100 FROM
+(
+    SELECT r.bs AS bs FROM t_build AS b
+    LEFT JOIN (SELECT p.k AS k, blockSize() AS bs FROM t_probe AS p INNER JOIN t_build AS d ON p.k = d.k) AS r ON b.k <= r.k
+    LIMIT 100000000
+)
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threads = 1;
 -- with the LIMIT out of reach, the squashing grows back to min_joined_block_size_rows
 SELECT max(bs) >= 100 FROM (SELECT blockSize() AS bs FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 100000000)
 SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0,

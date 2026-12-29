@@ -25,6 +25,7 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -1999,12 +2000,14 @@ std::optional<size_t> getEarlyStopLimit(const Stack & stack)
         if (typeid_cast<const SortingStep *>(step) || typeid_cast<const AggregatingStep *>(step)
             || typeid_cast<const CreatingSetStep *>(step))
             return {};
-        /// A join reads the input it builds its table from till the end, and which input that is is known only for a `JoinStep`.
+        /// A join reads the input it builds its table from till the end; for a `JoinStepLogical` that input is not known yet.
         if (typeid_cast<const JoinStepLogical *>(step))
             return {};
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst && i + 1 < stack.size()
             && stack[i + 1].node != node.children[0])
+            return {};
+        if (typeid_cast<const BlockNestedLoopJoinStep *>(step) && i + 1 < stack.size() && stack[i + 1].node != node.children[0])
             return {};
     }
     return {};
