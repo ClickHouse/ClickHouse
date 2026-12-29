@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db="${CLICKHOUSE_DATABASE}_load"
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 url="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}"
-key="if(currentUser() = '$user', '7', dictGet('$db.dict', 'val', toUInt64(1)))"
+key="dictGet('$db.dict', 'val', toUInt64(1))"
 
 function cleanup()
 {
@@ -23,12 +23,13 @@ trap cleanup EXIT
 $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE $db ENGINE = Atomic;
     CREATE TABLE $db.secret (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
-    INSERT INTO $db.secret VALUES (1, 'canary');
+    INSERT INTO $db.secret VALUES (1, '7');
     CREATE DICTIONARY $db.dict (id UInt64, val String) PRIMARY KEY id
         SOURCE(CLICKHOUSE(DB '$db' TABLE 'secret')) LAYOUT(FLAT()) LIFETIME(0);
     CREATE USER $user IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, INSERT, SELECT ON $db.* TO $user;
     REVOKE SELECT ON $db.secret FROM $user;
+    GRANT dictGet ON $db.dict TO $user;
     GRANT TABLE ENGINE ON S3 TO $user;
     GRANT READ, WRITE ON S3 TO $user;
 "
@@ -42,6 +43,14 @@ $CLICKHOUSE_CLIENT --user "$user" --password "" -q "
         PARTITION BY (id, s);
 "
 
+function set_value()
+{
+    $CLICKHOUSE_CLIENT -q "
+        TRUNCATE TABLE $db.secret;
+        INSERT INTO $db.secret VALUES (1, '$1');
+        SYSTEM RELOAD DICTIONARY $db.dict"
+}
+
 function show_keys()
 {
     $CLICKHOUSE_CLIENT -q "
@@ -52,12 +61,20 @@ function show_keys()
 echo "columns of the keys"
 show_keys
 
+# With this value, the evaluation of the key of `t_error` fails.
+set_value canary
 $CLICKHOUSE_CLIENT -q "DETACH DATABASE $db; ATTACH DATABASE $db"
 
 echo "columns of the keys after the load"
 show_keys
 
+echo "insert without the grant after the load"
+$CLICKHOUSE_CLIENT -q "REVOKE dictGet ON $db.dict FROM $user"
+$CLICKHOUSE_CLIENT --user "$user" --password "" -q "INSERT INTO $db.t_error SETTINGS async_insert = 0 VALUES (1)" 2>&1 | grep -oE "ACCESS_DENIED|CANNOT_PARSE_TEXT" | sort -u
+$CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
+
 echo "insert after the load"
+set_value 7
 $CLICKHOUSE_CLIENT --user "$user" --password "" -q "
     INSERT INTO $db.t_key SETTINGS s3_truncate_on_insert = 1 VALUES (1);
     INSERT INTO $db.t_error SETTINGS s3_truncate_on_insert = 1 VALUES (1);

@@ -12,12 +12,21 @@
 #include <Poco/String.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/extractKeyExpressionList.h>
+#include <Storages/getContextToAnalyzeKeyOfUser.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -150,7 +159,8 @@ namespace
         bool partition_columns_in_data_file,
         const std::string & compression_method,
         bool analyze_partition_key,
-        bool format_may_be_unresolved)
+        bool format_may_be_unresolved,
+        bool belongs_to_table)
     {
         if (!partition_by)
         {
@@ -203,7 +213,7 @@ namespace
         return std::make_shared<HiveStylePartitionStrategy>(
             partition_key_description,
             sample_block,
-            context,
+            belongs_to_table,
             file_format,
             partition_columns_in_data_file,
             compression_method);
@@ -215,7 +225,8 @@ namespace
         ContextPtr context,
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
-        bool analyze_partition_key)
+        bool analyze_partition_key,
+        bool belongs_to_table)
     {
         if (!partition_by)
         {
@@ -237,12 +248,31 @@ namespace
         return std::make_shared<WildcardPartitionStrategy>(
             describePartitionKey(partition_by, sample_block, context, analyze_partition_key),
             sample_block,
-            context);
+            belongs_to_table);
+    }
+
+    ContextPtr getContextForTableKey(const ContextPtr & context)
+    {
+        const auto global_context = context->getGlobalContext();
+        auto key_context = Context::createCopy(getContextToAnalyzeKeyOfUser(global_context, context));
+        key_context->setCurrentQueryId(context->getCurrentQueryId());
+        key_context->setSetting("session_timezone", global_context->getSettingsRef()[Setting::session_timezone].value);
+        return key_context;
+    }
+
+    ThreadGroupPtr createThreadGroupForKey(const ContextPtr & key_context)
+    {
+        const auto query_context = CurrentThread::tryGetQueryContext();
+        if (!query_context
+            || query_context->getSettingsRef()[Setting::session_timezone].value
+                == key_context->getSettingsRef()[Setting::session_timezone].value)
+            return nullptr;
+        return ThreadGroup::createWithQueryContext(key_context, CurrentThread::getGroup());
     }
 }
 
-IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
-: partition_key_description(partition_key_description_), sample_block(sample_block_), database(context_->getCurrentDatabase())
+IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_)
+: partition_key_description(partition_key_description_), sample_block(sample_block_), belongs_to_table(belongs_to_table_)
 {
 }
 
@@ -259,8 +289,8 @@ const KeyDescription & IPartitionStrategy::getPartitionKeyDescription() const
 IPartitionStrategy::PartitionExpressionActionsAndColumnName
 IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast, const ContextPtr & context) const
 {
-    auto key_context = Context::createCopy(context);
-    key_context->setCurrentDatabaseUnchecked(database, /* allow_empty */ true);
+    const auto key_context = belongs_to_table ? getContextForTableKey(context) : context;
+    ThreadGroupSwitcher switcher(createThreadGroupForKey(key_context), ThreadName::UNKNOWN, /* allow_existing_group */ true);
 
     auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), key_context);
 
@@ -276,6 +306,9 @@ IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast, const
 ColumnPtr IPartitionStrategy::computePartitionKey(
     const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const
 {
+    ThreadGroupSwitcher switcher(
+        createThreadGroupForKey(partition_key_actions.context), ThreadName::UNKNOWN, /* allow_existing_group */ true);
+
     Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
     block_with_partition_by_expr.setColumns(chunk.getColumns());
     partition_key_actions.actions->execute(block_with_partition_by_expr);
@@ -293,7 +326,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                                                                  bool partition_columns_in_data_file,
                                                                  const std::string & compression_method,
                                                                  bool analyze_partition_key,
-                                                                 bool format_may_be_unresolved)
+                                                                 bool format_may_be_unresolved,
+                                                                 bool belongs_to_table)
 {
     Block block;
     for (const auto & partition_column : partition_columns)
@@ -310,7 +344,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 context,
                 contains_partition_wildcard,
                 partition_columns_in_data_file,
-                analyze_partition_key);
+                analyze_partition_key,
+                belongs_to_table);
         case StrategyType::HIVE:
             return createHivePartitionStrategy(
                 partition_by,
@@ -322,7 +357,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 partition_columns_in_data_file,
                 compression_method,
                 analyze_partition_key,
-                format_may_be_unresolved);
+                format_may_be_unresolved,
+                belongs_to_table);
         case StrategyType::NONE:
         {
             if (!partition_columns_in_data_file && strategy == PartitionStrategyFactory::StrategyType::NONE)
@@ -337,8 +373,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
     }
 }
 
-WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
-    : IPartitionStrategy(partition_key_description_, sample_block_, context_)
+WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_)
+    : IPartitionStrategy(partition_key_description_, sample_block_, belongs_to_table_)
 {
 }
 
@@ -364,11 +400,11 @@ std::string WildcardPartitionStrategy::getPathForWrite(
 HiveStylePartitionStrategy::HiveStylePartitionStrategy(
     const KeyDescription & partition_key_description_,
     const Block & sample_block_,
-    ContextPtr context_,
+    bool belongs_to_table_,
     const std::string & file_format_,
     bool partition_columns_in_data_file_,
     const std::string & compression_method_)
-    : IPartitionStrategy(partition_key_description_, sample_block_, context_),
+    : IPartitionStrategy(partition_key_description_, sample_block_, belongs_to_table_),
     file_format(file_format_),
     partition_columns_in_data_file(partition_columns_in_data_file_),
     compression_method(compression_method_)

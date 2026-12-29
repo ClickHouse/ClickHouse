@@ -21,7 +21,13 @@ with the grant
 column_canary_1.csv	1
 column_canary_2.csv	2
 key that depends on the user
-user_7.csv	1
+ACCESS_DENIED
+URL with a wildcard
+ACCESS_DENIED
+unqualified name on INSERT
+ACCESS_DENIED
+temporary table on INSERT
+ACCESS_DENIED
 INSERT without the grant
 ACCESS_DENIED
 ATTACH without the grant

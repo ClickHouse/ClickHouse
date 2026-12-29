@@ -19,12 +19,14 @@ struct IPartitionStrategy
 {
     struct PartitionExpressionActionsAndColumnName
     {
+        /// Keeps alive the context of the analysis: the resolver of a function that is built during execution,
+        /// e.g. for a `Dynamic` argument, holds only a weak reference to it.
         ContextPtr context;
         ExpressionActionsPtr actions;
         std::string column_name;
     };
 
-    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_);
 
     virtual ~IPartitionStrategy() = default;
 
@@ -59,7 +61,7 @@ struct IPartitionStrategy
 protected:
     const KeyDescription partition_key_description;
     const Block sample_block;
-    const String database;
+    const bool belongs_to_table;
 };
 
 /*
@@ -88,7 +90,8 @@ struct PartitionStrategyFactory
         const std::string & compression_method = "auto",
         bool analyze_partition_key = true,
         /// Whether the `hive` strategy accepts the format `auto`: only for a stored definition.
-        bool format_may_be_unresolved = false);
+        bool format_may_be_unresolved = false,
+        bool belongs_to_table = false);
 };
 
 /*
@@ -98,7 +101,7 @@ struct PartitionStrategyFactory
  */
 struct WildcardPartitionStrategy : IPartitionStrategy
 {
-    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_);
 
     [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const override;
     std::string getPathForRead(const std::string & prefix) override;
@@ -115,7 +118,7 @@ struct HiveStylePartitionStrategy : IPartitionStrategy
     HiveStylePartitionStrategy(
         const KeyDescription & partition_key_description_,
         const Block & sample_block_,
-        ContextPtr context_,
+        bool belongs_to_table_,
         const std::string & file_format_,
         bool partition_columns_in_data_file_,
         const std::string & compression_method_);

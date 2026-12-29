@@ -17,7 +17,7 @@ dict_value="dictGet('$db.dict', 'val'"
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user; DROP DICTIONARY IF EXISTS default.dict_$db"
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user; DROP DICTIONARY IF EXISTS default.dict_$db; DROP TABLE IF EXISTS default.join_$db"
     rm -rf "${iceberg_path:?}"
 }
 trap cleanup EXIT
@@ -31,8 +31,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER $user IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, DROP TABLE, INSERT, SELECT ON $db.* TO $user;
     REVOKE SELECT ON $db.secret FROM $user;
-    GRANT TABLE ENGINE ON S3, TABLE ENGINE ON IcebergLocal TO $user;
+    GRANT TABLE ENGINE ON S3, TABLE ENGINE ON IcebergLocal, TABLE ENGINE ON URL TO $user;
     GRANT READ, WRITE ON S3 TO $user;
+    GRANT READ, WRITE ON URL TO $user;
     GRANT READ, WRITE ON FILE TO $user;
 "
 
@@ -101,15 +102,35 @@ $CLICKHOUSE_CLIENT --user "$user" --password "" -q "
     SELECT _file, id FROM s3('$url/column_*.csv', NOSIGN, 'CSV', 'id UInt64') ORDER BY id;
 "
 
-echo "key that depends on the user"
-$CLICKHOUSE_CLIENT --user "$user" --password "" -q "
-    CREATE TABLE t_user (id UInt64) ENGINE = S3('$url/user_{_partition_id}.csv', NOSIGN, 'CSV')
-        PARTITION BY toUInt64(dictGet(if(currentUser() = '$user', '$db.allowed', '$db.dict'), 'val', toUInt64(1)));
-    INSERT INTO t_user SETTINGS s3_truncate_on_insert = 1 VALUES (1);
-    SELECT _file, id FROM s3('$url/user_*.csv', NOSIGN, 'CSV', 'id UInt64');
-"
-
 $CLICKHOUSE_CLIENT -q "REVOKE dictGet ON $db.dict FROM $user"
+
+echo "key that depends on the user"
+run_as_user "CREATE TABLE t_user (id UInt64) ENGINE = S3('$url/user_{_partition_id}.csv', NOSIGN, 'CSV')
+    PARTITION BY toUInt64(dictGet(if(currentUser() = '$user', '$db.allowed', '$db.dict'), 'val', toUInt64(1)))"
+
+echo "URL with a wildcard"
+run_as_user "CREATE TABLE t_url (id UInt64) ENGINE = URL('$url/url_*_{_partition_id}.csv', 'CSV')
+    PARTITION BY toUInt64($dict_value, toUInt64(1)))"
+
+echo "unqualified name on INSERT"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE t_name_insert (id UInt64) ENGINE = S3('$url/name_insert_{_partition_id}.csv', NOSIGN, 'CSV')
+    PARTITION BY dictGet('dict_$db', 'val', id)"
+run_as_user "INSERT INTO t_name_insert SETTINGS async_insert = 0 VALUES (1)"
+
+echo "temporary table on INSERT"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE default.join_$db (id UInt64, val String) ENGINE = Join(ANY, LEFT, id);
+    CREATE TABLE t_join (id UInt64) ENGINE = S3('$url/join_{_partition_id}.csv', NOSIGN, 'CSV')
+        PARTITION BY joinGet('join_$db', 'val', id);
+    GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO $user;
+    GRANT TABLE ENGINE ON Join TO $user;
+"
+run_as_user "
+    CREATE TEMPORARY TABLE join_$db (id UInt64, val String) ENGINE = Join(ANY, LEFT, id);
+    INSERT INTO join_$db SETTINGS async_insert = 0 VALUES (1, 'temporary');
+    SELECT throwIf(joinGet('join_$db', 'val', toUInt64(1)) != 'temporary') FORMAT Null;
+    INSERT INTO t_join SETTINGS async_insert = 0 VALUES (1);
+"
 
 echo "INSERT without the grant"
 run_as_user "INSERT INTO t_column SETTINGS async_insert = 0 VALUES (1)"
@@ -121,7 +142,9 @@ $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_column; EXISTS TABLE t_column"
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE t_column;
-    DROP TABLE t_user;
+    DROP TABLE t_name_insert;
+    DROP TABLE t_join;
+    DROP TABLE default.join_$db;
     DROP DICTIONARY default.dict_$db;
     DROP DICTIONARY dict_$db;
     DROP DICTIONARY allowed;

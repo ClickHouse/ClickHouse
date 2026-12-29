@@ -8,6 +8,8 @@ t_columns	id
 t_columns	s
 t_hive	id
 t_hive	s
+insert without the grant after the load
+ACCESS_DENIED
 insert after the load
 key_7.csv	1
 error_7.csv	1

@@ -25,6 +25,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/getContextToAnalyzeKeyOfUser.h>
 #include <Poco/Logger.h>
 #include <Disks/DiskType.h>
 
@@ -134,8 +135,8 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     if (args.storage_def->order_by)
         order_by = args.storage_def->order_by->clone();
 
-    auto storage_context = Context::createCopy(context);
-    storage_context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty */ true);
+    auto storage_context = Context::createCopy(getContextToAnalyzeKeyOfUser(args.getContext(), context));
+    storage_context->setSettings(context->getSettingsRef());
 
     /// The user-query credential restriction is NOT relaxed when loading from existing metadata: a table whose
     /// definition resolves to server-managed credentials (e.g. a named collection later re-bound to
@@ -145,7 +146,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     /// still starts and the table is merely inaccessible) instead of escalating, controlled by the server
     /// setting `s3_load_table_anonymously_if_credentials_restricted`.
     configuration->is_loading_from_existing_metadata = isLoadingFromExistingMetadata(args.mode);
-    configuration->analyze_partition_key = !expectsExistingState(args.mode) || context->getUserID().has_value();
+    configuration->analyze_partition_key = isFreshDefinition(args.mode) || context->getUserID().has_value();
 
     /// Only a user-issued `CREATE` may apply the `file_like_engine_default_partition_strategy`
     /// default; ATTACH / startup / RESTORE / replicated-DDL replay must load pre-existing
