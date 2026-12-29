@@ -58,6 +58,10 @@ struct URI
     /// Throws `BAD_ARGUMENTS` if the URL had user information.
     void checkNoUserInfo() const;
 
+    /// Removes the user information from the authority of `url`, also an empty one (`http://@host`), up to the last '@' as
+    /// the constructor does. The rest of `url` is kept verbatim. Returns whether there was any.
+    static bool removeUserInfo(std::string & url);
+
     void addRegionToURI(std::string_view region);
 
     /// Allowed by an <s3_bucket> entry for the endpoint and bucket, or by a <host>/<host_regexp> entry for the host.

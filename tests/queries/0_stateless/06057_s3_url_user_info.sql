@@ -20,6 +20,10 @@ SELECT * FROM hudi('http://usr:pw@localhost:11111/test/hudi/', NOSIGN); -- { ser
 CREATE TABLE t_disk (a Int8) ENGINE = MergeTree ORDER BY a
     SETTINGS disk = disk(type = 's3', endpoint = 'http://usr:pw@localhost:11111/test/t_disk/', access_key_id = 'a', secret_access_key = 'b', skip_access_check = 1); -- { serverError BAD_ARGUMENTS }
 
+-- An S3 database with user information in its URL prefix, also an empty one.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3('http://usr:pw@localhost:11111/test/', 'NOSIGN'); -- { serverError BAD_ARGUMENTS }
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3('http://@localhost:11111/test/', 'NOSIGN'); -- { serverError BAD_ARGUMENTS }
+
 -- The S3 database engine does not show a table for such a URL. The same URL without user information is a table.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3;
 EXISTS TABLE {CLICKHOUSE_DATABASE_1:Identifier}.`http://usr:pw@localhost:11111/test/a.csv`;

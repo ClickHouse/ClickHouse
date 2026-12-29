@@ -167,6 +167,22 @@ TEST(IOTestS3URI, UserInfoIsIgnored)
     EXPECT_EQ(std::string_view(clean.uri_str), "http://minio1:9001/root/key");
 }
 
+TEST(IOTestS3URI, RemoveUserInfo)
+{
+    using namespace DB;
+
+    const auto removed = [](std::string url) { return S3::URI::removeUserInfo(url) ? url : "not changed: " + url; };
+
+    EXPECT_EQ(removed("http://usr:pw@minio1:9001/root/"), "http://minio1:9001/root/");
+    EXPECT_EQ(removed("http://@minio1:9001/root/"), "http://minio1:9001/root/");
+    EXPECT_EQ(removed("http://usr:pw@@minio1:9001"), "http://minio1:9001");
+    EXPECT_EQ(removed("s3://usr:pw@bucket-name/key?versionId=1"), "s3://bucket-name/key?versionId=1");
+    /// An '@' after the authority is a part of the path or the query.
+    EXPECT_EQ(removed("http://minio1:9001/root/a@b?c=@d"), "not changed: http://minio1:9001/root/a@b?c=@d");
+    EXPECT_EQ(removed("minio1:9001/root/"), "not changed: minio1:9001/root/");
+    EXPECT_EQ(removed(""), "not changed: ");
+}
+
 TEST(IOTestS3URI, MakeEndpoint)
 {
     using namespace DB;

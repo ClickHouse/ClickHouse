@@ -220,6 +220,18 @@ void URI::checkNoUserInfo() const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
 }
 
+bool URI::removeUserInfo(std::string & url)
+{
+    const size_t begin = findURIAuthority(url);
+    if (begin == std::string::npos)
+        return false;
+    const size_t at = std::string_view(url).substr(begin, url.find_first_of(URI_AUTHORITY_TERMINATORS, begin) - begin).rfind('@');
+    if (at == std::string_view::npos)
+        return false;
+    url.erase(begin, at + 1);
+    return true;
+}
+
 std::string URI::applySchemeMapper(const std::string & url)
 {
     const size_t scheme_end = url.find("://");
