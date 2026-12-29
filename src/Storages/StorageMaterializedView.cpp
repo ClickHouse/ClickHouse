@@ -1453,15 +1453,25 @@ ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & 
         return local_context;
     const auto metadata = getInMemoryMetadataPtr(local_context, false);
     /// This also runs for a view that a `Merge` matches but does not read, so only the read of the view reports a missing definer.
-    if (metadata->definer && !local_context->getAccessControl().find<User>(*metadata->definer))
+    if (metadata->sql_security_type == SQLSecurityType::DEFINER && metadata->definer
+        && !local_context->getAccessControl().find<User>(*metadata->definer))
         return local_context;
     return metadata->getSQLSecurityOverriddenContext(local_context);
 }
 
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
 {
-    if (auto target = tryGetTargetTable())
-        target->checkAccessToReadSources(getContextForTargetSources(*target, local_context));
+    auto target = tryGetTargetTable();
+    if (!target)
+        return;
+
+    const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    const auto context = getContextForTargetSources(*target, local_context);
+    /// `readImpl` checks the right on the target under the same condition.
+    if (!has_inner_table && metadata->sql_security_type)
+        checkAccessToReadSourcesOf(target, context);
+    else
+        target->checkAccessToReadSources(context);
 }
 
 Strings StorageMaterializedView::getDataPaths() const

@@ -73,6 +73,8 @@ do
         GRANT SELECT ON $own.nested_buffer_$name TO $u_show;
         GRANT SELECT ON $own.alias_$name TO $u_show;
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+        CREATE MATERIALIZED VIEW $own.mv_restricted_$name TO $own.buffer_$name DEFINER = $u_see SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+        GRANT SELECT ON $own.mv_restricted_$name TO $u_see;
         GRANT SELECT(_table) ON $own.buffer_$name TO $u_plain;
     " 2>&1
     for child in buffer nested_buffer alias merge_buffer mv
@@ -93,12 +95,14 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE MATERIALIZED VIEW $own.mv_nobody_dist TO $own.dist_hid_mt SQL SECURITY NONE AS SELECT x, arr FROM $own.plain;
     CREATE MATERIALIZED VIEW $own.mv_definer_merge TO $own.merge_hid DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
     CREATE MATERIALIZED VIEW $own.mv_renamed_dist TO $own.dist_hid_mt DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_renamed_type TO $own.dist_type_hid_mt DEFINER = $u_none SQL SECURITY NONE AS SELECT toString(x) AS x, arr FROM $own.plain;
     CREATE TABLE $own.merge_plain_mv_renamed_dist $columns ENGINE = Merge('$own', '^(plain|mv_renamed_dist)\$');
     CREATE MATERIALIZED VIEW $own.mv_definer_type TO $own.dist_type_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT toString(x) AS x, arr FROM $own.plain;
     GRANT SELECT ON $own.mv_definer_dist TO $u_view;
     GRANT SELECT ON $own.mv_nobody_dist TO $u_view;
     GRANT SELECT ON $own.mv_definer_merge TO $u_view;
     GRANT SELECT ON $own.mv_definer_type TO $u_view;
+    GRANT SELECT ON $own.mv_renamed_type TO $u_view;
     GRANT SELECT ON $own.plain TO $u_plain, $u_see;
     GRANT SELECT ON $own.merge_plain_mv_renamed_dist TO $u_plain;
     GRANT ALL ON $own.* TO $u_none, $u_full;
@@ -263,10 +267,11 @@ echo "-- The read is denied on the matched table itself"
     same "SELECT x FROM %T WHERE _table = 'plain'" merge_plain_mv_ $buffers
 }
 
-echo "-- The read is denied on the table behind a Buffer or an Alias"
+echo "-- The read is denied on the table behind a Buffer, an Alias or a materialized view"
 reader="$u_show"
-for prefix in nested_buffer_ alias_
+for prefix in nested_buffer_ alias_ mv_restricted_
 do
+    if [[ $prefix == mv_* ]]; then reader="$u_see"; fi
     for template in \
         "SELECT x FROM %T" \
         "SELECT x FROM %T PREWHERE x" \
@@ -315,3 +320,4 @@ result "$u_see" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
 result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
 result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt"
 result "$u_full" "SELECT x FROM mv_renamed_dist"
+result "$u_view" "SELECT x FROM mv_renamed_type ORDER BY x"

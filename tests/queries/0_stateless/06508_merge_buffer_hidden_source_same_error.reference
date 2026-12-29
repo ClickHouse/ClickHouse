@@ -185,7 +185,19 @@ SELECT x FROM %T PREWHERE x
 -- A condition leaves out a view that the user cannot read
 SELECT x FROM %T WHERE _table = 'plain'
     1
--- The read is denied on the table behind a Buffer or an Alias
+-- The read is denied on the table behind a Buffer, an Alias or a materialized view
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
 SELECT x FROM %T
     SELECT ON default.{table}. (ACCESS_DENIED)
 SELECT x FROM %T PREWHERE x
@@ -248,3 +260,4 @@ SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
 SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
 SELECT x FROM merge_plain_mv_hid_mt: (UNKNOWN_USER)
 SELECT x FROM mv_renamed_dist: (UNKNOWN_USER)
+SELECT x FROM mv_renamed_type ORDER BY x: (INCOMPATIBLE_COLUMNS)
