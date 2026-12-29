@@ -127,6 +127,46 @@ def test_remote_read_with_empty_matching_label_matcher():
     assert labels["__name__"] == metric_name
 
 
+def test_remote_read_merges_identifiers_with_same_tags():
+    timestamp = 1_700_001_160
+    metric_name = "remote_read_same_tags"
+    table = MAIN_HTTP_TIMESERIES_TABLE
+
+    send_to_clickhouse([({"__name__": metric_name, "job": "test"}, {float(timestamp): 1.0})])
+
+    # The same tags with another identifier and a sample 10 seconds later.
+    other_id = "tuple(id.1, toUUID('00000000-0000-0000-0000-000000000001'))"
+    node.query(
+        f"INSERT INTO FUNCTION timeSeriesSamples({table}) (id, samples, bucket, min_time, max_time) "
+        f"SELECT {other_id}, [(toDateTime64({timestamp + 10}, 3), 2.)], bucket, {timestamp + 10}, {timestamp + 10} "
+        f"FROM timeSeriesSamples({table}) "
+        f"WHERE id IN (SELECT id FROM timeSeriesTags({table}) WHERE metric_name = '{metric_name}')"
+    )
+    node.query(
+        f"INSERT INTO FUNCTION timeSeriesTags({table}) (id, metric_name, tags, bucket) "
+        f"SELECT {other_id}, metric_name, tags, bucket FROM timeSeriesTags({table}) WHERE metric_name = '{metric_name}'"
+    )
+
+    read_response = receive_protobuf_from_remote_read(
+        node.ip_address,
+        MAIN_HTTP_PORT,
+        "/prometheus/api/v1/read",
+        convert_read_request_to_protobuf(metric_name, timestamp, timestamp + 10),
+    )
+
+    assert len(read_response.results) == 1
+    time_series = read_response.results[0].timeseries
+    assert len(time_series) == 1
+    assert {label.name: label.value for label in time_series[0].labels} == {
+        "__name__": metric_name,
+        "job": "test",
+    }
+    assert [(sample.timestamp, sample.value) for sample in time_series[0].samples] == [
+        (timestamp * 1000, 1.0),
+        ((timestamp + 10) * 1000, 2.0),
+    ]
+
+
 def test_main_http_prefixed_query_api():
     timestamp = 1_700_001_200.0
     metric_name = "main_http_prefixed_query_target"

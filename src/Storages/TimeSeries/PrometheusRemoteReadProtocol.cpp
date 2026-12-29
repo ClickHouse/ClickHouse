@@ -98,8 +98,11 @@ namespace
     ///     FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ..., return_columns = 'id_samples')
     ///     GROUP BY id
     /// ),
-    /// samples_by_tags AS (SELECT series.tags AS tags, ... FROM samples_by_id INNER JOIN series ON samples_by_id.id = series.id)
-    /// SELECT tags, samples [, histograms] FROM samples_by_tags
+    /// samples_with_tags AS (SELECT series.tags AS tags, ... FROM samples_by_id INNER JOIN series ON samples_by_id.id = series.id)
+    /// SELECT tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
+    /// FROM samples_with_tags
+    /// GROUP BY tags
+    /// The last aggregation merges different identifiers with the same tags, a response must not repeat a set of labels.
     /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
     /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
     /// For a table storing histogram samples (`table_has_histograms`, see `TimeSeriesSettings::hasHistogramsInSamples`) the table
@@ -174,8 +177,12 @@ namespace
         SelectQueryBuilder builder;
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
         for (const auto & column : columns)
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(column));
+        {
+            builder.select_list.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(column)));
+            builder.select_list.back()->setAlias(column);
+        }
         builder.from_table = subqueries.back().name;
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
         builder.with = std::move(subqueries);
         return builder.getSelectQuery();
     }

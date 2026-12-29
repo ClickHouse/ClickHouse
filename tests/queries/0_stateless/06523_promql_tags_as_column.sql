@@ -69,7 +69,7 @@ INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_same_tag
     (2, 'm', {'__name__': 'm', 'job': 'a'}, 86400);
 INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_same_tags) (id, samples, bucket, min_time, max_time) VALUES
     (1, [(100, 1), (130, 2)], 3600, 100, 130),
-    (2, [(100, 10), (130, 20)], 3600, 100, 130);
+    (2, [(105, 10), (125, 20)], 3600, 105, 125);
 
 SELECT '-- two identifiers with the same tags are two time series';
 SELECT tags, value FROM prometheusQuery(ts_same_tags, 'm', 130) ORDER BY value;
