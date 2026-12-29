@@ -197,7 +197,6 @@ static bool pollFd(int fd, size_t timeout_milliseconds, int events)
     return pollWithTimeout(&pfd, 1, timeout_milliseconds) > 0;
 }
 
-/// Whether the pipe still holds output of the previous request, which the next one would read as its own reply.
 /// Less than 64 bytes of whitespace do not count: `JSONEachRow` does not read the line feed after the last row.
 static bool hasUnreadOutput(int fd)
 {
