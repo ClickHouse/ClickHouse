@@ -19,8 +19,16 @@ root="clickhouse"
 if [ -n "${CLICKHOUSE_CONFIG_CLIENT:-}" ] && [ -r "$CLICKHOUSE_CONFIG_CLIENT" ]
 then
     client="${client//--config-file=${CLICKHOUSE_CONFIG_CLIENT}/}"
-    extension="${CLICKHOUSE_CONFIG_CLIENT##*.}"
-    config="$config_dir/client.$extension"
+    # Keep the suffix of the runner's file (if any): it selects the parser. Both `client.<suffix>`
+    # and an extensionless `client` use the `client.d` override directory.
+    config_name=$(basename "$CLICKHOUSE_CONFIG_CLIENT")
+    extension=""
+    config="$config_dir/client"
+    if [[ "$config_name" == *.* ]]
+    then
+        extension="${config_name##*.}"
+        config="$config.$extension"
+    fi
     cp "$CLICKHOUSE_CONFIG_CLIENT" "$config"
     # An override is merged only when its root element matches the main file. A YAML config
     # always has the `clickhouse` root; an XML one may use `config`.
