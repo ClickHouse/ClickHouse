@@ -30,7 +30,7 @@ extern const int LOGICAL_ERROR;
 }
 
 template <bool add_missing, bool need_offset, typename AddedColumns>
-void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & current_offset [[maybe_unused]])
+void addNotFoundRow(AddedColumns & added, IColumn::Offset & current_offset)
 {
     if constexpr (add_missing)
     {
@@ -41,7 +41,7 @@ void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & cur
 }
 
 template <bool need_filter>
-void setUsed(IColumn::Filter & filter [[maybe_unused]], size_t pos [[maybe_unused]], IColumn::Offsets & matched_rows [[maybe_unused]])
+void setUsed(IColumn::Filter & filter, size_t pos, IColumn::Offsets & matched_rows)
 {
     if constexpr (need_filter)
     {
@@ -95,6 +95,7 @@ struct MatchHandling
     static constexpr bool adds_row_ref
         = on_match == OnMatch::AllRowsOfKey || on_match == OnMatch::FirstRowOfKey || on_match == OnMatch::AsofRow;
     static constexpr bool sets_filter_on_match = adds_row_ref || on_match == OnMatch::LeftRowOnly;
+    static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
 };
 
 /// What a join kind does with a match and with a row that has none, derived from `JoinFeatures`.
@@ -195,12 +196,19 @@ public:
     /// A row whose key was found. `word_of_key` gives its match word. The word is read only when the row needs it, after the
     /// claim of an ANY join.
     template <typename WordOfKey>
-    ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
+    ALWAYS_INLINE void addFound(size_t i, size_t key_offset, WordOfKey && word_of_key)
     {
+        /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
+        if constexpr (Handling::mark_only)
+            ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
+            {
+                /// The output shows this row as a miss, but its key is in the table.
+                ++found_keys_in_batch;
                 return addMiss(i);
+            }
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
         {
@@ -226,18 +234,20 @@ public:
         }
     }
 
-    ALWAYS_INLINE void addMiss(size_t i [[maybe_unused]])
+    ALWAYS_INLINE void addMiss(size_t i)
     {
         if (Handling::keeps_rows_without_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
         if constexpr (Handling::add_missing)
         {
             if (record_row_refs)
             {
-                kept_words[kept++] = 0;
+                kept_words[kept] = 0;
+                ++kept;
                 ++row_count;
             }
             if constexpr (Handling::need_replication)
@@ -247,11 +257,48 @@ public:
             offsets[i] = offset;
     }
 
+    /// Reports the probe rows `[begin, end)` of the pass, which must start where the previous report ended.
+    void reportProbedRows(size_t begin, size_t end)
+    {
+        auto * sink = data.left_block_state.probe_hit_rate_sink;
+        if (!sink)
+            return;
+
+        size_t found_keys = found_keys_in_batch;
+        if constexpr (output_shows_found_keys)
+        {
+            if (needFilter())
+            {
+                found_keys += matched_count - reported_matched_count;
+                reported_matched_count = matched_count;
+            }
+            else if constexpr (Handling::need_replication)
+            {
+                for (size_t i = begin; i < end; ++i)
+                    found_keys += offsets[i] != offsets[static_cast<ssize_t>(i) - 1];
+            }
+        }
+        else if constexpr (!Handling::mark_only)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A join that adds missing rows does not count its found keys");
+
+        reportProbeHits(*sink, end - begin, found_keys);
+        found_keys_in_batch = 0;
+    }
+
     ALWAYS_INLINE size_t finish()
     {
         AddedColumns & added_columns = data.added_columns;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                kept = matched_count;
+                row_count = matched_count;
+                matches = matched_count;
+            }
+        }
 
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
@@ -281,6 +328,26 @@ public:
 private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
 
+    /// `MatchAdder`, `AmacMatchAdder` and `addMatchesWithAdditionalFilter` report the probed rows and found keys of a join with
+    /// one disjunct to `LeftBlockState::probe_hit_rate_sink`, which decides from them whether to build the join Bloom filter.
+    /// `addMatchesOfDisjuncts` does not, because only a join with one `ON` disjunct leaves a Bloom filter to the join.
+
+    /// Without default rows or replication, a join that always filters keeps one row ref per match,
+    /// so `kept`, `row_count`, and `matches` all equal `matched_count` and can be derived in `finish()`.
+    static constexpr bool kept_rows_are_matched_rows = Handling::filters_always && Handling::adds_row_ref
+        && Handling::on_match != OnMatch::AllRowsOfKey && !Handling::add_missing && !Handling::keeps_rows_without_match
+        && !Handling::need_replication;
+
+    /// A default row advances the replication offset just like a match.
+    static constexpr bool output_shows_found_keys
+        = (Handling::filters_always && Handling::sets_filter_on_match)
+        || (Handling::need_replication && !Handling::add_missing);
+    /// A join that drops the left rows without a match counts its found keys from its output, or else in `addFound`.
+    static_assert(Handling::mark_only == (Handling::filters_always && !Handling::keeps_rows_without_match && !output_shows_found_keys));
+    /// `addFound` counts a row that loses the claim of its key, which the output shows as a miss. So the output must count the
+    /// rows that claimed a key, and `mark_only`, which counts every found row in `addFound`, would count the row twice.
+    static_assert(Handling::used_flag_action != UsedFlagAction::SetUsedOnce || (output_shows_found_keys && !Handling::mark_only));
+
     [[nodiscard]] ALWAYS_INLINE bool needFilter() const
     {
         if constexpr (Handling::filters_always)
@@ -289,12 +356,27 @@ private:
             return need_filter_at_run_time;
     }
 
-    ALWAYS_INLINE void addMatch(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void addMatch(size_t i, MatchWord word)
     {
+        if constexpr (kept_rows_are_matched_rows)
+        {
+            if (record_row_refs)
+            {
+                if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
+                    word = RowRefList::fromWord(word).firstWord();
+                kept_words[matched_count] = word;
+            }
+            filter[i] = 1;
+            matched[matched_count] = i;
+            ++matched_count;
+            return;
+        }
+
         if (Handling::sets_filter_on_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
         size_t hit_rows = 0;
         if constexpr (Handling::adds_row_ref)
@@ -304,7 +386,8 @@ private:
             {
                 if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
                     word = RowRefList::fromWord(word).firstWord();
-                kept_words[kept++] = word;
+                kept_words[kept] = word;
+                ++kept;
                 row_count += hit_rows;
                 matches += hit_rows;
             }
@@ -331,6 +414,8 @@ private:
     size_t kept = 0;
     size_t row_count = 0;
     size_t matches = 0;
+    size_t found_keys_in_batch = 0;
+    size_t reported_matched_count = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -383,8 +468,9 @@ public:
     }
 
     template <typename Result>
-    ALWAYS_INLINE void addFound(size_t i, size_t source_row [[maybe_unused]], const Result & result)
+    ALWAYS_INLINE void addFound(size_t i, size_t source_row, const Result & result)
     {
+        ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, result.getOffset()))
@@ -414,6 +500,14 @@ public:
     }
 
     ALWAYS_INLINE void addMiss(size_t i) { write<false>(i, 0); }
+
+    /// Reports the `rows` probe rows of a search batch, once the ring has finished all their lookups.
+    void reportProbedRows(size_t rows)
+    {
+        if (auto * sink = data.left_block_state.probe_hit_rate_sink)
+            reportProbeHits(*sink, rows, found_keys_in_batch);
+        found_keys_in_batch = 0;
+    }
 
     ALWAYS_INLINE size_t finish()
     {
@@ -460,7 +554,7 @@ private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
 
     template <bool hit>
-    ALWAYS_INLINE void write(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void write(size_t i, MatchWord word)
     {
         constexpr bool keep = hit ? Handling::on_match != OnMatch::NoOutput : Handling::add_missing || Handling::keeps_rows_without_match;
         if constexpr (layout == MatchLayout::MarkOnly)
@@ -488,7 +582,8 @@ private:
         {
             if (record_row_refs)
                 words[matched_count] = word;
-            matched[matched_count++] = i;
+            matched[matched_count] = i;
+            ++matched_count;
         }
     }
 
@@ -503,6 +598,7 @@ private:
     UInt64 * matched = nullptr;
     size_t matched_count = 0;
     size_t matches = 0;
+    size_t found_keys_in_batch = 0;
 };
 
 /// Several disjuncts: adds the matches of the disjuncts of a row, in order. The used flags are per right row, so the match
@@ -515,6 +611,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     constexpr bool need_filter = Features::need_filter;
     constexpr bool maps_all = Features::is_maps_all;
     static_assert(Rules::on_match != OnMatch::AsofRow, "An ASOF join has one disjunct");
+    chassert(!data.left_block_state.probe_hit_rate_sink, "A join with several disjuncts has no join Bloom filter");
 
     AddedColumns & added_columns = data.added_columns;
     JoinStuff::JoinUsedFlags & used_flags = data.used_flags;
@@ -656,6 +753,15 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     const PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
     const IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
     const size_t left_rows = row_replicate_offset.size();
+    if (auto * sink = data.left_block_state.probe_hit_rate_sink)
+    {
+        chassert(num_disjuncts == 1);
+        const MatchWord * words = data.matchWordsOf(0);
+        size_t found_keys = 0;
+        for (size_t i = 0; i < left_rows; ++i)
+            found_keys += words[i] != 0;
+        reportProbeHits(*sink, left_rows, found_keys);
+    }
 
     IColumn::Offset total_added_rows = 0;
     if constexpr (Features::need_replication)
@@ -850,6 +956,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
                     key_offset = result.getOffset();
                 adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
             });
+        adder.reportProbedRows(begin, begin + size);
     }
     return adder.finish();
 }
@@ -897,6 +1004,7 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
                 adder.addMiss(begin + i);
         };
         AmacLookup<robin_hood, prefetch_used_flags>::template run<TYPE, Maps, fast_path>(args, on_row, flags_to_prefetch);
+        adder.reportProbedRows(size);
     }
     return adder.finish();
 }
@@ -944,7 +1052,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
 
-    if (added.additional_filter_expression)
+    if (added.mixed_condition)
     {
         if constexpr (Features::is_maps_all)
         {
@@ -991,11 +1099,10 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     using Handling = typename Rules::Handling;
     if (use_amac)
     {
-        constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
         constexpr bool fixed = Handling::add_missing && !Handling::need_replication
             && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
 
-        if constexpr (mark_only)
+        if constexpr (Handling::mark_only)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::MarkOnly>(key_type, robin_hood, fast_path);
         else if constexpr (fixed)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Fixed>(key_type, robin_hood, fast_path);
