@@ -241,3 +241,10 @@ nested_buffer_hid_mt: 1
 1	[1] 1	[1] 
 merge_hid: 3 
 merge_nodb: Code: 81. Database {db} does not exist. (UNKNOWN_DATABASE) 
+-- A missing definer of a view is an error only for a query that reads the view
+SELECT x FROM merge_plain_mv_hid_mt: 1
+SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x: 1
+SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
+SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
+SELECT x FROM merge_plain_mv_hid_mt: (UNKNOWN_USER)
+SELECT x FROM mv_renamed_dist: (UNKNOWN_USER)

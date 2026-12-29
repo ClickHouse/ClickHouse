@@ -15,7 +15,9 @@
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/queryNormalization.h>
 
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/User.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -1450,6 +1452,9 @@ ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & 
     if (!target.readsFromOtherTables() && !target.as<StorageMaterializedView>())
         return local_context;
     const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    /// This also runs for a view that a `Merge` matches but does not read, so only the read of the view reports a missing definer.
+    if (metadata->definer && !local_context->getAccessControl().find<User>(*metadata->definer))
+        return local_context;
     return metadata->getSQLSecurityOverriddenContext(local_context);
 }
 

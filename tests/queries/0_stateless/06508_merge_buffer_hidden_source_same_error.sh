@@ -28,7 +28,7 @@ function cleanup()
     ${CLICKHOUSE_CLIENT} -mq "
         DROP DATABASE IF EXISTS $lazy;
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see;
+        DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see;
     "
 }
 cleanup
@@ -92,12 +92,15 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE MATERIALIZED VIEW $own.mv_definer_dist TO $own.dist_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
     CREATE MATERIALIZED VIEW $own.mv_nobody_dist TO $own.dist_hid_mt SQL SECURITY NONE AS SELECT x, arr FROM $own.plain;
     CREATE MATERIALIZED VIEW $own.mv_definer_merge TO $own.merge_hid DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_renamed_dist TO $own.dist_hid_mt DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE TABLE $own.merge_plain_mv_renamed_dist $columns ENGINE = Merge('$own', '^(plain|mv_renamed_dist)\$');
     CREATE MATERIALIZED VIEW $own.mv_definer_type TO $own.dist_type_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT toString(x) AS x, arr FROM $own.plain;
     GRANT SELECT ON $own.mv_definer_dist TO $u_view;
     GRANT SELECT ON $own.mv_nobody_dist TO $u_view;
     GRANT SELECT ON $own.mv_definer_merge TO $u_view;
     GRANT SELECT ON $own.mv_definer_type TO $u_view;
     GRANT SELECT ON $own.plain TO $u_plain, $u_see;
+    GRANT SELECT ON $own.merge_plain_mv_renamed_dist TO $u_plain;
     GRANT ALL ON $own.* TO $u_none, $u_full;
     GRANT ALL ON $lazy.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
@@ -303,3 +306,12 @@ run "$u_full" "SELECT * FROM loop(buffer_hid_mt) LIMIT 2"
 echo
 echo "merge_hid: $(run "$u_full" "SELECT count() FROM merge_hid")"
 echo "merge_nodb: $(run "$u_full" "SELECT count() FROM merge_nodb")"
+
+echo "-- A missing definer of a view is an error only for a query that reads the view"
+${CLICKHOUSE_CLIENT} -q "ALTER USER $u_none RENAME TO ${u_none}_renamed"
+result "$u_plain" "SELECT x FROM merge_plain_mv_hid_mt"
+result "$u_plain" "SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x"
+result "$u_see" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
+result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
+result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt"
+result "$u_full" "SELECT x FROM mv_renamed_dist"
