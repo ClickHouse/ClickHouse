@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -1181,6 +1182,13 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
                 auto index = createImplicitMinMaxIndexDescription(column.name, columns, escape_index_filenames, context);
                 /// An index may not have an alias, and one inside the expression of an ALIAS column reaches the index with it.
                 KeyDescription::checkNoAlias(index.expression_list_ast.get(), "INDEX " + index.name);
+                /// An INSERT computes the index from its expression with `TreeRewriter` (`getCombinedIndicesExpression`), which does not
+                /// accept the prefix of a flattened `Nested` column, e.g. `items` in `length(items)` over `items.sku` and `items.qty`,
+                /// while the analysis of the index does. Such an index throws `UNKNOWN_IDENTIFIER` here and is not generated.
+                {
+                    auto expression_list = index.expression_list_ast->clone();
+                    TreeRewriter(context).analyze(expression_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()));
+                }
                 static const MergeTreeSettings default_settings;
                 MergeTreeIndexFactory::instance().validate(index, false, default_settings);
                 /// The index would hold the values before compression, which a lossy codec does not preserve.
