@@ -11,6 +11,7 @@ hidden_db="${CLICKHOUSE_DATABASE}_hidden"
 definer="definer_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 buffer_sizes="1, 1000, 1000, 1000000, 1000000, 100000000, 100000000"
 as_definer="DEFINER = $definer SQL SECURITY DEFINER"
+early_short_circuit="SETTINGS enable_function_early_short_circuit = 1, short_circuit_function_evaluation = 'enable'"
 
 ${CLICKHOUSE_CLIENT} -m -q "
     CREATE DATABASE $hidden_db;
@@ -26,6 +27,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE MATERIALIZED VIEW mv_buffer TO result $as_definer AS SELECT 'Buffer' AS name, x FROM buffer;
     CREATE MATERIALIZED VIEW mv_join TO result $as_definer AS SELECT 'JOIN of itself' AS name, l.x AS x FROM buffer AS l INNER JOIN buffer AS r ON l.x = r.x;
     CREATE MATERIALIZED VIEW mv_in TO result $as_definer AS SELECT 'IN over itself' AS name, x FROM buffer WHERE x IN (SELECT x FROM buffer);
+    CREATE MATERIALIZED VIEW mv_count TO result $as_definer AS SELECT 'count() of itself' AS name, x FROM buffer WHERE (SELECT count() FROM buffer) > 0 AND 1 $early_short_circuit;
     CREATE MATERIALIZED VIEW mv_nested TO result $as_definer AS SELECT 'Buffer over a Buffer' AS name, x FROM nested_buffer;
 
     INSERT INTO buffer VALUES (1);
@@ -35,9 +37,12 @@ ${CLICKHOUSE_CLIENT} -m -q "
     SELECT '-- A view that does read the Buffer';
     CREATE MATERIALIZED VIEW mv_plain TO result $as_definer AS SELECT 'plain' AS name, x FROM plain WHERE x IN (SELECT x FROM buffer);
     INSERT INTO plain VALUES (1); -- { serverError ACCESS_DENIED }
+    DROP TABLE mv_plain;
+    CREATE MATERIALIZED VIEW mv_plain TO result $as_definer AS SELECT 'plain' AS name, x FROM plain WHERE (SELECT count() FROM buffer) > 0 AND 1 $early_short_circuit;
+    INSERT INTO plain VALUES (1); -- { serverError ACCESS_DENIED }
     SELECT count() FROM result WHERE name = 'plain';
 
-    DROP TABLE mv_buffer, mv_join, mv_in, mv_nested, mv_plain;
+    DROP TABLE mv_buffer, mv_join, mv_in, mv_count, mv_nested, mv_plain;
     DROP TABLE nested_buffer;
     DROP TABLE buffer;
     DROP DATABASE $hidden_db;
