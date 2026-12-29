@@ -475,3 +475,39 @@ TEST(SchedulerCPULeaseAllocation, GrantAfterPreemptionTimeoutWhileOtherIsParkedI
     allocation->free();
     scheduler.stop();
 }
+
+/// A pipeline that is abandoned between two calls keeps its slot, and another thread may destroy it. The CPU clocks
+/// of the two threads are unrelated, so the releasing thread must not report CPU time.
+TEST(SchedulerCPULeaseAllocation, LeaseReleasedByAnotherThread)
+{
+    TimeSharedScheduler scheduler;
+    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 1);
+    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    queue->basename = "queue";
+    semaphore->attachChild(queue);
+    scheduler.attachChild(semaphore);
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    ResourceLink link;
+    link.queue = queue.get();
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, CPULeaseSettings{});
+    auto slot = allocation->acquire();
+
+    // The CPU clock of the consumer thread is far ahead of the clock of the new thread that releases the lease
+    std::thread([&]
+    {
+        burnCPU(50'000'000);
+        dynamic_cast<ISlotLease *>(slot.get())->startConsumption();
+    }).join();
+    std::thread([&] { slot.reset(); }).join();
+
+    // The slot is free again
+    slot = allocation->acquire();
+    ASSERT_NE(slot, nullptr);
+    EXPECT_EQ(slot->slot_id, 0u);
+
+    slot.reset();
+    allocation->free();
+    EXPECT_TRUE(waitUntil([&] { return semaphore->getInflights().first == 0; }));
+    scheduler.stop();
+}
