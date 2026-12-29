@@ -3119,10 +3119,17 @@ ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index
     ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
     normalizeColumnExpression(normalized);
 
-    if (index.sample_block.has(normalized->getColumnName()))
+    const String name = normalized->getColumnName();
+    if (index.sample_block.has(name))
         return {};
 
-    return analyzeExpressionToActions(normalized, index.expression->getRequiredColumnsWithTypes(), Context::getGlobalContextInstance(), /*add_aliases=*/ true);
+    /// rewrite by types, as a query does: an Enum has no empty(e)
+    auto dag = analyzeExpressionToActionsDAG(
+        preprocessor.getIndexExpressionAST(), index.expression->getRequiredColumnsWithTypes(), Context::getGlobalContextInstance(),
+        /*add_aliases=*/ true, /*project_result=*/ true, /*build_subquery_sets=*/ true, /*unbuilt_subquery_sets=*/ nullptr,
+        /*rewrite_empty_string_comparisons=*/ true);
+    dag.getOutputs() = {&dag.addAlias(*dag.getOutputs().front(), name)};
+    return std::make_shared<ExpressionActions>(std::move(dag));
 }
 
 }

@@ -59,3 +59,15 @@ INSERT INTO t_match_shadow VALUES ('{"other":"miss"}', 'hit');
 SELECT count() FROM t_match_shadow WHERE `j.k` = 'hit';
 SELECT count() FROM t_match_shadow WHERE j.other::String = 'miss' SETTINGS force_data_skipping_indices = 'i_token,i_text,i_bloom';
 DROP TABLE t_match_shadow;
+
+-- an Enum can be compared with an empty string, but has no empty(e)
+DROP TABLE IF EXISTS t_match_enum;
+CREATE TABLE t_match_enum
+(
+    e Enum8('' = 0, 'a' = 1),
+    INDEX i if(e = '', 'empty', 'other') TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_enum VALUES (''), ('a');
+SELECT count() FROM t_match_enum WHERE hasToken(if(e = '', 'empty', 'other'), 'empty') SETTINGS force_data_skipping_indices = 'i';
+DROP TABLE t_match_enum;
