@@ -35,3 +35,10 @@ SYSTEM REFRESH VIEW mv;
 SYSTEM WAIT VIEW mv;
 SELECT arraySort(groupArray(x)) FROM tgt;
 SELECT arraySort(groupArray(x)) FROM dep;
+
+DROP TABLE mv;
+DROP TABLE dep_mv;
+DROP TABLE tgt;
+DROP TABLE dep;
+DROP TABLE src;
+DROP TABLE lookup;
