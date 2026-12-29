@@ -1,4 +1,4 @@
-git #!/usr/bin/env bash
+#!/usr/bin/env bash
 # Tags: no-fasttest
 # no-fasttest: Substrait is not built in fast test
 
