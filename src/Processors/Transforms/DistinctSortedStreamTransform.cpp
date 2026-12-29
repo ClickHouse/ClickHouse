@@ -43,7 +43,7 @@ DistinctSortedStreamTransform::DistinctSortedStreamTransform(
     const SizeLimits & output_size_limits_,
     UInt64 limit_hint_,
     const PositionalSortDescription & sorted_columns_descr_,
-    const Names & source_columns)
+    const ColumnNumbers & source_columns)
     : ISimpleTransform(header_, header_, true)
     , limit_hint(limit_hint_)
     , output_size_limits(output_size_limits_)
@@ -59,9 +59,8 @@ DistinctSortedStreamTransform::DistinctSortedStreamTransform(
 
     /// calculate non-sorted columns positions
     other_columns_pos.reserve(source_columns.size());
-    for (const auto & source_column : source_columns)
+    for (const auto pos : source_columns)
     {
-        size_t pos = header_->getPositionByName(source_column);
         if (std::find(sorted_columns_pos.begin(), sorted_columns_pos.end(), pos) != sorted_columns_pos.end())
             continue;
 

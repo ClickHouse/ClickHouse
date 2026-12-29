@@ -329,6 +329,8 @@ AWS::HTTPResponse PocoHTTPClient::makeRequest(AWS::HTTPRequest & request) const
 {
     try
     {
+        /// Refuse a forbidden header before the `gcp_oauth` client requests its token and before a connection is made.
+        /// `makeRequestInternalImpl` checks again right before each send, as a config reload or a `307` can come in between.
         if (http_header_filter)
             http_header_filter->checkHeaders(headers_to_check);
 
@@ -651,6 +653,20 @@ void PocoHTTPClient::makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HT
                 if (!header.name.starts_with("x-amz-"))
                 {
                     poco_request.set(boost::algorithm::to_lower_copy(header.name), String(header.value));
+                }
+            }
+
+            if (http_header_filter)
+            {
+                try
+                {
+                    http_header_filter->checkHeaders(headers_to_check);
+                }
+                catch (...)
+                {
+                    /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+                    session->reset();
+                    throw;
                 }
             }
 
