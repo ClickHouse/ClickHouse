@@ -71,6 +71,7 @@ refresh round6
 $STREAMING_CLIENT -q "DROP TABLE mv"
 
 $STREAMING_CLIENT -q "DROP TABLE file_log"
+$STREAMING_CLIENT -q "DROP TABLE tgt"
 
 echo "--- file names with a common dotted prefix and with the suffixes of the structured cursor"
 dir2=${dir}_names

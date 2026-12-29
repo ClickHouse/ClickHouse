@@ -63,4 +63,5 @@ $client --query "
     DROP DATABASE ${replicated_db} SYNC;
     DROP DATABASE ${lazy_db} SYNC;
 "
+${CLICKHOUSE_CLIENT} --query "DROP TABLE tgt; DROP TABLE src"
 rm -rf "$dir"

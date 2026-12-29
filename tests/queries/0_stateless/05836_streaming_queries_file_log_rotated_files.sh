@@ -63,4 +63,5 @@ refresh round8
 
 $STREAMING_CLIENT -q "DROP TABLE mv"
 $STREAMING_CLIENT -q "DROP TABLE file_log"
+$STREAMING_CLIENT -q "DROP TABLE tgt"
 rm -rf "$dir"
