@@ -1087,10 +1087,8 @@ public:
 
     [[nodiscard]] size_t getBytesAllocated() const override
     {
-        size_t memory_partitions_bytes_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
-        size_t file_partitions_bytes_size = memory_buffer_partitions.size() * configuration.file_blocks_size * configuration.block_size;
-
-        return index.getBufferSizeInBytes() + memory_partitions_bytes_size + file_partitions_bytes_size;
+        const size_t write_buffers_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
+        return index.getBufferSizeInBytes() + write_buffers_size + complex_key_arena.allocatedBytes();
     }
 
 private:
