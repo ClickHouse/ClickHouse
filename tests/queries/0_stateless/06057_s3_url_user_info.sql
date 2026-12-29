@@ -55,6 +55,18 @@ CREATE TABLE t_paimon_s3 (a String) ENGINE = PaimonS3('http://usr:pw@localhost:1
 CREATE TABLE t_disk (a Int8) ENGINE = MergeTree ORDER BY a
     SETTINGS disk = disk(type = 's3', endpoint = 'http://usr:pw@localhost:11111/test/t_disk/', access_key_id = 'a', secret_access_key = 'b', skip_access_check = 1); -- { serverError BAD_ARGUMENTS }
 
+-- Backups: the destination of a new BACKUP or RESTORE, also an empty user information, the base backup of a new query
+-- and a new `Backup` database.
+CREATE TABLE t_backup (a Int8) ENGINE = MergeTree ORDER BY a;
+BACKUP TABLE t_backup TO S3('http://usr:pw@localhost:11111/test/06057_backup/', 'clickhouse', 'clickhouse'); -- { serverError BAD_ARGUMENTS }
+BACKUP TABLE t_backup TO S3('http://@localhost:11111/test/06057_backup/', 'clickhouse', 'clickhouse'); -- { serverError BAD_ARGUMENTS }
+RESTORE TABLE t_backup AS t_restored FROM S3('http://usr:pw@localhost:11111/test/06057_backup/', 'clickhouse', 'clickhouse'); -- { serverError BAD_ARGUMENTS }
+BACKUP TABLE t_backup TO S3('http://localhost:11111/test/06057_backup_incremental/', 'clickhouse', 'clickhouse')
+    SETTINGS base_backup = S3('http://usr:pw@localhost:11111/test/06057_backup/', 'clickhouse', 'clickhouse'); -- { serverError BAD_ARGUMENTS }
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier}
+    ENGINE = Backup('db', S3('http://usr:pw@localhost:11111/test/06057_backup/', 'clickhouse', 'clickhouse')); -- { serverError BAD_ARGUMENTS }
+DROP TABLE t_backup;
+
 -- An S3 database with user information in its URL prefix, also an empty one.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3('http://usr:pw@localhost:11111/test/', 'NOSIGN'); -- { serverError BAD_ARGUMENTS }
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3('http://@localhost:11111/test/', 'NOSIGN'); -- { serverError BAD_ARGUMENTS }

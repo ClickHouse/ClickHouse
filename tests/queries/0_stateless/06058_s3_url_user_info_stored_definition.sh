@@ -98,6 +98,13 @@ $CLICKHOUSE_LOCAL --path="$data" -q "
         SETTINGS disk = ${disk_full}" 2>&1 \
     | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk in a full ATTACH'
 
+# A backup of `t` has its stored definition with the user information, as a backup made by an older version. RESTORE makes
+# a new table from a backup, which may come from anywhere, so it is new SQL: the definition is rejected and no table is made.
+$CLICKHOUSE_LOCAL --path="$data" -q "
+    BACKUP TABLE d.t TO Memory('06058') FORMAT Null;
+    RESTORE TABLE d.t AS d.t_restored FROM Memory('06058') FORMAT Null; -- { serverError BAD_ARGUMENTS }
+    SELECT 'rejected restore', count() FROM system.tables WHERE database = 'd' AND name = 't_restored'"
+
 $CLICKHOUSE_LOCAL --path="$data" -q "DROP TABLE d.t_disk SYNC; DROP TABLE d.t_parked SYNC"
 rm -rf "$data" "$data.sql" "$data.log"
 
