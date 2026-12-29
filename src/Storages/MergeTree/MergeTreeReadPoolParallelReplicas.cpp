@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 
 #include <algorithm>
 #include <iterator>
@@ -212,7 +213,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
 bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
     size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read, MarkRangesPtr & read_request_map)
 {
-    std::lock_guard lock(mutex);
+    CPULeaseParkingLockGuard lock(mutex);
 
     if (no_more_tasks_available)
         return false;
@@ -296,7 +297,7 @@ bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
 
 bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(size_t part_idx, size_t need_marks, MarkRanges & ranges_to_read)
 {
-    std::lock_guard lock(mutex);
+    CPULeaseParkingLockGuard lock(mutex);
 
     /// Continue only while the coordinator assignment goes on with the same part: a read task
     /// must not span multiple parts. Do not request more ranges from the coordinator here.
