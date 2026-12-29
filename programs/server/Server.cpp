@@ -552,6 +552,7 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_reuse_port;
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsBool mysql_require_secure_transport;
+    extern const ServerSettingsBool postgresql_cleartext_password_authentication;
     extern const ServerSettingsBool postgresql_require_secure_transport;
     extern const ServerSettingsBool skip_check_for_incorrect_settings;
     extern const ServerSettingsUInt64 query_cache_max_size_in_bytes;
@@ -4698,9 +4699,9 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
             return TCPServerConnectionFactory::Ptr(new MySQLHandlerFactory(*this, server_settings[ServerSetting::mysql_require_secure_transport], ProfileEvents::InterfaceMySQLReceiveBytes, ProfileEvents::InterfaceMySQLSendBytes, default_session_user));
         if (type == "postgres")
 #if USE_SSL
-            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], conf_name + ".", ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
+            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], conf_name + ".", ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user, server_settings[ServerSetting::postgresql_cleartext_password_authentication]));
 #else
-            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
+            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user, server_settings[ServerSetting::postgresql_cleartext_password_authentication]));
 #endif
         if (type == "http")
         {
@@ -5157,6 +5158,7 @@ void Server::createServers(
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 bool secure_required = server_settings[ServerSetting::postgresql_require_secure_transport];
+                bool cleartext_password_authentication = server_settings[ServerSetting::postgresql_cleartext_password_authentication];
                 return ProtocolServerAdapter(
                     listen_host,
                     port_name,
@@ -5164,14 +5166,14 @@ void Server::createServers(
                     "PostgreSQL compatibility protocol: " + address.toString(),
 #if USE_SSL
                     std::make_unique<TCPServer>(
-                         new PostgreSQLHandlerFactory(*this, secure_required, Poco::Net::SSLManager::CFG_SERVER_PREFIX, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
+                         new PostgreSQLHandlerFactory(*this, secure_required, Poco::Net::SSLManager::CFG_SERVER_PREFIX, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, {}, cleartext_password_authentication),
                          server_pool,
                          socket,
                          makeServerParams(server_settings),
                          connection_filter));
 #else
                     std::make_unique<TCPServer>(
-                         new PostgreSQLHandlerFactory(*this, secure_required, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
+                         new PostgreSQLHandlerFactory(*this, secure_required, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, {}, cleartext_password_authentication),
                          server_pool,
                          socket,
                          makeServerParams(server_settings),

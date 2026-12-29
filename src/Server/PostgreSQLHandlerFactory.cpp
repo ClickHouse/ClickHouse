@@ -24,7 +24,8 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
 #endif
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_,
-    std::optional<String> default_session_user_)
+    std::optional<String> default_session_user_,
+    bool cleartext_password_authentication_)
     : server(server_)
     , log(getLogger("PostgreSQLHandlerFactory"))
     , read_event(read_event_)
@@ -34,6 +35,7 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
 #endif
     , secure_required(secure_required_)
     , default_session_user(std::move(default_session_user_))
+    , cleartext_password_authentication(cleartext_password_authentication_)
 {
     auth_methods =
     {
@@ -49,9 +51,9 @@ Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createConnectionImpl(
     LOG_TRACE(log, "PostgreSQL connection. Id: {}. Address: {}", connection_id, socket.peerAddress().toString());
 
 #if USE_SSL
-    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
+    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, cleartext_password_authentication, auth_methods, read_event, write_event);
 #else
-    return new PostgreSQLHandler(socket, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
+    return new PostgreSQLHandler(socket, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, cleartext_password_authentication, auth_methods, read_event, write_event);
 #endif
 }
 

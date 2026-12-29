@@ -837,6 +837,7 @@ PostgreSQLHandler::PostgreSQLHandler(
     bool secure_required_,
     Int32 connection_id_,
     std::optional<String> default_session_user_,
+    bool cleartext_password_authentication_,
     VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_)
@@ -853,7 +854,7 @@ PostgreSQLHandler::PostgreSQLHandler(
     , default_session_user(std::move(default_session_user_))
     , read_event(read_event_)
     , write_event(write_event_)
-    , authentication_manager(auth_methods_)
+    , authentication_manager(auth_methods_, cleartext_password_authentication_)
     , prepared_statements_manager(std::nullopt)
 {
     /// `BackendKeyData` identifies every statement on this connection for cancellation.

@@ -32,6 +32,9 @@ private:
     /// If set, overrides the `default_session_user` server setting for this listener.
     std::optional<String> default_session_user;
 
+    /// The `postgresql_cleartext_password_authentication` server setting.
+    bool cleartext_password_authentication = false;
+
     VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> auth_methods;
 
 public:
@@ -43,7 +46,8 @@ public:
 #endif
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end(),
-        std::optional<String> default_session_user_ = {});
+        std::optional<String> default_session_user_ = {},
+        bool cleartext_password_authentication_ = false);
 
     Poco::Net::TCPServerConnection * createConnectionImpl(const Poco::Net::StreamSocket & socket, TCPServer & server) override;
 };

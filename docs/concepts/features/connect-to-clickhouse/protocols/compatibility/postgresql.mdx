@@ -144,3 +144,13 @@ Example configuration for user `user_with_sha256` with the password `abacaba`:
 ```
 
 View the [PostgreSQL docs](https://jdbc.postgresql.org/documentation/head/ssl-client.html) for more details on their SSL settings.
+
+## Logging in with other password types {#cleartext-password-authentication}
+
+By default only users identified with `no_password`, `plaintext_password` or `scram_sha256_password` can log in over the PostgreSQL protocol. With the [postgresql_cleartext_password_authentication](/reference/settings/server-settings/settings/postgresql#postgresql_cleartext_password_authentication) server setting, the server asks every client for its password and checks it the way the native and HTTP protocols do, so a user identified with `sha256_password`, `double_sha1_password`, `bcrypt_password` or `ldap` can log in too:
+
+```xml
+<postgresql_cleartext_password_authentication>true</postgresql_cleartext_password_authentication>
+```
+
+The client sends the password as it is, so use the setting only when the connection is encrypted: together with `postgresql_require_secure_transport`, or behind a proxy that ends TLS. A `no_password` user is asked for a password as well, and any value is accepted.
