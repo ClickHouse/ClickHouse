@@ -66,6 +66,10 @@ SELECT count(name) FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet'
 SELECT count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') PREWHERE id < '2' SETTINGS parallel_replicas_for_cluster_engines = 0;
 SELECT count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id Nullable(Int32), name Nullable(String)') PREWHERE id < 2 SETTINGS parallel_replicas_for_cluster_engines = 0;
 SELECT any(toTypeName(id)), count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String');
+SELECT '-- iceberg: a filter that the reader cannot apply is applied after the read where equality deletes are applied';
+-- The reader returns \`name\` whole, and the second WHERE still needs the result of its part that is moved to PREWHERE.
+SELECT count(id) FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id Nullable(Int32), \`name.size\` Nullable(UInt64)') WHERE \`name.size\` = 6 SETTINGS parallel_replicas_for_cluster_engines = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT count(id) FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet') WHERE name.size = 6 AND id < 15 SETTINGS parallel_replicas_for_cluster_engines = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SELECT '-- iceberg: a retyped sort column is ordered as declared where equality deletes are applied';
 -- The reader returns the Int32 of the file, and '998' as a running threshold of the declared String is not a bound for it.
 SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') ORDER BY id DESC LIMIT 3) SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 0, query_plan_max_limit_for_top_k_optimization = 0, max_threads = 1, parallel_replicas_for_cluster_engines = 0;

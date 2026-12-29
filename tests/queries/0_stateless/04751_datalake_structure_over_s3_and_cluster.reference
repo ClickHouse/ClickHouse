@@ -15,6 +15,9 @@
 92
 2
 String	881
+-- iceberg: a filter that the reader cannot apply is applied after the read where equality deletes are applied
+881
+8
 -- iceberg: a retyped sort column is ordered as declared where equality deletes are applied
 ['998','997','996']
 [0,1,2]

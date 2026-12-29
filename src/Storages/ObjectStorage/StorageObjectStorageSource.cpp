@@ -888,25 +888,31 @@ static bool readsIdentityPartitionColumn(
     return !collectIdentitySubstitutions(identity_partition_columns, /*lake_types=*/ {}, find_required).empty();
 }
 
-/// True when `header` gives a column of the row-level or PREWHERE filter another type than the filter was planned on.
-static bool filtersReadRetypedColumns(
+/// Whether a reader that outputs the columns of `header` can apply the filters itself: they take only those columns, at the types
+/// they were planned on, and leave no computed column for the query.
+static bool canReaderApplyFilters(
     const Block & header,
     const FilterDAGInfoPtr & row_level_filter,
     const PrewhereInfoPtr & prewhere_info)
 {
-    auto any_retyped = [&](const ActionsDAG & dag)
+    auto can_apply = [&](const ActionsDAG & dag, const String & filter_column, bool remove_filter_column)
     {
         for (const auto & required : dag.getRequiredColumns())
         {
             const auto * elem = header.findByName(required.getNameInStorage());
-            if (elem && !elem->type->equals(*required.getTypeInStorage()))
-                return true;
+            if (!elem || !elem->type->equals(*required.getTypeInStorage()))
+                return false;
         }
-        return false;
+        return std::ranges::all_of(dag.getOutputs(), [&](const auto * output)
+        {
+            return header.has(output->result_name) || (remove_filter_column && output->result_name == filter_column);
+        });
     };
 
-    return (row_level_filter && any_retyped(row_level_filter->actions))
-        || (prewhere_info && any_retyped(prewhere_info->prewhere_actions));
+    return (!row_level_filter
+            || can_apply(row_level_filter->actions, row_level_filter->column_name, row_level_filter->do_remove_column))
+        && (!prewhere_info
+            || can_apply(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->remove_prewhere_column));
 }
 
 /// The type `header` gives `name`, which can be a subcolumn of one of its columns (`t.x`), or null if it gives none.
@@ -3218,26 +3224,17 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     /// renames the columns below). For equality-delete-only files
                     /// (getSchemaTransformer() == null, no rename) the mapper already yields
                     /// the current names, so keep the filters in the reader to preserve
-                    /// Parquet row-group / page pruning, unless it reads a filtered column
-                    /// as a type the filter was not planned on.
-                    if (format_supports_prewhere && has_schema_transform)
+                    /// Parquet row-group / page pruning, unless it cannot apply them to the
+                    /// whole columns it reads.
+                    const bool keep_in_reader = format_supports_prewhere && !has_schema_transform
+                        && canReaderApplyFilters(initial_header, row_level_filter, prewhere_info);
+                    if (format_supports_prewhere && !keep_in_reader)
                     {
                         if (format_filter_info->row_level_filter)
                             stripped_row_level_filter = format_filter_info->row_level_filter;
                         if (format_filter_info->prewhere_info)
                             stripped_prewhere_info = format_filter_info->prewhere_info;
                     }
-                    const bool filter_inputs_retyped = format_supports_prewhere && !has_schema_transform
-                        && filtersReadRetypedColumns(initial_header, row_level_filter, prewhere_info);
-                    if (filter_inputs_retyped)
-                    {
-                        if (format_filter_info->row_level_filter)
-                            stripped_row_level_filter = format_filter_info->row_level_filter;
-                        if (format_filter_info->prewhere_info)
-                            stripped_prewhere_info = format_filter_info->prewhere_info;
-                    }
-                    const bool keep_in_reader
-                        = format_supports_prewhere && !has_schema_transform && !filter_inputs_retyped;
                     auto result = std::make_shared<FormatFilterInfo>(
                         filter_actions_dag,
                         format_filter_info->context.lock(),
