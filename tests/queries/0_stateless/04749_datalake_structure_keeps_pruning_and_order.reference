@@ -78,3 +78,6 @@ a
 7
 11
 8	('it','rome',(12,'unknown-label'))
+-- iceberg: a NULL partition value is rejected by a non-nullable field only if the struct is not NULL
+11	\N
+11

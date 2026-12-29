@@ -735,6 +735,9 @@ static std::unordered_map<std::string_view, IdentitySubstitutions> collectIdenti
                 by_column[column_name].push_back({&path, &column.value, i < lake_types.size() ? lake_types[i] : nullptr});
         }
     }
+    /// A non-NULL value makes its struct present, which a NULL value of another field of the struct depends on.
+    for (auto & [_, substitutions] : by_column)
+        std::ranges::stable_partition(substitutions, [](const auto & substitution) { return !substitution.value->isNull(); });
     return by_column;
 }
 
@@ -790,8 +793,9 @@ static const ActionsDAG::Node & addIdentityPartitionConstant(
     return dag.addColumn(ColumnConst::create(converted.column->convertToFullColumnIfConst(), 0), target_type, name);
 }
 
-/// Rebuild `node` with the element at `path` replaced by the value of `substitution`; `path` must be addressable.
-static const ActionsDAG::Node & addIdentityElementReplacement(
+/// `node` with the element at `path` replaced by the value of `substitution`. The structs on the path lose their element
+/// names, and the element can become Nullable.
+static const ActionsDAG::Node & replaceIdentityElement(
     ActionsDAG & dag,
     const ActionsDAG::Node & node,
     const Names & path,
@@ -799,7 +803,13 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
     const RequestedTypeCastSettings & cast_settings)
 {
     if (path.empty())
+    {
+        /// A NULL that the declared type rejects is an error only in the rows where the struct itself is not NULL.
+        const auto nullable_type = makeNullableOrLowCardinalityNullableSafe(node.result_type);
+        if (substitution.value->isNull() && !cast_settings.null_as_default && isNullableOrLowCardinalityNullable(nullable_type))
+            return dag.addColumn(nullable_type->createColumnConst(0, Field()), nullable_type, node.result_name);
         return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, cast_settings);
+    }
 
     const bool is_nullable = node.result_type->isNullable();
     const auto & tuple = is_nullable ? dag.addFunction(FunctionFactory::instance().get("assumeNotNull", nullptr), {&node}, {}) : node;
@@ -818,7 +828,7 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
             = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
         const auto & element = dag.addFunction(tuple_element_builder, {&tuple, &element_name_constant}, {});
         elements.push_back(
-            i == position ? &addIdentityElementReplacement(dag, element, deeper, substitution, cast_settings) : &element);
+            i == position ? &replaceIdentityElement(dag, element, deeper, substitution, cast_settings) : &element);
     }
 
     FunctionOverloadResolverPtr tuple_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
@@ -834,9 +844,23 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
             {&is_null, &node, result},
             {});
     }
+    return *result;
+}
 
-    /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
-    return dag.addCast(*result, node.result_type, node.result_name, nullptr);
+/// Rebuild `node` with the element at `path` replaced by the value of `substitution`; `path` must be addressable.
+static const ActionsDAG::Node & addIdentityElementReplacement(
+    ActionsDAG & dag,
+    const ActionsDAG::Node & node,
+    const Names & path,
+    const IdentitySubstitution & substitution,
+    const RequestedTypeCastSettings & cast_settings)
+{
+    if (path.empty())
+        return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, cast_settings);
+
+    /// The rebuilt structs have no element names, so this cast matches the elements by position.
+    const auto & replaced = replaceIdentityElement(dag, node, path, substitution, cast_settings);
+    return dag.addCast(replaced, node.result_type, node.result_name, nullptr);
 }
 
 /// The name mapping belongs to the table state the query reads, not to the schema a file was written with.

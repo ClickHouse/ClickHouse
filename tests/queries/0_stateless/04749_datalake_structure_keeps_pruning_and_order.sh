@@ -275,6 +275,8 @@ DECLARED="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country N
 ADDRESS="Nullable(Tuple(country Nullable(String), city LowCardinality(Nullable(String)), geo Nullable(Tuple(code Nullable(Int64), label Nullable(String)))))"
 NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address ${ADDRESS}', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 INNER_NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country Nullable(String), city Nullable(String), geo Nullable(Tuple(code Nullable(Int64), label Nullable(String))))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+STRICT="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Nullable(Tuple(country String, geo Tuple(code Int32)))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+STRICT_PRESENT="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country String, city Nullable(String))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 cd "${CUR_DIR}/data_iceberg/duckdb" && ${CLICKHOUSE_LOCAL} -q "
 SELECT '-- iceberg: a partition value of a struct field is converted to the declared type of the field';
 SELECT id, address.geo.code, address.geo FROM ${DECLARED} WHERE id IN (4, 5, 7) ORDER BY id;
@@ -285,5 +287,10 @@ SELECT id, address, address.country, address.geo FROM ${NULLABLE} WHERE _file IN
 SELECT id FROM ${NULLABLE} PREWHERE tupleElement(assumeNotNull(address), 'country') = 'fr' WHERE _file = 'missing-struct.parquet';
 SELECT id FROM ${NULLABLE} PREWHERE toString(tuple(address)) = '(NULL)' WHERE _file = 'missing-null-struct.parquet';
 SELECT id, address FROM ${INNER_NULLABLE} WHERE _file = 'missing-inner-struct.parquet';
+SELECT '-- iceberg: a NULL partition value is rejected by a non-nullable field only if the struct is not NULL';
+SET input_format_null_as_default = 0;
+SELECT id, address FROM ${STRICT} WHERE _file = 'missing-null-struct.parquet';
+SELECT id FROM ${STRICT} PREWHERE toString(tuple(address)) = '(NULL)' WHERE _file = 'missing-null-struct.parquet';
+SELECT id, address FROM ${STRICT_PRESENT} WHERE _file = 'missing-null.parquet'; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 "
 rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31"
