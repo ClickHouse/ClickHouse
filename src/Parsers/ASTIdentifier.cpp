@@ -625,6 +625,15 @@ void ASTTableIdentifier::resetTable(const String & database_name, const String &
 void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     hash_state.update(uuid);
+    /// The part boundaries as `formatImplWithoutAlias` writes them: `db.ns.t` is formatted as ``db.`ns.t` ``,
+    /// which is reparsed into two parts, so the hash must survive the format/reparse round trip.
+    if (name_parts.size() > 2)
+    {
+        hash_state.update(name_parts[0].spelling.size());
+        hash_state.update(getTableName().size());
+        ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+        return;
+    }
     ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 

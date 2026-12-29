@@ -400,9 +400,19 @@ bool canBindNameInScope(const std::string & name, bool name_is_pinned, Identifie
 
     /// Under `standard` matching an argument that is not double-quoted captures every reference folding to its
     /// name, so the probe has to find the outer bindings through the same folded namespace as the resolution.
+    /// Such an argument also captures the exact reference `"name"`, which reaches a pinned outer binding that
+    /// the folded probe skips, so that one is probed too.
+    std::optional<IdentifierLookup> exact_lookup;
     if (scope.context->getSettingsRef()[Setting::column_and_query_name_matching] == NameMatchMode::Standard
         && lookup.identifier.getPartsSize() == 1)
+    {
         lookup.identifier_name = IdentifierName({IdentifierPart{name, name_is_pinned ? IdentifierPartQuote::DoubleQuoted : IdentifierPartQuote::Unquoted}});
+        if (!name_is_pinned)
+        {
+            exact_lookup.emplace(lookup.identifier, lookup.lookup_context);
+            exact_lookup->identifier_name = IdentifierName({IdentifierPart{name, IdentifierPartQuote::DoubleQuoted}});
+        }
+    }
 
     /// An alias whose expression is being resolved right now is not a usable binding:
     /// `tryResolveIdentifierFromAliases` rejects it to break the alias cycle, so it must not
@@ -422,11 +432,15 @@ bool canBindNameInScope(const std::string & name, bool name_is_pinned, Identifie
             && isExpressionNodeType(it->second->getNodeType());
     }
 
-    return binds_to_expression_argument
-        || (allow_to_check_aliases && IdentifierResolver::tryBindIdentifierToAliases(lookup, scope))
-        || IdentifierResolver::tryBindIdentifierToTableExpressions(lookup, {} /*table_expression_node_to_ignore*/, scope)
-        || IdentifierResolver::tryBindIdentifierToArrayJoinExpressions(lookup, scope)
-        || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope);
+    auto can_bind = [&](const IdentifierLookup & probe)
+    {
+        return (allow_to_check_aliases && IdentifierResolver::tryBindIdentifierToAliases(probe, scope))
+            || IdentifierResolver::tryBindIdentifierToTableExpressions(probe, {} /*table_expression_node_to_ignore*/, scope)
+            || IdentifierResolver::tryBindIdentifierToArrayJoinExpressions(probe, scope)
+            || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(probe, scope);
+    };
+
+    return binds_to_expression_argument || can_bind(lookup) || (exact_lookup && can_bind(*exact_lookup));
 }
 
 /** Returns true if the argument named `name` has to be hidden in the lambdas of `lambda_scopes_to_hide`
@@ -8489,7 +8503,10 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             /// Do not pick an arbitrary expression among duplicated aliases, unless all of them are the same expression.
             for (const auto & duplicated_node : aliases.nodes_with_duplicated_aliases)
             {
-                if (duplicated_node->hasAlias() && duplicated_node->getAlias() == it->first && !duplicated_node->isEqual(*it->second))
+                /// The quotes of names matter only under `standard` matching, like in the check of duplicated aliases.
+                if (duplicated_node->hasAlias() && duplicated_node->getAlias() == it->first
+                    && !duplicated_node->isEqual(*it->second,
+                        {.compare_aliases = true, .ignore_cte = false, .compare_name_quotes = name_match_mode == NameMatchMode::Standard}))
                     return nullptr;
             }
 

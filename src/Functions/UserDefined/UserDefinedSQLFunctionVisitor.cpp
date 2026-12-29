@@ -816,10 +816,10 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
                 argument = *passed_on;
                 argument.lambda_arguments = combineLambdaArguments(passed_on->lambda_arguments, outer_scope->lambda_arguments);
 
-                if (auto alias = function_argument->tryGetAlias(); !alias.empty())
+                if (!function_argument->tryGetAlias().empty())
                 {
                     argument.node = budget.clone(argument.node);
-                    argument.node->setAlias(alias);
+                    copyAliasWithQuote(*function_argument, *argument.node);
                 }
             }
         }
@@ -865,10 +865,9 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
     function_body_to_update = expression_list->children[0];
 
-    auto function_alias = function.tryGetAlias();
-
-    if (!function_alias.empty())
-        function_body_to_update->setAlias(function_alias);
+    /// With its quote: under `standard` matching a double-quoted alias does not capture other spellings.
+    if (!function.tryGetAlias().empty())
+        copyAliasWithQuote(function, *function_body_to_update);
 
     return function_body_to_update;
 }
@@ -906,9 +905,8 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 if (!replacement)
                     continue;
 
-                auto child_alias = child->tryGetAlias();
-                if (!child_alias.empty())
-                    replacement->setAlias(child_alias);
+                if (!child->tryGetAlias().empty())
+                    copyAliasWithQuote(*child, *replacement);
 
                 replaceChild(*ast_node_to_update, child, std::move(replacement));
 

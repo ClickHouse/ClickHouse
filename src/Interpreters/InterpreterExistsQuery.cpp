@@ -36,6 +36,14 @@ StorageID resolveExistsTarget(const ASTQueryWithTableAndOutput & query, ContextP
     return DatabaseCatalog::instance().resolveStorageIDNames(std::move(storage_id), context);
 }
 
+/// A temporary table target keeps the quote of its name: under `standard` matching it selects one of several case siblings.
+StorageID temporaryTableID(const ASTQueryWithTableAndOutput & query)
+{
+    StorageID storage_id{"", query.getTable()};
+    storage_id.table_name_quote = identifierPartQuoteFromAST(query.table);
+    return storage_id;
+}
+
 }
 
 BlockIO InterpreterExistsQuery::execute()
@@ -65,7 +73,7 @@ QueryPipeline InterpreterExistsQuery::executeImpl()
         if (exists_query->isTemporary())
         {
             result = static_cast<bool>(getContext()->tryResolveStorageID(
-                {"", exists_query->getTable()}, Context::ResolveExternal));
+                temporaryTableID(*exists_query), Context::ResolveExternal));
         }
         else
         {
@@ -102,7 +110,7 @@ QueryPipeline InterpreterExistsQuery::executeImpl()
         if (exists_query->isTemporary())
         {
             auto storage_id = getContext()->tryResolveStorageID(
-                {"", exists_query->getTable()}, Context::ResolveExternal);
+                temporaryTableID(*exists_query), Context::ResolveExternal);
             if (storage_id)
             {
                 auto table = DatabaseCatalog::instance().tryGetTable(storage_id, getContext());

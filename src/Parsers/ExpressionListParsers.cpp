@@ -3409,10 +3409,13 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     /// If it's in a table function and it's the first identifier in the Layer we are constructing,
     /// it means `not` represents name of the table function and we should parse it as a function.
     /// This is the only case where we cannot parse it as operator.
-    if (function_name_lowercase == "not" && (!is_table_function || !is_first_identifier))
+    /// A double-quoted name keeps its spelling: under `standard` matching `"Not"(x)` can call a lambda named `"Not"`.
+    const auto & function_identifier = identifier->as<ASTIdentifier &>();
+    const bool is_double_quoted = !function_identifier.compound()
+        && function_identifier.name_parts.front().quote == IdentifierPartQuote::DoubleQuoted;
+    if (function_name_lowercase == "not" && !is_double_quoted && (!is_table_function || !is_first_identifier))
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_, false, true);
 
-    const auto & function_identifier = identifier->as<ASTIdentifier &>();
     return std::make_unique<FunctionLayer>(
         function_name,
         allow_function_parameters_,

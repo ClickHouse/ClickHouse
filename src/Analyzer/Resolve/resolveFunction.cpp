@@ -1681,14 +1681,21 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         const auto & arguments = function_node_ptr->getArguments().getNodes();
         const auto * array_identifier = arguments[0]->as<IdentifierNode>();
+        auto is_array_name_resolved = [&]
+        {
+            /// With the quoting as written, so that under `standard` matching `array` finds a column `ARRAY`.
+            IdentifierLookup array_lookup{array_identifier->getIdentifier(), IdentifierLookupContext::EXPRESSION};
+            array_lookup.identifier_name = array_identifier->getIdentifierName();
+            return tryResolveIdentifier(array_lookup, scope).resolved_identifier != nullptr;
+        };
         if (array_identifier
             && array_identifier->getIdentifier().isShort()
             && equalsCaseInsensitive(array_identifier->getIdentifier().getFullName(), "array")
-            && !tryResolveIdentifier({array_identifier->getIdentifier(), IdentifierLookupContext::EXPRESSION}, scope).resolved_identifier)
+            && !is_array_name_resolved())
         {
             auto array_function_node = std::make_shared<FunctionNode>("array");
             array_function_node->getArguments().getNodes().push_back(arguments[1]);
-            array_function_node->setAlias(node->getAlias());
+            array_function_node->setAlias(node->getAlias(), node->getAliasQuote());
             array_function_node->setOriginalAST(node->getOriginalAST());
             node = std::move(array_function_node);
             return resolveFunction(node, scope, allow_niladic_functions);

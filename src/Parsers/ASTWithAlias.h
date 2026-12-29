@@ -98,5 +98,14 @@ inline IdentifierPartQuote tryGetAliasQuote(const ASTPtr & ast)
     return tryGetAliasQuote(ast.get());
 }
 
+/// Copies the alias of `from` to `to` together with its quoting.
+inline void copyAliasWithQuote(const IAST & from, IAST & to)
+{
+    if (auto * to_with_alias = dynamic_cast<ASTWithAlias *>(&to))
+        to_with_alias->setAlias(from.tryGetAlias(), tryGetAliasQuote(&from));
+    else
+        to.setAlias(from.tryGetAlias());
+}
+
 
 }

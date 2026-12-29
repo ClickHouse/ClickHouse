@@ -262,7 +262,7 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     getQueriesNode()->dumpTreeImpl(buffer, format_state, indent + 4);
 }
 
-bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const
 {
     const auto & rhs_typed = assert_cast<const UnionNode &>(rhs);
 
@@ -278,7 +278,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && is_recursive_cte == rhs_typed.is_recursive_cte
         && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
-        && cte_name_quote == rhs_typed.cte_name_quote
+        && (!options.compare_name_quotes || cte_name_quote == rhs_typed.cte_name_quote)
         && union_mode == rhs_typed.union_mode
         && projection_column_display_names == rhs_typed.projection_column_display_names
         && settings_changes == rhs_typed.settings_changes
@@ -286,7 +286,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && query_parameters == rhs_typed.query_parameters;
 }
 
-void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
+void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions options) const
 {
     state.update(is_subquery);
     state.update(is_cte);
@@ -309,7 +309,7 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
 
     state.update(cte_name.size());
     state.update(cte_name);
-    if (cte_name_quote != IdentifierPartQuote::Unquoted)
+    if (options.compare_name_quotes && cte_name_quote != IdentifierPartQuote::Unquoted)
         state.update(static_cast<UInt8>(cte_name_quote));
 
     state.update(static_cast<size_t>(union_mode));

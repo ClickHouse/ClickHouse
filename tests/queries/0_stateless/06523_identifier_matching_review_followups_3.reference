@@ -1,0 +1,30 @@
+-- Subscripting a column named `ARRAY` is not the array constructor
+9	9
+[1]	[2,3]
+-- The expansion of a SQL UDF keeps the double quotes of the alias of the call
+1	10
+1	10
+-- A lambda argument does not capture an exact reference to a pinned outer column in an alias expression
+[101]
+-- A double-quoted call of `Not` calls the lambda of this name
+2	101
+0	0	1
+-- EXISTS TEMPORARY TABLE keeps the double quotes of the name
+0
+1
+1
+0
+-- Under the default `sensitive` matching, double quotes do not make duplicated definitions different
+1	1
+3
+2
+-- A table identifier with more than two parts survives the format and reparse
+SelectWithUnionQuery (children 1)
+ ExpressionList (children 1)
+  SelectQuery (children 2)
+   ExpressionList (children 1)
+    Asterisk
+   TablesInSelectQuery (children 1)
+    TablesInSelectQueryElement (children 1)
+     TableExpression (children 1)
+      TableIdentifier db.ns.t

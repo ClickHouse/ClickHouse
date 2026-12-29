@@ -209,13 +209,13 @@ static void updateHashWithNamesQuotes(IQueryTreeNode::HashState & hash_state, co
         hash_state.update(static_cast<UInt8>(quote == IdentifierPartQuote::DoubleQuoted));
 }
 
-bool ExceptColumnTransformerNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool ExceptColumnTransformerNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const
 {
     const auto & rhs_typed = assert_cast<const ExceptColumnTransformerNode &>(rhs);
     if (except_transformer_type != rhs_typed.except_transformer_type ||
         is_strict != rhs_typed.is_strict ||
         except_column_names != rhs_typed.except_column_names ||
-        !namesQuotesEqual(except_column_names_quotes, rhs_typed.except_column_names_quotes))
+        (options.compare_name_quotes && !namesQuotesEqual(except_column_names_quotes, rhs_typed.except_column_names_quotes)))
         return false;
 
     const auto & rhs_column_matcher = rhs_typed.column_matcher;
@@ -230,7 +230,7 @@ bool ExceptColumnTransformerNode::isEqualImpl(const IQueryTreeNode & rhs, Compar
     return column_matcher->pattern() == rhs_column_matcher->pattern();
 }
 
-void ExceptColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState & hash_state, CompareOptions) const
+void ExceptColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState & hash_state, CompareOptions options) const
 {
     hash_state.update(static_cast<size_t>(getTransformerType()));
     hash_state.update(static_cast<size_t>(getExceptTransformerType()));
@@ -243,7 +243,8 @@ void ExceptColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState &
         hash_state.update(column_name);
     }
 
-    updateHashWithNamesQuotes(hash_state, except_column_names_quotes);
+    if (options.compare_name_quotes)
+        updateHashWithNamesQuotes(hash_state, except_column_names_quotes);
 
     if (column_matcher)
     {
@@ -344,14 +345,14 @@ void ReplaceColumnTransformerNode::dumpTreeImpl(WriteBuffer & buffer, FormatStat
     }
 }
 
-bool ReplaceColumnTransformerNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool ReplaceColumnTransformerNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const
 {
     const auto & rhs_typed = assert_cast<const ReplaceColumnTransformerNode &>(rhs);
     return is_strict == rhs_typed.is_strict && replacements_names == rhs_typed.replacements_names
-        && namesQuotesEqual(replacements_names_quotes, rhs_typed.replacements_names_quotes);
+        && (!options.compare_name_quotes || namesQuotesEqual(replacements_names_quotes, rhs_typed.replacements_names_quotes));
 }
 
-void ReplaceColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState & hash_state, CompareOptions) const
+void ReplaceColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState & hash_state, CompareOptions options) const
 {
     hash_state.update(static_cast<size_t>(getTransformerType()));
 
@@ -366,7 +367,8 @@ void ReplaceColumnTransformerNode::updateTreeHashImpl(IQueryTreeNode::HashState 
         hash_state.update(replacement_name);
     }
 
-    updateHashWithNamesQuotes(hash_state, replacements_names_quotes);
+    if (options.compare_name_quotes)
+        updateHashWithNamesQuotes(hash_state, replacements_names_quotes);
 }
 
 QueryTreeNodePtr ReplaceColumnTransformerNode::cloneImpl() const
