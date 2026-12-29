@@ -49,7 +49,9 @@ run_independent data "
     SELECT k, n.a, n.b, c FROM d;
 "
 
-echo "A table with such a projection loads, the projection can be dropped"
+echo "A table with such a projection loads without the projection, which can be dropped"
+run_shared data "SELECT count() FROM system.projections WHERE database = currentDatabase() AND table = 'proj'"
+run_independent data "SELECT count() FROM system.projections WHERE database = currentDatabase() AND table = 'proj'"
 run_independent data "
     SELECT count() FROM proj;
     ALTER TABLE proj DROP PROJECTION p;

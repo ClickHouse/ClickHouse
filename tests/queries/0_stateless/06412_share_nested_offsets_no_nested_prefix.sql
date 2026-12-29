@@ -38,7 +38,7 @@ CREATE TEMPORARY TABLE t0_tmp (k UInt64, n Nested(a UInt64, b String), c String 
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 ADD COLUMN m Nested(a UInt64, b String), ADD COLUMN d String DEFAULT toString(m); -- { serverError UNKNOWN_IDENTIFIER }
 
--- Neither do the keys, skip indexes, projections, TTL and constraints of the table.
+-- Neither do the keys, skip indexes, projections, TTL, constraints and mutations of the table.
 CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
     ENGINE = MergeTree ORDER BY (k, n) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String))
@@ -58,6 +58,8 @@ ALTER TABLE t0 ADD PROJECTION p (SELECT k, n ORDER BY k); -- { serverError UNKNO
 ALTER TABLE t0 ADD COLUMN z UInt64, MODIFY ORDER BY (k, length(n)); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 MODIFY TTL toDateTime(length(n)); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 ADD CONSTRAINT c CHECK length(n) < 5; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 UPDATE c = toString(n) WHERE 1; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0 DELETE WHERE length(n) > 5; -- { serverError UNKNOWN_IDENTIFIER }
 
 -- A row policy of the table, read directly and through `merge`.
 CREATE ROW POLICY t0_policy ON t0 USING length(n) = 1 TO ALL;
