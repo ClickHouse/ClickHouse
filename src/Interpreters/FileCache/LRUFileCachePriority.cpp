@@ -17,6 +17,8 @@
 #include <random>
 #include <ranges>
 
+#include <ranges>
+
 namespace CurrentMetrics
 {
     extern const Metric FilesystemCacheSize;
@@ -45,6 +47,14 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
+
+#ifndef NDEBUG
+namespace
+{
+/// The search for a duplicate holds the exclusive priority lock, so it covers only the most recent entries of a long queue.
+constexpr size_t max_entries_to_search_for_duplicate = 1000;
+}
+#endif
 
 void LRUFileCachePriority::State::add(uint64_t size_, uint64_t elements_, const CacheStateGuard::Lock &)
 {
@@ -168,7 +178,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
     }
 
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue)
+    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
     {
         if (queue_entry->getState() == Entry::State::Active
             && queue_entry->key == entry->key && queue_entry->offset == entry->offset)
@@ -836,7 +846,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
             "(key: {}, offset: {})", entry.key, entry.offset);
     }
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue)
+    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
     {
         /// entry.size == 0 means entry was invalidated.
         if (queue_entry->size != 0 && queue_entry->key == entry.key && queue_entry->offset == entry.offset)
