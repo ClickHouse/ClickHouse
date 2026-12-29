@@ -3950,6 +3950,20 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// so that filters are pushed down to it.
     if (prepared_join.storage_key_value && !isJoinAlgorithmEnabled(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
+    /// The prebuilt hash table has only the stored columns, not the ALIAS and virtual ones.
+    if (prepared_join.storage_join)
+    {
+        const auto metadata = prepared_join.storage_join->getInMemoryMetadataPtr(query_context, false);
+        const bool reads_only_stored_columns = std::ranges::all_of(
+            *right_join_tree_query_plan.query_plan.getCurrentHeader(),
+            [&](const auto & column)
+            {
+                auto it = prepared_join.column_mapping.find(column.name);
+                return it != prepared_join.column_mapping.end() && metadata->getColumns().hasPhysical(it->second);
+            });
+        if (!reads_only_stored_columns)
+            prepared_join = {};
+    }
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());

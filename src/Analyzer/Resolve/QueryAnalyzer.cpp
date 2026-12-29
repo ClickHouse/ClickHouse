@@ -1174,6 +1174,15 @@ static void validateWatermarkClause(
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
+static void validateStreamIsUnboundedAndOrdered(const StreamSettings & stream_settings, std::string_view clauses)
+{
+    if (!stream_settings.subscribe_for_updates)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} are not supported for a BOUNDED stream", clauses);
+
+    if (stream_settings.unordered)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} are not supported for an UNORDERED stream", clauses);
+}
+
 static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
@@ -1181,9 +1190,6 @@ static void validateWindowSettings(
     const auto time_attribute_type = tryGetTimeAttributeType(stream_settings, storage_snapshot);
     if (!time_attribute_type)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK or PROCTIME");
-
-    if (!stream_settings.subscribe_for_updates)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
 
     PaneGrid::create(*stream_settings.window, *time_attribute_type);
 }
@@ -1234,19 +1240,16 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
 
                 if (stream_settings->time)
                 {
+                    validateStreamIsUnboundedAndOrdered(*stream_settings, "WATERMARK and PROCTIME");
                     validateStreamColumnNamesOfTable(storage_snapshot);
 
                     if (isEventTimeStream(*stream_settings))
-                    {
-                        if (stream_settings->unordered)
-                            throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
-
                         validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
-                    }
                 }
 
                 if (stream_settings->window)
                 {
+                    validateStreamIsUnboundedAndOrdered(*stream_settings, "TUMBLE and HOP");
                     validateWindowSettings(*stream_settings, storage_snapshot);
                 }
             }
@@ -1805,8 +1808,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     /// With `analyzer_compatibility_allow_cte_redefinition` a name can have several definitions; the latest one
     /// not being resolved wins, so a redefinition reads the previous definition and the query body the last one.
     auto & cte_nodes = cte_nodes_it->second;
-    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition keep the
-    /// structural check: the materialized-CTE expression site inserts a clone, which only identity would miss.
+    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition the check is
+    /// structural, so a definition equal to one being resolved in another scope is skipped too.
     const bool several_definitions = cte_nodes.size() > 1;
     auto cte_node_it = std::find_if(cte_nodes.rbegin(), cte_nodes.rend(), [this, several_definitions](const QueryTreeNodePtr & node)
     {
@@ -4656,7 +4659,22 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         if (!mat_subquery_is_resolved)
                         {
-                            ctes_in_resolve_process.insert(resolved_identifier_node);
+                            /// Not `resolved_identifier_node`: the guard only sees the map nodes.
+                            auto cte_definition = findCTEDefinitionInScopes(materialized_cte_ptr->cte_name, scope);
+                            if (cte_definition)
+                            {
+                                ctes_in_resolve_process.insert(cte_definition);
+                                cte_definitions_in_resolve_process.insert(cte_definition.get());
+                            }
+
+                            /// Also on exception: `if` and `multiIf` resolve the live branch after the dead one throws.
+                            SCOPE_EXIT({
+                                if (cte_definition)
+                                {
+                                    ctes_in_resolve_process.erase(cte_definition);
+                                    cte_definitions_in_resolve_process.erase(cte_definition.get());
+                                }
+                            });
 
                             IdentifierResolveScope & mat_subquery_scope = createIdentifierResolveScope(mat_subquery, &scope);
                             mat_subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -4665,8 +4683,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                                 resolveQuery(mat_subquery, mat_subquery_scope);
                             else
                                 resolveUnion(mat_subquery, mat_subquery_scope);
-
-                            ctes_in_resolve_process.erase(resolved_identifier_node);
 
                             checkMaterializedCTESubqueryIsNotCorrelated(mat_subquery, materialized_cte_ptr->cte_name, scope.scope_node);
                         }
@@ -7376,6 +7392,22 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
     array_join_nodes = std::move(array_join_column_expressions);
 }
 
+QueryTreeNodePtr QueryAnalyzer::findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const
+{
+    for (auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+    {
+        auto it = current_scope->cte_name_to_query_node.find(cte_name);
+        if (it == current_scope->cte_name_to_query_node.end())
+            continue;
+
+        for (auto node_it = it->second.rbegin(); node_it != it->second.rend(); ++node_it)
+            if (!ctes_in_resolve_process.contains(*node_it))
+                return *node_it;
+    }
+
+    return {};
+}
+
 void QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const
 {
     Names column_names;
@@ -8352,28 +8384,26 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                 /// name refers to a table of that name, not to the CTE. The body is resolved at every reference
                 /// site (each clone gets its own copy), so the CTE is hidden at every site.
                 const auto & cte_name = materialized_cte_ptr->cte_name;
-                QueryTreeNodes cte_map_nodes;
-                for (auto * s = &scope; s; s = s->parent_scope)
+                auto cte_definition = findCTEDefinitionInScopes(cte_name, scope);
+                if (cte_definition)
                 {
-                    auto it = s->cte_name_to_query_node.find(cte_name);
-                    if (it != s->cte_name_to_query_node.end())
-                    {
-                        cte_map_nodes = it->second;
-                        break;
-                    }
+                    ctes_in_resolve_process.insert(cte_definition);
+                    cte_definitions_in_resolve_process.insert(cte_definition.get());
                 }
+
+                SCOPE_EXIT({
+                    if (cte_definition)
+                    {
+                        ctes_in_resolve_process.erase(cte_definition);
+                        cte_definitions_in_resolve_process.erase(cte_definition.get());
+                    }
+                });
 
                 /// Each clone gets a deep-cloned subquery (IQueryTreeNode::clone deep-clones children).
                 /// Use materialized_cte->storage (shared across clones) to distinguish first vs subsequent.
                 if (!materialized_cte_ptr->isStorageInitialized())
                 {
                     auto & subquery = table_node->getMaterializedCTESubquery();
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
 
                     IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, &scope);
                     subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -8382,12 +8412,6 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                         resolveQuery(subquery, subquery_scope);
                     else
                         resolveUnion(subquery, subquery_scope);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     checkMaterializedCTESubqueryIsNotCorrelated(subquery, cte_name, scope.scope_node);
 
@@ -8416,19 +8440,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                     /// then reuse the existing storage.
                     auto & subquery = table_node->getMaterializedCTESubquery();
 
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
-
                     resolveExpressionNode(subquery, scope, false /*allow_lambda_expression*/, true /*allow_table_expression*/, true /*ignore_alias=*/);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     /// A clone can resolve correlated even when the storage-initializing clone did not
                     /// (identifiers may bind to outer scope here). The first-reference branch above

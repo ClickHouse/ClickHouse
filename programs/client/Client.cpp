@@ -113,10 +113,11 @@ void Client::processError(std::string_view query) const
 
     if (server_exception)
     {
-        error_stream << fmt::format(
+        fmt::print(
+            stderr,
             "Received exception from server (version {}):\n{}\n",
             server_version,
-            getExceptionMessageForLogging(*server_exception, print_stack_trace, true)) << flush;
+            getExceptionMessageForLogging(*server_exception, print_stack_trace, true));
 
         if (server_exception->code() == ErrorCodes::USER_EXPIRED)
         {
@@ -125,25 +126,25 @@ void Client::processError(std::string_view query) const
 
         if (is_interactive)
         {
-            error_stream << "\n" << flush;
+            fmt::print(stderr, "\n");
         }
         else
         {
-            error_stream << fmt::format("(query: {})\n", query) << flush;
+            fmt::print(stderr, "(query: {})\n", query);
         }
     }
 
     if (client_exception)
     {
-        error_stream << fmt::format("Error on processing query: {}\n", client_exception->message()) << flush;
+        fmt::print(stderr, "Error on processing query: {}\n", client_exception->message());
 
         if (is_interactive)
         {
-            error_stream << "\n" << flush;
+            fmt::print(stderr, "\n");
         }
         else
         {
-            error_stream << fmt::format("(query: {})\n", query) << flush;
+            fmt::print(stderr, "(query: {})\n", query);
         }
     }
 
