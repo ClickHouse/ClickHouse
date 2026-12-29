@@ -1,0 +1,49 @@
+-- The definer has no right on the target
+SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT count() FROM view_%T PREWHERE x
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT _part FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT 1 WHERE 1 IN (SELECT x FROM view_%T)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+DESCRIBE TABLE (SELECT x FROM view_%T)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+INSERT INTO view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO source_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+SELECT x FROM refreshable_view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+INSERT INTO refreshable_view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$')
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE x > 0
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT count() FROM merge(currentDatabase(), '^(plain|view_%T)$') PREWHERE x
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') FINAL
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE _table = 'plain'
+    1
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') PREWHERE x WHERE _table = 'plain'
+    1
+-- A dropped target is skipped when the setting asks for it
+INSERT INTO source_dropped SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1:
+-- A view without a check on its target
+SELECT count() FROM view_none_existing: 0
+SELECT count() FROM view_none_dropped: (UNKNOWN_TABLE)
+-- The definer has a right on the target
+INSERT INTO view_existing SELECT 1:
+INSERT INTO source_existing SELECT 2:
+SELECT x FROM view_existing ORDER BY x: 1 2
+INSERT INTO view_dropped SELECT 1: (UNKNOWN_TABLE)
+INSERT INTO source_dropped SELECT 1: (UNKNOWN_TABLE)
+SELECT x FROM view_dropped: (UNKNOWN_TABLE)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_existing)$') ORDER BY x: 1 1 2
+SELECT x FROM merge(currentDatabase(), '^(plain|view_dropped)$') ORDER BY x: (UNKNOWN_TABLE)

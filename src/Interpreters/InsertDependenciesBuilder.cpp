@@ -6,6 +6,7 @@
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Processors/ForkProcessor.h>
 #include <Processors/ISink.h>
@@ -71,6 +72,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
 #include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
@@ -1710,7 +1712,15 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
     ContextPtr resolve_context = init_context;
     if (current != init_table_id && isView(parent))
-        resolve_context = metadata_snapshots.at(parent)->sql_security_type ? insert_contexts.at(parent) : init_context->getGlobalContext();
+    {
+        const bool has_sql_security = metadata_snapshots.at(parent)->sql_security_type.has_value();
+        resolve_context = has_sql_security ? insert_contexts.at(parent) : init_context->getGlobalContext();
+
+        /// The setting skips a view whose target was dropped, also when its definer has no right on that name.
+        const bool skip_missing_target = parent != init_table_id && ignore_materialized_views_with_dropped_target_table;
+        if (has_sql_security && !skip_missing_target && !assert_cast<const StorageMaterializedView &>(*storages.at(parent)).hasInnerTable())
+            resolve_context->getAccess()->checkAnyAccessToTable(current.database_name, current.table_name, AccessType::INSERT);
+    }
 
     auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, resolve_context));
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;

@@ -98,6 +98,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
@@ -417,11 +418,15 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 {
-    /// This walk has no user, so it does not report a missing database: the read does.
+    /// This walk has no user, so it does not report a missing database or a missing target of a view: the read does.
     if (database_name_or_regexp.isDatabaseMissing())
         return {};
 
-    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, std::forward<F>(predicate));
+    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
+    {
+        const auto * view = table->as<StorageMaterializedView>();
+        return (!view || view->tryGetTargetTable()) && predicate(table);
+    });
 }
 
 template <typename F>
@@ -3180,6 +3185,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                                 access->checkAccess(AccessType::SELECT, iterator->databaseName(), iterator->name(), columns_to_check);
                             }
                         }
+                        if (const auto * view = storage->as<StorageMaterializedView>())
+                            view->checkAccessToReadSources(query_context);
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
                         res.emplace_back(iterator->databaseName(), storage, std::move(table_lock), iterator->name(), std::move(child_metadata_snapshot));
@@ -3233,6 +3240,10 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
 
     traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
+        /// `ReadFromMerge::getSelectedTables` checks the target of such a view: a condition on `_table` can leave the view out.
+        if (const auto * view = table->as<StorageMaterializedView>(); view && !view->targetReadsFromOtherTables())
+            return false;
+
         /// A condition on `_table` can leave out a view that the user cannot read,
         /// but not a table that reads from other tables, see `ReadFromMerge::getSelectedTables`.
         if (table->readsFromOtherTables() || (table->isView() && is_readable(*table)))

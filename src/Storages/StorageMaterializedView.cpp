@@ -17,6 +17,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
@@ -554,6 +555,10 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
+    /// A `Merge` asks also for a view that it does not read, so only the read reports a hidden target.
+    if (isTargetHidden(local_context))
+        return QueryProcessingStage::FetchColumns;
+
     const auto target = getTargetTable();
     const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
     return target->getQueryProcessingStage(
@@ -1447,11 +1452,26 @@ StoragePtr StorageMaterializedView::tryGetTargetTable() const
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
 
+static bool readsFromOtherTablesOrIsMaterializedView(const IStorage & table)
+{
+    return table.readsFromOtherTables() || table.as<StorageMaterializedView>();
+}
+
+bool StorageMaterializedView::targetReadsFromOtherTables() const
+{
+    const auto target = tryGetTargetTable();
+    return target && readsFromOtherTablesOrIsMaterializedView(*target);
+}
+
 ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const
 {
-    if (!target.readsFromOtherTables() && !target.as<StorageMaterializedView>())
-        return local_context;
-    const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    return readsFromOtherTablesOrIsMaterializedView(target) ? getContextForTarget(local_context) : local_context;
+}
+
+ContextPtr StorageMaterializedView::getContextForTarget(const ContextPtr & local_context) const
+{
+    /// The override also looks up the target table, whose name is not checked yet.
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
     /// This also runs for a view that a `Merge` matches but does not read, so only the read of the view reports a missing definer.
     if (metadata->sql_security_type == SQLSecurityType::DEFINER && metadata->definer
         && !local_context->getAccessControl().find<User>(*metadata->definer))
@@ -1459,19 +1479,32 @@ ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & 
     return metadata->getSQLSecurityOverriddenContext(local_context);
 }
 
+bool StorageMaterializedView::isTargetAccessChecked(const ContextPtr & local_context) const
+{
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    return !has_inner_table && metadata->sql_security_type;
+}
+
+bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) const
+{
+    if (!isTargetAccessChecked(local_context))
+        return false;
+    const auto target_id = getTargetTableId();
+    return !getContextForTarget(local_context)->getAccess()->isTableVisible(target_id.database_name, target_id.table_name);
+}
+
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
 {
-    auto target = tryGetTargetTable();
-    if (!target)
-        return;
-
-    const auto metadata = getInMemoryMetadataPtr(local_context, false);
-    const auto context = getContextForTargetSources(*target, local_context);
-    /// `readImpl` checks the right on the target under the same condition.
-    if (!has_inner_table && metadata->sql_security_type)
-        checkAccessToReadSourcesOf(target, context);
-    else
-        target->checkAccessToReadSources(context);
+    if (isTargetAccessChecked(local_context))
+    {
+        const auto context = getContextForTarget(local_context);
+        const auto target_id = getTargetTableId();
+        context->getAccess()->checkAnyAccessToTable(target_id.database_name, target_id.table_name);
+        if (const auto target = tryGetTargetTable())
+            checkAccessToReadSourcesOf(target, context);
+    }
+    else if (const auto target = tryGetTargetTable())
+        target->checkAccessToReadSources(getContextForTargetSources(*target, local_context));
 }
 
 Strings StorageMaterializedView::getDataPaths() const
