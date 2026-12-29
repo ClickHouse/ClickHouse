@@ -34,6 +34,8 @@ DROP TABLE IF EXISTS t_moved_zone_hash_left;
 DROP TABLE IF EXISTS t_moved_zone_hash_right;
 DROP TABLE IF EXISTS t_moved_aggregate;
 DROP TABLE IF EXISTS t_moved_ttl;
+DROP TABLE IF EXISTS t_moved_ttl_inside;
+DROP TABLE IF EXISTS t_moved_ttl_two_columns;
 
 -- The cost of a read by partition value counts marks, so the tables pin their granularity.
 CREATE TABLE t_moved_zone_left (ts DateTime('UTC'), v UInt64)
@@ -48,6 +50,10 @@ CREATE TABLE t_moved_aggregate (id UInt64, v SimpleAggregateFunction(sum, UInt64
 ENGINE = AggregatingMergeTree PARTITION BY v % 8 ORDER BY id SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi';
 CREATE TABLE t_moved_ttl (id UInt64, ts DateTime('UTC'), v UInt64)
 ENGINE = MergeTree PARTITION BY v % 8 ORDER BY id TTL ts + INTERVAL 1 DAY GROUP BY id SET v = sum(v) SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE t_moved_ttl_inside (id UInt64, ts DateTime('UTC'), v UInt64)
+ENGINE = MergeTree PARTITION BY v % 8 ORDER BY id TTL ts + INTERVAL 1 DAY GROUP BY id SET v = sum(v) SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE t_moved_ttl_two_columns (id UInt64, ts DateTime('UTC'), v UInt64, w UInt64)
+ENGINE = MergeTree PARTITION BY v % w ORDER BY id TTL ts + INTERVAL 1 DAY GROUP BY id SET v = sum(v), w = max(w) SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi';
 
 -- In UTC the hour 20 is in the same day, in Tokyo it is in the next day. The hours 1 and 10 are in the same day in both.
 -- They are the first and the last rows of each partition by the hash, so the minmax index of its part looks correct.
@@ -66,6 +72,11 @@ OPTIMIZE TABLE t_moved_aggregate FINAL;
 INSERT INTO t_moved_ttl SELECT number, '2000-01-01 00:00:00', number % 64 FROM numbers(4096) SETTINGS optimize_on_insert = 0;
 INSERT INTO t_moved_ttl SELECT number, '2000-01-01 00:00:00', number % 8 FROM numbers(4096) SETTINGS optimize_on_insert = 0;
 OPTIMIZE TABLE t_moved_ttl FINAL;
+-- The merge gives 10 in partition 1, where the smallest and the largest value stay 1 and 17. The value 10 also exists in partition 2.
+INSERT INTO t_moved_ttl_inside SETTINGS optimize_on_insert = 0 VALUES (1, '2000-01-01', 1), (2, '2000-01-01', 1), (2, '2000-01-01', 9), (3, '2000-01-01', 17), (4, '2000-01-01', 10);
+OPTIMIZE TABLE t_moved_ttl_inside FINAL;
+INSERT INTO t_moved_ttl_two_columns SETTINGS optimize_on_insert = 0 VALUES (1, '2000-01-01', 1, 8), (2, '2000-01-01', 1, 8), (2, '2000-01-01', 9, 8), (3, '2000-01-01', 17, 8), (4, '2000-01-01', 10, 8);
+OPTIMIZE TABLE t_moved_ttl_two_columns FINAL;
 
 -- A merge between planning and the read of a task would invalidate the planned part names.
 SYSTEM STOP MERGES t_moved_zone_left;
@@ -74,9 +85,11 @@ SYSTEM STOP MERGES t_moved_zone_hash_left;
 SYSTEM STOP MERGES t_moved_zone_hash_right;
 SYSTEM STOP MERGES t_moved_aggregate;
 SYSTEM STOP MERGES t_moved_ttl;
+SYSTEM STOP MERGES t_moved_ttl_inside;
+SYSTEM STOP MERGES t_moved_ttl_two_columns;
 
 -- The hints claim big tables, so that a plan on 4 nodes is cheaper than a plan on one node.
-SET param__internal_join_table_stat_hints = '{"t_moved_zone_left": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_right": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_hash_left": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_hash_right": {"cardinality": 100000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_aggregate": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000}}, "t_moved_ttl": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000}}}';
+SET param__internal_join_table_stat_hints = '{"t_moved_zone_left": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_right": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_hash_left": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_zone_hash_right": {"cardinality": 100000000, "avg_row_bytes": 16, "distinct_keys": {"ts": 100000000}}, "t_moved_aggregate": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000}}, "t_moved_ttl": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000}}, "t_moved_ttl_inside": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000}}, "t_moved_ttl_two_columns": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"v": 100000000, "w": 100000000}}}';
 SET distributed_plan_use_partition_key_layout = 1;
 
 SELECT '-- 1. join by the day, the time zone of the column was changed: not co-located';
@@ -110,9 +123,23 @@ EXPLAIN SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JO
 SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JOIN t_moved_zone_right AS r ON l.ts = r.ts;
 SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JOIN t_moved_zone_right AS r ON l.ts = r.ts SETTINGS make_distributed_plan = 0;
 
+SELECT '-- 7. a removed TTL changed a value between the smallest and the largest one: not co-located';
+ALTER TABLE t_moved_ttl_inside REMOVE TTL;
+EXPLAIN SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl_inside GROUP BY v);
+SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl_inside GROUP BY v);
+SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl_inside GROUP BY v) SETTINGS make_distributed_plan = 0, allow_aggregate_partitions_independently = 0;
+
+SELECT '-- 8. the same with a partition key of two columns: not co-located';
+ALTER TABLE t_moved_ttl_two_columns REMOVE TTL;
+EXPLAIN SELECT count(), sum(c) FROM (SELECT v, w, count() AS c FROM t_moved_ttl_two_columns GROUP BY v, w);
+SELECT count(), sum(c) FROM (SELECT v, w, count() AS c FROM t_moved_ttl_two_columns GROUP BY v, w);
+SELECT count(), sum(c) FROM (SELECT v, w, count() AS c FROM t_moved_ttl_two_columns GROUP BY v, w) SETTINGS make_distributed_plan = 0, allow_aggregate_partitions_independently = 0;
+
 DROP TABLE t_moved_zone_left;
 DROP TABLE t_moved_zone_right;
 DROP TABLE t_moved_zone_hash_left;
 DROP TABLE t_moved_zone_hash_right;
 DROP TABLE t_moved_aggregate;
 DROP TABLE t_moved_ttl;
+DROP TABLE t_moved_ttl_inside;
+DROP TABLE t_moved_ttl_two_columns;

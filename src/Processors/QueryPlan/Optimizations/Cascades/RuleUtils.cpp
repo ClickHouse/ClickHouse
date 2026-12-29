@@ -411,15 +411,17 @@ static bool equalKeysHaveEqualPartitionValues(
     if (!table_function || QueryPlanOptimizations::mergesCanChangePartitionKeyColumns(read_step, table_function->tryGetPartitionExpression()->argument_names))
         return false;
 
-    /// The parts can also be in other partitions after an `ALTER` of the time zone of a `DateTime` column, or after
-    /// merges with a TTL that the table no longer has. The smallest and the largest values of several columns are not
-    /// values of one row, so only a function of one column can be checked. A function that uses a time zone always
-    /// has one argument.
+    const auto analysis = read_step.getOrCreateAnalyzedResult();
+    if (!analysis || QueryPlanOptimizations::partsHaveRemovedGroupByTTL(read_step, analysis->parts_with_ranges))
+        return false;
+
+    /// The parts can also be in other partitions after an `ALTER` of the time zone of a `DateTime` column. The smallest
+    /// and the largest values of several columns are not values of one row, so only a function of one column can be
+    /// checked. A function that uses a time zone always has one argument.
     if (layout_function.getArgumentTypes().size() != 1)
         return true;
 
-    const auto analysis = read_step.getOrCreateAnalyzedResult();
-    return analysis && QueryPlanOptimizations::partsFollowPartitionKey(read_step, analysis->parts_with_ranges, component_index);
+    return QueryPlanOptimizations::partsFollowPartitionKey(read_step, analysis->parts_with_ranges, component_index);
 }
 
 /// Wraps a read whose buckets a layout function made into a physical expression that delivers `distribution`.
