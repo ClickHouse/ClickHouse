@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A process of an executable_pool that wrote more than its reply must not be reused:
-# the next call would read the rest as its own result. A line feed after the reply is not such a rest.
+# the next call would read the rest as its own result. A line feed after the reply is not such a rest,
+# and neither is the next result of a process that writes results without any input.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -29,6 +30,17 @@ while IFS= read -r _; do
         printf '\n'
     fi
 done
+SCRIPT
+
+# Writes two results without being asked, each after its number of rows, the second one after the first was read.
+cat > "${WORK_DIR}/stream.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+state="$(dirname "$0")/no_input"
+printf '1\n1\n'
+until [[ -e "${state}.read" ]]; do sleep 0.01; done
+printf '1\n2\n'
+touch "${state}.written"
+read -r _
 SCRIPT
 
 cat > "${WORK_DIR}/sync.sh" <<'SCRIPT'
@@ -69,3 +81,10 @@ SELECT '${name}', 'call 2', ${name}(2);
 SELECT '${name}', 'call 3', ${name}(3);
 " < /dev/null
 done
+
+$CLICKHOUSE_LOCAL --config-file="${WORK_DIR}/config.xml" --query "
+CREATE TABLE no_input (x UInt64) ENGINE = ExecutablePool('stream.sh', 'TSV') SETTINGS pool_size = 1, command_read_timeout = 60000;
+SELECT 'no_input', 'read 1', x FROM no_input;
+SELECT * FROM executable('sync.sh no_input', 'TSV', 'x UInt8', SETTINGS command_read_timeout = 60000);
+SELECT 'no_input', 'read 2', x FROM no_input;
+" < /dev/null

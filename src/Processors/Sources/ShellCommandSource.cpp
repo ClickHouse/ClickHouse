@@ -516,9 +516,10 @@ public:
         : func(std::move(func_))
     {}
 
-    std::unique_ptr<ShellCommand> buildCommand()
+    /// Without input, the output that waits in the pipe is the result of the next read.
+    std::unique_ptr<ShellCommand> buildCommand(bool has_input)
     {
-        if (returned_command && hasUnreadOutput(returned_command->out.getFD()))
+        if (returned_command && has_input && hasUnreadOutput(returned_command->out.getFD()))
         {
             LOG_WARNING(
                 getLogger("ShellCommandSource"),
@@ -970,7 +971,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
                 "Could not get process from pool, max command execution timeout exceeded {} seconds",
                 configuration.max_command_execution_time_seconds);
 
-        process = process_holder->buildCommand();
+        process = process_holder->buildCommand(/*has_input=*/ !input_pipes.empty());
 
         /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
         /// runs here so `clear_refs` and the utime/stime baseline cover only
