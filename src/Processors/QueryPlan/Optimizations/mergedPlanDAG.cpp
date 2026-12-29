@@ -546,9 +546,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         for (size_t position = input_columns; position < header.columns(); ++position)
         {
             const auto & column = header.getByPosition(position);
-            auto input = built.dag.expression_actions.addInput(column.name, column.type, /*source_relation=*/ 0);
-            input.setSourceRelations({});
-            const auto * result = input.getNode();
+            /// No source has it, so it is an input of the DAG without a slot.
+            const auto * result = &built.dag.expression_actions.getActionsDAG()->addInput(column.name, column.type);
             dag_outputs.push_back(result);
             built.dag.origins.emplace(result, MergedPlanDAG::Origin{&node, nullptr});
             built.dag.step_only_outputs.insert(result);

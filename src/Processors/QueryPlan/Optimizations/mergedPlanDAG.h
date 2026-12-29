@@ -115,7 +115,7 @@ struct MergedPlanDAG
     /// Nodes for the columns of the subtree's output header, in order.
     [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getOutputs() const { return getDAG().getOutputs(); }
 
-    /// Which sources the node reads. Empty for a constant.
+    /// Which sources the node reads. Empty for a constant. Throws for a node that reads the result of a window.
     const BitSet & getSources(const ActionsDAG::Node * node) const;
 
     /// The source an input of this DAG is a column of: every input is a column of exactly one source, but the result of a window.
