@@ -181,6 +181,10 @@ private:
     /// The column `createDeserializeFn` is building for, for error messages.
     String current_column_name;
 
+    /// Set while `createDeserializeFn` is building for a `Variant` alternative that was found by its written type.
+    /// `UInt8` is written as `int`, but an `int` in the file does not have to fit into `UInt8`.
+    bool check_int_range = false;
+
     bool null_as_default = false;
 
     const FormatSettings & settings;

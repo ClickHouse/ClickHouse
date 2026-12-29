@@ -201,6 +201,18 @@ static void insertNumber(IColumn & column, WhichDataType type, T value)
     }
 }
 
+/// `insertNumber` wraps an Avro `int` that does not fit into a smaller integer type. This throws instead.
+static void checkIntFitsIntoType(Int32 value, WhichDataType type)
+{
+    auto fits = [value]<typename Target>(Target converted) { return accurate::convertNumeric(value, converted); };
+
+    if ((type.isUInt8() && !fits(UInt8{})) || (type.isInt8() && !fits(Int8{}))
+        || (type.isUInt16() && !fits(UInt16{})) || (type.isInt16() && !fits(Int16{})))
+        throw Exception(
+            ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+            "Cannot convert Avro value {} to {}", value, magic_enum::enum_name(type.idx));
+}
+
 template <typename DecimalType>
 static AvroDeserializer::DeserializeFn createDecimalDeserializeFn(const avro::NodePtr & root_node, const DataTypePtr & target_type, bool is_fixed)
 {
@@ -514,9 +526,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             }
             if (target_type->isValueRepresentedByNumber())
             {
-                return [target](IColumn & column, avro::Decoder & decoder)
+                return [target, check_range = check_int_range](IColumn & column, avro::Decoder & decoder)
                 {
-                    insertNumber(column, target, decoder.decodeInt());
+                    const Int32 value = decoder.decodeInt();
+                    if (check_range)
+                        checkIntFitsIntoType(value, target);
+                    insertNumber(column, target, value);
                     return true;
                 };
             }
@@ -782,7 +797,8 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                         variant_name = AvroSchemaReader::avroNodeToDataType(avro_node, /*allow_nullable_tuple_type=*/ false)->getName();
                         corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant_name);
                     }
-                    if (!corresponding_discriminator)
+                    const bool find_by_written_type = !corresponding_discriminator;
+                    if (find_by_written_type)
                         corresponding_discriminator = find_by_written_name(variant_name);
                     if (!corresponding_discriminator)
                         throw Exception(
@@ -792,7 +808,10 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                             variant_type.getName(),
                             variant_name);
 
+                    const bool outer_check_int_range = check_int_range;
+                    check_int_range |= find_by_written_type;
                     nested_deserializers.emplace_back(createDeserializeFn(avro_node, nested_types[*corresponding_discriminator]));
+                    check_int_range = outer_check_int_range;
                     used_discriminators.insert(corresponding_discriminator.value());
                     union_index_to_global_discriminator.insert_or_assign(i, std::move(corresponding_discriminator.value()));
                 }

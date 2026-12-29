@@ -87,6 +87,13 @@ SELECT * FROM file(currentDatabase() || '_equal_2.avro', Avro, 'v Variant(FixedS
 -- `long` is not narrowed to `UInt32`.
 INSERT INTO FUNCTION file(currentDatabase() || '_long.avro', Avro, 'v Variant(UInt64, String)') SELECT 1::UInt64;
 SELECT * FROM file(currentDatabase() || '_long.avro', Avro, 'v Variant(UInt32, String)'); -- { serverError ILLEGAL_COLUMN }
+-- An `int` that does not fit into the alternative is not narrowed either.
+INSERT INTO FUNCTION file(currentDatabase() || '_int.avro', Avro, 'v Variant(Int32, String), a Variant(Array(Int32), String)') SELECT 70000::Int32, [-1]::Array(Int32);
+SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(UInt8, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(Int8, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(UInt16, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(Int16, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT a FROM file(currentDatabase() || '_int.avro', Avro, 'a Variant(Array(UInt8), String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 -- Alternatives that cannot be written to Avro do not affect the lookup of the others.
 INSERT INTO FUNCTION file(currentDatabase() || '_not_writable.avro', Avro, 'v Variant(UInt32)') SELECT 1::UInt32;
 SELECT * FROM file(currentDatabase() || '_not_writable.avro', Avro, 'v Variant(Tuple(`a b` Tuple(x Int32)), Time, UInt32)')
