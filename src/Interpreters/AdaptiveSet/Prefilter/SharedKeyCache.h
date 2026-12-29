@@ -10,7 +10,6 @@
 #include <Common/SharedMutex.h>
 #include <Common/logger_useful.h>
 
-#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <memory>
@@ -55,7 +54,7 @@ class SharedKeyCache
 
 public:
     SharedKeyCache(size_t num_streams, LoggerPtr log_)
-        : min_window_keys(std::max(bytes / sizeof(Key), num_streams * min_batch))
+        : min_refresh_keys(num_streams * min_batch)
         , log(std::move(log_))
     {
     }
@@ -69,7 +68,7 @@ public:
         friend class SharedKeyCache;
 
         /// A stream starts a new sample when the cache turns on or off.
-        void startAppend(bool active)
+        void startBatch(bool active)
         {
             if (with_cache != active)
                 reset(active);
@@ -105,12 +104,16 @@ public:
             Retire,
         };
 
-        /// Waits for at least the size of the cache in fingerprints and one batch per stream on average.
-        /// A cycle of one million keys can contain long runs of misses even when most keys hit, so the
-        /// decision uses the whole window.
-        [[nodiscard]] Action decide(size_t min_keys) const
+        /// Considers enabling the cache once the streams together have buffered as many bytes of
+        /// fingerprints as the cache would occupy. Waiting for a sample per stream would let the
+        /// buffers grow with the stream count.
+        ///
+        /// Before replacing or retiring a full cache, also waits for at least `min_batch` keys per
+        /// stream on average. A cycle of one million keys can contain long runs of misses even when
+        /// most keys hit.
+        [[nodiscard]] Action decide(size_t min_refresh_keys_) const
         {
-            if (count < min_keys)
+            if (count < bytes / sizeof(Key) || (with_cache && count < min_refresh_keys_))
                 return Action::KeepSampling;
 
             /// A fresh cache pays when the range fits, each key occurs at least four times on average
@@ -231,42 +234,40 @@ private:
     };
 
 public:
-    /// Keeps the table and its published keys alive for all the batches of one append. A stream skips
-    /// the lock while the cache is inactive. If the table goes away before the reader gets the lock,
-    /// the stream samples its keys as it does with the cache off.
+    /// Checks for activation before each batch so a stream can drop repeats in the rest of a large
+    /// block. Once acquired, the shared lock keeps the table and its keys alive until the append ends.
     class Reader
     {
     public:
-        Reader(SharedKeyCache & cache, Sample & sample_) : lock(cache.table_mutex, std::defer_lock), sample(sample_)
+        Reader(SharedKeyCache & cache_, Sample & sample_)
+            : cache(cache_), lock(cache.table_mutex, std::defer_lock), sample(sample_)
         {
-            if (cache.state.load(std::memory_order_relaxed) == State::Active)
-            {
-                lock.lock();
-                table = cache.table.get();
-            }
-            sample.startAppend(table != nullptr);
         }
 
-        [[nodiscard]] Batch startBatch() & { return Batch(table, sample); }
+        [[nodiscard]] Batch startBatch() &
+        {
+            if (!lock.owns_lock() && cache.state.load(std::memory_order_relaxed) == State::Active)
+                lock.lock();
+
+            /// Another stream can retire the table before this reader acquires the lock.
+            auto * active_table = lock.owns_lock() ? cache.table.get() : nullptr;
+            sample.startBatch(active_table != nullptr);
+            return Batch(active_table, sample);
+        }
 
     private:
+        SharedKeyCache & cache;
         std::shared_lock<SharedMutex> lock;
-        Table * table = nullptr;
         Sample & sample;
     };
 
-    /// Merges a stream's sample after its reader has gone. A stream defers its contribution while
-    /// another one merges, but after four batches it waits its turn. Otherwise many busy streams can
-    /// finish before the cache sees enough repeats to start.
+    /// Merges a ready sample after releasing the reader and before appending the next block. Even
+    /// one unreported block per stream can hold many times the number of keys that fill the cache.
     void mergeSample(Sample & part)
     {
         if (part.count < min_batch)
             return;
-        std::unique_lock lock(sample_mutex, std::defer_lock);
-        if (part.count >= 4 * min_batch)
-            lock.lock();
-        else if (!lock.try_lock())
-            return;
+        std::lock_guard lock(sample_mutex);
 
         /// The cache may have turned on or off since this stream last appended keys.
         const auto current = state.load(std::memory_order_relaxed);
@@ -276,7 +277,7 @@ public:
         if (!window)
             window = std::make_unique<Sample>();
         window->merge(part);
-        const auto action = window->decide(min_window_keys);
+        const auto action = window->decide(min_refresh_keys);
         if (action == Sample::Action::KeepSampling)
             return;
 
@@ -310,7 +311,7 @@ public:
     }
 
 private:
-    const size_t min_window_keys;
+    const size_t min_refresh_keys;
     const LoggerPtr log;
 
     /// Merging samples and probing the table can run concurrently. Changing the table takes both
