@@ -43,6 +43,11 @@ Block JoiningTransform::transformHeader(Block header, const JoinPtr & join)
     return header;
 }
 
+bool JoiningTransform::readsProbeRowFirst(const IJoin & join)
+{
+    return join.getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join.getTableJoin().kind());
+}
+
 JoiningTransform::JoiningTransform(
     SharedHeader input_header,
     SharedHeader output_header,
@@ -53,7 +58,7 @@ JoiningTransform::JoiningTransform(
     FinishCounterPtr finish_counter_,
     RightRowsMatchCounterPtr match_counter_,
     bool emit_non_joined_)
-    : IProcessor({input_header}, {output_header})
+    : IProcessor({std::move(input_header)}, {std::move(output_header)})
     , join(std::move(join_))
     , on_totals(on_totals_)
     , emit_non_joined(emit_non_joined_)
@@ -126,13 +131,16 @@ IProcessor::Status JoiningTransform::prepare()
         /// A set-operation join reads a row of its left side before it asks for the right side. INNER and LEFT output
         /// nothing for an empty left side, so then the right side, which may be unbounded, is not read. RIGHT ANTI
         /// outputs the right rows, so it always reads them.
-        const bool probe_first = join->getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join->getTableJoin().kind())
-            && !on_totals;
+        const bool probe_first = readsProbeRowFirst(*join) && !on_totals;
         if (probe_first && !has_input)
         {
             auto & probe = inputs.front();
             probe.setNeeded();
-            if (!probe.isFinished())
+
+            /// A chunk without rows tells nothing about the left side, so the next one is looked at. The port is not needed
+            /// after `pull(true)`, and its producer is not told about it: with a return at this point nothing would wake
+            /// this transform up, neither the next chunk nor the end of the left side.
+            while (!has_input && !probe.isFinished())
             {
                 if (!probe.hasData())
                     return Status::NeedData;
@@ -140,9 +148,10 @@ IProcessor::Status JoiningTransform::prepare()
                 has_virtual_row = isVirtualRow(input_chunk);
                 has_input = input_chunk.hasRows() || has_virtual_row;
                 if (!has_input)
-                    return Status::NeedData;
+                    probe.setNeeded();
             }
-            else
+
+            if (!has_input)
             {
                 build_finished_input->close();
                 stream_probe_empty = true;
@@ -223,6 +232,15 @@ IProcessor::Status JoiningTransform::prepare()
 
     has_virtual_row = isVirtualRow(input_chunk);
     has_input = input_chunk.hasRows() || on_totals || has_virtual_row;
+
+    /// A chunk without rows is not the end of the left side, but `work` without input takes it as the end and clears
+    /// `process_non_joined`, so the next chunk is asked for.
+    if (!has_input)
+    {
+        input.setNeeded();
+        return Status::NeedData;
+    }
+
     return Status::Ready;
 }
 
@@ -321,7 +339,11 @@ Block JoiningTransform::readExecute(Chunk & chunk)
 {
     if (!join_result)
     {
+        const size_t num_rows = chunk.getNumRows();
         Block block = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
+        /// A block takes its number of rows from its columns, so without them it has to be told.
+        if (block.columns() == 0)
+            block.setRowsWithoutColumns(num_rows);
         ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, block.rows());
         join_result = join->joinBlock(std::move(block));
     }
@@ -340,7 +362,7 @@ Block JoiningTransform::readExecute(Chunk & chunk)
 
 FillingRightJoinSideTransform::FillingRightJoinSideTransform(
     SharedHeader input_header, JoinPtr join_, FinishCounterPtr finish_counter_, JoinBuildContext build_context_)
-    : IProcessor({input_header}, {Block()})
+    : IProcessor({std::move(input_header)}, {Block()})
     , join(std::move(join_))
     , finish_counter(std::move(finish_counter_))
     , build_context(build_context_)
@@ -500,7 +522,7 @@ DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
     NonJoinedStreamBuilder non_joined_stream_builder_,
     size_t stream_)
-    : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
+    : IProcessor(InputPorts{Block()}, OutputPorts{std::move(output_header_)})
     , stream(stream_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {

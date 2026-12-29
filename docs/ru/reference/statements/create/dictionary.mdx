@@ -46,19 +46,21 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
-| Предложение                                                          | Описание                                                                                                                                            |
-| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Атрибуты](/ru/reference/statements/create/dictionary/attributes)       | Атрибуты словаря задаются аналогично столбцам таблицы. Единственное обязательное свойство — тип; все остальные могут иметь значения по умолчанию.   |
-| PRIMARY KEY                                                          | Определяет ключевой столбец или столбцы для поиска в словаре. В зависимости от структуры один или несколько атрибутов могут быть указаны как ключи. |
-| [`SOURCE`](/ru/reference/statements/create/dictionary/sources/overview) | Определяет источник данных для словаря (например, таблицу ClickHouse, HTTP, PostgreSQL).                                                            |
-| [`LAYOUT`](/ru/reference/statements/create/dictionary/layouts/overview) | Определяет способ хранения словаря в памяти (например, `FLAT`, `HASHED`, `CACHE`).                                                                  |
-| [`LIFETIME`](/ru/reference/statements/create/dictionary/lifetime)       | Задает интервал обновления словаря.                                                                                                                 |
-| [`ON CLUSTER`](/ru/reference/statements/distributed-ddl)                | Создает словарь на кластере. Необязательно.                                                                                                         |
-| `SETTINGS`                                                           | Дополнительные настройки словаря. Необязательно.                                                                                                    |
-| `COMMENT`                                                            | Добавляет текстовый комментарий к словарю. Необязательно.                                                                                           |
+| Секция                                                          | Описание                                                                                                                                                                                                                                |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Атрибуты](/ru/reference/statements/create/dictionary/attributes)       | Атрибуты словаря задаются аналогично столбцам таблицы. Единственное обязательное свойство — тип; все остальные могут иметь значения по умолчанию.                                                                                       |
+| PRIMARY KEY                                                          | Определяет ключевой столбец или столбцы для поиска в словаре. В зависимости от структуры один или несколько атрибутов могут быть указаны как ключи.                                                                                     |
+| [`SOURCE`](/ru/reference/statements/create/dictionary/sources/overview) | Определяет источник данных для словаря (например, таблицу ClickHouse, HTTP, PostgreSQL).                                                                                                                                                |
+| [`LAYOUT`](/ru/reference/statements/create/dictionary/layouts/overview) | Определяет способ хранения словаря в памяти (например, `FLAT`, `HASHED`, `CACHE`).                                                                                                                                                      |
+| [`LIFETIME`](/ru/reference/statements/create/dictionary/lifetime)       | Задает интервал обновления словаря.                                                                                                                                                                                                     |
+| [`ON CLUSTER`](/ru/reference/statements/distributed-ddl)                | Создает словарь на кластере. Необязательно.                                                                                                                                                                                             |
+| `SETTINGS`                                                           | Дополнительные настройки словаря. Необязательно.                                                                                                                                                                                        |
+| `DEFINER`, `SQL SECURITY`                                            | Для [источника ClickHouse](/ru/reference/statements/create/dictionary/sources/clickhouse#sql-security) на том же сервере без `user` и `password` задает пользователя, с привилегиями которого выполняется чтение источника. Необязательно. |
+| `COMMENT`                                                            | Добавляет текстовый комментарий к словарю. Необязательно.                                                                                                                                                                               |
 
 ## Создание словаря с помощью файла конфигурации {#creating-a-dictionary-with-a-configuration-file}
 

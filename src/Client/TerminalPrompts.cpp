@@ -9,6 +9,7 @@
 
 #include <fmt/format.h>
 
+#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 
 #include <algorithm>
@@ -525,7 +526,7 @@ bool terminalShowsBulletInOneColumn()
     /// As in `terminalSupportsUTF8`.
     for (const char * name : {"LC_ALL", "LC_CTYPE", "LANG"})
     {
-        const char * value = std::getenv(name); /// NOLINT(concurrency-mt-unsafe)
+        const char * value = clickhouseGetEnv(name);
         if (value && *value)
         {
             const std::string_view locale(value);
