@@ -326,7 +326,8 @@ void ParquetV3BlockInputFormat::initializeIfNeeded()
                     if (idx >= key_block.columns())
                         continue;
                     const auto & column = key_block.getByPosition(idx);
-                    if (!kept_statistics.get(ParquetCachedStatisticsFilter::makeColumnKey(column.name, *column.type, format_settings)))
+                    if (!kept_statistics.get(ParquetCachedStatisticsFilter::makeColumnKey(
+                            column.name, *column.type, read_options.string_sizes_columns, format_settings)))
                         reader->reader.collect_key_condition_column_ranges.push_back(idx);
                 }
                 reader->reader.max_key_condition_column_ranges_bytes = kept_statistics.remainingBytes();
@@ -398,7 +399,8 @@ void ParquetV3BlockInputFormat::cacheFilterColumnStatistics()
         if (std::ranges::all_of(column_ranges.ranges, [](const Range & range) { return range.isInfinite(); }))
             continue;
         const auto & column = parquet_reader.extended_sample_block.getByPosition(column_ranges.idx);
-        String column_key = ParquetCachedStatisticsFilter::makeColumnKey(column.name, *column.type, format_settings);
+        String column_key = ParquetCachedStatisticsFilter::makeColumnKey(
+            column.name, *column.type, read_options.string_sizes_columns, format_settings);
         if (metadata_cache && metadata_cache_key)
             metadata_cache->keepStatistics(
                 *metadata_cache_key, metadata_cache_cell, column_key, column_ranges.ranges, column_ranges.bytes);
@@ -406,13 +408,13 @@ void ParquetV3BlockInputFormat::cacheFilterColumnStatistics()
 }
 
 String ParquetCachedStatisticsFilter::makeColumnKey(
-    const String & column_name, const IDataType & type, const FormatSettings & format_settings)
+    const String & column_name, const IDataType & type, const NameSet & string_sizes_columns, const FormatSettings & format_settings)
 {
     const String type_name = type.getName();
     const auto & parquet = format_settings.parquet;
     return fmt::format(
-        "{}:{}{}:{}{}{}{}{}{}{}{}:{}:{}:{}:{}",
-        column_name.size(), column_name, type_name.size(), type_name,
+        "{}:{}{}:{}{}{}{}{}{}{}{}{}:{}:{}:{}:{}",
+        column_name.size(), column_name, type_name.size(), type_name, string_sizes_columns.contains(column_name),
         format_settings.null_as_default, parquet.case_insensitive_column_matching, parquet.allow_missing_columns,
         parquet.allow_geoparquet_parser, parquet.local_time_as_utc, parquet.enable_json_parsing, parquet.detect_variant_by_structure,
         static_cast<int>(format_settings.date_time_overflow_behavior), format_settings.schema_inference_make_columns_nullable,
@@ -447,10 +449,7 @@ std::shared_ptr<const ParquetCachedStatisticsFilter> ParquetCachedStatisticsFilt
         if (idx >= key_block.columns())
             return nullptr;
         const auto & column = key_block.getByPosition(idx);
-        /// The kept statistics under this name are of a column of the file named `x.size`.
-        if (string_sizes_columns.contains(column.name))
-            continue;
-        filter->column_keys.emplace_back(idx, makeColumnKey(column.name, *column.type, format_settings));
+        filter->column_keys.emplace_back(idx, makeColumnKey(column.name, *column.type, string_sizes_columns, format_settings));
     }
     if (filter->column_keys.empty())
         return nullptr;

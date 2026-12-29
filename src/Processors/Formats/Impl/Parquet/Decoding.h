@@ -277,6 +277,9 @@ struct PageDecoderInfo
     /// Returns false if none of the chunk's statistics may be used (see FixedSizeConverter::convertField).
     bool decodeField(std::span<const char> data, bool is_max, const IDataType & decoded_type, const IDataType & final_output_type, Field & out) const;
 
+    /// True if a bound from decodeField is not a value of the column even if the statistic is exact.
+    [[nodiscard]] bool statsAreLoose() const { return string_converter && string_converter->isSizesOnly(); }
+
     /// Checked before decodeField, which can leave an out-of-range bound at infinity and so hide the inversion.
     [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const;
 };
@@ -398,6 +401,8 @@ struct StringSizesConverter : public StringConverter
     [[nodiscard]] bool isSizesOnly() const override { return true; }
 
     void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
+    /// The empty string is the smallest one, so min/max of the strings tell only whether the sizes can be zero or nonzero.
+    [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool is_max) const override;
 };
 
 /// A thing that byteswaps and sign-extends integers up to 64 bytes long.

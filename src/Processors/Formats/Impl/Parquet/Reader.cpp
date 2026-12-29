@@ -1090,7 +1090,7 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
         if (output_info.is_missing_column || !output_info.is_primitive)
             return std::nullopt;
         const PrimitiveColumnInfo & column_info = primitive_columns.at(output_info.primitive_start);
-        if (!column_info.decoder.allow_stats || column_info.levels.back().rep > 0)
+        if (!column_info.decoder.allow_stats || column_info.decoder.statsAreLoose() || column_info.levels.back().rep > 0)
             return std::nullopt;
         /// Without the `TYPE_ORDER` column order, `min_value` / `max_value` have no defined meaning (parquet.thrift).
         if (!file_metadata().__isset.column_orders || column_info.column_idx >= file_metadata().column_orders.size()

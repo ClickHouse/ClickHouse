@@ -47,6 +47,20 @@
 0
 05331_bloom	1	0
 05331_dictionary	0	1
+-- pruning by the statistics of the strings
+2500	5873750
+2500	5873750
+1500	2124250
+1500	2124250
+0	0
+0	4
+1000	4
+1001	4
+75
+25
+05331_stat_empty	1	2	1
+05331_stat_not_empty	2	1	1
+05331_stat_unknown	0	1	1
 -- s and s.size together
 14053	399013	https://example.com/99993213
 14053	399013	https://example.com/99993213
@@ -117,7 +131,17 @@ abc	7
 19995	29
 -- kept statistics
 0
+0
+0
 10
+0
+0
+0
+05331_kept_named	1
+05331_kept_sizes	1
+-- inverted statistics
+10
+0
 -- a DEFAULT column missing from the file, computed from s by a SQL UDF
 424477	444477
 15000	439477

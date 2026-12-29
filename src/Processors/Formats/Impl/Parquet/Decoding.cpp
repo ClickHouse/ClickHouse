@@ -1824,7 +1824,12 @@ bool PageDecoderInfo::decodeField(std::span<const char> data, bool is_max, const
 
 bool PageDecoderInfo::statsInverted(std::span<const char> min, std::span<const char> max) const
 {
-    return allow_stats && fixed_size_converter && fixed_size_converter->statsInverted(min, max);
+    if (!allow_stats)
+        return false;
+    /// The bounds of the sizes do not show the order of the strings.
+    if (statsAreLoose())
+        return std::string_view(max.data(), max.size()) < std::string_view(min.data(), min.size());
+    return fixed_size_converter && fixed_size_converter->statsInverted(min, max);
 }
 
 std::unique_ptr<PageDecoder> PageDecoderInfo::makeDecoder(
@@ -2682,6 +2687,14 @@ void StringSizesConverter::convertColumn(std::span<const char> /*chars*/, const 
     sizes.resize(prev_size + num_values);
     for (size_t i = 0; i < num_values; ++i)
         sizes[prev_size + i] = offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes;
+}
+
+std::optional<Field> StringSizesConverter::convertField(std::span<const char> data, bool is_max) const
+{
+    if (data.empty())
+        return Field(UInt64(0));
+    /// Parquet stores the length of a BYTE_ARRAY in 4 bytes.
+    return Field(UInt64(is_max ? std::numeric_limits<UInt32>::max() : 1));
 }
 
 /// Reverse bytes. Like std::byteswap, but works for Int128 and Int256 too.

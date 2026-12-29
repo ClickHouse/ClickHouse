@@ -119,6 +119,32 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05331_bloom', '05331_dictionary')
 ORDER BY log_comment;
 
+-- The statistics of the strings show whether the sizes are zero. Row groups: empty strings, not empty, not empty,
+-- empty strings and then not empty.
+SELECT '-- pruning by the statistics of the strings';
+INSERT INTO FUNCTION file(currentDatabase() || '_05331_stat.parquet', Parquet)
+SELECT toUInt32(number) AS n, if(number < 1000 OR number BETWEEN 3000 AND 3499, '', toString(number)) AS s FROM numbers(4000)
+SETTINGS output_format_parquet_row_group_size = 1000, output_format_parquet_row_group_size_bytes = 536870912, max_block_size = 1000, max_threads = 1,
+    output_format_parquet_data_page_size = 256, output_format_parquet_batch_size = 16, output_format_parquet_write_page_index = 1, output_format_parquet_max_dictionary_size = 0;
+SET use_query_condition_cache = 0, input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1,
+    input_format_parquet_skip_prewhere_for_matching_row_groups = 1, optimize_min_max_from_files = 1;
+SELECT count(), sum(n) FROM file(currentDatabase() || '_05331_stat.parquet') PREWHERE s != '' SETTINGS log_comment = '05331_stat_not_empty';
+SELECT count(), sum(n) FROM file(currentDatabase() || '_05331_stat.parquet') WHERE s != '' SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count(), sum(n) FROM file(currentDatabase() || '_05331_stat.parquet') PREWHERE empty(s) SETTINGS log_comment = '05331_stat_empty';
+SELECT count(), sum(n) FROM file(currentDatabase() || '_05331_stat.parquet') WHERE empty(s) SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count(), sum(n) FROM file(currentDatabase() || '_05331_stat.parquet') PREWHERE length(s) > 4 SETTINGS log_comment = '05331_stat_unknown';
+SELECT min(length(s)), max(length(s)) FROM file(currentDatabase() || '_05331_stat.parquet');
+SELECT n, length(s) FROM file(currentDatabase() || '_05331_stat.parquet') ORDER BY length(s) DESC, n LIMIT 2;
+-- A null is read as an empty string.
+INSERT INTO FUNCTION file(currentDatabase() || '_05331_stat_null.parquet', Parquet) SELECT if(number % 4 = 0, NULL, 'abc') AS s FROM numbers(100);
+SELECT count() FROM file(currentDatabase() || '_05331_stat_null.parquet', Parquet, 's String') PREWHERE notEmpty(s);
+SELECT count() FROM file(currentDatabase() || '_05331_stat_null.parquet', Parquet, 's String') PREWHERE s = '';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['ParquetRowGroupsFullyMatchingPrewhere'], ProfileEvents['ParquetPrunedRowGroups'], ProfileEvents['ParquetPrunedPages'] > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05331_stat%'
+ORDER BY log_comment;
+
 SELECT '-- s and s.size together';
 SELECT count(), sum(length(s)), max(s) FROM file(currentDatabase() || '_05331_plain.parquet') WHERE s.size > 27;
 SELECT count(), sum(length(s)), max(s) FROM file(currentDatabase() || '_05331_plain.parquet') WHERE length(s) > 27;
@@ -232,15 +258,41 @@ EOF
 
 # The statistics kept for a column named `s.size` do not describe the sizes of `s`.
 FILE="${CLICKHOUSE_DATABASE}_05331_kept.parquet"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('${FILE}', Parquet) SELECT 'abcdefgh' AS s, 5::UInt64 AS \`s.size\` FROM numbers(10)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('${FILE}', Parquet) SELECT 'abcdefgh' AS s, 0::UInt64 AS \`s.size\` FROM numbers(10)"
 # The metadata of a file is cached only if it has not been modified for a few seconds.
 touch -d '1 minute ago' "${USER_FILES_PATH}/${FILE}"
+# The first read caches the metadata, the second one keeps the statistics, the third one skips the file.
+QUERY_NAMED="SELECT count() FROM file('${FILE}', Parquet, '\`s.size\` UInt64') WHERE \`s.size\` > 0 SETTINGS log_comment = '05331_kept_named';"
+QUERY_SIZES="SELECT count() FROM file('${FILE}', Parquet, 's String') WHERE empty(s) SETTINGS log_comment = '05331_kept_sizes';"
 ${CLICKHOUSE_CLIENT} --query "
 ${SETTINGS}
 SET use_parquet_metadata_cache = 1, input_format_parquet_filter_push_down = 1, use_query_condition_cache = 0;
 SELECT '-- kept statistics';
-SELECT count() FROM file('${FILE}', Parquet, '\`s.size\` UInt64') WHERE \`s.size\` > 6;
-SELECT count() FROM file('${FILE}', Parquet, 's String') WHERE length(s) > 6;
+${QUERY_NAMED} ${QUERY_NAMED} ${QUERY_NAMED}
+SELECT count() FROM file('${FILE}', Parquet, 's String') WHERE notEmpty(s);
+${QUERY_SIZES} ${QUERY_SIZES} ${QUERY_SIZES}
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, sum(ProfileEvents['ParquetFilesSkippedByCachedStatistics']) > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05331_kept%'
+GROUP BY log_comment ORDER BY log_comment;
+"
+
+# Statistics with min > max are ignored: exchange the two values in the dictionary and in the statistics.
+FILE="${CLICKHOUSE_DATABASE}_05331_inverted.parquet"
+${CLICKHOUSE_CLIENT} --query "
+INSERT INTO FUNCTION file('${FILE}', Parquet) SELECT if(number % 2, 'min_value', 'max_value') AS s FROM numbers(10)
+SETTINGS output_format_parquet_compression_method = 'none', output_format_parquet_write_checksums = 0, output_format_parquet_write_bloom_filter = 0"
+LC_ALL=C sed -i 's/min_value/tmp_value/g; s/max_value/min_value/g; s/tmp_value/max_value/g' "${USER_FILES_PATH}/${FILE}"
+${CLICKHOUSE_CLIENT} --query "
+${SETTINGS}
+SET input_format_parquet_filter_push_down = 1, use_query_condition_cache = 0, input_format_parquet_skip_prewhere_for_matching_row_groups = 1;
+SELECT '-- inverted statistics';
+SELECT count() FROM file('${FILE}', Parquet, 's String') PREWHERE notEmpty(s) SETTINGS log_comment = '05331_inverted';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['ParquetRowGroupsFullyMatchingPrewhere']
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05331_inverted';
 "
 
 # The body of a SQL UDF can read `s`. Unlike `CREATE TABLE`, the structure of `file` does not inline the UDF.

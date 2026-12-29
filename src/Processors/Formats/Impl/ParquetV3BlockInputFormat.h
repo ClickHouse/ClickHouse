@@ -218,7 +218,9 @@ struct ParquetCachedStatisticsFilter
 
     /// Identifies the statistics ranges of a column in a cache cell: the column and the settings that change how
     /// the reader finds it in the file and converts its statistics.
-    static String makeColumnKey(const String & column_name, const IDataType & type, const FormatSettings & format_settings);
+    /// `x.size` in `string_sizes_columns` and a column of the file named `x.size` have different keys.
+    static String makeColumnKey(
+        const String & column_name, const IDataType & type, const NameSet & string_sizes_columns, const FormatSettings & format_settings);
 
 private:
     std::shared_ptr<const KeyCondition> key_condition;

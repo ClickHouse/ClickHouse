@@ -837,12 +837,9 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
 void SchemaConverter::makeStringSizesOutput(size_t output_idx)
 {
     OutputColumnInfo & output = output_columns.at(output_idx);
-    /// Statistics, bloom filters and dictionaries describe the strings, not their sizes.
+    /// Bloom filters and dictionaries hold the strings, not their sizes.
     for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
-    {
-        primitive_columns[i].decoder.allow_stats = false;
         primitive_columns[i].decoder.allow_hash_filters = false;
-    }
 
     PrimitiveColumnInfo * primitive = output.is_primitive ? &primitive_columns.at(output.primitive_start) : nullptr;
     if (primitive && primitive->decoder.string_converter && primitive->decoder.string_converter->isTrivial()
@@ -856,6 +853,9 @@ void SchemaConverter::makeStringSizesOutput(size_t output_idx)
     }
     else
     {
+        /// The statistics describe the values before the conversion to the strings.
+        for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
+            primitive_columns[i].decoder.allow_stats = false;
         output.output_type = make_intrusive<DataTypeString>();
         output.needs_cast = !output.output_type->equals(*output.input_type);
         output.string_sizes_from_strings = true;
