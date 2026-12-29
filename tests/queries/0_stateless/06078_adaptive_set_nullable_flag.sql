@@ -3,7 +3,6 @@
 -- bit of the column before it, in the keys of the set or in a probe.
 
 SET enable_adaptive_set = 1, max_threads = 1, transform_null_in = 1;
-SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 
 DROP TABLE IF EXISTS t_null_flag;
 CREATE TABLE t_null_flag (a UInt8, b Nullable(UInt8)) ENGINE = Memory;

@@ -56,6 +56,8 @@ public:
 
     String getName() const override { return "AdaptiveCreatingSetsTransform"; }
 
+    std::span<ISpillable * const> getSpillables() override { return {&builder_spillable, 1}; }
+
     Status prepare() override;
     void work() override;
     void updatePipeline(PipelineUpdate & update) override;
@@ -85,6 +87,7 @@ private:
     };
 
     StatePtr state;
+    ISpillable * const builder_spillable;
     const size_t stream;
     InputPort & input;
     OutputPort & output;

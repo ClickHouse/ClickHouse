@@ -58,6 +58,10 @@ struct SetSpillSettings
     /// This is the number of rows in the blocks that the external sort merges and in the moved key columns.
     size_t max_block_size = 0;
 
+    /// The final merge of the set on disk reads at most this many temporary files at once, any number with 0
+    /// (see `createDiskSetBuilder`).
+    size_t max_merge_fan_in = 0;
+
     /// The Bloom filters of the blocks of the set on disk take at most this many bytes, as
     /// `createDiskSetBuilder` describes.
     size_t max_bytes_for_bloom_filter = 0;
@@ -98,9 +102,10 @@ public:
     /// A set that stays in memory while it is filled is usually built before the rest of the query takes its
     /// memory, so it can also spill while it is used: when `execute` finds query memory above the threshold,
     /// counting the directory and the Bloom filters that the disk set will take, and the keys large enough to
-    /// spill, the keys are written to a `DiskSet` while other lookups keep reading the table, and the disk
-    /// set then replaces the table. The keys are final by then, so no size limit applies, and explicit
-    /// elements stay, because their consumers read them without locking the set.
+    /// spill, the keys are written to a `DiskSet` while other lookups keep reading the keys in memory (the
+    /// table, or the keys of an adaptive build), and the disk set then replaces them. The keys are final by
+    /// then, so no size limit applies, and explicit elements stay, because their consumers read them without
+    /// locking the set.
     /// With temporary storage configured, `spill` also accepts explicit scheduler requests in either phase,
     /// independently of the automatic threshold.
     void setSpillSettings(SetSpillSettings spill_settings_);
@@ -157,13 +162,33 @@ public:
     /// threads may call it at the same time.
     std::optional<NullMapView> prepareKeyColumns(const Columns & columns, SetKeyColumns & holder) const;
 
+    /// Returns the settings that `setSpillSettings` got.
+    [[nodiscard]] const SetSpillSettings & getSpillSettings() const { return spill_settings; }
+
+    /// The spill rules of the set, for keys that are still held elsewhere. Returns whether `bytes_in_memory`
+    /// bytes of keys have to spill before `growth_bytes` more memory is taken (see `setSpillSettings`).
+    [[nodiscard]] bool isSpillNeededFor(size_t bytes_in_memory, size_t growth_bytes = 0) const;
+
     /// Checks `rows` keys of `bytes` bytes against the size limits of the set: throws in the `throw` overflow
     /// mode, and otherwise returns whether they are within the limits.
     bool checkSizeLimits(size_t rows, size_t bytes) const;
 
+    /// Returns the memory that a spill of keys given as integers of `key_bytes` bytes takes until the builder
+    /// of the disk set writes its first run: the columns of `max_block_size` integers that the builder takes,
+    /// and the run. `requested` tells whether the memory scheduler asked for the spill (see
+    /// `getBuilderSpillThreshold`).
+    [[nodiscard]] size_t estimateMemoryToSpillKeys(size_t key_bytes, bool requested) const;
+
+    /// Creates an empty builder of a `DiskSet` for keys given as integers of `key_bytes` bytes, with the
+    /// spill settings and the size limits of the set. `fixed_size_keys` tells whether the integers pack
+    /// fixed-size keys, which compress, rather than hold hashes. `requested` is as for
+    /// `estimateMemoryToSpillKeys`.
+    [[nodiscard]] std::unique_ptr<DiskSetBuilder> createEmptyDiskSetBuilder(size_t key_bytes, bool fixed_size_keys, bool requested) const;
+
     /// Publishes the keys of an adaptive build. The caller guarantees that the set is empty and its size
-    /// limits throw. For explicit elements, the caller supplies `distinct_keys` when the build
-    /// collected each key once.
+    /// limits throw. This method checks the limits for keys in memory. The disk builder checks them on disk.
+    /// For explicit elements, the caller supplies `distinct_keys` if the build collected each key once.
+    /// Keys in memory must decode when the set keeps explicit elements. Keys on disk drop the elements.
     void finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_, ColumnPtr distinct_keys);
 
     /// Makes the set created after an adaptive build that found no key: the set keeps its empty table. As in
@@ -261,8 +286,10 @@ private:
     using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
 
-    /// The keys of an adaptive build. An empty build keeps the original table.
-    std::unique_ptr<AdaptiveSet> adaptive_set;
+    /// The keys that an adaptive build gave, in memory or on disk (see `finishWithAdaptiveSet`). It stays
+    /// null when no row gives a key: the set then keeps its empty table. A spill while the set is used
+    /// replaces the keys in memory with the same keys on disk.
+    mutable std::unique_ptr<AdaptiveSet> adaptive_set;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
     /// that lookup spills the set.
@@ -318,12 +345,24 @@ private:
     bool insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken);
     ProcessorMemoryStats getMemoryStatsUnlocked() const;
 
+    /// The keys in memory are in the table (`data`) or, after an adaptive build, in `adaptive_set`. These
+    /// return their number and the bytes of memory that a spill frees: for an adaptive set, its filters too.
+    /// Call them only while the keys are in memory.
+    size_t getKeysInMemoryCount() const;
+    size_t getKeysInMemoryBytes() const;
+
     /// Checks the number of keys before collecting their values, then checks the bytes of the
     /// collected values. A set at either limit keeps its elements.
     void updateSetElements(size_t rows, auto && add_elements);
 
     /// Stops keeping explicit elements and frees them.
     void dropSetElements();
+
+    /// Creates an empty builder of a `DiskSet` for keys given as integers of `key_bytes` bytes, with the
+    /// spill settings of the set. `fixed_size_keys` is as for `createEmptyDiskSetBuilder`, `builder_limits`
+    /// are the size limits that the builder applies, and `requested` is as for `estimateMemoryToSpillKeys`.
+    std::unique_ptr<DiskSetBuilder> createDiskSetBuilderWithLimits(
+        size_t key_bytes, bool fixed_size_keys, const SizeLimits & builder_limits, bool requested) const;
 
     /// Casts the probe `column` to the type of the key `key` as the set stores it, see `insertFromColumns`,
     /// and adds the rows that cannot be members of the set to `non_member_rows`: the NULLs that match
@@ -373,12 +412,12 @@ private:
         std::optional<NullMapView> null_map,
         bool asks_few_rows) const;
 
-    /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
-    /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
-    /// memory than that, part of which the builder would hold again until it writes a run, while lookups
-    /// would read the disk, and a set that spills while it is filled would lose its explicit elements for
-    /// index analysis.
-    bool isLargeEnoughToSpill() const;
+    /// Returns whether `bytes_in_memory` bytes of keys of the set in memory, its table and arena or the keys
+    /// of an adaptive build, take at least the smallest run of its builder (see
+    /// `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less memory than that, part of
+    /// which the builder would hold again until it writes a run, while lookups would read the disk, and a set
+    /// that spills while it is filled would lose its explicit elements for index analysis.
+    bool isLargeEnoughToSpill(size_t bytes_in_memory) const;
 
     /// Returns whether the set in memory has to spill before inserting `rows` keys: the set is large enough
     /// to spill, and the insertion could need more memory than the query has left under the spill threshold.
@@ -396,8 +435,8 @@ private:
     /// takes besides the table until the disk set is complete. Call it under `rwlock`.
     bool isSpillNeededAfterBuild() const;
 
-    /// Returns the memory that the directory and Bloom filters of the set on disk take for the table's exact
-    /// key count (see `estimateDiskSetMemory`).
+    /// Returns the memory that the directory and Bloom filters of the set on disk take for the exact count of
+    /// the keys in memory (see `estimateDiskSetMemory`).
     size_t estimateMemoryOfDiskSet() const;
 
     /// Spills the set while it is built: moves the keys of the table to a `DiskSetBuilder`, which takes
@@ -405,9 +444,9 @@ private:
     /// (see `getBuilderSpillThreshold`). Call it under the exclusive `rwlock`.
     void spillWhileBuilding(std::string_view reason, bool requested = false);
 
-    /// Spills the set while it is used: writes the keys of the table to a `DiskSet` while lookups keep
-    /// reading the table, then replaces the table with the disk set under the exclusive lock. Only the first
-    /// caller spills, and the others return 0. Returns the bytes of the table that the spill frees.
+    /// Spills the set while it is used: writes the keys in memory, of the table or of an adaptive build, to a
+    /// `DiskSet` while lookups keep reading them, then replaces them with the disk set under the exclusive
+    /// lock. Only the first caller spills, and the others return 0. Returns the bytes that the spill frees.
     /// `requested` is as for `spillWhileBuilding`. Call it without holding `rwlock`.
     size_t spillAfterBuild(std::string_view reason, bool requested = false) const;
 
@@ -419,8 +458,8 @@ private:
     /// pass the threshold of the set, under which the builder keeps its runs in memory.
     size_t getBuilderSpillThreshold(bool requested) const;
 
-    /// Returns the memory that spilling takes while the table still exists: converting each batch of its
-    /// keys to disk keys, and the builder that takes them until it writes its first run. The builder depends
+    /// Returns the memory that spilling takes while the keys are still in memory: converting each batch of
+    /// them to disk keys, and the builder that takes them until it writes its first run. The builder depends
     /// on whether the scheduler requested the spill (see `getBuilderSpillThreshold`).
     size_t estimateMemoryToSpill(bool requested = false) const;
 

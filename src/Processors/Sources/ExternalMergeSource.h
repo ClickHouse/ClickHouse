@@ -5,6 +5,7 @@
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
 #include <functional>
 
 namespace DB
@@ -72,6 +73,19 @@ public:
         size_t num_files, size_t max_fan_in, size_t files_read_memory, size_t max_file_read_memory,
         size_t intermediate_file_read_memory, size_t write_memory);
 
+    /// Whether `num_files` exceeds a nonzero `max_fan_in`, so that intermediate merges must reduce them before the final
+    /// merge.
+    static bool needsIntermediateMerges(size_t num_files, size_t max_fan_in) { return max_fan_in && num_files > max_fan_in; }
+
+    /// Returns how many files an intermediate merge takes when `num_files` files exceed `max_fan_in`. Merging
+    /// several files into one reduces the file count by one less than the input count, so a merge takes only
+    /// enough files to reach the cap, and at most `max_fan_in`. For example, 65 files at a cap of 64 need
+    /// only a two-input merge.
+    static size_t countIntermediateMergeInputs(size_t num_files, size_t max_fan_in)
+    {
+        return std::min(max_fan_in, num_files - max_fan_in + 1);
+    }
+
     [[nodiscard]] String getName() const override { return "ExternalMergeSource"; }
     Status prepare() override;
     void work() override;
@@ -93,10 +107,6 @@ private:
         size_t group = 0;
         size_t num_inputs = 0;
     };
-
-    /// Whether `num_files` exceeds a nonzero `max_fan_in`, so that intermediate merges must reduce them before the final
-    /// merge.
-    static bool needsIntermediateMerges(size_t num_files, size_t max_fan_in) { return max_fan_in && num_files > max_fan_in; }
 
     [[nodiscard]] MergeSelection selectMergeGroup() const;
     void prepareIntermediateMerge();

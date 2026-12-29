@@ -3,6 +3,7 @@
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintEncoding.h>
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintHashes.h>
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
+#include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/HashTable/FixedHashSet.h>
 #include <Common/HashTable/HashSet.h>
@@ -14,6 +15,8 @@
 
 namespace DB
 {
+
+class DiskSetBuilder;
 
 /// The two forms of hash tables behind the filters of their keys (see `KeysInMemory`).
 template <typename Key, typename Hashes>
@@ -45,20 +48,37 @@ using KeysInMemory = std::variant<
     std::unique_ptr<PartitionedSetKeys<UInt128, UInt128, FixedSizeFingerprintHashes<UInt128>>>,
     std::unique_ptr<PartitionedSetKeys<UInt256, UInt256, FixedSizeFingerprintHashes<UInt256>>>>;
 
-using AdaptiveSetKeys = KeysInMemory;
+/// The fingerprints of an adaptive set on disk.
+using KeysOnDisk = std::unique_ptr<DiskSet>;
 
-/// The immutable keys of an adaptive build and the encoding used for both build and lookup.
+/// Where the fingerprints of an adaptive set are: in memory, in one of the forms, or in a `DiskSet`.
+using AdaptiveSetKeys = std::variant<KeysInMemory, KeysOnDisk>;
+
+/// The keys of a `Set` that an adaptive build made (see `IAdaptiveSetBuilder`), which the set holds instead
+/// of its table: their fingerprints, in memory (`KeysInMemory`) or in a `DiskSet`, and the encoding
+/// that computed them, which computes those of probes too (see `FingerprintEncoding`). It is immutable, so
+/// concurrent lookups need no synchronization.
 class AdaptiveSet
 {
 public:
     AdaptiveSet(FingerprintEncoding encoding_, AdaptiveSetKeys keys_);
     ~AdaptiveSet();
 
+    [[nodiscard]] bool isInMemory() const { return std::holds_alternative<KeysInMemory>(keys); }
+
     [[nodiscard]] size_t getTotalRowCount() const;
 
-    /// Returns the bytes of memory that hold the fingerprints, which `max_bytes_in_set` limits. The
+    /// Returns the bytes of memory or disk that hold the fingerprints, which `max_bytes_in_set` limits. The
     /// filters in front of a table do not count, as the Bloom filters of a set on disk do not.
     [[nodiscard]] size_t getTotalByteCount() const;
+
+    /// Returns the bytes of memory that the set takes: its fingerprints and the filters in front of them. The
+    /// caller guarantees that the set is in memory.
+    [[nodiscard]] size_t allocatedBytes() const;
+
+    /// Returns the width of a fingerprint in bytes.
+    [[nodiscard]] size_t getKeyBytes() const { return encoding.getBytes(); }
+
 
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key. The caller prepares the probed
     /// columns as for the table of the set: cast to the key types, without wrappers, and with
@@ -70,6 +90,11 @@ public:
     /// them directly avoids reading the keys back from the table. The caller guarantees that the keys are
     /// in memory.
     void decode(MutableColumns & key_columns, const IColumn * distinct_fingerprints) const;
+
+    /// Writes the fingerprints to `builder` in columns of at most `max_rows` fingerprints and returns an
+    /// `AdaptiveSet` of the same keys in the `DiskSet` that `builder` finishes. The caller guarantees that
+    /// the keys are in memory and that `builder` takes keys of `getKeyBytes` bytes.
+    [[nodiscard]] std::unique_ptr<AdaptiveSet> spill(DiskSetBuilder & builder, size_t max_rows) const;
 
 private:
     const FingerprintEncoding encoding;

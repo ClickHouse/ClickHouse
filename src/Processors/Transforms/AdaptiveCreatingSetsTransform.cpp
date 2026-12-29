@@ -2,6 +2,7 @@
 
 #include <Interpreters/AdaptiveSet/AdaptiveSetBuilder.h>
 #include <Processors/Port.h>
+#include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/SetBuildState.h>
 #include <Common/Exception.h>
 #include <Common/callOnce.h>
@@ -48,7 +49,10 @@ public:
         {
             build_state.start();
             if (build_state.buildsSet())
+            {
                 builder = createAdaptiveSetBuilder(build_state.set_and_key->set, num_streams, max_build_workers);
+                spillable_builder.store(builder.get(), std::memory_order_release);
+            }
         });
         return static_cast<bool>(builder);
     }
@@ -65,6 +69,27 @@ public:
     /// Whether the streams read every row of the subquery (see `createState`).
     [[nodiscard]] bool readsAllRows() const { return reads_all_rows; }
 
+    [[nodiscard]] ProcessorMemoryStats getMemoryStats() const
+    {
+        const auto * current = spillable_builder.load(std::memory_order_acquire);
+        return current ? current->getMemoryStats() : ProcessorMemoryStats{};
+    }
+
+    /// The builder spills all its buffered keys, whatever size the scheduler asks for.
+    size_t spill(size_t /*at_least_bytes*/)
+    {
+        auto * current = spillable_builder.load(std::memory_order_acquire);
+        return current ? current->spill() : 0;
+    }
+
+    [[nodiscard]] const TemporaryDataOnDiskScope * getSpillScope() const
+    {
+        const auto * current = spillable_builder.load(std::memory_order_acquire);
+        return current ? current->getSpillScope() : nullptr;
+    }
+
+    ISpillable * getSpillable() { return &spillable; }
+
     SetBuildState build_state;
 
 private:
@@ -73,6 +98,11 @@ private:
     const bool reads_all_rows;
     OnceFlag started;
     AdaptiveSetBuilderPtr builder;
+
+    /// The builder that spill requests reach, set once `start` creates it: the pipeline registers the
+    /// spillable of the state before the builder exists. `builder` owns it.
+    std::atomic<IAdaptiveSetBuilder *> spillable_builder{nullptr};
+    SpillableAdapter<State> spillable{*this};
     std::atomic<size_t> finished_streams{0};
 };
 
@@ -159,6 +189,7 @@ AdaptiveCreatingSetsTransform::AdaptiveCreatingSetsTransform(
     SharedHeader in_header, SharedHeader out_header, StatePtr state_, size_t stream_)
     : IProcessor({std::move(in_header)}, {std::move(out_header)})
     , state(std::move(state_))
+    , builder_spillable(state->getSpillable())
     , stream(stream_)
     , input(inputs.front())
     , output(outputs.front())
@@ -333,6 +364,9 @@ void AdaptiveCreatingSetsTransform::finishInput()
         return;
     }
 
+    /// No spill of the builder runs now: the executor spills only inside a job of a processor of the build,
+    /// before its work, and every other processor has counted its stream as ended in its last job or in
+    /// `prepare`.
     state->getBuilder().finishInput();
     build_stage = 0;
     startBuildStage();

@@ -108,6 +108,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 set_settings.temporary_files_codec),
             .min_free_disk_space = set_settings.min_free_disk_space,
             .max_block_size = set_settings.max_block_size,
+            .max_merge_fan_in = set_settings.max_external_merge_fan_in,
             .max_bytes_for_bloom_filter = set_settings.max_bytes_for_external_set_bloom_filter,
             .max_bytes_for_cache = set_settings.max_bytes_for_external_set_cache,
             .process_list_element = build_settings.process_list_element,
@@ -115,7 +116,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     }
 
     /// Each stream of a parallel build removes its own repeats, so it needs no preliminary distinct.
-    if (canBuildAdaptiveSet() && !spill_settings.tmp_data)
+    if (canBuildAdaptiveSet())
     {
         buildAdaptiveSet(pipeline, build_settings, std::move(spill_settings));
         return;

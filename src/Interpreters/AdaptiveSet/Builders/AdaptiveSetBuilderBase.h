@@ -5,6 +5,7 @@
 #include <Interpreters/AdaptiveSet/Builders/Builds/IFormBuild.h>
 #include <Interpreters/Set.h>
 #include <Common/Logger.h>
+#include <Common/SharedMutex.h>
 
 #include <atomic>
 #include <memory>
@@ -32,6 +33,7 @@ public:
     /// Gives the set the keys that the form build finished, and then lets the streams free what they kept
     /// (see `releaseStreams`).
     void publish() final;
+    [[nodiscard]] const TemporaryDataOnDiskScope * getSpillScope() const override;
 
 protected:
     /// At most `max_build_workers_` threads do the work of a stage.
@@ -41,7 +43,9 @@ protected:
     virtual void consumeImpl(size_t stream, Chunk chunk) = 0;
 
     /// Returns the build of the form of the keys that the streams gave, or null when it already knows that no
-    /// row gave a key. Called once after all the streams have finished.
+    /// row gave a key. It is called once, from `finishInput`, after `input_finished` is set: no stream is
+    /// active then, no spill request finds anything to spill, and no report of the memory reads what the
+    /// streams kept (see `memory_report_mutex`), so it may touch every stream.
     [[nodiscard]] virtual std::unique_ptr<IFormBuild> chooseFormBuild() = 0;
 
     /// Frees what the streams kept. `publish` calls it once the form build, which reads what the streams kept
@@ -63,6 +67,14 @@ protected:
 
     /// How the keys of the set become fingerprints, which the keys that the build publishes keep.
     const FingerprintEncoding encoding;
+
+    /// Set when `finishInput` starts, under `memory_report_mutex`.
+    bool input_finished = false;
+
+    /// `getMemoryStats` holds it shared while it checks `input_finished` and reads what the streams kept, and
+    /// `finishInput` holds it exclusively to set the flag. So a report that finds the input unfinished ends
+    /// before `chooseFormBuild` takes that over, and every later report finds the input finished.
+    mutable SharedMutex memory_report_mutex;
 
     LoggerPtr log;
 
