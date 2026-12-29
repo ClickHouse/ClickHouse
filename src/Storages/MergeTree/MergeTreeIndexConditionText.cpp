@@ -4,6 +4,8 @@
 #include "config.h"
 
 #include <algorithm>
+#include <array>
+#include <ranges>
 #include <set>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
@@ -571,6 +573,87 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     const auto function_node = rpn_node.toFunctionNode();
 
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
+}
+
+namespace
+{
+
+/// The canonicalized query DAG names a folded constant by its type when a bare literal would have another one
+/// (`getConstantNameForIndexAnalysis`): `substring(tag, 1 + 1)` becomes `substring(tag, _CAST(2, 'UInt16'))`,
+/// because `1 + 1` is `UInt16`, while the index names the folded value by the bare literal `2`. An integer's
+/// width never changes the string a string-producing expression makes of its value, so such spellings denote
+/// the same expression for a text index. Drop `_CAST(<integer literal>, '<integer type>')` to the literal on
+/// both sides of the comparison. Only unquoted integer literals of integer types are dropped: a quoted
+/// spelling (`'1'`) can be a `String`, and a `Float32` or `Decimal` width changes the formatted value.
+String stripNumericCastNames(const String & name)
+{
+    static constexpr std::string_view prefix = "_CAST(";
+    String result;
+    result.reserve(name.size());
+
+    for (size_t pos = 0; pos < name.size();)
+    {
+        if (name.compare(pos, prefix.size(), prefix) != 0)
+        {
+            result.push_back(name[pos]);
+            ++pos;
+            continue;
+        }
+
+        size_t inner_begin = pos + prefix.size();
+        size_t inner_end = inner_begin;
+        if (inner_end < name.size() && name[inner_end] == '-')
+            ++inner_end;
+        size_t digits_begin = inner_end;
+        while (inner_end < name.size() && name[inner_end] >= '0' && name[inner_end] <= '9')
+            ++inner_end;
+        if (digits_begin == inner_end
+            || inner_end + 2 >= name.size()
+            || name[inner_end] != ','
+            || name[inner_end + 1] != ' '
+            || name[inner_end + 2] != '\'')
+        {
+            result.push_back(name[pos]);
+            ++pos;
+            continue;
+        }
+
+        size_t type_begin = inner_end + 3;
+        size_t type_end = name.find('\'', type_begin);
+        if (type_end == String::npos || type_end + 1 >= name.size() || name[type_end + 1] != ')')
+        {
+            result.push_back(name[pos]);
+            ++pos;
+            continue;
+        }
+
+        std::string_view type(name.data() + type_begin, type_end - type_begin);
+        static constexpr std::array<std::string_view, 10> integer_types = {
+            "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+            "Int8", "Int16", "Int32", "Int64", "Int128"};
+        if (std::ranges::contains(integer_types, type))
+        {
+            result.append(name, inner_begin, inner_end - inner_begin);
+            pos = type_end + 2;
+            continue;
+        }
+
+        result.push_back(name[pos]);
+        ++pos;
+    }
+
+    return result;
+}
+
+}
+
+bool MergeTreeIndexConditionText::hasIndexForColumn(const String & column_name) const
+{
+    const String stripped = stripNumericCastNames(column_name);
+    for (const auto & column : header)
+        if (stripNumericCastNames(column.name) == stripped)
+            return true;
+    return normalized_index_column_name && stripNumericCastNames(*normalized_index_column_name) == stripped;
 }
 
 bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
