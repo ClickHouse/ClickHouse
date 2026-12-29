@@ -279,8 +279,11 @@ public:
         arguments.emplace_back(std::move(from));
         arguments.emplace_back().type = make_intrusive<DataTypeString>();
 
+        const auto date_time_overflow_behavior = internal_settings.throw_on_date_time_overflow
+            ? FormatSettings::DateTimeOverflowBehavior::Throw
+            : FormatSettings::DateTimeOverflowBehavior::Saturate;
         return createFunctionBaseCast(
-            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, internal_settings),
+            createFunctionConvertSettings(context_, date_time_overflow_behavior, internal_settings),
             getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
     }
 

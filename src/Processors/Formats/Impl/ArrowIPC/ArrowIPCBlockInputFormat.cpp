@@ -943,7 +943,9 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
 
     const auto & variant_col = assert_cast<const ColumnVariant &>(*col);
     const size_t num_elements = variant_col.getNumVariants();
-    const RequestedTypeCastSettings cast_settings = requestedTypeCastSettings(format_settings);
+    RequestedTypeCastSettings cast_settings = requestedTypeCastSettings(format_settings);
+    cast_settings.throw_on_date_time_overflow
+        = format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw;
 
     Columns new_elements(num_elements);
     DataTypes new_types(num_elements);
