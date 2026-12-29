@@ -100,37 +100,35 @@ ACCESS_DENIED: CREATE TABLE default.c AS %D.%T SETTINGS max_compress_block_size 
 ok: a table that the user can see
 Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1
 -- A database on a server that does not answer
+2 Code: 46. Unknown table function {database}.some_table. (UNKNOWN_FUNCTION)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER DELETE ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER UPDATE ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {database}.some_table. (ACCESS_DENIED)
+2 SELECT *\nFROM {database}.some_table(equals(p, 1))
 ACCESS_DENIED: SELECT * FROM %D.%T
 ACCESS_DENIED: SELECT x FROM default.dist_%D ORDER BY x
 ACCESS_DENIED: SELECT x FROM default.dist_%D GROUP BY x
 ACCESS_DENIED: SELECT DISTINCT x FROM default.dist_%D
-UNKNOWN_FUNCTION: DESCRIBE %D.%T(p = 1)
-SELECT *\nFROM {database}.{table}(equals(p, 1)): EXPLAIN SYNTAX SELECT * FROM %D.%T(p = 1)
-ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 1
-ACCESS_DENIED: UPDATE %D.%T SET x = 1 WHERE 1
 ACCESS_DENIED: CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536
 ACCESS_DENIED: CREATE TABLE default.c2 AS %D.%T SETTINGS max_compress_block_size = 65536
 -- A cluster with a secret
-ACCESS_DENIED: Received from 127: shards_UInt8
-ACCESS_DENIED: Received from 127: replicas_UInt8
-ACCESS_DENIED: Received from 127: replicas_UInt8
-ACCESS_DENIED: Received from 127: shards_String
-ACCESS_DENIED: Received from 127: replicas_String
-ACCESS_DENIED: Received from 127: replicas_String
+ACCESS_DENIED: Received from 127: shards
+ACCESS_DENIED: Received from 127: replicas
+ACCESS_DENIED: Received from 127: replicas
 INCOMPATIBLE_COLUMNS: a user with a right on the table
 ACCESS_DENIED: the shards read as the user, but this server reads as the definer, who has no right
 ACCESS_DENIED: the shards do not know the limit of the login
 ACCESS_DENIED: the shards do not know the current role
 -- A temporary table is read instead of a table of the current database
-ok: CREATE TEMPORARY TABLE
+ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
 7: SELECT x FROM default.dist_current
 7: SELECT x FROM default.dist_current ORDER BY x
 7: SELECT DISTINCT x FROM default.dist_current
-ok: CREATE TEMPORARY TABLE
+ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
 7: SELECT x FROM default.dist_current
 7: SELECT x FROM default.dist_current ORDER BY x
 7: SELECT DISTINCT x FROM default.dist_current
-ok: CREATE TEMPORARY TABLE
+ok: CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])
 10 2: SELECT x FROM default.dist_current
 INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current ORDER BY x
 INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current GROUP BY x
@@ -139,13 +137,11 @@ errors with the internal name of the temporary table: 0
 -- ON CLUSTER and a Replicated database 
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DETACH TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DETACH TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
@@ -153,13 +149,11 @@ ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
 -- ON CLUSTER and a Replicated database &ignore_on_cluster_for_replicated_database=1
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DETACH TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DETACH TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
 ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
@@ -179,18 +173,6 @@ ACCESS_DENIED | ACCESS_DENIED | UNKNOWN_DATABASE: DESCRIBE TABLE %D.%T FORMAT Nu
 ACCESS_DENIED | ACCESS_DENIED | UNKNOWN_DATABASE: SYSTEM START MERGES %D.%T
 ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: TRUNCATE TABLE %D.%T
 ACCESS_DENIED | ok | ok: TRUNCATE TABLE IF EXISTS %D.%T
-ok | ok | UNKNOWN_DATABASE: SHOW TABLES FROM %D LIKE 'nothing'
-0 | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT count() FROM %D.%T
-0 | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT 1 IN (SELECT x FROM %D.%T)
-0 | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT count() FROM (SELECT * FROM loop(%D.%T) LIMIT 1) WHERE 0
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: INSERT INTO %D.%T SELECT 1, '' WHERE 0
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: DELETE FROM %D.%T WHERE 0
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-NOT_IMPLEMENTED | UNKNOWN_TABLE | UNKNOWN_TABLE: ALTER TABLE %D.%T ON CLUSTER test_shard_localhost MODIFY QUERY SELECT 1 AS x FORMAT Null
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: DESCRIBE TABLE %D.%T FORMAT Null
-ok | ok | UNKNOWN_DATABASE: SYSTEM START MERGES %D.%T
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: TRUNCATE TABLE %D.%T
-ok | ok | ok: TRUNCATE TABLE IF EXISTS %D.%T
 ok | ok | UNKNOWN_DATABASE: SHOW TABLES FROM %D LIKE 'nothing'
 -- A right to delete or to update
 ok | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0

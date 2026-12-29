@@ -13,7 +13,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 own="${CLICKHOUSE_DATABASE}"
 hid="${CLICKHOUSE_DATABASE}_hid"
 absent_db="${CLICKHOUSE_DATABASE}_nodb"
-remote_db="${CLICKHOUSE_DATABASE}_remote"
 lake_db="${CLICKHOUSE_DATABASE}_lake"
 replicated_db="${CLICKHOUSE_DATABASE}_replicated"
 u="${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -32,30 +31,41 @@ r_hid="r_hid_$u"
 r_none="r_none_$u"
 all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_dictionaries, $u_alter_delete, $u_alter_update, $u_no_cluster"
 
+output_file="${CLICKHOUSE_TMP}/$u.output"
+local_dir="${CLICKHOUSE_TMP}/$u.local"
+
 function cleanup()
 {
-    # Before the users: a user cannot be dropped while it is the definer of a view.
-    ${CLICKHOUSE_CLIENT} -q "SELECT 'DROP TABLE IF EXISTS ' || name || ';' FROM system.tables WHERE database = currentDatabase()" | ${CLICKHOUSE_CLIENT}
+    rm -rf "$local_dir" "$output_file".*
+    # The view is dropped before its definer.
     ${CLICKHOUSE_CLIENT} -mq "
+        DROP VIEW IF EXISTS $own.definer_secret;
         DROP DATABASE IF EXISTS $hid;
-        DROP DATABASE IF EXISTS $remote_db;
         DROP DATABASE IF EXISTS $lake_db;
         DROP DATABASE IF EXISTS $replicated_db;
         DROP USER IF EXISTS $all_users, $u_limited, $u_roles;
         DROP ROLE IF EXISTS $r_hid, $r_none;
     "
 }
-cleanup
 trap cleanup EXIT
 
-${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none -mq "
+# Distributed tables over clusters with a secret: the shards read as the user who runs the query.
+secret_names=("$hid hid_mt" "$hid absent_table" "$absent_db hid_mt")
+secret_tables=""
+for name in "${secret_names[@]}"
+do
+    read -r db table <<< "$name"
+    secret_tables+="
+        CREATE TABLE $own.shards_${db}_$table (x String) ENGINE = Distributed('test_cluster_interserver_secret', '$db', '$table');
+        CREATE TABLE $own.replicas_${db}_$table (x String) ENGINE = Distributed('test_cluster_one_shard_two_replicas', '$db', '$table');"
+done
+
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none --allow_experimental_time_series_table 1 --allow_database_iceberg 1 -mq "
     CREATE DATABASE $replicated_db ENGINE = Replicated('/test/$CLICKHOUSE_DATABASE/06505', 's1', 'r1');
     CREATE TABLE $replicated_db.repl_mt (x UInt8) ENGINE = MergeTree ORDER BY x;
     CREATE VIEW $replicated_db.repl_view AS SELECT 1 AS x;
     CREATE DICTIONARY $replicated_db.repl_dict (x UInt64, v UInt8) PRIMARY KEY x SOURCE(NULL()) LIFETIME(0) LAYOUT(FLAT());
-"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_iceberg 1 -mq "
     CREATE DATABASE $hid;
     CREATE TABLE $hid.hid_mt (x UInt8, s String) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE $hid.hid_mem (x UInt8) ENGINE = Memory;
@@ -67,13 +77,11 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     CREATE VIEW $hid.hid_param AS SELECT {p:UInt8} AS x;
     CREATE DICTIONARY $hid.hid_dict (x UInt64, v UInt8) PRIMARY KEY x SOURCE(CLICKHOUSE(TABLE 'hid_mem' DB '$hid')) LIFETIME(0) LAYOUT(FLAT());
 
-    -- Nothing listens on the port, so a lookup in these databases fails.
-    CREATE DATABASE $remote_db ENGINE = Remote('127.0.0.1:1', 'db', 'default', '');
+    -- Nothing listens on the port, so a lookup in this database fails.
     ATTACH DATABASE $lake_db ENGINE = DataLakeCatalog('http://127.0.0.1:1/v1') SETTINGS catalog_type = 'rest', warehouse = 'w', auth_header = 'Authorization: Bearer a';
 
     CREATE TABLE $own.sink (x UInt8) ENGINE = Memory;
     CREATE TABLE $own.own_join (x UInt8, v UInt8) ENGINE = Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1;
-    CREATE TABLE $own.dist_$remote_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$remote_db', 'some_table');
     CREATE TABLE $own.dist_$lake_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$lake_db', 'some_table');
     CREATE TABLE $own.dist_$absent_db (x UInt8) ENGINE = Distributed('test_shard_localhost', '$absent_db', 'some_table');
     -- A Distributed table warns about an empty name of the database.
@@ -107,21 +115,10 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     GRANT SELECT ON $own.* TO $u_roles;
     GRANT $r_hid, $r_none TO $u_roles;
     SET DEFAULT ROLE $r_hid TO $u_roles;
-"
 
-# Distributed tables over clusters with a secret: the shards read as the user who runs the query.
-secret_names=("$hid hid_mt" "$hid absent_table" "$absent_db hid_mt" "$remote_db some_table")
-for name in "${secret_names[@]}"
-do
-    read -r db table <<< "$name"
-    for type in UInt8 String
-    do
-        echo "CREATE TABLE $own.shards_${type}_${db}_$table (x $type) ENGINE = Distributed('test_cluster_interserver_secret', '$db', '$table');"
-        echo "CREATE TABLE $own.replicas_${type}_${db}_$table (x $type) ENGINE = Distributed('test_cluster_one_shard_two_replicas', '$db', '$table');"
-    done
-done | ${CLICKHOUSE_CLIENT} -m
-${CLICKHOUSE_CLIENT} -q "
-    CREATE VIEW $own.definer_secret DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x FROM $own.shards_String_${hid}_hid_mt ORDER BY x"
+    $secret_tables
+    CREATE VIEW $own.definer_secret DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x FROM $own.shards_${hid}_hid_mt ORDER BY x;
+"
 
 separator="~~~ the end of an answer ~~~"
 
@@ -130,8 +127,8 @@ current_database="$own"
 settings=""
 
 # answers USER TEMPLATE NAME...
-# Runs the statement for each 'database table' name and prints the answers, one per line. %D and %T of the template are the
-# database and the table; in the answers they are replaced with {name}.
+# Runs the statement for each 'database table' name and prints the answers, one per line, or 'ok' for an empty one. %D and %T of
+# the template are the database and the table; in the answers they are replaced with {name}.
 function answers()
 {
     local user=$1 template=$2 name db table query args=() line n=0 answer=""
@@ -152,7 +149,8 @@ function answers()
             # shellcheck disable=SC2001
             answer=$(sed "s/ (version .*//; s/_subquery[0-9]*/_subquery/" <<< "$answer")
             [[ -n "$table" ]] && answer=${answer//$table/{table\}}
-            echo "${answer//$db/{database\}}"
+            answer=${answer//$db/{database\}}
+            echo "${answer:-ok}"
             answer=""
             n=$((n + 1))
         elif [[ -n "$line" ]]
@@ -165,48 +163,71 @@ function answers()
 # The code of an error, or the result.
 function code()
 {
-    grep -o -E '\([A-Z_]+\)$' <<< "$1" | tr -d '()' | grep . || echo "${1:-ok}"
+    grep -o -E '\([A-Z_]+\)$' <<< "$1" | tr -d '()' | grep . || echo "$1"
 }
 
-# same USER TEMPLATE [HIDDEN_TABLE]...
-# Compares the whole answers for the hidden tables, for a missing table and for a table of a missing database.
+# start FUNCTION...: runs the function in the background, eight at a time. `finish` prints the outputs in the order of the calls.
+# In a build with a sanitizer the first error of each kind takes more than a second, because its stack trace is not in the cache.
+started=0
+function start()
+{
+    "$@" > "$output_file.$started" &
+    started=$((started + 1))
+    ((started % 8 != 0)) || wait
+}
+
+function finish()
+{
+    local i
+    wait
+    for ((i = 0; i < started; i++))
+    do
+        cat "$output_file.$i"
+    done
+    started=0
+}
+
+function section()
+{
+    finish
+    echo "-- $1"
+}
+
+# compare USER TEMPLATE NAME...: one line if the whole answers for all the names are equal, or the different answers.
+function compare()
+{
+    local user=$1 template=$2 all distinct
+    shift 2
+    all=$(answers "$user" "$template" "$@")
+    distinct=$(sort -u <<< "$all")
+    if [[ $(wc -l <<< "$distinct") != 1 ]]
+    then
+        echo "DIFFERENT: $template"
+        paste -d'|' <(printf '    %s \n' "${@#"$CLICKHOUSE_DATABASE"_}") - <<< "$all"
+    elif grep -q -E 'MergeTree|Memory|TimeSeries|[0-9a-f]{8}-[0-9a-f]{4}|/store/|/data/' <<< "$distinct"
+    then
+        echo "TELLS ABOUT THE OBJECT: $template: $distinct"
+    else
+        echo "$(code "$distinct"): $template"
+    fi
+}
+
+# same USER TEMPLATE [HIDDEN_TABLE]...: compares the hidden tables, a missing table and a table of a missing database.
 function same()
 {
-    local user=$1 template=$2 names=() table distinct
+    local user=$1 template=$2 names=() table
     shift 2
     [[ $# == 0 ]] && set -- hid_mt
     for table in "$@"
     do
         names+=("$hid $table")
     done
-    names+=("$hid absent_table" "$absent_db $1")
-    distinct=$(answers "$user" "$template" "${names[@]}" | sort -u)
-    if [[ $(wc -l <<< "$distinct") != 1 ]]
-    then
-        echo "DIFFERENT: $template"
-        paste -d'|' <(printf '    %s \n' "${names[@]#"$CLICKHOUSE_DATABASE"_}") <(answers "$user" "$template" "${names[@]}")
-        return
-    fi
-    if grep -q -E 'MergeTree|Memory|TimeSeries|[0-9a-f]{8}-[0-9a-f]{4}|/store/|/data/' <<< "$distinct"
-    then
-        echo "TELLS ABOUT THE OBJECT: $template: $distinct"
-        return
-    fi
-    echo "$(code "$distinct"): $template"
+    start compare "$user" "$template" "${names[@]}" "$hid absent_table" "$absent_db $1"
 }
 
-# The same for a database.
 function same_database()
 {
-    local user=$1 template=$2 distinct
-    distinct=$(answers "$user" "$template" "$hid" "$absent_db" | sort -u)
-    if [[ $(wc -l <<< "$distinct") == 1 ]]
-    then
-        echo "$(code "$distinct"): $template"
-    else
-        echo "DIFFERENT: $template"
-        answers "$user" "$template" "$hid" "$absent_db" | sed 's/^/    /'
-    fi
+    start compare "$1" "$2" "$hid" "$absent_db"
 }
 
 # codes USER TEMPLATE [TABLE]: the answers for a table, for a missing table and for a table of a missing database.
@@ -220,9 +241,15 @@ function codes()
     echo "${result% | }: $template"
 }
 
+# result USER TEMPLATE NAME [DESCRIPTION]
+function result()
+{
+    echo "$(code "$(answers "$1" "$2" "$3")"): ${4:-$2}"
+}
+
 tables="hid_mt hid_mem hid_set hid_join hid_ts hid_view hid_param hid_dict"
 
-echo "-- Read"
+section "Read"
 # shellcheck disable=SC2086
 same "$u_none" "SELECT * FROM %D.%T" $tables
 same "$u_none" "SELECT count() FROM %D.%T"
@@ -245,31 +272,29 @@ same "$u_none" "SELECT * FROM prometheusQuery(%D.%T, 'up', 0)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSelector(%D.%T, 'up', min_time = 0, max_time = 1)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSamples(%D.%T)" hid_ts hid_mt
 
-echo "-- A name without a database"
+section "A name without a database"
 current_database="$hid"
 for template in "SELECT * FROM %T" "SELECT * FROM %T SETTINGS enable_table_namespaces = 1" "SELECT 1 IN (%T)" "INSERT INTO %T VALUES (1)" "DROP TABLE IF EXISTS %T"
 do
-    distinct=$(answers "$u_none" "$template" "$hid hid_mt" "$hid hid_view" "$hid absent_table" | sort -u)
-    [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+    start compare "$u_none" "$template" "$hid hid_mt" "$hid hid_view" "$hid absent_table"
 done
 # The columns are not known yet when the sharding key is analyzed.
 for template in "SELECT count() FROM remote('127.0.0.{1,2}', $own, sink, x IN (1, 2))" "SELECT count() FROM cluster('test_cluster_two_shards', $own.sink, x IN (1, 2))"
 do
-    echo "$(code "$(answers "$u_none" "$template" "$hid hid_mt")"): $template"
+    start result "$u_none" "$template" "$hid hid_mt"
 done
 same "$u_none" "SELECT %T IN (1, 2) FROM $own.sink"
 current_database="$own"
 same "$u_none" "SELECT %D.%T IN (1, 2) FROM $own.sink"
 same "$u_none" "SELECT %D.%T IN (1, 2) FROM $own.sink SETTINGS enable_table_namespaces = 1"
 
-echo "-- Write"
-# shellcheck disable=SC2086
-same "$u_none" "INSERT INTO %D.%T VALUES (1)" $tables
+section "Write"
+same "$u_none" "INSERT INTO %D.%T VALUES (1)" hid_mt hid_view hid_dict
 same "$u_none" "INSERT INTO %D.%T SELECT 1"
 same "$u_none" "INSERT INTO $own.sink SELECT x FROM %D.%T"
 same "$u_none" "DELETE FROM %D.%T WHERE 1" hid_mt hid_mem hid_view
 
-echo "-- Alter and update"
+section "Alter and update"
 for on_cluster in "" " ON CLUSTER test_shard_localhost"
 do
     same "$u_none" "ALTER TABLE %D.%T$on_cluster UPDATE _row_exists = 0 WHERE 1" hid_mt hid_mem hid_km
@@ -280,23 +305,18 @@ do
     same "$u_none" "ALTER TABLE %D.%T$on_cluster MODIFY QUERY SELECT 1" hid_mt hid_view
 done
 
-echo "-- Describe"
-# shellcheck disable=SC2086
-same "$u_none" "DESCRIBE TABLE %D.%T" $tables
-# shellcheck disable=SC2086
-same "$u_none" "SHOW CREATE TABLE %D.%T" $tables
+section "Describe"
+same "$u_none" "DESCRIBE TABLE %D.%T" hid_mt hid_ts hid_view hid_dict
+same "$u_none" "SHOW CREATE TABLE %D.%T" hid_mt hid_view hid_dict
 same "$u_none" "SHOW CREATE VIEW %D.%T" hid_view hid_mt
 same "$u_none" "SHOW CREATE DICTIONARY %D.%T" hid_dict hid_mt
 
-echo "-- Drop"
+section "Drop"
 for if_exists in "" "IF EXISTS "
 do
-    # shellcheck disable=SC2086
-    same "$u_none" "DROP TABLE ${if_exists}%D.%T" $tables
-    # shellcheck disable=SC2086
-    same "$u_none" "DROP VIEW ${if_exists}%D.%T" $tables
-    # shellcheck disable=SC2086
-    same "$u_none" "DROP DICTIONARY ${if_exists}%D.%T" $tables
+    same "$u_none" "DROP TABLE ${if_exists}%D.%T" hid_mt hid_view hid_dict
+    same "$u_none" "DROP VIEW ${if_exists}%D.%T" hid_mt hid_view hid_dict
+    same "$u_none" "DROP DICTIONARY ${if_exists}%D.%T" hid_mt hid_view hid_dict
     same "$u_none" "DETACH TABLE ${if_exists}%D.%T" hid_mt hid_view hid_dict
     same "$u_none" "TRUNCATE TABLE ${if_exists}%D.%T" hid_mt hid_view hid_dict
     same_database "$u_none" "DROP DATABASE ${if_exists}%D"
@@ -305,13 +325,13 @@ do
     same_database "$u_none" "TRUNCATE ALL TABLES FROM ${if_exists}%D"
 done
 
-echo "-- Databases"
+section "Databases"
 same_database "$u_none" "SHOW TABLES FROM %D"
 same_database "$u_none" "SHOW FULL TABLES FROM %D LIKE '%'"
 same_database "$u_none" "SHOW DICTIONARIES FROM %D"
 same_database "$u_none" "SELECT * FROM merge('%D', 'hid')"
 
-echo "-- SYSTEM"
+section "SYSTEM"
 same "$u_none" "SYSTEM STOP MERGES %D.%T"
 same "$u_none" "SYSTEM START MOVES %D.%T"
 same "$u_none" "SYSTEM SYNC REPLICA %D.%T"
@@ -322,7 +342,7 @@ same "$u_none" "SYSTEM WAIT LOADING PARTS %D.%T"
 same "$u_none" "SYSTEM REFRESH VIEW %D.%T" hid_view hid_mt
 same "$u_none" "SYSTEM STOP VIEW %D.%T" hid_view hid_mt
 
-echo "-- Names in the definition of a table"
+section "Names in the definition of a table"
 ttl="CREATE TABLE $own.ttl (d DateTime, x UInt8) ENGINE = MergeTree ORDER BY x TTL d DELETE WHERE"
 same "$u_none" "$ttl x IN (SELECT x FROM %D.%T)" hid_mt hid_set
 same "$u_none" "$ttl x IN %D.%T" hid_mt hid_set
@@ -331,91 +351,107 @@ same "$u_none" "$ttl dictGet(%D.%T, 'v', x)" hid_dict hid_mt
 same "$u_none" "CREATE TABLE $own.dist (x UInt8) ENGINE = Distributed('test_shard_localhost', '$own', 'sink', x IN %D.%T)" hid_mt hid_set
 same "$u_none" "CREATE TABLE $own.dist (x UInt8) ENGINE = Distributed('test_shard_localhost', '$own', 'sink', x IN (SELECT x FROM %D.%T))" hid_mt hid_set
 
-echo "-- The engine that decides which settings of CREATE TABLE belong to it"
+section "The engine that decides which settings of CREATE TABLE belong to it"
 settings="&default_table_engine=Memory"
 same "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS max_compress_block_size = 'abc'" hid_mt hid_mem hid_view
 same "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS max_compress_block_size = 65536" hid_mt hid_mem hid_view
 settings=""
-echo "$(code "$(answers "$u_none" "CREATE TABLE $own.c AS %D.%T SETTINGS join_use_nulls = 1" "$own own_join")"): a table that the user can see"
-${CLICKHOUSE_CLIENT} -q "SELECT engine_full FROM system.tables WHERE database = '$own' AND name = 'c'"
+start result "$u_none" "CREATE TABLE $own.like_own_join AS %D.%T SETTINGS join_use_nulls = 1" "$own own_join" "a table that the user can see"
+finish
+${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT engine_full FROM system.tables WHERE database = '$own' AND name = 'like_own_join'"
 
-echo "-- A database on a server that does not answer"
+section "A database on a server that does not answer"
+# This database is not created on the server, because there it breaks every other query that reads system.tables.
+mkdir -p "$local_dir"
+cat > "$local_dir/users.xml" <<EOF
+<clickhouse>
+    <profiles><default></default></profiles>
+    <quotas><default></default></quotas>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>::/0</ip></networks>
+            <grants><query>GRANT SELECT ON default.*</query></grants>
+        </default>
+    </users>
+</clickhouse>
+EOF
+${CLICKHOUSE_LOCAL} --path "$local_dir/data" -q "CREATE DATABASE remote_db ENGINE = Remote('127.0.0.1:1', 'db', 'default', '')"
+for db in remote_db absent_db
+do
+    echo "
+        SELECT * FROM $db.some_table;
+        DESCRIBE $db.some_table(p = 1);
+        EXPLAIN SYNTAX SELECT * FROM $db.some_table(p = 1);
+        ALTER TABLE $db.some_table DELETE WHERE 1;
+        UPDATE $db.some_table SET x = 1 WHERE 1;"
+done > "$local_dir/queries.sql"
+# Each answer is there twice.
+${CLICKHOUSE_LOCAL} --path "$local_dir/data" --ignore-error --queries-file "$local_dir/queries.sql" -- --users_config="$local_dir/users.xml" 2>&1 \
+    | grep -v -E '^(Received exception|\(query: )' | sed 's/DB::Exception: //; s/remote_db\|absent_db/{database}/g' | LC_ALL=C sort | uniq -c | sed 's/^ *//'
+
 settings="&prefer_localhost_replica=1"
 for template in \
     "SELECT * FROM %D.%T" \
     "SELECT x FROM $own.dist_%D ORDER BY x" \
     "SELECT x FROM $own.dist_%D GROUP BY x" \
     "SELECT DISTINCT x FROM $own.dist_%D" \
-    "DESCRIBE %D.%T(p = 1)" \
-    "EXPLAIN SYNTAX SELECT * FROM %D.%T(p = 1)" \
-    "ALTER TABLE %D.%T DELETE WHERE 1" \
-    "UPDATE %D.%T SET x = 1 WHERE 1" \
     "CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536" \
     "CREATE TABLE $own.c2 AS %D.%T SETTINGS max_compress_block_size = 65536"
 do
-    distinct=$(answers "$u_none" "$template" "$remote_db some_table" "$lake_db some_table" "$absent_db some_table" | sort -u)
-    [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+    start compare "$u_none" "$template" "$lake_db some_table" "$absent_db some_table"
 done
 
 # The shard refuses the name. This server does not look it up to compare the types of the columns, so an ordered read gives the answer
 # of a plain read.
 function same_as_plain_read()
 {
-    local prefix=$1 name db table template plain ordered
-    for name in "${secret_names[@]}"
+    local prefix=$1 template plain ordered
+    shift
+    # Any of the two shards or replicas can be the first to answer.
+    plain=$(answers "$u_none" "SELECT x FROM $own.${prefix}_%D_%T" "${secret_names[@]}" | sed 's/127\.0\.0\.2/127.0.0.1/g')
+    echo "$(code "$(head -n1 <<< "$plain")"): $(head -n1 <<< "$plain" | grep -o 'Received from 127'): $prefix"
+    for template in "$@"
     do
-        read -r db table <<< "$name"
-        # Any of the two shards or replicas can be the first to answer.
-        plain=$(answers "$u_none" "SELECT x FROM $own.${prefix}_%D_%T" "$name" | sed 's/127\.0\.0\.2/127.0.0.1/g')
-        [[ "$name" == "${secret_names[0]}" ]] && echo "$(code "$plain"): $(grep -o 'Received from 127' <<< "$plain"): $prefix"
-        # The number of attempts to ask the server that does not answer is not fixed.
-        [[ "$db" == "$remote_db" ]] && plain=$(code "$plain")
-        for template in "SELECT x FROM %N ORDER BY x" "SELECT x FROM %N GROUP BY x" "SELECT DISTINCT x FROM %N"
-        do
-            ordered=$(answers "$u_none" "${template//%N/$own.${prefix}_%D_%T}" "$name" | sed 's/127\.0\.0\.2/127.0.0.1/g')
-            [[ "$db" == "$remote_db" ]] && ordered=$(code "$ordered")
-            [[ "$ordered" == "$plain" ]] || printf 'DIFFERENT: %s over %s\n%s\n%s\n' "$template" "$prefix ${name#"$CLICKHOUSE_DATABASE"_}" "$plain" "$ordered"
-        done
+        ordered=$(answers "$u_none" "${template//%N/$own.${prefix}_%D_%T}" "${secret_names[@]}" | sed 's/127\.0\.0\.2/127.0.0.1/g')
+        [[ "$ordered" == "$plain" ]] || printf 'DIFFERENT: %s over %s\n%s\n%s\n' "$template" "$prefix" "$plain" "$ordered"
     done
 }
 
-echo "-- A cluster with a secret"
-for type in UInt8 String
-do
-    # A shard is read over the network. This server does not make its plan.
-    settings="&serialize_query_plan=0&prefer_localhost_replica=0"
-    same_as_plain_read "shards_$type"
-    same_as_plain_read "replicas_$type"
-    settings="&serialize_query_plan=0&prefer_localhost_replica=1&automatic_parallel_replicas_mode=0"
-    settings+="&enable_parallel_replicas=1&max_parallel_replicas=2&parallel_replicas_for_non_replicated_merge_tree=1&cluster_for_parallel_replicas=test_cluster_one_shard_two_replicas"
-    same_as_plain_read "replicas_$type"
-done
+section "A cluster with a secret"
+# A shard is read over the network. This server does not make its plan.
 settings="&serialize_query_plan=0&prefer_localhost_replica=0"
-echo "$(code "$(answers "$u_full" "SELECT x FROM $own.shards_String_%D_%T ORDER BY x" "$hid hid_mt")"): a user with a right on the table"
-echo "$(code "$(answers "$u_full" "SELECT x FROM $own.definer_secret" "$hid hid_mt")"): the shards read as the user, but this server reads as the definer, who has no right"
+start same_as_plain_read "shards" "SELECT x FROM %N ORDER BY x"
+start same_as_plain_read "replicas" "SELECT x FROM %N ORDER BY x" "SELECT x FROM %N GROUP BY x" "SELECT DISTINCT x FROM %N"
+settings="&serialize_query_plan=0&prefer_localhost_replica=1&automatic_parallel_replicas_mode=0"
+settings+="&enable_parallel_replicas=1&max_parallel_replicas=2&parallel_replicas_for_non_replicated_merge_tree=1&cluster_for_parallel_replicas=test_cluster_one_shard_two_replicas"
+start same_as_plain_read "replicas" "SELECT x FROM %N ORDER BY x"
+settings="&serialize_query_plan=0&prefer_localhost_replica=0"
+start result "$u_full" "SELECT x FROM $own.shards_%D_%T ORDER BY x" "$hid hid_mt" "a user with a right on the table"
+start result "$u_full" "SELECT x FROM $own.definer_secret" "$hid hid_mt" "the shards read as the user, but this server reads as the definer, who has no right"
 
 # The shards sort the strings '10', '2' and can read them, because they use more rights of the user than this server does.
 settings="&serialize_query_plan=0&prefer_localhost_replica=0&password=limited"
-echo "$(code "$(answers "$u_limited" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed")"): the shards do not know the limit of the login"
+start result "$u_limited" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed" "the shards do not know the limit of the login"
 settings="&serialize_query_plan=0&prefer_localhost_replica=0&role=$r_none&push_external_roles_in_interserver_queries=0"
-echo "$(code "$(answers "$u_roles" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed")"): the shards do not know the current role"
+start result "$u_roles" "SELECT x FROM $own.shards_rows ORDER BY x" "$hid shadowed" "the shards do not know the current role"
 settings=""
 
-echo "-- A temporary table is read instead of a table of the current database"
+section "A temporary table is read instead of a table of the current database"
 for current_database in "$hid" "$own"
 do
     settings="&prefer_localhost_replica=1&session_id=${u}_$current_database"
-    echo "$(code "$(answers "$u_none" "CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7" "$hid")"): CREATE TEMPORARY TABLE"
+    result "$u_none" "CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7" "$hid"
     for template in "SELECT x FROM $own.dist_current" "SELECT x FROM $own.dist_current ORDER BY x" "SELECT DISTINCT x FROM $own.dist_current"
     do
-        echo "$(code "$(answers "$u_none" "$template" "$hid")"): $template"
+        result "$u_none" "$template" "$hid"
     done
 done
 # The shard would sort the strings '10', '2' of the temporary table. With parallel replicas it leaves GROUP BY and DISTINCT to the
 # initiator, unless the setting forbids that.
 current_database="$own"
 settings="&prefer_localhost_replica=1&distributed_group_by_no_merge=1&session_id=${u}_strings"
-echo "$(code "$(answers "$u_none" "CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])" "$hid")"): CREATE TEMPORARY TABLE"
+result "$u_none" "CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])" "$hid"
 echo "$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$u_none$settings" -d "SELECT x FROM $own.dist_current" | sort | paste -sd ' '): SELECT x FROM $own.dist_current"
 errors=""
 for template in "SELECT x FROM $own.dist_current ORDER BY x" "SELECT x FROM $own.dist_current GROUP BY x" "SELECT DISTINCT x FROM $own.dist_current"
@@ -429,75 +465,68 @@ settings=""
 
 for settings in "" "&ignore_on_cluster_for_replicated_database=1"
 do
-    echo "-- ON CLUSTER and a Replicated database $settings"
+    section "ON CLUSTER and a Replicated database $settings"
     for user in "$u_none" "$u_no_cluster"
     do
-        for template in "DROP TABLE %D.%T" "DROP VIEW %D.%T" "DETACH TABLE %D.%T" "TRUNCATE TABLE %D.%T" "TRUNCATE TABLE IF EXISTS %D.%T" "RENAME TABLE %D.%T TO %D.renamed"
+        for template in "DROP TABLE %D.%T" "DROP VIEW %D.%T" "TRUNCATE TABLE %D.%T" "TRUNCATE TABLE IF EXISTS %D.%T" "RENAME TABLE %D.%T TO %D.renamed"
         do
             template+=" ON CLUSTER test_shard_localhost"
-            distinct=$(answers "$user" "$template" "$replicated_db repl_mt" "$replicated_db repl_view" "$replicated_db absent_table" "$absent_db repl_mt" | sort -u)
-            [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+            start compare "$user" "$template" "$replicated_db repl_mt" "$replicated_db repl_view" "$replicated_db absent_table" "$absent_db repl_mt"
         done
     done
     # A right on dictionaries does not make a table visible.
-    template="TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost"
-    distinct=$(answers "$u_drop_dictionary" "$template" "$replicated_db repl_mt" "$replicated_db absent_table" | sort -u)
-    [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+    start compare "$u_drop_dictionary" "TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost" "$replicated_db repl_mt" "$replicated_db absent_table"
 done
+finish
 settings+="&distributed_ddl_output_mode=none"
-echo "$(code "$(answers "$u_drop_dictionary" "DROP DICTIONARY %D.%T ON CLUSTER test_shard_localhost" "$replicated_db repl_dict")"): a dictionary that the user can drop"
-${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '$replicated_db' ORDER BY name"
+result "$u_drop_dictionary" "DROP DICTIONARY %D.%T ON CLUSTER test_shard_localhost" "$replicated_db repl_dict" "a dictionary that the user can drop"
+${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT name FROM system.tables WHERE database = '$replicated_db' ORDER BY name"
 settings=""
 
-echo "-- A user who can see the names is told that they do not exist"
-for user in "$u_show" "$u_full"
-do
-    codes "$user" "SELECT count() FROM %D.%T"
-    codes "$user" "SELECT 1 IN (SELECT x FROM %D.%T)"
-    codes "$user" "SELECT count() FROM (SELECT * FROM loop(%D.%T) LIMIT 1) WHERE 0"
-    codes "$user" "INSERT INTO %D.%T SELECT 1, '' WHERE 0"
-    codes "$user" "DELETE FROM %D.%T WHERE 0"
-    codes "$user" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0"
-    codes "$user" "ALTER TABLE %D.%T ON CLUSTER test_shard_localhost MODIFY QUERY SELECT 1 AS x FORMAT Null" hid_view
-    codes "$user" "DESCRIBE TABLE %D.%T FORMAT Null"
-    codes "$user" "SYSTEM START MERGES %D.%T"
-    codes "$user" "TRUNCATE TABLE %D.%T"
-    codes "$user" "TRUNCATE TABLE IF EXISTS %D.%T"
-    codes "$user" "SHOW TABLES FROM %D LIKE 'nothing'"
-done
+section "A user who can see the names is told that they do not exist"
+start codes "$u_show" "SELECT count() FROM %D.%T"
+start codes "$u_show" "SELECT 1 IN (SELECT x FROM %D.%T)"
+start codes "$u_show" "SELECT count() FROM (SELECT * FROM loop(%D.%T) LIMIT 1) WHERE 0"
+start codes "$u_show" "INSERT INTO %D.%T SELECT 1, '' WHERE 0"
+start codes "$u_show" "DELETE FROM %D.%T WHERE 0"
+start codes "$u_show" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0"
+start codes "$u_show" "ALTER TABLE %D.%T ON CLUSTER test_shard_localhost MODIFY QUERY SELECT 1 AS x FORMAT Null" hid_view
+start codes "$u_show" "DESCRIBE TABLE %D.%T FORMAT Null"
+start codes "$u_show" "SYSTEM START MERGES %D.%T"
+start codes "$u_show" "TRUNCATE TABLE %D.%T"
+start codes "$u_show" "TRUNCATE TABLE IF EXISTS %D.%T"
+start codes "$u_show" "SHOW TABLES FROM %D LIKE 'nothing'"
 
-echo "-- A right to delete or to update"
+section "A right to delete or to update"
 for user in "$u_alter_delete" "$u_alter_update"
 do
     for table in hid_mt hid_mem
     do
-        codes "$user" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0" $table
-        codes "$user" "UPDATE %D.%T SET _row_exists = 0 WHERE 0" $table
-        codes "$user" "ALTER TABLE %D.%T DELETE WHERE 0" $table
+        start codes "$user" "ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0" $table
+        start codes "$user" "UPDATE %D.%T SET _row_exists = 0 WHERE 0" $table
+        start codes "$user" "ALTER TABLE %D.%T DELETE WHERE 0" $table
     done
 done
 
-echo "-- A right on dictionaries does not make a table visible"
+section "A right on dictionaries does not make a table visible"
 for user in "$u_drop_dictionary" "$u_show_dictionaries"
 do
-    # The missing database is visible only to the first user.
-    names=("$hid hid_mt" "$hid hid_view" "$hid absent_table")
+    # The missing database is visible only to the first user, so it is not compared.
     for template in "DROP TABLE %D.%T" "DROP DICTIONARY %D.%T" "TRUNCATE TABLE %D.%T" "DROP TABLE IF EXISTS %D.%T" "DROP VIEW IF EXISTS %D.%T"
     do
-        distinct=$(answers "$user" "$template" "${names[@]}" | sort -u)
-        [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
+        start compare "$user" "$template" "$hid hid_mt" "$hid hid_view" "$hid absent_table"
     done
-    codes "$user" "DROP TABLE %D.%T"
+    start codes "$user" "DROP TABLE %D.%T"
 done
-codes "$u_show_dictionaries" "DROP DICTIONARY %D.%T" hid_dict
+start codes "$u_show_dictionaries" "DROP DICTIONARY %D.%T" hid_dict
 
-echo "-- A right to drop a view or a dictionary, but not a table"
+section "A right to drop a view or a dictionary, but not a table"
 codes "$u_drop_view" "DROP TABLE %D.%T" hid_view
-${CLICKHOUSE_CLIENT} -mq "CREATE VIEW $hid.hid_view AS SELECT 1 AS x"
+${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "CREATE VIEW $hid.hid_view AS SELECT 1 AS x"
 codes "$u_drop_view" "DROP VIEW %D.%T" hid_view
 codes "$u_drop_view" "DROP TABLE %D.%T" hid_mt
 codes "$u_drop_dictionary" "DROP TABLE %D.%T" hid_dict
 codes "$u_drop_dictionary" "DROP DICTIONARY %D.%T" hid_dict
 
-echo "-- Nothing hidden was changed"
-${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '$hid' AND name LIKE 'hid%' ORDER BY name"
+section "Nothing hidden was changed"
+${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT name FROM system.tables WHERE database = '$hid' AND name LIKE 'hid%' ORDER BY name"

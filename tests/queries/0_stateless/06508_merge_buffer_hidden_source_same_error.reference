@@ -114,9 +114,9 @@ SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDataba
 DESCRIBE TABLE %T
     x	UInt8					 arr	Array(UInt8)					
 -- A view that runs as a user with a right on the source
-1	[1] 
-1	[1] 
-1	[1] 
+SELECT * FROM definer_view: 1	[1]
+SELECT * FROM definer_view_merge: 1	[1]
+SELECT * FROM definer_view_dist: 1	[1]
 -- A materialized view that is read as a user with a right on the source
 SELECT x FROM mv_definer_dist: 1
 SELECT x FROM mv_definer_dist ORDER BY x: 1
@@ -226,33 +226,33 @@ EXPLAIN QUERY TREE SELECT x FROM %T
 SELECT x FROM %T
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 -- Tables that the user can read
-1	[1] 
-1	[1] 1	[1] 
+SELECT * FROM merge(currentDatabase(), '^plain$') PREWHERE x: 1	[1]
+SELECT * FROM loop(plain) LIMIT 2: 1	[1] 1	[1]
 -- A user with a right on the sources
-buffer_hid_mt: 1 
-buffer_hid_mem: 1 
-buffer_hid_log: 1 
-buffer_hid_absent: 0 
-buffer_nodb_mt: 0 
-merge_buffer_hid_mt: 1 
-dist_hid_mt: 1
-dist_type_hid_mt: (INCOMPATIBLE_COLUMNS)
-merge_buffer_hid_mem: 1 
-dist_hid_mem: 1
-dist_type_hid_mem: (INCOMPATIBLE_COLUMNS)
-merge_buffer_hid_log: 1 
-dist_hid_log: 1
-dist_type_hid_log: (INCOMPATIBLE_COLUMNS)
-merge_buffer_hid_absent: 0 
-dist_hid_absent: (UNKNOWN_TABLE)
-dist_type_hid_absent: (UNKNOWN_TABLE)
-merge_buffer_nodb_mt: 0 
-dist_nodb_mt: (UNKNOWN_DATABASE)
-dist_type_nodb_mt: (UNKNOWN_DATABASE)
-nested_buffer_hid_mt: 1 
-1	[1] 1	[1] 
-merge_hid: 3 
-merge_nodb: Code: 81. Database {db} does not exist. (UNKNOWN_DATABASE) 
+SELECT count() FROM buffer_hid_mt: 1
+SELECT count() FROM merge_buffer_hid_mt: 1
+SELECT count() FROM dist_hid_mt: 1
+SELECT x FROM dist_type_hid_mt ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_mem: 1
+SELECT count() FROM merge_buffer_hid_mem: 1
+SELECT count() FROM dist_hid_mem: 1
+SELECT x FROM dist_type_hid_mem ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_log: 1
+SELECT count() FROM merge_buffer_hid_log: 1
+SELECT count() FROM dist_hid_log: 1
+SELECT x FROM dist_type_hid_log ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_absent: 0
+SELECT count() FROM merge_buffer_hid_absent: 0
+SELECT count() FROM dist_hid_absent: (UNKNOWN_TABLE)
+SELECT x FROM dist_type_hid_absent ORDER BY x: (UNKNOWN_TABLE)
+SELECT count() FROM buffer_nodb_mt: 0
+SELECT count() FROM merge_buffer_nodb_mt: 0
+SELECT count() FROM dist_nodb_mt: (UNKNOWN_DATABASE)
+SELECT x FROM dist_type_nodb_mt ORDER BY x: (UNKNOWN_DATABASE)
+SELECT count() FROM nested_buffer_hid_mt: 1
+SELECT * FROM loop(buffer_hid_mt) LIMIT 2: 1	[1] 1	[1]
+SELECT count() FROM merge_hid: 3
+SELECT count() FROM merge_nodb: (UNKNOWN_DATABASE)
 -- A missing definer of a view is an error only for a query that reads the view
 SELECT x FROM merge_plain_mv_hid_mt: 1
 SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x: 1
