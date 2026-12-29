@@ -3595,7 +3595,7 @@ std::optional<String> ReadFromFile::getSinglePlainFilePath() const
     return std::filesystem::absolute(path).lexically_normal();
 }
 
-ColumnsDescription ReadFromFile::getColumnsStoredInFile() const
+ColumnsDescription ReadFromFile::getColumnsReadFromFile() const
 {
     auto format_settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
     format_settings.schema_inference_make_columns_nullable = 2;
@@ -3604,8 +3604,13 @@ ColumnsDescription ReadFromFile::getColumnsStoredInFile() const
 
     /// An insert may be writing the file right now.
     const auto read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
-    return StorageFile::getTableStructureFromFile(
+    auto columns = StorageFile::getTableStructureFromFile(
         storage->format_name, paths_snapshot, storage->compression_method, format_settings, getContext());
+
+    for (const auto & column : storage->hive_partition_columns_to_read_from_file_path)
+        if (columns.has(column.name))
+            columns.remove(column.name);
+    return columns;
 }
 
 bool ReadFromFile::canRemoveUnusedColumns() const

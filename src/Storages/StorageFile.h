@@ -603,8 +603,8 @@ public:
     /// The absolute path of the file, if the step reads exactly one uncompressed regular file. Otherwise nothing.
     std::optional<String> getSinglePlainFilePath() const;
 
-    /// The columns and types written in the file itself. They can differ from the columns of the table.
-    ColumnsDescription getColumnsStoredInFile() const;
+    /// The columns and types written in the file itself, without the Hive partition columns.
+    ColumnsDescription getColumnsReadFromFile() const;
 
 private:
     StorageFileSource::TopKQueryConditionCacheKeyPtr makeTopKQueryConditionCacheKey() const;

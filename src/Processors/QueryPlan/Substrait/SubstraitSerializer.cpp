@@ -584,12 +584,12 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromFile(
         return out;
 
     /// ClickHouse casts what the file stores to the table types, another engine does not. So the two must already match.
-    const auto stored_columns = read.getColumnsStoredInFile();
+    const auto file_columns = read.getColumnsReadFromFile();
     for (const auto & column : *read.getOutputHeader())
     {
-        const auto stored = stored_columns.tryGetPhysical(column.name);
+        const auto stored = file_columns.tryGetPhysical(column.name);
         if (!stored)
-            return blocked(fmt::format("the file does not store column {}", column.name));
+            return blocked(fmt::format("column {} does not come from the file", column.name));
         if (!recursiveRemoveLowCardinality(stored->type)->equals(*recursiveRemoveLowCardinality(column.type)))
             return blocked(
                 fmt::format(
