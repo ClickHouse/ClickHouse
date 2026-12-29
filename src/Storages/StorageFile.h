@@ -99,6 +99,8 @@ public:
     /// Used by the unified `URL` engine to persist the delegate's inferred format.
     const String & getFormatName() const { return format_name; }
 
+    std::shared_ptr<const void> holdForExternalRead(const ContextPtr & context) const { return lockRwlock(RWLockImpl::Read, context); }
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -218,6 +220,9 @@ private:
     void setStorageMetadata(const CommonArguments & args);
 
     Strings getPathsSnapshot() const;
+
+    /// The table reads the files that `paths` names. Not a file descriptor, an archive, or files that the initiator hands out.
+    bool readsFilesByPath() const { return !use_table_fd && !archive_info && !distributed_processing; }
 
     void throwIfReadOnly() const;
 
@@ -595,6 +600,12 @@ public:
     std::unique_ptr<LazilyReadFromFile> keepOnlyRequiredColumnsAndCreateLazyReadStep(const NameSet & required_names);
 
     LazyFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
+
+    /// The absolute path of the file, if the step reads exactly one uncompressed regular file. Otherwise nothing.
+    std::optional<String> getSinglePlainFilePath() const;
+
+    /// The columns and types written in the file itself, without the Hive partition columns.
+    ColumnsDescription getColumnsReadFromFile() const;
 
 private:
     StorageFileSource::TopKQueryConditionCacheKeyPtr makeTopKQueryConditionCacheKey() const;

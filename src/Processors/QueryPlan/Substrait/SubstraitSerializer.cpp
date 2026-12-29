@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Aggregator.h>
@@ -27,12 +28,15 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Substrait/SubstraitExpressions.h>
 #include <Processors/QueryPlan/UnionStep.h>
+#include <Storages/StorageFile.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <google/protobuf/util/json_util.h>
 #include <substrait/plan.pb.h>
 #include <substrait/version_vendored.h>
+#include <Poco/URI.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -41,6 +45,7 @@ namespace Setting
 {
 extern const SettingsBool apply_mutations_on_fly;
 extern const SettingsBool apply_patch_parts;
+extern const SettingsBool engine_file_skip_empty_files;
 extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
@@ -265,9 +270,6 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
     };
 }
 
-/// With an overflow mode other than `throw` CH returns a part of the result once the limit is reached. No Substrait relation does that.
-bool truncatesResult(const SizeLimits & limits) { return limits.hasLimits() && limits.overflow_mode != OverflowMode::THROW; }
-
 /// ClickHouse join keys match NaN with NaN and tell -0 from 0. Substrait `equal` does neither.
 bool hasFloatKey(const ActionsDAG::Node & node)
 {
@@ -314,22 +316,14 @@ void checkSchemaMirrorsHeader(const SubstraitSchema & schema, const IQueryPlanSt
                 schema[i].name);
 }
 
-/// A step that has no Substrait representation and why.
-struct SubstraitBlockingStep
-{
-    const QueryPlan::Node * node;
-    SubstraitBlockingReason reason;
-};
-
-using SubstraitBlockingSteps = VectorWithMemoryTracking<SubstraitBlockingStep>;
-
 /// Converts a QueryPlan subtree to a Substrait plan, bottom-up. A step is attempted only after all its children converted.
 /// A converter returns a blocking reason instead of throwing. "No Substrait representation" is an expected answer, not an error.
 class SubstraitPlanSerializer
 {
 public:
-    explicit SubstraitPlanSerializer(size_t max_expression_nodes)
+    SubstraitPlanSerializer(size_t max_expression_nodes, bool backend_runs_plan_)
         : expression_nodes_left(max_expression_nodes)
+        , backend_runs_plan(backend_runs_plan_)
     {
     }
 
@@ -339,7 +333,9 @@ public:
 private:
     SubstraitResult<ConvertedRelation>
     convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<ConvertedRelation> children, bool any_child_sorted);
+    SubstraitResult<ConvertedRelation> convertRead(const SourceStepWithFilter & read);
     SubstraitResult<ConvertedRelation> convertReadFromMergeTree(const ReadFromMergeTree & read);
+    SubstraitResult<ConvertedRelation> convertReadFromFile(const ReadFromFile & read);
     SubstraitResult<ConvertedRelation> convertExpression(const ExpressionStep & expression, ConvertedRelation child);
     SubstraitResult<ConvertedRelation> convertFilter(const FilterStep & filter, ConvertedRelation child);
     SubstraitResult<ConvertedRelation> convertAggregation(const AggregatingStep & aggregating, ConvertedRelation child);
@@ -350,8 +346,16 @@ private:
     SubstraitResult<ConvertedRelation> convertDistinct(const DistinctStep & distinct, ConvertedRelation child, bool input_is_sorted);
     SubstraitResult<ConvertedRelation> convertJoin(const JoinStepLogical & join, ConvertedRelation left, ConvertedRelation right);
 
+    /// A backend does not check the limits of ClickHouse, so every limit is blocking in a plan that a backend runs.
+    /// In a plan that is only shown, only an overflow mode that cuts the result is, because no Substrait relation cuts at the same place.
+    [[nodiscard]] bool hasUnsupportedLimits(const SizeLimits & limits) const
+    {
+        return limits.hasLimits() && (backend_runs_plan || limits.overflow_mode != OverflowMode::THROW);
+    }
+
     SubstraitPlanExtensions extensions;
     size_t expression_nodes_left;
+    const bool backend_runs_plan;
 };
 
 std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::convert(const QueryPlan::Node & root)
@@ -447,6 +451,8 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertStep(
 
     if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step))
         return convertReadFromMergeTree(*read);
+    if (const auto * read = typeid_cast<const ReadFromFile *>(step))
+        return convertReadFromFile(*read);
 
     if (const auto * filter = typeid_cast<const FilterStep *>(step))
         return convertFilter(*filter, std::move(children.at(0)));
@@ -478,28 +484,13 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertStep(
     return blocked("the step has no Substrait representation");
 }
 
-SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
 {
     ConvertedRelation out;
 
-    if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
-        return blocked("reading from a projection is not supported");
-    if (read.isQueryWithFinal())
-        return blocked("FINAL is not supported");
-    if (read.getQueryInfo().isStream())
-        return blocked("STREAM is not supported");
-    if (read.isQueryWithSampling())
-        return blocked("SAMPLE is not supported");
-    if (!read.getReaderSettings().apply_deleted_mask)
-        return blocked("apply_deleted_mask = 0 is not supported");
-    const auto & settings = read.getContext()->getSettingsRef();
-    if (settings[Setting::apply_mutations_on_fly])
-        return blocked("apply_mutations_on_fly is not supported");
-    if (!settings[Setting::apply_patch_parts])
-        return blocked("apply_patch_parts = 0 is not supported");
-    if (read.getPrewhereInfo() || read.getDeferredPrewhereInfo())
+    if (read.getPrewhereInfo())
         return blocked("PREWHERE is not supported yet");
-    if (read.getRowLevelFilter() || read.getDeferredRowLevelFilter())
+    if (read.getRowLevelFilter())
         return blocked("row-level filters are not supported");
 
     if (const auto & storage_limits = read.getQueryInfo().storage_limits)
@@ -507,9 +498,9 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMerge
         for (const auto & limits : *storage_limits)
         {
             const auto & local_limits = limits.local_limits;
-            if (truncatesResult(local_limits.size_limits))
+            if (hasUnsupportedLimits(local_limits.size_limits))
                 return blocked("max_rows_to_read or max_bytes_to_read with read_overflow_mode = 'break' is not supported");
-            if (truncatesResult(limits.leaf_limits))
+            if (hasUnsupportedLimits(limits.leaf_limits))
                 return blocked("max_rows_to_read_leaf or max_bytes_to_read_leaf with read_overflow_mode_leaf = 'break' is not supported");
             if (local_limits.speed_limits.max_execution_time != 0 && local_limits.timeout_overflow_mode != OverflowMode::THROW)
                 return blocked("max_execution_time with timeout_overflow_mode = 'break' is not supported");
@@ -539,10 +530,78 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMerge
         *struct_type->add_types() = column.type.toProto(extensions);
     }
 
+    return out;
+}
+
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+{
+    if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
+        return blocked("reading from a projection is not supported");
+    if (read.isQueryWithFinal())
+        return blocked("FINAL is not supported");
+    if (read.getQueryInfo().isStream())
+        return blocked("STREAM is not supported");
+    if (read.isQueryWithSampling())
+        return blocked("SAMPLE is not supported");
+    if (!read.getReaderSettings().apply_deleted_mask)
+        return blocked("apply_deleted_mask = 0 is not supported");
+    const auto & settings = read.getContext()->getSettingsRef();
+    if (settings[Setting::apply_mutations_on_fly])
+        return blocked("apply_mutations_on_fly is not supported");
+    if (!settings[Setting::apply_patch_parts])
+        return blocked("apply_patch_parts = 0 is not supported");
+    if (read.getDeferredPrewhereInfo())
+        return blocked("PREWHERE is not supported yet");
+    if (read.getDeferredRowLevelFilter())
+        return blocked("row-level filters are not supported");
+
+    auto out = convertRead(read);
+    if (!out)
+        return out;
+
     const auto storage_id = read.getStorageID();
-    auto * named_table = read_rel->mutable_named_table();
+    auto * named_table = out->rel.mutable_read()->mutable_named_table();
     named_table->add_names(storage_id.database_name);
     named_table->add_names(storage_id.table_name);
+    return out;
+}
+
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromFile(const ReadFromFile & read)
+{
+    const auto & format = typeid_cast<const StorageFile &>(read.getStorageSnapshot()->storage).getFormatName();
+    if (!equalsCaseInsensitive(format, "Parquet"))
+        return blocked(fmt::format("reading a {} file is not supported, only Parquet", format));
+
+    const auto path = read.getSinglePlainFilePath();
+    if (!path)
+        return blocked("only a read of one plain file is supported, not of several files, an archive or a compressed file");
+
+    if (read.getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files])
+        return blocked("engine_file_skip_empty_files is not supported");
+
+    auto out = convertRead(read);
+    if (!out)
+        return out;
+
+    /// ClickHouse casts what the file stores to the table types, another engine does not. So the two must already match.
+    const auto file_columns = read.getColumnsReadFromFile();
+    for (const auto & column : *read.getOutputHeader())
+    {
+        const auto stored = file_columns.tryGetPhysical(column.name);
+        if (!stored)
+            return blocked(fmt::format("column {} does not come from the file", column.name));
+        if (!recursiveRemoveLowCardinality(stored->type)->equals(*recursiveRemoveLowCardinality(column.type)))
+            return blocked(
+                fmt::format(
+                    "the file stores column {} as {}, the read returns {}", column.name, stored->type->getName(), column.type->getName()));
+    }
+
+    String escaped_path;
+    Poco::URI::encode(*path, "?#", escaped_path);
+
+    auto * file = out->rel.mutable_read()->mutable_local_files()->add_items();
+    file->set_uri_file("file://" + escaped_path);
+    file->mutable_parquet();
     return out;
 }
 
@@ -607,7 +666,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
         return blocked("merging pre-aggregated states is not supported");
     if (params.keys.empty() && params.empty_result_for_aggregation_by_empty_set)
         return blocked("aggregation without keys that returns no rows over empty input is not supported");
-    if (truncatesResult({params.max_rows_to_group_by, 0, params.group_by_overflow_mode}))
+    if (hasUnsupportedLimits({params.max_rows_to_group_by, 0, params.group_by_overflow_mode}))
         return blocked("max_rows_to_group_by with group_by_overflow_mode = 'any' or 'break' is not supported");
 
     substrait::Rel aggregate_rel;
@@ -668,7 +727,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const
     /// SortRel describes the result, not the algorithm, so first three serialize, while the latter does not.
     if (sorting.getType() == SortingStep::Type::PartitionedFinishSorting)
         return blocked("partitioned sorting produces separately sorted partitions, not one sorted stream");
-    if (truncatesResult(sorting.getSettings().size_limits))
+    if (hasUnsupportedLimits(sorting.getSettings().size_limits))
         return blocked("max_rows_to_sort or max_bytes_to_sort with sort_overflow_mode = 'break' is not supported");
     if (!std::in_range<Int64>(sorting.getLimit()))
         return blocked("LIMIT or OFFSET does not fit a Substrait i64");
@@ -777,7 +836,7 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
 {
     ConvertedRelation out;
 
-    if (truncatesResult(distinct.getSettings().set_size_limits))
+    if (hasUnsupportedLimits(distinct.getSettings().set_size_limits))
         return blocked("max_rows_in_distinct or max_bytes_in_distinct with distinct_overflow_mode = 'break' is not supported");
 
     /// TODO: ClickHouse DISTINCT preserves the input order but Substrait AggregateRel does not.
@@ -819,9 +878,9 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     if (!join_operator.shared_runtime_filter_descriptors.empty())
         return blocked("joins with runtime filters are not supported");
     const auto & join_settings = join.getSettings();
-    if (truncatesResult({join_settings.max_rows_in_join, join_settings.max_bytes_in_join, join_settings.join_overflow_mode}))
+    if (hasUnsupportedLimits({join_settings.max_rows_in_join, join_settings.max_bytes_in_join, join_settings.join_overflow_mode}))
         return blocked("max_rows_in_join or max_bytes_in_join with join_overflow_mode = 'break' is not supported");
-    if (truncatesResult(join.getSortingSettings().size_limits))
+    if (hasUnsupportedLimits(join.getSortingSettings().size_limits))
         return blocked("max_rows_to_sort or max_bytes_to_sort with sort_overflow_mode = 'break' is not supported");
 
     /// JoinRel direct output is all left fields then all right fields.
@@ -1013,6 +1072,12 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
     return settings;
 }
 
+std::expected<substrait::Plan, SubstraitBlockingSteps>
+convertQueryPlanToSubstrait(const QueryPlan::Node & root, size_t max_expression_nodes)
+{
+    return SubstraitPlanSerializer(max_expression_nodes, /*backend_runs_plan=*/true).convert(root);
+}
+
 String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPtr & context)
 {
     const auto * root = plan.getRootNode();
@@ -1020,7 +1085,8 @@ String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPt
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize an uninitialized query plan");
 
     /// The analyzer limits an expanded expression by the same setting, but subqueries merged into one step get around it.
-    const auto substrait_plan = SubstraitPlanSerializer(context->getSettingsRef()[Setting::max_expanded_ast_elements]).convert(*root);
+    const size_t max_expression_nodes = context->getSettingsRef()[Setting::max_expanded_ast_elements];
+    const auto substrait_plan = SubstraitPlanSerializer(max_expression_nodes, /*backend_runs_plan=*/false).convert(*root);
     if (!substrait_plan)
     {
         String blocking_steps;
