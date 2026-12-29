@@ -80,6 +80,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -178,6 +179,7 @@ namespace ProfileEvents
     extern const Event MergeTreeReadTaskRequestsSentElapsedMicroseconds;
     extern const Event MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds;
     extern const Event FileProgressCallbackInvocations;
+    extern const Event AutoParallelReplicasStatisticsReceived;
 }
 
 namespace DB::ErrorCodes
@@ -1020,7 +1022,8 @@ void TCPHandler::runImpl()
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
 
-                /// See the comment above.
+                /// Send the remaining counters together with those added by `onFinish`. For short queries
+                /// with no interactive updates this is the only `ProfileEvents` packet.
                 std::lock_guard lock(*callback_mutex);
                 sendSelectProfileEvents(*query_state);
             }
@@ -1396,12 +1399,12 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 }
 
 
-bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state)
+bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor)
 {
     std::lock_guard lock(*callback_mutex);
     try
     {
-        return receivePacketsExpectData(state);
+        return receivePacketsExpectData(state, executor);
     }
     catch (...)
     {
@@ -1410,7 +1413,7 @@ bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & sta
     }
 }
 
-bool TCPHandler::receivePacketsExpectData(QueryState & state)
+bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor)
 {
     /// Poll interval should not be greater than receive_timeout
     constexpr UInt64 min_timeout_us = 5000; // 5 ms
@@ -1424,14 +1427,23 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
     while (tcp_server.isOpen() || !server.isCancelled())
     {
-        while (!in->poll(timeout_us))
         {
-            size_t elapsed = size_t(watch.elapsedSeconds());
-            if (elapsed > size_t(receive_timeout.totalSeconds()))
+            if (executor && !in->poll(0))
+                executor->parkCPUSlot();
+            SCOPE_EXIT({
+                if (executor)
+                    executor->unparkCPUSlot();
+            });
+
+            while (!in->poll(timeout_us))
             {
-                throw NetException(ErrorCodes::SOCKET_TIMEOUT,
-                                "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
-                                elapsed, receive_timeout.totalSeconds());
+                size_t elapsed = size_t(watch.elapsedSeconds());
+                if (elapsed > size_t(receive_timeout.totalSeconds()))
+                {
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT,
+                                    "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
+                                    elapsed, receive_timeout.totalSeconds());
+                }
             }
         }
 
@@ -1465,6 +1477,11 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
             case Protocol::Client::QueryPlan:
                 return receiveQueryPlan(state);
+
+            case Protocol::Client::DataflowStatistics:
+                /// Not data: the caller must not take it for a block.
+                receiveDataflowStatistics(state);
+                continue;
 
             case Protocol::Client::Ping:
                 /// The result is being sent concurrently by another thread, so we cannot write to `out` here.
@@ -1621,6 +1638,10 @@ void TCPHandler::processInsertQuery(QueryState & state)
 
     auto run_executor = [&](auto & executor, Block processed_data)
     {
+        PushingPipelineExecutor * single_thread_executor = nullptr;
+        if constexpr (std::is_same_v<decltype(executor), PushingPipelineExecutor &>)
+            single_thread_executor = &executor;
+
         try
         {
             /// Made above the rest of the lines,
@@ -1633,7 +1654,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
             else
                 startInsertQuery(state);
 
-            while (receivePacketsExpectDataConcurrentWithExecutor(state))
+            while (receivePacketsExpectDataConcurrentWithExecutor(state, single_thread_executor))
             {
                 executor.push(std::move(state.block_for_insert));
 
@@ -1852,7 +1873,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
-        sendSelectProfileEvents(state);
 
         sendData(state, {});
 
@@ -3126,6 +3146,21 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
+}
+
+void TCPHandler::receiveDataflowStatistics(QueryState & state)
+{
+    /// Only the initiator of a parallel replicas query sends it, between the query and the end of the external tables.
+    if (state.read_all_data || !state.query_context || !state.query_context->getClientInfo().collaborate_with_initiator
+        || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        throwUnexpectedPacket(Protocol::Client::DataflowStatistics);
+
+    ParallelReplicasDataflowStatistics statistics;
+    statistics.deserialize(*in);
+    state.at_packet_boundary = true;
+
+    if (getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
+        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
 bool TCPHandler::processData(QueryState & state, bool scalar)

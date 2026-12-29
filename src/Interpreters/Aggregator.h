@@ -111,6 +111,22 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
+/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
+/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
+/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
+/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
+/// in serialized query plans: never change them.
+enum class AggregationHashVersion : UInt8
+{
+    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
+    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
+    Initial = 0,
+    /// These methods take nullable keys, with a byte of null flags.
+    NullableKeysAndPackedString = 1,
+
+    Latest = NullableKeysAndPackedString,
+};
+
 class Aggregator final
 {
 public:
@@ -186,7 +202,8 @@ public:
         /// Bucket-local Top-K of the final conversion, set by the `aggregation_bucket_top_k`
         /// plan optimization (never by users) when the plan proves this aggregation feeds
         /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
-        /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
+        /// `uniqExact` or `uniqExactIf`, a `max` descending or `min` ascending (see `bucket_top_k_extremum`), or a `sum`,
+        /// `countIf` or `sumIf` descending (see `bucket_top_k_positive_sum`). Each
         /// two-level bucket it selects materializes only its n best cells by that rank. Exact, because a group outside
         /// its own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
         /// out of the constructor and off the wire deliberately: it is a property of the plan
@@ -205,6 +222,16 @@ public:
             Min,
         };
         BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
+        /// The rank of `bucket_top_k` is a `sum`, `countIf` or `sumIf` descending, read like an extremum rank as the key of its result.
+        /// An argument can be `Nullable`, and a `Nullable` result is ordered `NULLS LAST`.
+        enum class BucketTopKPositiveSum : UInt8
+        {
+            None,
+            Sum,
+            CountIf,
+            SumIf,
+        };
+        BucketTopKPositiveSum bucket_top_k_positive_sum = BucketTopKPositiveSum::None;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -227,6 +254,24 @@ public:
         {
             return groups > n
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
+        }
+
+        /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
+        [[nodiscard]] bool selectsBestGroups(size_t groups) const
+        {
+            /// A positive-sum rank is selected by its result, unless the adaptive merge has a threshold.
+            if (bucket_top_k && bucket_top_k_positive_sum == BucketTopKPositiveSum::None)
+                return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
+            return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
+                && valueSelectionPays(groups, result_bucket_top_k);
+        }
+
+        /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
+        /// only one thread (see `AggregatingStep::transformPipeline`).
+        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
+        {
+            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
+                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
         }
 
         /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
@@ -323,10 +368,8 @@ public:
         /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
-        /// False only for a deserialized step whose plan lacks
-        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
-        bool enable_nullable_fixed_and_packed_string_keys = true;
+        /// See `AggregationHashVersion`.
+        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
@@ -967,7 +1010,15 @@ private:
         FinalizedResult,
         /// The key of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized like `FinalizedResult`.
         Extremum,
+        /// The key of a `sum`, `countIf` or `sumIf` (see `Params::bucket_top_k_positive_sum`), read like `Extremum`.
+        PositiveSum,
     };
+
+    /// Whether the rank is the order-preserving key of the result of its aggregate.
+    bool keyedBucketTopKRank() const
+    {
+        return bucket_top_k_rank == BucketTopKRank::Extremum || bucket_top_k_rank == BucketTopKRank::PositiveSum;
+    }
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
@@ -976,6 +1027,29 @@ private:
     bool bucket_top_k_extremum_inverted = false;
     bool bucket_top_k_extremum_nullable = false;
 
+    /// Of a `PositiveSum` rank: its kind, whether its result is `Int64`, the types of its value and condition arguments
+    /// without `Nullable`, and whether its result is `Nullable`. A NULL result, of a group whose values are all NULL, has
+    /// the key 0, like the smallest value, which ranks before it (`NULLS LAST`), and no magnitude.
+    Params::BucketTopKPositiveSum bucket_top_k_positive_sum = Params::BucketTopKPositiveSum::None;
+    bool bucket_top_k_positive_sum_signed = false;
+    TypeIndex bucket_top_k_positive_sum_value_type = TypeIndex::Nothing;
+    TypeIndex bucket_top_k_positive_sum_condition_type = TypeIndex::Nothing;
+    bool bucket_top_k_positive_sum_nullable = false;
+
+    /// Whether the result of a keyed rank (see `keyedBucketTopKRank`) is `Nullable`.
+    bool keyedBucketTopKRankNullable() const { return bucket_top_k_extremum_nullable || bucket_top_k_positive_sum_nullable; }
+
+    /// The magnitude of the partial sum with the `PositiveSum` key `rank`, which `finalizeBucketTopKRank` has just read
+    /// into `scratch`, or `finalizeBucketTopKRanks` into its row `row`.
+    UInt64 positiveSumMagnitude(UInt64 rank, const IColumn & scratch, size_t row = 0) const;
+
+    /// Whether `finalizeBucketTopKRank` has just read the NULL result of a `PositiveSum` rank into `scratch`, or
+    /// `finalizeBucketTopKRanks` into its row `row`.
+    bool isNullPositiveSum(UInt64 rank, const IColumn & scratch, size_t row = 0) const
+    {
+        return bucket_top_k_positive_sum_nullable && rank == 0 && scratch.isNullAt(row);
+    }
+
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
     {
@@ -983,12 +1057,13 @@ private:
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
 
-    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
+    /// Fills `keys[i]` with the `Extremum` or `PositiveSum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL
+    /// has the key 0.
     void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     bool bucketTopKRankNeedsFinalization() const
     {
-        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum;
+        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || keyedBucketTopKRank();
     }
 
     MutableColumnPtr createBucketTopKRankScratch() const;
@@ -1473,6 +1548,8 @@ private:
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
     void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
+
+    void addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
     /// group, with its bytes and the states of a row, and a source cell with its table's arena.
@@ -2090,8 +2167,8 @@ private:
         Int32 bucket,
         bool keep_table_buffer) const;
 
-    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or an
-    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
+    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or a
+    /// keyed rank: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
@@ -2106,8 +2183,8 @@ private:
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
     /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
-    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
-    /// refers to.
+    /// is set, which is `UInt64` for a count rank. An `Extremum` or `PositiveSum` rank is mapped to its keys in `keys`, which
+    /// the span then refers to.
     [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
@@ -2392,6 +2469,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
+        case BucketTopKRank::PositiveSum:
             chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }

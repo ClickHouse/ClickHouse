@@ -16,6 +16,8 @@ SELECT dictGet('executable_pool_simple', 'a', toUInt64(1));
 -- The second shard is unavailable: the INSERT fails after the first shard has started its part.
 INSERT INTO dist VALUES (0), (1); -- { serverError NETWORK_ERROR }
 
--- The remote INSERT has ended, so the table can be dropped.
-DROP TABLE t SYNC SETTINGS max_execution_time = 30;
+-- The remote INSERT has ended, so it no longer locks the table. A DROP would also wait for the drops of other tables.
+TRUNCATE TABLE t;
+
+DROP TABLE t;
 DROP TABLE dist;
