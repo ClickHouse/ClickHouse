@@ -353,7 +353,7 @@ namespace VolnitskyTraits
     }
 
     template <bool CaseSensitive, bool ASCII, typename Callback>
-    static bool putNGram(const UInt8 * pos, int offset, [[maybe_unused]] const UInt8 * begin, size_t size, Callback && putNGramBase)
+    static bool putNGram(const UInt8 * pos, int offset, const UInt8 * begin, size_t size, Callback && putNGramBase)
     {
         if constexpr (CaseSensitive)
         {
