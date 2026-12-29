@@ -122,7 +122,7 @@ SELECT count() FROM t_date32_projection;
 -- The reload reads the primary index of the projection part with the type that the server settings give.
 DETACH TABLE t_date32_projection;
 ATTACH TABLE t_date32_projection;
-SELECT y FROM mergeTreeProjection(currentDatabase(), t_date32_projection, p) WHERE toStartOfMonth(d) = '2020-02-01';
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_date32_projection, p) WHERE toStartOfMonth(d) = '2020-02-01' SETTINGS force_primary_key = 1;
 SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_date32_projection' AND active GROUP BY name;
 DROP TABLE t_date32_projection;
@@ -133,7 +133,7 @@ CREATE TABLE t_greatest_projection (a Nullable(UInt32), b Nullable(UInt32), y UI
 ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1, allow_nullable_key = 1;
 ALTER TABLE t_greatest_projection COMMENT COLUMN y 'c' SETTINGS least_greatest_legacy_null_behavior = 1;
 INSERT INTO t_greatest_projection VALUES (1, 5, 1), (NULL, 3, 2), (4, NULL, 3), (2, 2, 4), (NULL, 9, 5);
-SELECT y FROM mergeTreeProjection(currentDatabase(), t_greatest_projection, p) WHERE greatest(a, b) = 3;
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_greatest_projection, p) WHERE greatest(a, b) = 3 SETTINGS force_primary_key = 1;
 DROP TABLE t_greatest_projection;
 
 SELECT '-- Projection sorting key with a folded constant, reload after the ALTER';
