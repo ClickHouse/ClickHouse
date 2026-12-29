@@ -5,6 +5,7 @@ one process (see `snapshot.py`), and writes the list of variables to make read-o
   frozen  - the same in all snapshots (the first one is taken when the server is ready)
   settles - changes after the first snapshot, but not between the last two
   mutable - differs between the last two snapshots
+  depends - frozen, but initialized differently by a server with another configuration
 
 A variable goes to the list if it is frozen and holds a pointer to a function. The linker chooses variables
 by name, so a name that several variables share (statics of different files) is listed only if all of them
@@ -23,6 +24,14 @@ parser.add_argument("snapshots", nargs="+", help="at least two snapshots of one 
 parser.add_argument("--table", help="write a TSV file with every variable and its class")
 parser.add_argument("--list", help="write the names of the variables to make read-only after startup")
 parser.add_argument("--all-frozen", action="store_true", help="list frozen variables without pointers to functions too")
+parser.add_argument(
+    "--other-configuration",
+    action="append",
+    default=[],
+    metavar="SNAPSHOT",
+    help="a snapshot of another process of the same binary, taken when a server with another configuration "
+    "(for example, the default one) is ready",
+)
 args = parser.parse_args()
 
 image = Image(args.binary)
@@ -35,6 +44,17 @@ for path in args.snapshots:
 with open(args.snapshots[-1] + ".base", encoding="utf-8") as file:
     base = int(file.read(), 16)
 last = snapshots[-1]
+
+others = []
+for path in args.other_configuration:
+    with open(path, "rb") as file:
+        data = file.read()
+    if len(data) != image.size:
+        raise RuntimeError(f"{path} is not a snapshot of {args.binary}")
+    with open(path + ".base", encoding="utf-8") as file:
+        others.append((data, int(file.read(), 16)))
+image_start = min(start for start, size in image.sections.values() if start)
+image_end = max(start + size for start, size in image.sections.values())
 
 # Variables: sized symbols of the writable sections. Function entries: the addresses of the code symbols.
 variables = {}
@@ -74,6 +94,30 @@ def function_pointers(address, size):
     return count
 
 
+def depends_on_configuration(address, size):
+    """Whether a server with another configuration left the variable uninitialized, or initialized it with
+    another address of the binary. A library that one configuration initializes at startup is initialized
+    by the other at the first use, which is a write after startup. Other differences are addresses of
+    the heap, which differ between two processes anyway."""
+    begin = image.offset(address)
+    for other, other_base in others:
+        if size < 8 or address % 8:
+            if snapshots[0][begin : begin + size] != other[begin : begin + size]:
+                return True
+            continue
+        for offset in range(begin, begin + size - size % 8, 8):
+            word = struct.unpack_from("<Q", snapshots[0], offset)[0]
+            other_word = struct.unpack_from("<Q", other, offset)[0]
+            in_image = base + image_start <= word < base + image_end
+            other_in_image = other_base + image_start <= other_word < other_base + image_end
+            if in_image and other_in_image:
+                if word - base != other_word - other_base:
+                    return True
+            elif word != other_word and (not word or not other_word or in_image or other_in_image):
+                return True
+    return False
+
+
 rows = []
 totals = collections.defaultdict(collections.Counter)
 for address in sorted(variables):
@@ -86,12 +130,14 @@ for address in sorted(variables):
         kind = "settles"
     else:
         kind = "mutable"
+    if kind == "frozen" and depends_on_configuration(address, size):
+        kind = "depends"
     pointers = function_pointers(address, size)
     rows.append((kind, address, size, pointers, name))
     totals[kind].update(variables=1, bytes=size, pointers=pointers, with_pointers=bool(pointers))
 
 print(f"{'class':8s} {'variables':>10s} {'bytes':>10s} {'pointers':>10s} {'variables with pointers':>24s}")
-for kind in ("frozen", "settles", "mutable"):
+for kind in ("frozen", "settles", "mutable", "depends"):
     total = totals[kind]
     print(f"{kind:8s} {total['variables']:10d} {total['bytes']:10d} {total['pointers']:10d} {total['with_pointers']:24d}")
 

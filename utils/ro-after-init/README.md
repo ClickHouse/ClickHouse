@@ -19,16 +19,27 @@ of the image (`.data` and `.bss`) of one server process.
 4. Classify the variables and write the list:
    `./classify.py <binary> snapshot0.bin snapshot1.bin snapshot2.bin --table variables.tsv --list names.txt`
 
-`classify.py` puts every variable into one of three classes:
+`classify.py` puts every variable into one of these classes:
 
 - `frozen`: the same in all snapshots.
 - `settles`: changes after the first snapshot, but not between the last two.
   These are mostly variables that are initialized at the first use.
 - `mutable`: differs between the last two snapshots.
+- `depends`: the same in all snapshots, but a server with another configuration initializes it differently
+  (see below).
 
 The list gets the `frozen` variables that hold at least one pointer to the first instruction of a function.
 
 The tools need `llvm-readelf`, `llvm-nm` and `llvm-cxxfilt`. Set `LLVM_BIN_DIR` if they are not in `PATH`.
+
+## The configuration of the server matters
+
+A library that the server initializes at startup with one configuration is initialized at the first use with
+another. For example, gRPC is initialized at startup if the server listens on a gRPC port, and otherwise by
+the first query that uses a gRPC client. So take a snapshot of a second server, with the default configuration,
+when it is ready, and pass it to `classify.py` as `--other-configuration snapshot_default.bin`. A variable that
+is zero in one of the two servers and set in the other, or holds different addresses of the binary, gets
+the class `depends`.
 
 ## The list is not exact
 
