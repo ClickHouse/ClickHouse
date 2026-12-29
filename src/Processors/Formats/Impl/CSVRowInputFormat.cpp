@@ -580,9 +580,8 @@ bool CSVFormatReader::readFieldImpl(
     return true;
 }
 
-/// Appends the CSV fields of a value to `text`. A `Tuple` read from separate columns takes the fields of all its elements,
-/// and a nested one that starts with `NULL` is that single field, see `SerializationTuple::deserializeTextCSV`.
-/// Every field of a `Tuple` keeps the delimiter after it: an empty number or `NULL` is not read at the end of the buffer.
+/// A nested `Tuple` that starts with `NULL` is a single field, see `SerializationTuple::deserializeTextCSV`.
+/// An empty number or `NULL` is not read at the end of the buffer, so every field of a `Tuple` keeps the delimiter after it.
 static void appendFieldsOfValue(String & text, ReadBuffer & istr, const DataTypePtr & type, const FormatSettings & settings, bool is_nested)
 {
     const auto & csv = settings.csv;
