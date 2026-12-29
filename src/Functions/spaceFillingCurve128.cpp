@@ -127,7 +127,7 @@ public:
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Illegal type {} of argument of function {}, should be an integer of up to 64 bits, Date, Date32, DateTime or DateTime64",
                     argument->getName(), getName());
-        return std::make_shared<DataTypeUInt128>();
+        return make_intrusive<DataTypeUInt128>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -171,8 +171,8 @@ public:
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Illegal type {} of argument of function {}, should be UInt128 or a native UInt",
                 arguments[0]->getName(), getName());
-        auto coordinate = std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeTuple>(DataTypes{coordinate, coordinate});
+        auto coordinate = make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeTuple>(DataTypes{coordinate, coordinate});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
