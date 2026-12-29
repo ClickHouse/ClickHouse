@@ -11,6 +11,7 @@
 
 #include <base/types.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace DB
@@ -19,8 +20,11 @@ namespace DB
 namespace
 {
 
-/// For non-nullable numbers `any` and `anyLast` only need one endpoint of the frame.
-/// With an unbounded start the prefix evaluator can release the first block, so keep using it there.
+/// For non-nullable numbers `any` and `anyLast` only need one endpoint of the frame,
+/// so they can read it directly instead of maintaining an aggregation state.
+/// `anyLast` only needs the last row of the frame, so the rows before it can be released.
+/// `any` with an unbounded start would keep the first row of the partition (and its block) alive,
+/// while the prefix evaluator can release it, so keep using the prefix evaluator there.
 class AggregateWindowFunctionFirstLast final : public IAggregateWindowFunction
 {
 public:
@@ -39,7 +43,10 @@ public:
             else
                 arguments.at(0, last ? end - 1 : start).appendTo(result);
         }
-        return bounds.frame_start.back();
+        const Int64 start = bounds.frame_start.back();
+        if (last)
+            return std::max(start, bounds.frame_end.back() - 1);
+        return start;
     }
 
 private:
@@ -50,15 +57,12 @@ private:
 
 AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionFirstLast(const AggregateFunctionPtr & function, const WindowDescription & window)
 {
-    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded)
-        return nullptr;
-
     const DataTypes & argument_types = function->getArgumentTypes();
     if (argument_types.size() != 1 || !isNumber(argument_types.front()))
         return nullptr;
 
     const String name = function->getName();
-    if (name == "any")
+    if (name == "any" && window.frame.begin_type != WindowFrame::BoundaryType::Unbounded)
         return std::make_shared<AggregateWindowFunctionFirstLast>(false);
     if (name == "anyLast")
         return std::make_shared<AggregateWindowFunctionFirstLast>(true);

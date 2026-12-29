@@ -21,3 +21,14 @@ FROM numbers(13)
 WINDOW w AS (ORDER BY intDiv(number, 3) GROUPS BETWEEN 2 PRECEDING AND 1 PRECEDING)
 ORDER BY number
 SETTINGS max_block_size = 2;
+
+-- An unbounded start: `last_value` reads the frame end directly, `first_value` keeps the first row.
+SELECT
+    number,
+    first_value(number) OVER w,
+    last_value(number) OVER w,
+    anyLast(toFloat32(number)) OVER w
+FROM numbers(10)
+WINDOW w AS (PARTITION BY intDiv(number, 6) ORDER BY number ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+ORDER BY number
+SETTINGS max_block_size = 2;
