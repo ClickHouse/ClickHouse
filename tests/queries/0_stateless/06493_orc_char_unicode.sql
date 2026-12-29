@@ -25,3 +25,13 @@ SELECT dynamicType(u), toString(u) FROM format(ORC, 'u Dynamic', unhex('4f5243fe
 
 -- Both alternatives of uniontype<struct<c:char(3)>,struct<c:string>> match either tuple hint.
 SELECT variantType(u), toString(u) FROM format(ORC, unhex('4f5243fe0001616263ff0368656c6c6fff050a060801100118030a060801100318030a060802100318020a060801100518050a060802100518021202080012020800120208001202080012020800120208000803104f1a0a08031000180f204028022208080c1201011a01752206080d120202042208080c1201031a01632204081120032208080c1201051a0163220208073002400008441000188080102202000c2800300682f403034f524317')) ORDER BY toString(variantType(u)) FORMAT TSVRaw;
+
+-- A pyorc file with one CHAR(3) value 'a' and a bloom filter on c.
+-- Use file() because format() does not push predicates down.
+SET engine_file_truncate_on_insert = 1;
+INSERT INTO TABLE FUNCTION file(concat(currentDatabase(), '_06493_char.orc'), RawBLOB, 'data String')
+SELECT unhex('4f52431100000a06120408015000340000e392e66265000121210e46251e2ee6440505211021c116c00000ae0000edd0b10dc0201004412c1158944044210494e6b2492c5103c1473f57c04a37ed9f6fed7b162340800001020492093cc9feba4b80008110812fa42a4a8000816c022bdb617f09102010223042aaa20408102040e052e0000700004200c00700006120205e0000e362e360136090e0e602d18c12b2409a03484701692620cd06a41941b4100b078300831048944182518a3934c41900360000e392e262e1600c60e012e26054e2e1624e5450100211126c010c00a20000e3601638c028c5cdc12cd0c428c1a360a4c1a8c4c7c123c4c828c598acc0a0c160c0a0c4c121a8c00c6219305ab170300630580971302af17031272a2808810809b6000687097e1e8c49ac467ac67a860008541001188080042202000c281e300682f403034f524317');
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c String') WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c String') WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC) WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC) WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 1;

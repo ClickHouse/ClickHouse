@@ -24,3 +24,7 @@ Array(FixedString(3))	['abc']
 Array(String)	['hello']
 Tuple(c FixedString(3))	('abc')
 Tuple(c String)	('hello')
+1
+1
+1
+1

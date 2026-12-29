@@ -617,7 +617,12 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::STRING: {
                 String str;
                 if (field.tryGet(str))
+                {
+                    /// The ORC C++ writer can omit padded CHAR values from the bloom filter.
+                    if (orc_type.getKind() == ORC::CHAR && str.ends_with(' '))
+                        return std::nullopt;
                     return ORC::Literal(str.data(), str.size());
+                }
                 break;
             }
             case ORC::DATE: {
@@ -2526,17 +2531,13 @@ readColumnWithStringData(const ORC::ColumnVectorBatch * orc_column, const String
     return {column, make_intrusive<DataTypeString>(), column_name};
 }
 
-static ColumnWithTypeAndName readCharColumn(
+static ColumnWithTypeAndName readColumnWithFixedStringData(
     const ORC::ColumnVectorBatch * orc_column,
     const String & column_name,
-    const DataTypeFixedString * fixed_type)
+    size_t fixed_len)
 {
     ColumnPtr holder;
     const auto & strings = getStringColumnFromBatch(orc_column, holder);
-    if (!fixed_type)
-        return {holder, make_intrusive<DataTypeString>(), column_name};
-
-    const size_t fixed_len = fixed_type->getN();
     auto internal_type = make_intrusive<DataTypeFixedString>(fixed_len);
     auto internal_column = internal_type->createColumn();
     PaddedPODArray<UInt8> & column_chars = assert_cast<ColumnFixedString &>(*internal_column).getChars();
@@ -3587,7 +3588,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 bool nullable = type_hint ? isNullableOrLowCardinalityNullable(type_hint) : true;
                 return readColumnWithEncodedStringOrFixedStringData(orc_column, column_name, nullable, fixed_type);
             }
-            return readCharColumn(orc_column, column_name, fixed_type);
+            if (fixed_type)
+                return readColumnWithFixedStringData(orc_column, column_name, fixed_type->getN());
+            return readColumnWithStringData(orc_column, column_name);
         }
         case ORC::BOOLEAN:
             return readColumnWithBooleanData(orc_column, column_name);
