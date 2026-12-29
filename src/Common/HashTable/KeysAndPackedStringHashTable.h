@@ -400,7 +400,7 @@ public:
     /// Calls `func(TMapped &)` for every element; a `func` returning `bool` stops the iteration by returning
     /// `false`. A set has no mapped values, so it calls nothing, as `HashSetTable::forEachMapped`.
     template <typename Func>
-    void ALWAYS_INLINE forEachMapped([[maybe_unused]] Func && func)
+    void ALWAYS_INLINE forEachMapped(Func && func)
     {
         if constexpr (is_set)
             return;

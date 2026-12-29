@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-sanitizers
+# Tags: no-sanitizers
 # Tag justification:
-#   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
 #   no-sanitizers: parsing and formatting a statement of a megabyte is slow under sanitizers.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
