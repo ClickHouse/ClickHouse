@@ -1,0 +1,33 @@
+the number of plan fragments
+inner	2
+left	2
+right	2
+three	3
+distinct	2
+limit	2
+join_inside	2
+plain_table	1
+shipped_join	1
+runtime filter is built above the fragment
+inner	1	1
+distinct	1	1
+results, parallel_replicas_local_plan = 0
+inner	700	244650	23333	23333
+left	1000	499500	33333	23333
+right	1000	499500	23333	33333
+three	700	244650	23333	23356334
+distinct	700	244650	70000	0
+limit	10	45	1000	0
+join_inside	1000	499500	100000	3890
+plain_table	1000	499500	100000	3890
+shipped_join	1000	499500	100000	3890
+results, parallel_replicas_local_plan = 1
+inner	700	244650	23333	23333
+left	1000	499500	33333	23333
+right	1000	499500	23333	33333
+three	700	244650	23333	23356334
+distinct	700	244650	70000	0
+limit	10	45	1000	0
+join_inside	1000	499500	100000	3890
+plain_table	1000	499500	100000	3890
+shipped_join	1000	499500	100000	3890
