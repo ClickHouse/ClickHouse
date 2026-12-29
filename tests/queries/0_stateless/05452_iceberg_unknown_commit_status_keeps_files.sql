@@ -6,6 +6,7 @@
 -- A commit with an unknown status may have published its metadata file, so the insert
 -- must keep the data files and the manifests it references, also when the sink is destroyed.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET use_iceberg_metadata_files_cache = 0;
 SET iceberg_delete_data_on_drop = 0;
