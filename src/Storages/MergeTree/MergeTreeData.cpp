@@ -17572,11 +17572,23 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     if (unfinished_mutations.empty())
         return;
 
+    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    auto is_array = [](const StorageInMemoryMetadata & metadata, const String & name)
+    {
+        auto column = metadata.getColumns().tryGetPhysical(name);
+        return column && isArray(column->type);
+    };
+
     NameSet dropped_columns;
     NameSet cleared_columns;
+    NameSet converted_arrays;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
     {
+        if (command.type == AlterCommand::MODIFY_COLUMN && share_nested_offsets
+            && is_array(old_metadata, command.column_name) && !is_array(new_metadata, command.column_name))
+            converted_arrays.insert(command.column_name);
+
         if (command.type == AlterCommand::DROP_COLUMN)
         {
             dropped_columns.insert(command.column_name);
@@ -17597,13 +17609,21 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
                 if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
                     pending_cleared_columns.insert(mutation_command.column_name);
 
-    if (dropped_columns.empty() && pending_cleared_columns.empty())
+    if (dropped_columns.empty() && converted_arrays.empty() && pending_cleared_columns.empty())
         return;
 
-    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    /// A part that does not store a member of a `Nested` reads it with the array sizes of another member.
+    auto gives_sizes_to = [&](const String & column, const String & read_column)
+    {
+        return share_nested_offsets && read_column != column
+            && Nested::extractTableName(read_column) == Nested::extractTableName(column)
+            && is_array(old_metadata, column)
+            && (is_array(old_metadata, read_column) || is_array(new_metadata, read_column));
+    };
+
     auto affects = [&](const String & read_column, const String & column)
     {
-        if (read_column == column)
+        if (read_column == column || gives_sizes_to(column, read_column))
             return true;
 
         /// Dropping a `Nested` group drops its members, as in `AlterConversions::isColumnDropped`.
@@ -17639,18 +17659,26 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            if (!dropped_columns.empty())
+            if (!dropped_columns.empty() || !converted_arrays.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
                     mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
                 auto new_read = getColumnsReadByMutationCommand(
                     mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
-                for (const auto & column : dropped_columns)
-                    for (const auto * read : {&old_read, &new_read})
-                        for (const auto & read_column : *read)
+                for (const auto * read : {&old_read, &new_read})
+                {
+                    for (const auto & read_column : *read)
+                    {
+                        for (const auto & column : dropped_columns)
                             if (affects(read_column, column))
                                 throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+
+                        for (const auto & column : converted_arrays)
+                            if (gives_sizes_to(column, read_column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", column);
+                    }
+                }
             }
 
             if (pending_cleared_columns.empty())
