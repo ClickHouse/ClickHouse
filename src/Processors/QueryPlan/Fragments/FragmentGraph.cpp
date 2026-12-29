@@ -66,7 +66,7 @@ FragmentExchange::Kind getExchangeKind(const ExchangeDescription & description)
     if (description.exchange_step_name == "GatherExchange")
         return FragmentExchange::Kind::Gather;
     /// The result of a common subplan, written once to files: each reader task reads some of the file buckets.
-    if (description.exchange_step_name == "SaveSubqueryResultToFiles")
+    if (description.exchange_step_name == "SaveSubqueryResultToBuffer")
         return FragmentExchange::Kind::Any;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected exchange step '{}' of exchange {}",
         description.exchange_step_name, description.name);

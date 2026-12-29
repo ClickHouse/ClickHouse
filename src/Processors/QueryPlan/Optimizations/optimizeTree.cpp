@@ -445,15 +445,11 @@ void optimizeTreeSecondPass(
     /// Join runtime filters are registered and found in the lookup of the thread's query context, so they need a query.
     const bool add_join_runtime_filters = optimization_settings.enable_join_runtime_filters && CurrentThread::tryGetQueryContext();
     bool join_runtime_filters_were_added = false;
-    size_t next_common_subplan_result_id = 0;
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
-            if (optimization_settings.make_distributed_plan)
-                useFilesForCommonSubplanResult(frame_node, nodes, next_common_subplan_result_id);
-            else
-                useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
+            useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
             markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)

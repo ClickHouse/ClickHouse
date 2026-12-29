@@ -1,5 +1,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
+#include <Planner/Utils.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/Scheduler/CurrentCPULease.h>
@@ -47,13 +49,14 @@
 #include <Processors/QueryPlan/ShuffleExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/ShuffleSendStep.h>
-#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -153,7 +156,7 @@ std::optional<PreformattedMessage> getReasonStepUnsupportedForRemoteExecution(co
         return std::nullopt;
 
     /// The writer and the readers of a common subplan result become the two sides of an exchange.
-    if (typeid_cast<const SaveSubqueryResultToFilesStep *>(&step) || typeid_cast<const ReadFromSubqueryResultFilesStep *>(&step))
+    if (typeid_cast<const SaveSubqueryResultToBufferStep *>(&step) || typeid_cast<const ReadFromCommonBufferStep *>(&step))
         return std::nullopt;
 
     /// `StreamInQueryResultCacheStep` is a pass-through that writes the rows flowing through it into
@@ -1660,6 +1663,8 @@ struct SharedResultExchange
     String stage_name;
     UInt32 id = 0;
     size_t bucket_count = 0;
+    /// The writer sends all its columns, and a reader keeps the ones it uses.
+    SharedHeader header;
     /// The tasks of the writer, known when the writer is cut.
     std::optional<Strings> source_shards;
     /// Receive steps of the readers that the cutter reached before the writer.
@@ -1668,7 +1673,7 @@ struct SharedResultExchange
 
 /// Reserves an exchange for each writer of a common subplan result, so that a reader can refer to it before the
 /// writer is cut. An inner writer gets a smaller id than an outer one that contains it.
-UnorderedMapWithMemoryTracking<size_t, SharedResultExchange> reserveSharedResultExchanges(QueryPlan::Node * root)
+MapWithMemoryTracking<UUID, SharedResultExchange> reserveSharedResultExchanges(QueryPlan::Node * root)
 {
     VectorWithMemoryTracking<const QueryPlan::Node *> preorder;
     VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
@@ -1681,28 +1686,29 @@ UnorderedMapWithMemoryTracking<size_t, SharedResultExchange> reserveSharedResult
             stack.push_back(child);
     }
 
-    UnorderedMapWithMemoryTracking<size_t, SharedResultExchange> exchanges;
+    MapWithMemoryTracking<UUID, SharedResultExchange> exchanges;
     UInt32 next_id = 0;
     for (const auto * node : preorder | std::views::reverse)
     {
-        const auto * writer = typeid_cast<const SaveSubqueryResultToFilesStep *>(node->step.get());
+        const auto * writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(node->step.get());
         if (!writer)
             continue;
-        if (writer->getBucketCount() == 0)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The writer of the common subplan result {} has no bucket count", writer->getResultId());
+        if (writer->getExchangeBucketCount() == 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The writer of the common subplan result {} has no bucket count", writer->getBufferId());
         SharedResultExchange exchange;
         exchange.id = next_id++;
         exchange.exchange_name = "exchange_" + std::to_string(exchange.id);
         exchange.stage_name = "stage_" + std::to_string(exchange.id);
-        exchange.bucket_count = writer->getBucketCount();
-        if (!exchanges.emplace(writer->getResultId(), std::move(exchange)).second)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {}", writer->getResultId());
+        exchange.bucket_count = writer->getExchangeBucketCount();
+        exchange.header = writer->getOutputHeader();
+        if (!exchanges.emplace(writer->getBufferId(), std::move(exchange)).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {}", writer->getBufferId());
     }
     return exchanges;
 }
 
 /// Gives the reads that the cutter reached before their writer the tasks of the writer.
-void fillPendingSharedResultReads(DistributedQueryPlan & distributed_plan, UnorderedMapWithMemoryTracking<size_t, SharedResultExchange> & shared_results)
+void fillPendingSharedResultReads(DistributedQueryPlan & distributed_plan, MapWithMemoryTracking<UUID, SharedResultExchange> & shared_results)
 {
     UnorderedMapWithMemoryTracking<String, const Strings *> source_shards_by_exchange;
     for (auto & [_, exchange] : shared_results)
@@ -1946,7 +1952,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
 
                 const auto * exchange_step = dynamic_cast<const LogicalExchangeStep *>(frame.node->step.get());
                 /// The writer of a common subplan result is always cut: its readers read the result from files.
-                const auto * result_writer = typeid_cast<const SaveSubqueryResultToFilesStep *>(frame.node->step.get());
+                const auto * result_writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(frame.node->step.get());
 
                 if (result_writer || (exchange_step && !optimization_settings.distributed_plan_single_stage))
                 {
@@ -1956,7 +1962,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                             "they are copies of the same data and re-distributing them would duplicate rows",
                             frame.node->step->getName());
 
-                    SharedResultExchange * shared_result = result_writer ? &shared_results.at(result_writer->getResultId()) : nullptr;
+                    SharedResultExchange * shared_result = result_writer ? &shared_results.at(result_writer->getBufferId()) : nullptr;
 
                     /// Make unique name for the exchange
                     ExchangeDescription exchange_description;
@@ -2095,17 +2101,18 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     }
                 };
 
-                if (const auto * result_reader = typeid_cast<const ReadFromSubqueryResultFilesStep *>(frame.node->step.get()))
+                if (const auto * result_reader = typeid_cast<const ReadFromCommonBufferStep *>(frame.node->step.get()))
                 {
                     /// Every read of a common subplan result reads all its rows: each of its tasks reads one bucket from
                     /// all tasks of the writer.
-                    auto & shared_result = shared_results.at(result_reader->getResultId());
+                    auto & shared_result = shared_results.at(result_reader->getBufferId());
                     auto receive = std::make_unique<ShuffleReceiveStep>(
-                        result_reader->getOutputHeader(), shared_result.exchange_name, shared_result.source_shards.value_or(Strings{}));
+                        shared_result.header, shared_result.exchange_name, shared_result.source_shards.value_or(Strings{}));
                     if (!shared_result.source_shards)
                         shared_result.pending_receives.push_back(receive.get());
                     current_plan = std::make_unique<QueryPlan>();
                     current_plan->addStep(std::move(receive));
+                    current_plan->addStep(projectOnlyUsedColumns(shared_result.header, result_reader->getOutputHeader()->getNames()));
 
                     for (size_t bucket = 0; bucket < shared_result.bucket_count; ++bucket)
                     {

@@ -59,11 +59,13 @@ ShuffleSend
 
 Query fragment 3 (stage_3) · tasks=3
 ShuffleSend
-  ShuffleReceive
+  Expression
+    ShuffleReceive
 
 Query fragment 2 (stage_2) · tasks=3
 ShuffleSend
-  ShuffleReceive
+  Expression
+    ShuffleReceive
 
 Query fragment 1 (stage_1) · tasks=3
 ShuffleSend

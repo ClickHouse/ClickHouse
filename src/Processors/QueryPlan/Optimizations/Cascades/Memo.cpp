@@ -39,17 +39,17 @@ GroupConstPtr Memo::getGroup(GroupId group_id) const
     return groups_by_id[group_id];
 }
 
-void Memo::setSubqueryResultWriterGroup(size_t result_id, GroupId group_id)
+void Memo::setCommonBufferWriterGroup(const UUID & buffer_id, GroupId group_id)
 {
-    if (!subquery_result_writer_groups.emplace(result_id, group_id).second)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {} in the memo", result_id);
+    if (!common_buffer_writer_groups.emplace(buffer_id, group_id).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {} in the memo", buffer_id);
 }
 
-GroupId Memo::getSubqueryResultWriterGroup(size_t result_id) const
+GroupId Memo::getCommonBufferWriterGroup(const UUID & buffer_id) const
 {
-    auto it = subquery_result_writer_groups.find(result_id);
-    if (it == subquery_result_writer_groups.end())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "No writer of the common subplan result {} in the memo", result_id);
+    auto it = common_buffer_writer_groups.find(buffer_id);
+    if (it == common_buffer_writer_groups.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No writer of the common subplan result {} in the memo", buffer_id);
     return it->second;
 }
 

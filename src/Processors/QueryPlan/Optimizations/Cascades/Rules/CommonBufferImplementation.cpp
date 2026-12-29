@@ -2,29 +2,30 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
-#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
+#include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Common/typeid_cast.h>
 
 namespace DB
 {
 
-/// Implements the writer and the readers of the result of a common subplan in files
-/// (`SaveSubqueryResultToFilesStep`, `ReadFromSubqueryResultFilesStep`).
+/// Implements the writer and the reader of the result of a common subplan (`SaveSubqueryResultToBufferStep`,
+/// `ReadFromCommonBufferStep`), which a distributed plan replaces with a `Persisted` exchange.
 ///
-/// The writer and every reader have one fixed output: the result split into the same number of file buckets,
+/// The writer and the reader have one fixed output: the result split into the same number of exchange buckets,
 /// with no keys, no order and no copies, whatever the parent requires. An exchange above gives a parent what it
-/// needs. So a reader never depends on how the writer got its rows.
+/// needs. So the reader never depends on how the writer got its rows.
 /// The writer requires an input that is not replicated, so that it writes each row once. The node count of the
 /// input is a cost choice: one node, or the whole cluster.
-class SubqueryResultFilesImplementation : public IOptimizationRule
+class CommonBufferImplementation : public IOptimizationRule
 {
 public:
-    [[nodiscard]] String getName() const override { return "SubqueryResultFiles"; }
+    [[nodiscard]] String getName() const override { return "CommonBuffer"; }
 
     [[nodiscard]] bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, const Memo & /*memo*/) const override
     {
         const auto * step = expression->getQueryPlanStep();
-        return typeid_cast<const SaveSubqueryResultToFilesStep *>(step) || typeid_cast<const ReadFromSubqueryResultFilesStep *>(step);
+        return typeid_cast<const SaveSubqueryResultToBufferStep *>(step) || typeid_cast<const ReadFromCommonBufferStep *>(step);
     }
 
     [[nodiscard]] Promise getPromise() const override { return 1; }
@@ -39,18 +40,15 @@ protected:
         ExpressionProperties output_properties;
         output_properties.distribution.node_count = cluster_node_count;
 
-        if (const auto * reader = typeid_cast<const ReadFromSubqueryResultFilesStep *>(expression->getQueryPlanStep()))
+        const auto * writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(expression->getQueryPlanStep());
+        if (!writer)
         {
             auto implementation_expression = std::make_shared<GroupExpression>(*expression);
-            auto step = cloneStepAs(*reader);
-            step->setBucketCount(cluster_node_count);
-            implementation_expression->plan_step = std::move(step);
             implementation_expression->properties = output_properties;
             addPhysicalToMemo(implementation_expression, required_properties, memo, result);
             return result;
         }
 
-        const auto & writer = typeid_cast<const SaveSubqueryResultToFilesStep &>(*expression->getQueryPlanStep());
         chassert(expression->inputs.size() == 1);
 
         VectorWithMemoryTracking<size_t> input_node_counts = {1};
@@ -60,9 +58,7 @@ protected:
         for (size_t input_node_count : input_node_counts)
         {
             auto implementation_expression = std::make_shared<GroupExpression>(*expression);
-            auto step = cloneStepAs(writer);
-            step->setBucketCount(cluster_node_count);
-            implementation_expression->plan_step = std::move(step);
+            implementation_expression->plan_step = writer->cloneForExchange(cluster_node_count);
 
             auto & input_properties = implementation_expression->inputs[0].required_properties;
             input_properties = {};
@@ -75,6 +71,6 @@ protected:
     }
 };
 
-OptimizationRulePtr createSubqueryResultFilesImplementation() { return std::make_shared<SubqueryResultFilesImplementation>(); }
+OptimizationRulePtr createCommonBufferImplementation() { return std::make_shared<CommonBufferImplementation>(); }
 
 }
