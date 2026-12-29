@@ -121,6 +121,11 @@ SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples
        countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
 FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) + rate(m[20])', 100, 130, 10));
 
+SELECT '-- a rate() repeated under an aggregation, which removes `__name__`, and bare is also read once';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) / on (dc) group_left () max by (dc) (rate(m[20])) + rate(m[20])', 100, 130, 10));
+
 SELECT '-- a selector repeated in both sides of `or` and in label functions is read once (`or` already materializes its left side)';
 SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads
 FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'max by (dc, w) (label_replace(m, "w", "$1", "host", "(.*)")) or label_join(m, "w", "/", "host")', 130));

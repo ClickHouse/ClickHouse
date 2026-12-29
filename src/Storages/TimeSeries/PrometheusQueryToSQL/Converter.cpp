@@ -21,6 +21,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyUnaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/finalizeSQL.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
@@ -36,8 +37,9 @@ namespace DB::PrometheusQueryToSQL
 /// Common subexpression elimination: a subtree occurring more than once with the same ranges is converted only once.
 /// The conversion of a subtree depends only on the subtree, its evaluation range (including the windows derived from the
 /// parents) and the repeat range of a step-invariant subtree (see NodeEvaluationRangeGetter), so such occurrences give the
-/// same rows. The first one becomes a named subquery, materialized once it is read twice. Only vector grids are shared,
-/// never the raw samples of a range selector or anything inside a scalar expression (see collect()).
+/// same rows, except for a metric name left to the parent (see tryReuse()). The first one becomes a named subquery,
+/// materialized once it is read twice. Only vector grids are shared, never the raw samples of a range selector or anything
+/// inside a scalar expression (see collect()).
 class SubtreeReuse
 {
 public:
@@ -79,6 +81,10 @@ public:
             context.subqueries.at(*entry.subquery_index).subquery_type = SQLSubqueryType::MATERIALIZED_TABLE;
             res.select_query = res.select_query->clone();
         }
+
+        /// The parent of the first occurrence removes the metric name, the parent of this one may not.
+        if (context.metric_name_left_to_parent.contains(entry.piece.node))
+            return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
         return res;
     }
 
