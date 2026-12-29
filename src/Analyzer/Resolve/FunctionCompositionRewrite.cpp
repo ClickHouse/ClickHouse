@@ -7,6 +7,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/UnionNode.h>
 
 #include <Parsers/ASTFunction.h>
@@ -188,6 +189,9 @@ struct BoundNames
     /// The name binds a bare, one-part expression identifier: as the alias of an expression, or as
     /// a column a subquery in the join tree exposes.
     bool expression = false;
+    /// The name would bind a bare identifier, but a `SEMI`/`ANTI JOIN` hides the column behind it from
+    /// the query level. It is visible only in the `ON` expressions of the joins it is an operand of.
+    bool hidden_expression = false;
     /// The name binds only the first part of a compound identifier: as the alias of a table
     /// expression or the name of a CTE. Once column lookup misses,
     /// `IdentifierResolver::tryBindIdentifierToTableExpression` rejects a one-part expression
@@ -235,7 +239,7 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
 /// expressions, which bind a bare identifier. The
 /// columns of a real table cannot be known here — that needs the catalog — which is the
 /// conservative case documented at `subqueryReferencesIdentifier`.
-void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, const ContextPtr & context, BoundNames & bound_names)
 {
     if (!node)
         return;
@@ -260,12 +264,36 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
             if (join_expression->hasAlias())
                 bound_names.expression |= join_expression->getAlias() == name;
 
-        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names);
+        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, context, bound_names);
+        return;
+    }
+
+    /// Only the operands of a join bind names, a subquery in its `ON` expression does not. With
+    /// `semi_join_include_columns_from_both_sides = 0` (or the same setting for `ANTI JOIN`) the
+    /// columns of one operand are not visible after the join.
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        const SemiAntiJoinSideChecker side_checker(
+            *join_node, join_node->getStrictness(), join_node->getKind(), context, nullptr /*resolving_join_on_expression*/);
+
+        auto collect_side = [&](const QueryTreeNodePtr & table_expression, JoinTableSide side)
+        {
+            BoundNames side_names;
+            collectNamesBoundInJoinTree(table_expression, name, context, side_names);
+
+            const bool is_hidden = side_checker.shouldSkipSide(side);
+            bound_names.expression |= side_names.expression && !is_hidden;
+            bound_names.hidden_expression |= side_names.hidden_expression || (side_names.expression && is_hidden);
+            bound_names.qualifier |= side_names.qualifier;
+        };
+
+        collect_side(join_node->getLeftTableExpressionNode(), JoinTableSide::Left);
+        collect_side(join_node->getRightTableExpressionNode(), JoinTableSide::Right);
         return;
     }
 
     for (const auto & child : node->getChildren())
-        collectNamesBoundInJoinTree(child, name, bound_names);
+        collectNamesBoundInJoinTree(child, name, context, bound_names);
 }
 
 /// Collect every name bound at the level of one query: aliases (`SELECT 1 AS x`), the names of
@@ -285,7 +313,7 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
         if (const auto * root_query_node = node->as<QueryNode>())
         {
             join_tree_node = root_query_node->getJoinTreeNode();
-            collectNamesBoundInJoinTree(join_tree_node, name, bound_names);
+            collectNamesBoundInJoinTree(join_tree_node, name, root_query_node->getContext(), bound_names);
         }
 
         for (const auto & child : node->getChildren())
@@ -339,7 +367,11 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
 /// `ARRAY JOIN` expressions, table functions) is checked with `level_names`, the bindings of the
 /// query level added.
 bool joinTreeReferencesIdentifier(
-    const QueryTreeNodePtr & node, const String & name, const BoundNames & outer_names, const BoundNames & level_names)
+    const QueryTreeNodePtr & node,
+    const String & name,
+    const ContextPtr & context,
+    const BoundNames & outer_names,
+    const BoundNames & level_names)
 {
     checkStackSize();
 
@@ -354,21 +386,31 @@ bool joinTreeReferencesIdentifier(
         case QueryTreeNodeType::JOIN:
         {
             const auto & join_node = node->as<JoinNode &>();
-            return joinTreeReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, outer_names, level_names)
-                || joinTreeReferencesIdentifier(join_node.getRightTableExpressionNode(), name, outer_names, level_names)
-                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, level_names);
+
+            /// The `ON` expression of a join sees the columns of both its operands, even the ones
+            /// that are hidden from the rest of the query level.
+            BoundNames join_names = level_names;
+            if (join_names.hidden_expression)
+            {
+                collectNamesBoundInJoinTree(join_node.getLeftTableExpressionNode(), name, context, join_names);
+                collectNamesBoundInJoinTree(join_node.getRightTableExpressionNode(), name, context, join_names);
+            }
+
+            return joinTreeReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, context, outer_names, level_names)
+                || joinTreeReferencesIdentifier(join_node.getRightTableExpressionNode(), name, context, outer_names, level_names)
+                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, join_names);
         }
         case QueryTreeNodeType::CROSS_JOIN:
         {
             for (const auto & table_expression : node->as<CrossJoinNode &>().getTableExpressions())
-                if (joinTreeReferencesIdentifier(table_expression, name, outer_names, level_names))
+                if (joinTreeReferencesIdentifier(table_expression, name, context, outer_names, level_names))
                     return true;
             return false;
         }
         case QueryTreeNodeType::ARRAY_JOIN:
         {
             const auto & array_join_node = node->as<ArrayJoinNode &>();
-            return joinTreeReferencesIdentifier(array_join_node.getTableExpressionNode(), name, outer_names, level_names)
+            return joinTreeReferencesIdentifier(array_join_node.getTableExpressionNode(), name, context, outer_names, level_names)
                 || subqueryReferencesIdentifier(array_join_node.getJoinExpressionsNode(), name, level_names);
         }
         default:
@@ -416,7 +458,7 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             for (const auto & child : node->getChildren())
             {
                 bool is_join_tree = query_node && child == query_node->getJoinTreeNode();
-                if (is_join_tree ? joinTreeReferencesIdentifier(child, name, bound_names, level_names)
+                if (is_join_tree ? joinTreeReferencesIdentifier(child, name, query_node->getContext(), bound_names, level_names)
                                  : subqueryReferencesIdentifier(child, name, level_names))
                     return true;
             }
