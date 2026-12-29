@@ -501,7 +501,8 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
             String current_table_node;
             String current_metadata_location;
             const bool is_created_table = zookeeper->tryGet(table_path, current_table_node) && current_table_node == table_node
-                && zookeeper->tryGet(uuid_path, current_metadata_location) && current_metadata_location == pointer.metadata_location;
+                && zookeeper->tryGet(uuid_path, current_metadata_location) && current_metadata_location == pointer.metadata_location
+                && zookeeper->exists(namespaceUuidPath(ns, namespace_uuid));
             return is_created_table ? LostWrite::Applied : LostWrite::Unclear;
         }
         /// Keeper increments `cversion` when a child is created and when it is removed.
@@ -740,8 +741,11 @@ KeeperIcebergRESTCatalogStore::RenameTableResult KeeperIcebergRESTCatalogStore::
         {
             if (isSameNode(zookeeper, source_path, stat.czxid))
                 return LostWrite::NotApplied;
+            /// A rename keeps the uuid node. A newer uuid node belongs to a table registered again under the same uuid.
             String current_data;
-            const bool is_renamed = zookeeper->tryGet(dest_path, current_data) && current_data == data;
+            Coordination::Stat uuid_stat;
+            const bool is_renamed = zookeeper->tryGet(dest_path, current_data) && current_data == data
+                && zookeeper->exists(tableUuidPath(uuid), &uuid_stat) && uuid_stat.czxid <= stat.czxid;
             return is_renamed ? LostWrite::Applied : LostWrite::Unclear;
         };
 

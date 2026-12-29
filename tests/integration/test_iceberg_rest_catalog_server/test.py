@@ -3575,7 +3575,7 @@ def test_server_vended_credentials_wrong_token(server_warehouse):
     assert "config" in load_server_table(server_warehouse, "events").json()
 
 
-# About 2% of the Keeper requests of the server lose the session: a half before Keeper gets the request, a half after it answers.
+# About 4% of the Keeper requests of the server lose the session: a half before Keeper gets the request, a half after it answers.
 @contextmanager
 def keeper_faults():
     config = "/etc/clickhouse-server/config.d/keeper_faults.xml"
@@ -3598,7 +3598,7 @@ def test_lost_keeper_session(started_cluster):
     lost_requests = count_lost_keeper_requests()
 
     with keeper_faults():
-        for _ in range(8):
+        for _ in range(12):
             ns = f"faults_{uuid.uuid4().hex[:8]}"
             create_namespace([ns], properties={"owner": "alice", "env": "dev"})
             response = update_namespace_properties([ns], updates={"owner": "bob"}, removals=["env", "absent"])
@@ -3648,7 +3648,8 @@ def test_lost_keeper_session_concurrent_commits(started_cluster):
     ns = f"faults_commits_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
     create_table(ns, "events")
-    commits_per_thread = 10
+    commits_per_thread = 20
+    lost_requests = count_lost_keeper_requests()
 
     def commit_snapshots(thread):
         responses = {}
@@ -3685,3 +3686,4 @@ def test_lost_keeper_session_concurrent_commits(started_cluster):
                 assert response.status_code == 500, response.text
                 assert_error_shape(response, "CommitStateUnknownException")
     assert applied > 0
+    assert count_lost_keeper_requests() > lost_requests
