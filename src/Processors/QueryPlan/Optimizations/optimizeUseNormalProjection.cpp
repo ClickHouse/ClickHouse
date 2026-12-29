@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
@@ -40,6 +41,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -228,6 +230,10 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true; /// No projection filter = always applicable
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
 
     if (!query_filter_node)
         return false; /// Projection has filter but query doesn't
@@ -278,7 +284,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
 
         if (!found)
             return false;
@@ -807,6 +813,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,
@@ -1081,6 +1088,27 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
+        /// The expression passes through the read columns that are not its inputs, after its outputs. Consume the ones
+        /// the replaced steps did not pass through (e.g. a column read only to count rows), so that their header is kept.
+        const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
+        const auto & read_header = *projection_reading_node.step->getOutputHeader();
+        const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
+        UnorderedMapWithMemoryTracking<std::string_view, Int64> to_consume;
+        for (size_t i = 0; i < read_header.columns(); ++i)
+            if (read_by.passesThrough(i))
+                ++to_consume[read_header.getByPosition(i).name];
+        for (size_t i = query.dag->getOutputs().size(); i < replaced_header.columns(); ++i)
+            --to_consume[replaced_header.getByPosition(i).name];
+        for (size_t i = 0; i < read_header.columns(); ++i)
+        {
+            const auto & column = read_header.getByPosition(i);
+            if (read_by.passesThrough(i) && to_consume[column.name] > 0)
+            {
+                query.dag->addInput(column.name, column.type);
+                --to_consume[column.name];
+            }
+        }
+
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));
         expr_or_filter_node.step->setStepDescription(query.description, optimization_settings.max_step_description_length);
@@ -1122,6 +1150,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         union_node.step = std::make_unique<UnionStep>(std::move(input_headers));
         union_node.children = {iter->node->children[iter->next_child - 1], next_node};
         iter->node->children[iter->next_child - 1] = &union_node;
+
+        if (auto * projection_read = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
+            projection_read->setSplitFrom(*reading);
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
