@@ -303,8 +303,8 @@ public:
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
 
     /// Used by joinGet function that turns StorageJoin into a dictionary.
-    /// `block` has the key arguments. `result_column` is the column of the table to read and the type of the result.
-    ColumnPtr joinGet(const Block & block, const NameAndTypePair & result_column) const;
+    /// `keys` has the key arguments. `result_column` is the column of the table to read and the type of the result.
+    ColumnPtr joinGet(Chunk keys, const NameAndTypePair & result_column) const;
 
     /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
     /// stream, so its output row order stays reproducible.

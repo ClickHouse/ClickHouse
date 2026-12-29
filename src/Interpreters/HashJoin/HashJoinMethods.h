@@ -18,11 +18,10 @@ template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
 public:
-    /// `block` has the columns of `left_header`.
+    /// `block` has the columns of the left header of the join.
     static std::unique_ptr<HashJoinResult> joinBlockImpl(
         const HashJoin & join,
         ScatteredBlock block,
-        const Block & left_header,
         const NamesAndTypes & columns_to_add,
         const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
         JoinProbe::LeftBlockState & left_block_state,

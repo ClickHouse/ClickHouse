@@ -1695,14 +1695,14 @@ DataTypePtr HashJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types,
 
 /// TODO: return multiple columns as named tuple
 /// TODO: return array of values when strictness == JoinStrictness::All
-ColumnPtr HashJoin::joinGet(const Block & block, const NameAndTypePair & result_column) const
+ColumnPtr HashJoin::joinGet(Chunk keys, const NameAndTypePair & result_column) const
 {
     bool is_valid = (strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny) && kind == JoinKind::Left;
     if (!is_valid)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "joinGet only supports StorageJoin of type Left Any");
-    if (block.columns() != right_table_keys.columns())
+    if (keys.getNumColumns() != right_table_keys.columns())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "joinGet got {} key arguments for {} keys of the table", block.columns(), right_table_keys.columns());
+            "joinGet got {} key arguments for {} keys of the table", keys.getNumColumns(), right_table_keys.columns());
 
     static_assert(
         !MapGetter<JoinKind::Left, JoinStrictness::Any, JoinMapsKind::Default>::flagged,
@@ -1713,7 +1713,7 @@ ColumnPtr HashJoin::joinGet(const Block & block, const NameAndTypePair & result_
 
     JoinProbe::LeftBlockState left_block_state;
     auto res = HashJoinMethods<JoinKind::Left, JoinStrictness::Any, MapsOne>::joinBlockImpl(
-        *this, ScatteredBlock{Chunk(block.getColumns(), block.rows())}, block, NamesAndTypes{result_column}, attribute_saved_position, left_block_state,
+        *this, ScatteredBlock{std::move(keys)}, NamesAndTypes{result_column}, attribute_saved_position, left_block_state,
         /* is_join_get = */ true)->next();
     chassert(res.is_last);
     return res.chunk.getColumns().back();
@@ -1806,8 +1806,7 @@ private:
             [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
             {
                 res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(
-                    join, std::move(block), *join.getJoinSpec().left_header, join.columns_to_add, join.columns_to_add_saved_positions,
-                    left_block_state);
+                    join, std::move(block), join.columns_to_add, join.columns_to_add_saved_positions, left_block_state);
             });
 
         if (!joined)

@@ -526,10 +526,10 @@ DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_typ
     return join->joinGetCheckAndGetReturnType(data_types, column_name, or_null);
 }
 
-ColumnPtr StorageJoin::joinGet(const Block & block, const NameAndTypePair & result_column, ContextPtr context) const
+ColumnPtr StorageJoin::joinGet(Chunk keys, const NameAndTypePair & result_column, ContextPtr context) const
 {
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
-    return join->joinGet(block, result_column);
+    return join->joinGet(std::move(keys), result_column);
 }
 
 void StorageJoin::convertRightBlock(Block & block) const

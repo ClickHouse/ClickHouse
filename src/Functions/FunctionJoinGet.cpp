@@ -1,5 +1,4 @@
 #include <Columns/ColumnString.h>
-#include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -7,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Processors/Chunk.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TableLockHolder.h>
@@ -149,15 +149,13 @@ private:
 };
 
 
-ColumnPtr ExecutableFunctionJoinGet::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const
+ColumnPtr ExecutableFunctionJoinGet::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
 {
-    ColumnsWithTypeAndName keys;
+    Columns keys;
+    keys.reserve(arguments.size() - 2);
     for (size_t i = 2; i < arguments.size(); ++i)
-    {
-        auto key = arguments[i];
-        keys.emplace_back(std::move(key));
-    }
-    return storage_join->joinGet(keys, result_column, context);
+        keys.push_back(arguments[i].column);
+    return storage_join->joinGet(Chunk(std::move(keys), input_rows_count), result_column, context);
 }
 
 ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) const

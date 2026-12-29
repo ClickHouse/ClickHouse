@@ -19,7 +19,6 @@ template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     const HashJoin & join,
     ScatteredBlock block,
-    const Block & left_header,
     const NamesAndTypes & columns_to_add,
     const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
     JoinProbe::LeftBlockState & left_block_state,
@@ -27,6 +26,7 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
 {
     constexpr JoinFeatures<KIND, STRICTNESS, MapsTemplate> join_features;
 
+    const Block & left_header = *join.getJoinSpec().left_header;
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
