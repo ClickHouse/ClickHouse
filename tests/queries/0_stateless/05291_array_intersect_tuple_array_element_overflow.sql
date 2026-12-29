@@ -50,5 +50,5 @@ SELECT arraySort(arrayUnion([(1, NULL)], [('a'::Dynamic, 1)])), arraySort(arrayS
 SELECT n, arraySort(arrayUnion(n, [('a'::Dynamic, 1)])) FROM values('n Array(Tuple(Nullable(UInt8), UInt8))', [], [(1, 1), (NULL, 1)], [(NULL, 1)]) ORDER BY n;
 -- unchanged: the widening cast saturates this DateTime64, and union and symmetric difference keep the saturated element
 SELECT arrayUnion([tuple(toDateTime64('2299-01-01 00:00:00', 0, 'UTC'))], CAST([] AS Array(Tuple(DateTime64(9, 'UTC'))))), arraySymmetricDifference([[toDateTime64('2299-01-01 00:00:00', 0, 'UTC')]], CAST([] AS Array(Array(DateTime64(9, 'UTC')))));
--- unchanged: union and symmetric difference keep a `JSON` element whose cast turns 2 into `true`
+-- the common type of `Bool` and `UInt8` in a `JSON` element is `UInt8`, so union and symmetric difference keep the 2
 SELECT arraySort(arrayUnion([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":2,"x":2}'::JSON(a UInt8)])), arraySort(arraySymmetricDifference([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":2,"x":2}'::JSON(a UInt8)]));
