@@ -329,10 +329,8 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
         auto processor = std::make_unique<MergeTreeSelectProcessor>(
             group.pool,
             std::move(algorithm),
-            nullptr,
-            nullptr,
-            /*index_read_tasks*/ IndexReadTasks{},
-            actions_settings,
+            /*row_level_filter*/ nullptr,
+            /*prewhere_info*/ nullptr,
             reader_settings,
             /*index_build_context*/ nullptr,
             lazy_materializing_rows);

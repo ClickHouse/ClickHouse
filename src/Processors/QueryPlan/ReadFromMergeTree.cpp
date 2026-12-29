@@ -1058,8 +1058,6 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             std::move(algorithm),
             query_info.row_level_filter,
             query_info.prewhere_info,
-            index_read_tasks,
-            actions_settings,
             reader_settings,
             index_build_context,
             lazy_materializing_rows);
@@ -1245,8 +1243,6 @@ Pipe ReadFromMergeTree::readFromPool(
                 std::move(algorithm),
                 query_info.row_level_filter,
                 query_info.prewhere_info,
-                index_read_tasks,
-                actions_settings,
                 reader_settings,
                 index_build_context,
                 lazy_materializing_rows);
@@ -1280,8 +1276,6 @@ Pipe ReadFromMergeTree::readFromPool(
             std::move(algorithm),
             query_info.row_level_filter,
             query_info.prewhere_info,
-            index_read_tasks,
-            actions_settings,
             reader_settings,
             index_build_context,
             lazy_materializing_rows);
@@ -1595,8 +1589,6 @@ Pipe ReadFromMergeTree::readInOrder(
             std::move(algorithm),
             query_info.row_level_filter,
             query_info.prewhere_info,
-            index_read_tasks,
-            actions_settings,
             reader_settings,
             index_build_context,
             lazy_materializing_rows);
@@ -7255,7 +7247,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                         block_size,
                         context),
                     read_info.prewhere_info,
-                    actions_settings,
                     projection_reader_settings));
         }
 
