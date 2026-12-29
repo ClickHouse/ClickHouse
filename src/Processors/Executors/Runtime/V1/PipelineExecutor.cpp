@@ -717,8 +717,7 @@ SlotAllocationPtr PipelineExecutor::allocateCPU(size_t num_threads, bool concurr
 {
     if (concurrency_control)
     {
-        /// The calling thread waits in `processAsyncTasks` while the pool works, so it starts the threads whose slots are
-        /// granted later. Without a pool there is nobody to wake.
+        /// With one thread there is no pool, and nobody waits in `processAsyncTasks`.
         std::function<void()> on_grant;
         if (num_threads > 1)
             on_grant = [this] { tasks.notifySlotGranted(); };

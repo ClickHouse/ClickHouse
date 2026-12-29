@@ -8,8 +8,7 @@ namespace DB
 {
 
 /// Callbacks of the CPU lease (see `CPULeaseAllocation`), called with the slot id of a thread preempted by the
-/// workload scheduler and of a thread resumed after preemption. `on_grant` is called when a granted slot has no thread;
-/// it runs in the scheduler thread, so it must not block.
+/// workload scheduler and of a thread resumed after preemption, and when a granted slot has no thread.
 struct CPUSlotPreemptionCallbacks
 {
     std::function<void(size_t slot_id)> on_preempt;

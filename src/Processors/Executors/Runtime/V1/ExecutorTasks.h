@@ -176,7 +176,6 @@ public:
     /// Resume execution of a previously preempted slot.
     void resume(size_t slot_id);
 
-    /// Process async tasks until the execution is finished.
     /// Calls `spawn_threads` when a CPU slot was granted for a requested thread.
     void processAsyncTasks(const std::function<void()> & spawn_threads);
 
