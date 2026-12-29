@@ -217,6 +217,10 @@ protected:
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
 
+    /// Whether a stored definition is built now, when it is loaded, and nothing retries a failure.
+    /// Else `StorageTableFunctionProxy` builds it on first use, or the DDL queue retries it. Must match the branches of `execute`.
+    bool mayKeepFormatUnresolved(const ColumnsDescription & cached_columns, const ColumnsDescription & columns) const;
+
     /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
     /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
     ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;

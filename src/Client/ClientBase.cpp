@@ -78,7 +78,6 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
@@ -235,6 +234,7 @@ namespace ErrorCodes
     extern const int CANNOT_CREATE_DIRECTORY;
     extern const int TIMEOUT_EXCEEDED;
     extern const int CANNOT_APPEND_TO_FILE;
+    extern const int QUERY_WAS_CANCELLED;
 }
 
 }
@@ -298,38 +298,6 @@ String stripTerminalEscapeSequences(const String & text)
     return result;
 }
 #endif
-
-/// The console output of the client. If the reader of the output goes away, as `head` does in
-/// `clickhouse-local -q '...' | head -1`, the write fails with `EPIPE` (`SIGPIPE` is blocked).
-/// The buffer remembers that, so the client can stop quietly, like `cat` and other tools do.
-/// It is done here and not in `WriteBufferFromFileDescriptor`, because only the client's own
-/// stdout is special: a broken pipe anywhere else (e.g. a pipe to a child process) is an error.
-class WriteBufferToStdout : public DB::WriteBufferFromFileDescriptor
-{
-public:
-    WriteBufferToStdout(int fd_, std::atomic<bool> & stdout_is_broken_)
-        : DB::WriteBufferFromFileDescriptor(fd_)
-        , stdout_is_broken(stdout_is_broken_)
-    {
-    }
-
-private:
-    std::atomic<bool> & stdout_is_broken;
-
-    void nextImpl() override
-    {
-        try
-        {
-            DB::WriteBufferFromFileDescriptor::nextImpl();
-        }
-        catch (const DB::ErrnoException & e)
-        {
-            if (e.getErrno() == EPIPE)
-                stdout_is_broken = true;
-            throw;
-        }
-    }
-};
 
 /// Returns true if any `ASTTableExpression` in the query tree carries a `STREAM` modifier.
 bool hasStreamingTableExpression(const DB::IAST & ast)
@@ -583,11 +551,13 @@ public:
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 };
 
+using ConsoleBuffer = AutoCanceledWriteBuffer<ClientOutputBuffer>;
+using ConsoleMode = ClientOutputBuffer::Mode;
+
 /// Wrapper for write buffer to execute callback before flush.
 /// Used to prevent progress flickering.
 /// The nested buffer is treated as a borrowed reference: this wrapper
-/// neither finalizes nor cancels it, because the nested buffer (e.g. the client's
-/// persistent `std_out`) is shared and reused across queries.
+/// neither finalizes nor cancels it, `resetOutput` does.
 class FlushCallbackWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -670,15 +640,16 @@ ClientBase::ClientBase(
     int out_fd_,
     int err_fd_
 )
-    : output_stream(out_fd_)
-    , error_stream(err_fd_)
+    : output_stream(out_fd_, &query_interrupt_handler)
+    , error_stream(err_fd_, &query_interrupt_handler)
     , stdin_fd(in_fd_)
     , stdout_fd(out_fd_)
     , stderr_fd(err_fd_)
     , cmd_settings(std::make_unique<Settings>())
     , cmd_merge_tree_settings(std::make_unique<MergeTreeSettings>())
     , std_in(std::make_unique<ReadBufferFromFileDescriptor>(in_fd_))
-    , std_out(std::make_unique<AutoCanceledWriteBuffer<WriteBufferToStdout>>(out_fd_, stdout_is_broken))
+    , std_out(std::make_unique<ConsoleBuffer>(
+          out_fd_, &query_interrupt_handler, ConsoleMode::Auxiliary, DBMS_DEFAULT_BUFFER_SIZE, &stdout_is_broken))
     , progress_indication(in_fd_, err_fd_)
     , progress_table(in_fd_, err_fd_)
 {
@@ -890,7 +861,8 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         if (is_set_escape)
             parser = std::make_unique<ParserQuery>(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
         else if (dialect == Dialect::prql)
-            parser = std::make_unique<ParserPRQLQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The PRQL dialect was removed. Use `SET dialect = 'clickhouse'` to switch to ClickHouse SQL, which has pipe operators (`|>`)");
         else if (dialect == Dialect::promql)
             parser = std::make_unique<ParserPrometheusQuery>(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
         else if (dialect == Dialect::polyglot)
@@ -1397,7 +1369,6 @@ try
             return;
         }
 
-        WriteBuffer * underlying_buf = nullptr;
         if (!pager.empty() && !isEmbeeddedClient())
         {
 #if !defined(OS_WINDOWS)
@@ -1414,11 +1385,12 @@ try
             config.terminate_in_destructor_strategy.terminate_in_destructor = true;
             config.terminate_in_destructor_strategy.termination_signal = SIGTERM;
             pager_cmd = ShellCommand::execute(config);
-            underlying_buf = &pager_cmd->in;
+            result_buf = std::make_unique<ConsoleBuffer>(pager_cmd->in.getFD(), &query_interrupt_handler, ConsoleMode::Result);
         }
         else
         {
-            underlying_buf = std_out.get();
+            result_buf = std::make_unique<ConsoleBuffer>(
+                stdout_fd, &query_interrupt_handler, ConsoleMode::Result, DBMS_DEFAULT_BUFFER_SIZE, &stdout_is_broken);
         }
 
         /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
@@ -1429,7 +1401,7 @@ try
         /// Use the flush callback wrapper to prevent progress flickering
         std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
             output_buffer_canceled,
-            underlying_buf,
+            result_buf.get(),
             [this, output_goes_to_terminal]()
             {
                 /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
@@ -1521,7 +1493,8 @@ try
                 {
                     select_into_file_and_stdout = true;
                     out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
-                        std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
+                        std::make_shared<ClientOutputBuffer>(
+                            stdout_fd, &query_interrupt_handler, ConsoleMode::Auxiliary, DBMS_DEFAULT_BUFFER_SIZE, &stdout_is_broken)});
                 }
 
                 // We are writing to file, so default format is the same as in non-interactive mode.
@@ -1655,7 +1628,7 @@ Do you want to output it anyway? [y/N] )", current_format);
             if (!ask(question, *std_in, *std_out))
                 output_format = std::make_shared<NullOutputFormat>(std::make_shared<const Block>(block));
 
-            *std_out << '\n';
+            *std_out << '\n' << flush;
         }
     }
 }
@@ -1671,6 +1644,7 @@ catch (...)
     if (std_out_wrapper)
         std_out_wrapper->cancel();
     std_out_wrapper.reset();
+    result_buf.reset();
 
     local_format_error_happened = true;
     throw LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
@@ -1692,7 +1666,7 @@ void ClientBase::initLogsOutputStream()
             if (server_logs_file.empty())
             {
                 /// Use stderr by default
-                out_logs_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFileDescriptor>>(stderr_fd);
+                out_logs_buf = std::make_unique<ConsoleBuffer>(stderr_fd, &query_interrupt_handler, ConsoleMode::Auxiliary);
                 wb = out_logs_buf.get();
                 color_logs = stderr_is_a_tty;
             }
@@ -1967,7 +1941,7 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
 
     if (tty_fd != -1)
     {
-        tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFileDescriptor>>(tty_fd, buf_size);
+        tty_buf = std::make_unique<ConsoleBuffer>(tty_fd, &query_interrupt_handler, ConsoleMode::Auxiliary, buf_size);
         return;
     }
 
@@ -2001,7 +1975,8 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
     {
         try
         {
-            tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFile>>(tty_file_name, buf_size);
+            tty_file = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFile>>(tty_file_name);
+            tty_buf = std::make_unique<ConsoleBuffer>(tty_file->getFD(), &query_interrupt_handler, ConsoleMode::Auxiliary, buf_size);
 
             /// It is possible that the terminal file has writeable permissions
             /// but we cannot write anything there. Check it with invisible character.
@@ -2013,6 +1988,7 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         catch (const Exception & e)
         {
             tty_buf.reset();
+            tty_file.reset();
 
             if (e.code() != ErrorCodes::CANNOT_OPEN_FILE)
                 throw;
@@ -2423,7 +2399,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED)
+            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && !query_interrupt_handler.interrupted())
             {
                 --retries_left;
                 if (!retries_left)
@@ -2529,6 +2505,9 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                 }
                 catch (...)
                 {
+                    if (discardInterruptedOutput())
+                        continue; /// The next iteration sends `Cancel`.
+
                     local_format_error_happened = true;
                     local_format_error = std::make_exception_ptr(
                         LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode()));
@@ -2561,10 +2540,18 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
         }
         catch (const LocalFormatError &)
         {
+            if (discardInterruptedOutput())
+                continue;
+
             /// Remember the first exception.
             if (!local_format_error)
                 local_format_error = std::current_exception();
             sendCancel(std::current_exception());
+        }
+        catch (const Exception &)
+        {
+            if (!discardInterruptedOutput())
+                throw;
         }
     }
 
@@ -2668,6 +2655,30 @@ void ClientBase::onTimezoneUpdate(const String & tz)
 }
 
 
+/// To be called from a `catch` block. Returns true if Ctrl+C has stopped the output, which is a cancellation and not an error.
+bool ClientBase::discardInterruptedOutput()
+{
+    if (!query_interrupt_handler.interrupted() || getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED)
+        return false;
+    local_format_error_happened = true; /// Otherwise the next block creates the format again.
+    output_format.reset();
+    return true;
+}
+
+void ClientBase::finalizeOutput(auto & output)
+{
+    try
+    {
+        output.finalize();
+    }
+    catch (...)
+    {
+        if (!discardInterruptedOutput())
+            throw;
+        cancelled = true;
+    }
+}
+
 void ClientBase::onEndOfStream()
 {
     /// `EndOfStream` terminates the query exchange with the protocol in sync, whatever happens
@@ -2701,7 +2712,7 @@ void ClientBase::onEndOfStream()
 
         try
         {
-            output_format->finalize();
+            finalizeOutput(*output_format);
         }
         catch (...)
         {
@@ -2898,7 +2909,7 @@ void ClientBase::resetOutput()
     {
         /// The format takes no more writes once a buffer it writes into is canceled, e.g. after the terminal of the embedded client is gone.
         if (output_format && !output_buffer_canceled)
-            output_format->finalize();
+            finalizeOutput(*output_format);
     }
     catch (...)
     {
@@ -2917,7 +2928,10 @@ void ClientBase::resetOutput()
         if (out_file_buf->isCanceled() || output_buffer_canceled)
             out_file_buf->cancel();
         else
-            out_file_buf->finalize();
+            finalizeOutput(*out_file_buf);
+
+        if (select_into_file_and_stdout && query_interrupt_handler.interrupted())
+            cancelled = true;
     }
     out_file_buf.reset();
 
@@ -2926,9 +2940,20 @@ void ClientBase::resetOutput()
         if (std_out_wrapper->isCanceled())
             std_out_wrapper.reset();
         else
-            std_out_wrapper->finalize();
+            finalizeOutput(*std_out_wrapper);
     }
     std_out_wrapper.reset();
+
+    /// Before the pager is closed: it gets no end of file while this buffer has a descriptor of the pipe.
+    if (result_buf)
+    {
+        if (!result_buf->isCanceled())
+            result_buf->finalize();
+        result_buf.reset();
+
+        if (stdout_is_a_tty && query_interrupt_handler.interrupted())
+            writeString("\033[0m", *std_out);
+    }
 
     logs_out_stream.reset();
 
@@ -3201,6 +3226,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             [&](const Progress & progress) { onProgress(progress); });
     }, settings_pinned_for_running_query);
 
+    bool receive_returning_result = false;
     try
     {
         if (send_external_tables)
@@ -3228,11 +3254,19 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             setInsertionTable(parsed_insert_query);
 
             sendData(sample, columns_description, parsed_query);
-            receiveEndOfQueryForInsert(parsed_query);
+            if (parsed_insert_query.returning)
+                receive_returning_result = true;
+            else
+                receiveEndOfQueryForInsert(parsed_query);
         }
     }
     catch (...)
     {
+        /// The output of `RETURNING`.
+        const bool output_interrupted = discardInterruptedOutput();
+        if (output_interrupted)
+            cancelled = true;
+
         /// Wrap cleanup in try-catch to prevent connection errors
         /// (e.g., NETWORK_ERROR from sendCancel) from replacing
         /// the original exception (e.g., a parsing error with row number).
@@ -3241,10 +3275,22 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             if (sendCancel(std::current_exception()))
                 receiveEndOfQueryForInsert(parsed_query);
         }
-        catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+        catch (const std::exception &)
         {
+            if (output_interrupted)
+                throw;
         }
-        throw;
+        if (!output_interrupted)
+            throw;
+    }
+
+    /// `receiveResult` rethrows a local error after it has received all packets, so the `catch` above must not handle it.
+    if (receive_returning_result)
+    {
+        receiveResult(parsed_query, /*signals_before_stop=*/ 1, /*partial_result_on_first_cancel=*/ false);
+        /// The server may have failed before it received all the data, see `receiveEndOfQueryForInsert`.
+        if (server_exception)
+            connection->disconnect();
     }
 }
 
@@ -3505,15 +3551,16 @@ void ClientBase::sendDataFromPipe(Pipe && pipe, ASTPtr parsed_query, bool have_m
     Block block;
     while (executor.pull(block))
     {
-        if (!cancelled && query_interrupt_handler.cancelled())
+        /// Check if server send Log packet
+        receiveLogsAndProfileEvents(parsed_query);
+
+        if (query_interrupt_handler.cancelled())
         {
-            cancelQuery();
+            if (!cancelled)
+                cancelQuery();
             executor.cancel();
             return;
         }
-
-        /// Check if server send Log packet
-        receiveLogsAndProfileEvents(parsed_query);
 
         /// Check if server send Exception packet
         auto packet_type = connection->checkPacket(0);
@@ -3566,7 +3613,7 @@ void ClientBase::receiveLogsAndProfileEvents(ASTPtr parsed_query)
 {
     auto packet_type = connection->checkPacket(0);
 
-    while (packet_type && (*packet_type == Protocol::Server::Log
+    while (!query_interrupt_handler.cancelled() && packet_type && (*packet_type == Protocol::Server::Log
             || *packet_type == Protocol::Server::ProfileEvents
             || *packet_type == Protocol::Server::TimezoneUpdate
             || *packet_type == Protocol::Server::Data
@@ -3690,6 +3737,8 @@ void ClientBase::processParsedSingleQuery(
     bool & is_async_insert_with_inlined_data,
     size_t insert_query_without_data_length)
 {
+    query_interrupt_handler.finish();
+
     resetOutput();
     have_error = false;
     error_code = 0;
@@ -4441,6 +4490,8 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
 
     while (true)
     {
+        query_interrupt_handler.finish();
+
         auto stage = analyzeMultiQueryText(this_query_begin, this_query_end, all_queries_end,
                                            parsed_query, current_exception);
         switch (stage)
@@ -5828,8 +5879,8 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
     });
 
     /// The agent always emits ClickHouse SQL, so its queries are pinned to the ClickHouse
-    /// dialect even when the session was switched to another one (`SET dialect = 'prql'`,
-    /// `'kusto'`, ...) - the validation above also parsed the query as ClickHouse SQL.
+    /// dialect even when the session was switched to another one (`SET dialect = 'kusto'`,
+    /// `'promql'`, ...) - the validation above also parsed the query as ClickHouse SQL.
     /// For run_query the pin is undone afterwards unless the confirmed query changed the
     /// dialect itself. This is tracked from its successfully applied `SET`, rather than by
     /// comparing the final value: setting the dialect to `clickhouse` is a real change too.
@@ -7649,7 +7700,7 @@ bool ClientBase::checkAIProviderAcknowledgment()
 
         // User accepted, remember for this session
         ai_provider_acknowledged = true;
-        *std_out << '\n';
+        *std_out << '\n' << flush;
     }
 
     return true;
@@ -8581,6 +8632,8 @@ void ClientBase::runInteractive()
 
     do
     {
+        query_interrupt_handler.finish();
+
         String input;
         {
             /// Enable bracketed-paste-mode so that we are able to paste multiline queries as a whole.
