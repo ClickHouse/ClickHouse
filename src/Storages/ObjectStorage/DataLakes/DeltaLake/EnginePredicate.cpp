@@ -251,6 +251,9 @@ bool EnginePredicate::canReferenceColumn(const std::string & name) const
 
 bool EnginePredicate::isReadAsDeltaType(const std::string & name, const DB::DataTypePtr & declared_type) const
 {
+    if (!canReferenceColumn(name))
+        return false;
+
     for (const auto & column : table_schema)
     {
         DB::DataTypePtr delta_type;
@@ -258,14 +261,9 @@ bool EnginePredicate::isReadAsDeltaType(const std::string & name, const DB::Data
             delta_type = column.type;
         else if (name.starts_with(column.name + '.'))
             delta_type = column.type->tryGetSubcolumnType(std::string_view(name).substr(column.name.size() + 1));
-        if (!delta_type)
-            continue;
-
-        const auto delta = DB::removeNullable(delta_type);
-        const auto declared = DB::removeNullable(declared_type);
-        return DB::isSameType(*delta, *declared)
-            || (isDate32(delta) && isDate(declared)
-                && format_settings.date_time_overflow_behavior != DB::FormatSettings::DateTimeOverflowBehavior::Saturate);
+        if (delta_type)
+            return DB::isSameType(*DB::removeNullable(delta_type), *DB::removeNullable(declared_type))
+                || (isDate32(DB::removeNullable(delta_type)) && isDate(DB::removeNullable(declared_type)));
     }
     return false;
 }
@@ -700,7 +698,8 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (isColumnNode(node->children[0]))
                 {
-                    if (!iterator_data.predicate.canReferenceColumn(node->children[0]->result_name))
+                    if (!isBool(getTypeOrNestedType(node->children[0]))
+                        || !iterator_data.predicate.isReadAsDeltaType(node->children[0]->result_name, node->children[0]->result_type))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
                     uintptr_t column = visitColumn(iterator_data.state, node->children[0]->result_name);
@@ -759,8 +758,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (literal_node && column_node)
                 {
-                    if (!iterator_data.predicate.canReferenceColumn(column_node->result_name)
-                        || !iterator_data.predicate.isReadAsDeltaType(column_node->result_name, column_node->result_type))
+                    if (!iterator_data.predicate.isReadAsDeltaType(column_node->result_name, column_node->result_type))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
                     const bool is_binary = iterator_data.predicate.isBinaryColumn(column_node->result_name);
@@ -805,6 +803,11 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                     DB::Field value = literal_node->column->getField();
 
+                    /// Days outside the `Date` range may be read as its first or last day.
+                    if (isDate(getTypeOrNestedType(column_node))
+                        && (value == DB::Field(UInt64(0)) || value == DB::Field(UInt64(DATE_LUT_MAX_DAY_NUM))))
+                        return VISITOR_FAILED_OR_UNSUPPORTED;
+
                     uintptr_t constant = is_binary
                         ? visitBinaryLiteral(value, iterator_data.state)
                         : visitLiteralValue(value, comparison_type_index, getTypeOrNestedType(column_node), iterator_data.state);
@@ -821,7 +824,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (auto comparison = matchDateComparison(
                         node, *visitors, iterator_data.predicate.getFormatSettings());
-                    comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name)
+                    comparison
                     && iterator_data.predicate.isReadAsDeltaType(comparison->column->result_name, comparison->column->result_type))
                     return unknownWhereNull(iterator_data, comparison->column, visitComparisonOverDateConversion(iterator_data, *comparison));
             }
