@@ -158,6 +158,7 @@ private:
         /// so the user is not told whether it exists. The databases that a regexp matches are checked table by table.
         void checkAccessToDatabase(const ContextPtr & context) const;
         [[nodiscard]] bool isDatabaseHidden(const ContextPtr & context) const;
+        [[nodiscard]] bool isDatabaseMissing() const;
     };
 
     DatabaseNameOrRegexp database_name_or_regexp;

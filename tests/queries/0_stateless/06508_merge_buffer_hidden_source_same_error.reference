@@ -138,6 +138,8 @@ SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$'): 1
 SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$') ORDER BY x: 1
 SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$'): 1
 SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_nodb)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_nodb)$') ORDER BY x: 1
 SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$'): 1
 SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$') ORDER BY x: 1
 -- The read is denied on the matched table itself

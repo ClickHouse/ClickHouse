@@ -30,7 +30,9 @@ all_users="$u_none, $u_show, $u_full, $u_drop_view, $u_drop_dictionary, $u_show_
 
 function cleanup()
 {
+    # A user cannot be dropped while it is the definer of a view.
     ${CLICKHOUSE_CLIENT} -mq "
+        DROP VIEW IF EXISTS $own.definer_secret;
         DROP DATABASE IF EXISTS $hid;
         DROP DATABASE IF EXISTS $remote_db;
         DROP DATABASE IF EXISTS $lake_db;
@@ -90,6 +92,20 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 --allow_database_i
     GRANT ALTER DELETE ON $hid.* TO $u_alter_delete;
     GRANT ALTER UPDATE ON $hid.* TO $u_alter_update;
 "
+
+# Distributed tables over clusters with a secret: the shards read as the user who runs the query.
+secret_names=("$hid hid_mt" "$hid absent_table" "$absent_db hid_mt" "$remote_db some_table")
+for name in "${secret_names[@]}"
+do
+    read -r db table <<< "$name"
+    for type in UInt8 String
+    do
+        echo "CREATE TABLE $own.shards_${type}_${db}_$table (x $type) ENGINE = Distributed('test_cluster_interserver_secret', '$db', '$table');"
+        echo "CREATE TABLE $own.replicas_${type}_${db}_$table (x $type) ENGINE = Distributed('test_cluster_one_shard_two_replicas', '$db', '$table');"
+    done
+done | ${CLICKHOUSE_CLIENT} -m
+${CLICKHOUSE_CLIENT} -q "
+    CREATE VIEW $own.definer_secret DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x FROM $own.shards_String_${hid}_hid_mt ORDER BY x"
 
 separator="~~~ the end of an answer ~~~"
 
@@ -324,6 +340,43 @@ do
     distinct=$(answers "$u_none" "$template" "$remote_db some_table" "$lake_db some_table" "$absent_db some_table" | sort -u)
     [[ $(wc -l <<< "$distinct") == 1 ]] && echo "$(code "$distinct"): $template" || printf 'DIFFERENT: %s\n%s\n' "$template" "$distinct"
 done
+
+# The shard refuses the name. This server does not look it up to compare the types of the columns, so an ordered read gives the answer
+# of a plain read.
+function same_as_plain_read()
+{
+    local prefix=$1 name db table template plain ordered
+    for name in "${secret_names[@]}"
+    do
+        read -r db table <<< "$name"
+        # Any of the two shards or replicas can be the first to answer.
+        plain=$(answers "$u_none" "SELECT x FROM $own.${prefix}_%D_%T" "$name" | sed 's/127\.0\.0\.2/127.0.0.1/g')
+        [[ "$name" == "${secret_names[0]}" ]] && echo "$(code "$plain"): $(grep -o 'Received from 127' <<< "$plain"): $prefix"
+        # The number of attempts to ask the server that does not answer is not fixed.
+        [[ "$db" == "$remote_db" ]] && plain=$(code "$plain")
+        for template in "SELECT x FROM %N ORDER BY x" "SELECT x FROM %N GROUP BY x" "SELECT DISTINCT x FROM %N"
+        do
+            ordered=$(answers "$u_none" "${template//%N/$own.${prefix}_%D_%T}" "$name" | sed 's/127\.0\.0\.2/127.0.0.1/g')
+            [[ "$db" == "$remote_db" ]] && ordered=$(code "$ordered")
+            [[ "$ordered" == "$plain" ]] || printf 'DIFFERENT: %s over %s\n%s\n%s\n' "$template" "$prefix ${name#"$CLICKHOUSE_DATABASE"_}" "$plain" "$ordered"
+        done
+    done
+}
+
+echo "-- A cluster with a secret"
+for type in UInt8 String
+do
+    # A shard is read over the network. This server does not make its plan.
+    settings="&serialize_query_plan=0&prefer_localhost_replica=0"
+    same_as_plain_read "shards_$type"
+    same_as_plain_read "replicas_$type"
+    settings="&serialize_query_plan=0&prefer_localhost_replica=1&automatic_parallel_replicas_mode=0"
+    settings+="&enable_parallel_replicas=1&max_parallel_replicas=2&parallel_replicas_for_non_replicated_merge_tree=1&cluster_for_parallel_replicas=test_cluster_one_shard_two_replicas"
+    same_as_plain_read "replicas_$type"
+done
+settings="&serialize_query_plan=0&prefer_localhost_replica=0"
+echo "$(code "$(answers "$u_full" "SELECT x FROM $own.shards_String_%D_%T ORDER BY x" "$hid hid_mt")"): a user with a right on the table"
+echo "$(code "$(answers "$u_full" "SELECT x FROM $own.definer_secret" "$hid hid_mt")"): the shards read as the user, but this server reads as the definer, who has no right"
 settings=""
 
 echo "-- A temporary table is read instead of a table of the current database"

@@ -417,6 +417,10 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 {
+    /// This walk has no user, so it does not report a missing database: the read does.
+    if (database_name_or_regexp.isDatabaseMissing())
+        return {};
+
     return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, std::forward<F>(predicate));
 }
 
@@ -3251,6 +3255,11 @@ void StorageMerge::DatabaseNameOrRegexp::checkAccessToDatabase(const ContextPtr 
 bool StorageMerge::DatabaseNameOrRegexp::isDatabaseHidden(const ContextPtr & context) const
 {
     return !database_is_regexp && !context->getAccess()->isDatabaseVisible(source_database_name_or_regexp);
+}
+
+bool StorageMerge::DatabaseNameOrRegexp::isDatabaseMissing() const
+{
+    return !database_is_regexp && !DatabaseCatalog::instance().isDatabaseExist(source_database_name_or_regexp);
 }
 
 StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context) const

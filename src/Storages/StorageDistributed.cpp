@@ -926,12 +926,18 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
             if (replica.is_this_server && !replica.default_database.empty())
                 remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
 
+    /// With a secret the shards read as the initial user of the query and refuse a hidden name themselves.
+    const bool is_read_as_this_user = !cluster->getSecret().empty() && local_context->getClientInfo().initial_user == local_context->getUserName();
+
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
     for (const auto & remote_database_name : remote_database_names)
     {
         StorageID remote_table_id{remote_database_name, remote_table};
+        if (is_read_as_this_user && !local_context->getAccess()->isTableVisible(remote_table_id.database_name, remote_table_id.table_name))
+            continue;
+
         auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
         if (!remote_table_storage)
             continue;

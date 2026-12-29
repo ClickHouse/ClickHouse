@@ -110,6 +110,15 @@ ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 1
 ACCESS_DENIED: UPDATE %D.%T SET x = 1 WHERE 1
 ACCESS_DENIED: CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536
 ACCESS_DENIED: CREATE TABLE default.c2 AS %D.%T SETTINGS max_compress_block_size = 65536
+-- A cluster with a secret
+ACCESS_DENIED: Received from 127: shards_UInt8
+ACCESS_DENIED: Received from 127: replicas_UInt8
+ACCESS_DENIED: Received from 127: replicas_UInt8
+ACCESS_DENIED: Received from 127: shards_String
+ACCESS_DENIED: Received from 127: replicas_String
+ACCESS_DENIED: Received from 127: replicas_String
+INCOMPATIBLE_COLUMNS: a user with a right on the table
+ACCESS_DENIED: the shards read as the user, but this server reads as the definer, who has no right
 -- A temporary table is read instead of a table of the current database
 ok: CREATE TEMPORARY TABLE
 7: SELECT x FROM default.dist_current

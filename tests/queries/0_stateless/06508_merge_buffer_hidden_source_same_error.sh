@@ -214,7 +214,7 @@ done
 result "$u_view" "SELECT x FROM mv_definer_type ORDER BY x"
 
 echo "-- A Merge skips the tables that the user cannot see"
-for table in dist_hid_mt dist_hid_absent merge_hid mv_definer_dist
+for table in dist_hid_mt dist_hid_absent merge_hid merge_nodb mv_definer_dist
 do
     result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$')"
     result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$') ORDER BY x"
