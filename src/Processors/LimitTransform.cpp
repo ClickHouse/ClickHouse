@@ -21,7 +21,7 @@ LimitTransform::LimitTransform(
     size_t num_streams,
     bool always_read_till_end_,
     bool with_ties_,
-    SortDescription description_,
+    PositionalSortDescription description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr updater_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
@@ -53,12 +53,11 @@ LimitTransform::LimitTransform(
 
     for (auto & desc : description_)
     {
-        size_t position = header_->getPositionByName(desc.column_name);
         /// A constant column has the same value in every row, so it never ends a run of ties.
-        const auto & column = header_->getByPosition(position).column;
+        const auto & column = header_->getByPosition(desc.column_number).column;
         if (column && isColumnConst(*column))
             continue;
-        sort_column_positions.push_back(position);
+        sort_column_positions.push_back(desc.column_number);
         description.push_back(std::move(desc));
     }
 }
