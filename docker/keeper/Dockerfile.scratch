@@ -226,5 +226,5 @@ VOLUME ["/var/lib/clickhouse", "/var/log/clickhouse-keeper"]
 WORKDIR /var/lib/clickhouse
 
 # The entrypoint starts as root to prepare the directories (including mounted volumes), and then runs
-# Keeper as the `clickhouse` user, the same as `entrypoint.sh` in the default image.
+# Keeper as the `clickhouse` user, the same as in the default image.
 ENTRYPOINT ["/usr/bin/clickhouse", "docker-init", "--keeper"]

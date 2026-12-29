@@ -35,7 +35,7 @@ SET query_plan_remove_unused_joins = 0; -- Reading through the join is what is t
 -- Without parallel replicas: read_in_order_through_join should apply (InOrder for events table).
 -- We sort the ReadType strings so the test is robust to plan reordering: `query_plan_top_k_through_join`
 -- may push `Sort + Limit 3` below the join, which reduces the preserved-side row estimate to 3 and
--- causes `optimizeJoinLegacy` to swap the join sides. The set of ReadType values is unchanged.
+-- causes the join order optimization to swap the join sides. The set of ReadType values is unchanged.
 SELECT 'Without parallel replicas:';
 SELECT arraySort(groupArray(trim(explain))) FROM (
     EXPLAIN actions = 1
