@@ -17,6 +17,7 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Common/PageCache.h>
+#include <Common/tests/gtest_global_context.h>
 #include <base/scope_guard.h>
 
 #include <fmt/format.h>
@@ -50,6 +51,7 @@ namespace ProfileEvents
     extern const Event CreatedReadBufferDirectIO;
     extern const Event CreatedReadBufferDirectIOFailed;
     extern const Event ReadBufferFromFileDescriptorRead;
+    extern const Event ThreadPoolReaderPageCacheMiss;
 }
 
 namespace
@@ -253,6 +255,9 @@ try
     fs::create_directories(dir);
     SCOPE_EXIT({ fs::remove_all(dir); });
 
+    /// `pread_threadpool` takes its thread pool from the global context.
+    getContext();
+
     DiskLocal disk("test_disk", dir.string() + "/");
 
     auto write_file = [&](const String & name, const String & content)
@@ -275,8 +280,10 @@ try
     {
         {"read", LocalFSReadMethod::read, 0, 0, false},
         {"pread", LocalFSReadMethod::pread, 0, 0, false},
+        {"pread_threadpool", LocalFSReadMethod::pread_threadpool, 0, 0, false},
         {"mmap", LocalFSReadMethod::mmap, 1, 0, true},
-        {"O_DIRECT", LocalFSReadMethod::pread, 0, 1, true},
+        {"pread with O_DIRECT", LocalFSReadMethod::pread, 0, 1, true},
+        {"pread_threadpool with O_DIRECT", LocalFSReadMethod::pread_threadpool, 0, 1, true},
     };
 
     /// Reading past the end of a mapped file within its last page returns zeros, further on it raises SIGBUS.
@@ -331,36 +338,51 @@ TEST(ReadPipeline, LocalFileSourceDirectIOStopsAtFileSize)
 try
 {
 #if defined(OS_LINUX) || defined(OS_FREEBSD)
+    /// `pread_threadpool` takes its thread pool from the global context.
+    getContext();
+
     const String content(5000, 'x');
     auto tmp_file = createLocalFileWithContent(content);
 
-    ReadSettings settings;
-    settings.reader_executor.enabled = false;
-    settings.local_fs_settings.method = LocalFSReadMethod::pread;
-    settings.local_fs_settings.buffer_size = 16384;
-    settings.local_fs_settings.mmap_threshold = 0;
-    settings.local_fs_settings.direct_io_threshold = 1;
+    /// The first event counts the reads of `pread`, the second one the O_DIRECT reads of `pread_threadpool`.
+    auto get_reads = []
+    {
+        return ProfileEvents::global_counters[ProfileEvents::ReadBufferFromFileDescriptorRead]
+            + ProfileEvents::global_counters[ProfileEvents::ThreadPoolReaderPageCacheMiss];
+    };
 
-    const auto direct_io_before = ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO];
+    for (const auto method : {LocalFSReadMethod::pread, LocalFSReadMethod::pread_threadpool})
+    {
+        SCOPED_TRACE(method == LocalFSReadMethod::pread ? "pread" : "pread_threadpool");
 
-    ReadPipeline pipeline;
-    pipeline.setLocalFileSource(
-        tmp_file->path(), StoredObjects{testObject(tmp_file->path(), 3)}, settings, /*read_hint=*/ 3);
-    auto buf = pipeline.build();
-    ASSERT_NE(buf, nullptr);
+        ReadSettings settings;
+        settings.reader_executor.enabled = false;
+        settings.local_fs_settings.method = method;
+        settings.local_fs_settings.buffer_size = 16384;
+        settings.local_fs_settings.mmap_threshold = 0;
+        settings.local_fs_settings.direct_io_threshold = 1;
 
-    if (ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO] == direct_io_before)
-        GTEST_SKIP() << "The file system does not support O_DIRECT";
+        const auto direct_io_before = ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO];
 
-    const auto reads_before = ProfileEvents::global_counters[ProfileEvents::ReadBufferFromFileDescriptorRead];
+        ReadPipeline pipeline;
+        pipeline.setLocalFileSource(
+            tmp_file->path(), StoredObjects{testObject(tmp_file->path(), 3)}, settings, /*read_hint=*/ 3);
+        auto buf = pipeline.build();
+        ASSERT_NE(buf, nullptr);
 
-    String result;
-    readStringUntilEOF(result, *buf);
-    EXPECT_TRUE(result == content);
-    EXPECT_TRUE(buf->eof());
+        if (ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO] == direct_io_before)
+            GTEST_SKIP() << "The file system does not support O_DIRECT";
 
-    /// A second O_DIRECT read, at EOF, would fail with EINVAL on some kernels.
-    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::ReadBufferFromFileDescriptorRead], reads_before + 1);
+        const auto reads_before = get_reads();
+
+        String result;
+        readStringUntilEOF(result, *buf);
+        EXPECT_TRUE(result == content);
+        EXPECT_TRUE(buf->eof());
+
+        /// A second O_DIRECT read, at EOF, would fail with EINVAL on some kernels.
+        EXPECT_EQ(get_reads(), reads_before + 1);
+    }
 #endif
 }
 catch (...)
