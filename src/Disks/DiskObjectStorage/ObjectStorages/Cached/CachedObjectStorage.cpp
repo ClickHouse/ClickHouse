@@ -38,7 +38,7 @@ CachedObjectStorage::CachedObjectStorage(
 
 FileCache::Key CachedObjectStorage::getCacheKey(const std::string & path) const
 {
-    return FileCacheKey::fromObject(object_storage->getStorageHash(), path);
+    return FileCacheKey::fromObject(object_storage->getStorageInfoHash(), path);
 }
 
 ReadSettings CachedObjectStorage::patchSettings(const ReadSettings & read_settings) const
@@ -109,7 +109,7 @@ void CachedObjectStorage::prepareRead(
             auto global_context = Context::getGlobalContextInstance();
             pipeline.needFilesystemCache(
                 cache,
-                object_storage->getStorageHash(),
+                object_storage->getStorageInfoHash(),
                 read_settings.filesystem_cache_settings,
                 global_context->getFilesystemCacheLog());
         }

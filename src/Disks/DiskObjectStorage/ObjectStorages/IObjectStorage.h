@@ -600,7 +600,7 @@ public:
     [[nodiscard]] virtual String getObjectsNamespace() const = 0;
 
     /// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
-    [[nodiscard]] String getStorageHash() const;
+    [[nodiscard]] String getStorageInfoHash() const;
 
     /// Get unique id for passed absolute path in object storage.
     [[nodiscard]] virtual std::string getUniqueId(const std::string & path) const { return path; }

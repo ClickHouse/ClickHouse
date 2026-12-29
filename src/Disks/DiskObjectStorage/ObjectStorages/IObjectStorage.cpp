@@ -220,7 +220,7 @@ void IObjectStorage::prepareRead(
     pipeline.setSource(std::move(storage), objects, patchSettings(read_settings), read_hint);
 }
 
-String IObjectStorage::getStorageHash() const
+String IObjectStorage::getStorageInfoHash() const
 {
     const String description = getDescription();
     return sipHash128String(description.substr(0, description.find('?')) + '\0' + getObjectsNamespace());
