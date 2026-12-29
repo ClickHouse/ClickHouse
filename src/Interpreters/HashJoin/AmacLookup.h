@@ -93,7 +93,6 @@ enum class AmacStepResult : UInt8
 };
 
 /// `start` fills a slot, or returns `false` if it handled the row synchronously.
-/// `finish` runs once after the last `step`.
 /// `amacRun` copies `policy_arg`, so `Policy` must write outputs through pointers or references.
 template <typename Policy>
 void amacRun(Policy & policy_arg, size_t rows)
@@ -141,11 +140,9 @@ void amacRun(Policy & policy_arg, size_t rows)
                 active &= ~(UInt64{1} << s);
         }
     }
-
-    policy.finish(ring);
 }
 
-template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
+template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow>
 struct AmacFindPolicy
 {
     using Cell = typename Map::cell_type;
@@ -179,14 +176,6 @@ struct AmacFindPolicy
     template <size_t tag, bool present, typename T>
     using RingArray = std::conditional_t<present, std::array<T, amac_ring_size>, Empty<tag>>;
 
-    static constexpr bool defers_hits = prefetch_used_flags && !prefetch_asof;
-    struct DeferredHit
-    {
-        const Cell * cell;
-        size_t offset;
-        size_t row;
-    };
-
     struct Ring
     {
         std::array<const Cell *, amac_ring_size> cell{};
@@ -196,10 +185,7 @@ struct AmacFindPolicy
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
         /// Starting at `INT32_MIN` keeps the distance negative and disables the Robin Hood miss rule for linear buckets.
         [[no_unique_address]] RingArray<2, robin_hood, Int32> distance{};
-        [[no_unique_address]] RingArray<3, defers_hits, DeferredHit> deferred{};
-        [[no_unique_address]] RingArray<4, prefetch_asof, AsofStage> stage{};
-        /// The number of matches ever deferred. The last `amac_ring_size` of them are waiting in `deferred`.
-        [[no_unique_address]] std::conditional_t<defers_hits, size_t, Empty<5>> deferred_count{};
+        [[no_unique_address]] RingArray<3, prefetch_asof, AsofStage> stage{};
     };
 
     using KeyGetterField = std::conditional_t<
@@ -215,7 +201,6 @@ struct AmacFindPolicy
     const StoredKey * ready_keys = nullptr;
     Arena & pool;
     OnRow on_row;
-    const UInt8 * used_flags = nullptr;
     const bool * bucket_is_robin_hood = nullptr;
 
     [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket) const
@@ -272,33 +257,6 @@ struct AmacFindPolicy
         const size_t i = ring.row[s];
         on_row(i, first + i, AmacFound<Cell>{cell, offset});
         return AmacStepResult::Done;
-    }
-
-    /// Prefetches the used flag of a match and frees the slot. The match waits in `ring.deferred` and is handled
-    /// `amac_ring_size` matches later, when the flag has arrived.
-    ALWAYS_INLINE AmacStepResult deferHit(Ring & ring, size_t s, const Cell * cell, size_t offset)
-    {
-        __builtin_prefetch(used_flags + offset, 0, 3);
-        DeferredHit & entry = ring.deferred[ring.deferred_count % amac_ring_size];
-        if (ring.deferred_count >= amac_ring_size)
-            on_row(entry.row, first + entry.row, AmacFound<Cell>{entry.cell, entry.offset});
-        entry = {cell, offset, ring.row[s]};
-        ++ring.deferred_count;
-        return AmacStepResult::Done;
-    }
-
-    /// Handles the matches still waiting in `ring.deferred`, oldest first.
-    ALWAYS_INLINE void finish(Ring & ring)
-    {
-        if constexpr (defers_hits)
-        {
-            const size_t count = ring.deferred_count;
-            for (size_t k = count > amac_ring_size ? count - amac_ring_size : 0; k < count; ++k)
-            {
-                const DeferredHit & entry = ring.deferred[k % amac_ring_size];
-                on_row(entry.row, first + entry.row, AmacFound<Cell>{entry.cell, entry.offset});
-            }
-        }
     }
 
     ALWAYS_INLINE bool start(Ring & ring, size_t s, size_t i)
@@ -385,13 +343,6 @@ struct AmacFindPolicy
                 ring.stage[s] = AsofStage::PrefetchSearch;
                 return AmacStepResult::Advance;
             }
-            else if constexpr (prefetch_used_flags)
-            {
-                const size_t offset = cellOffset(ring, s, cell);
-                if (!used_flags)
-                    return hit(ring, s, cell, offset);
-                return deferHit(ring, s, cell, offset);
-            }
             else
                 return hit(ring, s, cell, cellOffset(ring, s, cell));
         }
@@ -416,7 +367,7 @@ struct AmacFindPolicy
 
 /// Requires a frozen table and at most `max_amac_batch_rows` contiguous rows. `robin_hood` must be true exactly when some
 /// bucket of the table is in the Robin Hood mode.
-template <bool robin_hood, bool prefetch_used_flags = false>
+template <bool robin_hood>
 struct AmacLookup
 {
     /// `LowCardinality` stays on `PrefetchingLookup` so lookups deduplicate per dictionary index.
@@ -440,12 +391,12 @@ struct AmacLookup
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, typename OnRow>
-    ALWAYS_INLINE static void run(const FindKeysArgs & args, OnRow && on_row, const UInt8 * used_flags = nullptr)
+    ALWAYS_INLINE static void run(const FindKeysArgs & args, OnRow && on_row)
     {
         using Map = JoinMapOf<TYPE, Maps>;
         using Cell = typename Map::cell_type;
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>, prefetch_used_flags>;
+        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>>;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
         static_assert(std::is_void_v<decltype(on_row(0uz, 0uz, AmacNotFound<Cell>{}))>, "The ring cannot stop at a row");
 
@@ -478,7 +429,6 @@ struct AmacLookup
             .ready_keys = ready_keys,
             .pool = pool,
             .on_row = on_row,
-            .used_flags = used_flags,
             .bucket_is_robin_hood = args.table.bucketIsRobinHood()};
         /// Force-inline `amacRun` so locals that `on_row` captures by reference stay in registers.
         [[clang::always_inline]] amacRun(policy, size);

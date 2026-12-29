@@ -12,6 +12,8 @@
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Common/ProfileEvents.h>
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <type_traits>
 
@@ -956,6 +958,22 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     if constexpr (prefetch_used_flags)
         if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
             flags_to_prefetch = data.used_flags.offsetFlags();
+
+    /// A match waits here until its prefetched flag arrives, `amac_ring_size` matches later.
+    struct WaitingMatch
+    {
+        size_t i;
+        size_t source_row;
+        AmacFound<typename JoinMapOf<TYPE, Maps>::cell_type> result;
+    };
+    std::array<WaitingMatch, amac_ring_size> waiting{};
+    size_t queued = 0;
+    const auto add_waiting = [&](size_t position) ALWAYS_INLINE
+    {
+        const WaitingMatch & match = waiting[position % amac_ring_size];
+        adder.addFound(match.i, match.source_row, match.result);
+    };
+
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
@@ -966,12 +984,34 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
             .rows = {.first = first, .rows = nullptr, .size = size}};
         const auto on_row = [&](size_t i, size_t source_row, const auto & result) ALWAYS_INLINE
         {
-            if (result.isFound())
-                adder.addFound(begin + i, source_row, result);
+            if constexpr (!result.isFound())
+                return adder.addMiss(begin + i);
             else
-                adder.addMiss(begin + i);
+            {
+                if constexpr (prefetch_used_flags)
+                {
+                    if (flags_to_prefetch)
+                    {
+                        __builtin_prefetch(flags_to_prefetch + result.getOffset(), 0, 3);
+                        if (queued >= amac_ring_size)
+                            add_waiting(queued);
+                        waiting[queued % amac_ring_size] = {begin + i, source_row, result};
+                        ++queued;
+                        return;
+                    }
+                }
+                adder.addFound(begin + i, source_row, result);
+            }
         };
-        AmacLookup<robin_hood, prefetch_used_flags>::template run<TYPE, Maps, fast_path>(args, on_row, flags_to_prefetch);
+        AmacLookup<robin_hood>::template run<TYPE, Maps, fast_path>(args, on_row);
+        if constexpr (prefetch_used_flags)
+        {
+            /// Oldest first: `SetUsedOnce` gives a key to its first left row, so the matches of one key must leave in the order
+            /// they were found.
+            for (size_t position = queued - std::min(queued, amac_ring_size); position < queued; ++position)
+                add_waiting(position);
+            queued = 0;
+        }
         adder.reportProbedRows(size);
     }
     return adder.finish();
@@ -980,10 +1020,9 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
 template <typename Handling, MatchLayout layout>
 AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool robin_hood, bool fast_path)
 {
-    constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     const auto of_type = [&]<HashJoin::Type TYPE, bool robin>() -> AddMatchesFn
     {
-        if constexpr (AmacLookup<robin, prefetch_used_flags>::template supports<TYPE, typename Handling::Maps>)
+        if constexpr (AmacLookup<robin>::template supports<TYPE, typename Handling::Maps>)
             return fast_path ? &findKeysAndAddAmacMatches<TYPE, robin, true, Handling, layout>
                              : &findKeysAndAddAmacMatches<TYPE, robin, false, Handling, layout>;
         return nullptr;
