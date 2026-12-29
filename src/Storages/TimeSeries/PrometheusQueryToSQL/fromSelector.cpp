@@ -27,7 +27,7 @@ namespace
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
     }
 
-    SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
+    SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
                                     const Node * node,
                                     bool filter_stale_markers,
                                     ConverterContext & context)
@@ -44,7 +44,9 @@ namespace
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
         /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
         const bool single_metric_name = std::ranges::any_of(
-            instant_selector_node->matchers,
+            (node->node_type == PrometheusQueryTree::NodeType::InstantSelector ? typeid_cast<const PrometheusQueryTree::InstantSelector *>(node)
+                                                           : typeid_cast<const PrometheusQueryTree::RangeSelector *>(node)->getInstantSelector())
+                ->matchers,
             [](const PrometheusQueryTree::Matcher & matcher)
             {
                 return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
@@ -104,7 +106,7 @@ namespace
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
-            make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
+            make_intrusive<ASTLiteral>(String{instant_selector_text}),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"})),
@@ -112,6 +114,17 @@ namespace
 
         res.select_query = builder.getSelectQuery();
         return res;
+    }
+
+    /// Returns the text of a selector, restricted to metric names without a counter suffix if it's `context.non_counter_selector`.
+    String getSelectorText(const PrometheusQueryTree::InstantSelector * selector, const Node * node, const ConverterContext & context)
+    {
+        if (node != context.non_counter_selector)
+            return selector->toString(*context.promql_tree);
+
+        PrometheusQueryTree::InstantSelector restricted = *selector;
+        restricted.matchers.push_back({kMetricName, ".*(_total|_sum|_count|_bucket)", PrometheusQueryTree::MatcherType::NRE});
+        return restricted.toString(*context.promql_tree);
     }
 
     SQLQueryPiece replaceStaleMarkersWithNulls(SQLQueryPiece && vector_grid, ConverterContext & context)
@@ -186,8 +199,9 @@ namespace
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
+    auto instant_selector_text = getSelectorText(instant_selector_node, instant_selector_node, context);
     auto range_selector = fromRangeSelector(
-        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
+        instant_selector_text, instant_selector_node, /* filter_stale_markers = */ false, context);
     auto vector_grid = applyFunctionOverRange(
         instant_selector_node, "last_over_time", {std::move(range_selector)}, context);
     return replaceStaleMarkersWithNulls(std::move(vector_grid), context);
@@ -196,8 +210,9 @@ SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_
 
 SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
+    auto instant_selector_text = getSelectorText(instant_selector_node, instant_selector_node, context);
     auto range_selector = fromRangeSelector(
-        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
+        instant_selector_text, instant_selector_node, /* filter_stale_markers = */ false, context);
 
     /// Replaces the value of every sample with its timestamp. Stale markers are kept so that last_over_time() can still
     /// select them and they are turned into absence below, exactly as for a plain instant selector.
@@ -288,8 +303,9 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
+    auto instant_selector_text = getSelectorText(range_selector_node->getInstantSelector(), range_selector_node, context);
     return fromRangeSelector(
-        range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
+        instant_selector_text, range_selector_node, /* filter_stale_markers = */ true, context);
 }
 
 }
