@@ -5180,6 +5180,31 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
 
 }
 
+void ActionsDAG::remapIndexHintInputs(const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & mapping)
+{
+    if (mapping.empty())
+        return;
+
+    for (auto & node : nodes)
+    {
+        if (node.type != ActionType::FUNCTION)
+            continue;
+        const auto * hint = FunctionIndexHint::tryGet(node.function_base);
+        if (!hint || hint->getActions().getOutputs().empty())
+            continue;
+
+        auto arguments = buildFilterActionsDAG(hint->getActions().getOutputs(), mapping, /*single_output_condition_node=*/ false);
+        if (!arguments)
+            continue;
+
+        auto remapped = std::make_shared<FunctionIndexHint>();
+        remapped->setActions(std::move(*arguments));
+        remapped->setImplied(hint->isImplied());
+        node.function_base = FunctionToOverloadResolverAdaptor(std::move(remapped)).build({});
+        node.function = node.function_base->prepare({});
+    }
+}
+
 std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
     const NodeRawConstPtrs & filter_nodes,
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & node_name_to_input_node_column,

@@ -32,3 +32,17 @@ SELECT countIf(endsWith(explain, 'Output: v')) FROM (EXPLAIN actions = 1 SELECT 
 
 DROP TABLE t_hint_left;
 DROP TABLE t_hint_right;
+
+-- Exercise both the implicit min-max projection and a normal projection.
+SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+CREATE TABLE t_hint_partition (p UInt8, a UInt32) ENGINE = MergeTree PARTITION BY p ORDER BY a;
+INSERT INTO t_hint_partition SELECT number % 4, number FROM numbers(10000);
+SELECT max(a) FROM t_hint_partition WHERE indexHint(p = 1);
+DROP TABLE t_hint_partition;
+
+CREATE TABLE t_hint_projection (k UInt32, a UInt32, v UInt32, PROJECTION pa (SELECT k, a, v ORDER BY a))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 100;
+INSERT INTO t_hint_projection SELECT 9999 - number, number, 1 FROM numbers(10000);
+SELECT sum(v) FROM t_hint_projection WHERE indexHint(a < 50);
+SELECT sum(v), min(a) FROM t_hint_projection WHERE indexHint(a < 50);
+DROP TABLE t_hint_projection;

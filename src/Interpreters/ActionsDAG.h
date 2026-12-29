@@ -718,6 +718,9 @@ public:
         bool keep_runtime_filters_out_of_right_stream,
         bool filter_is_always_false);
 
+    /// Rebind the private argument DAGs of indexHint without renaming the surrounding expression.
+    void remapIndexHintInputs(const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & mapping);
+
     /** Build filter dag from multiple filter dags.
       *
       * If filter nodes are empty, result is nullptr.
