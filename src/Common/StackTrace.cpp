@@ -7,6 +7,7 @@
 #include <base/MemorySanitizer.h>
 #include <Common/Dwarf.h>
 #include <Common/Elf.h>
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/SharedMutex.h>
 #include <Common/SymbolIndex.h>
 #include <Common/scope_guard_safe.h>
@@ -179,6 +180,14 @@ std::string signalToErrorMessage(int sig, const siginfo_t & info, const ucontext
         std::string_view access = getFaultMemoryAccessType(sig, info, context);
         if (access.empty())
             access = "<not available>";
+        if (sig == SIGSEGV && info.si_code == SEGV_ACCERR && access == "write")
+        {
+            if (const String variable = DB::describeReadOnlyAfterInitVariable(info.si_addr); !variable.empty())
+                return fmt::format(
+                    "A write to the global variable `{}` that is read-only after startup: it is either a memory corruption "
+                    "or a variable to be removed from `programs/ro_after_init_variables.txt`. Address: {}. Access: {}. {}",
+                    variable, address, access, message);
+        }
         return fmt::format("Address: {}. Access: {}. {}", address, access, message);
     }
 

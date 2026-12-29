@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 
 #if defined(CLICKHOUSE_READ_ONLY_AFTER_INIT)
 #include <sys/mman.h>
@@ -92,6 +93,9 @@ Range ranges[2] = {
 };
 std::atomic<uintptr_t> page_size{4096};
 
+/// Whether the handler allows and records the writes (`ReadOnlyAfterInitMode::Report`).
+std::atomic<bool> report_writes{false};
+
 /// Finds the ranges between the markers and stores them for the handler. Returns their total size.
 size_t findRanges()
 {
@@ -134,6 +138,15 @@ String describeUnknownAddress(uintptr_t address)
     return "<unknown>";
 }
 
+/// The name of the variable that the address is inside of.
+std::optional<String> findVariable(uintptr_t address)
+{
+    const auto & symbol_index = SymbolIndex::instance();
+    if (const auto * symbol = symbol_index.findSymbolByAddress(reinterpret_cast<const void *>(address)))
+        return demangle(symbol_index.getSymbolNameCString(*symbol));
+    return {};
+}
+
 }
 
 bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucontext_t & context)
@@ -148,7 +161,7 @@ bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucont
         if (address >= range.begin.load(std::memory_order_relaxed) && address < range.end.load(std::memory_order_relaxed))
             found = true;
     }
-    if (!found)
+    if (!found || !report_writes.load(std::memory_order_relaxed))
         return false;
 
     /// Only a write can be restarted: after an attempt to execute the page the fault would repeat forever.
@@ -179,6 +192,21 @@ bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucont
     event.frames = stack_trace.getFramePointers();
     event.ready.store(true, std::memory_order_release);
     return true;
+}
+
+String describeReadOnlyAfterInitVariable(const void * address_)
+{
+    const uintptr_t address = reinterpret_cast<uintptr_t>(address_);
+    for (const Range & range : ranges)
+    {
+        if (address >= range.begin.load() && address < range.end.load())
+        {
+            if (auto name = findVariable(address))
+                return *name;
+            return describeUnknownAddress(address);
+        }
+    }
+    return {};
 }
 
 struct ReadOnlyAfterInitMonitor::Impl
@@ -247,10 +275,9 @@ struct ReadOnlyAfterInitMonitor::Impl
                 break;
 
             String variable;
-            const auto & symbol_index = SymbolIndex::instance();
-            if (const auto * symbol = symbol_index.findSymbolByAddress(reinterpret_cast<const void *>(event.address)))
+            if (auto name = findVariable(event.address))
             {
-                variable = demangle(symbol_index.getSymbolNameCString(*symbol));
+                variable = std::move(*name);
 
                 /// Writes to different addresses of one variable are one finding.
                 if (!reported_variables.insert(variable).second)
@@ -296,8 +323,11 @@ struct ReadOnlyAfterInitMonitor::Impl
     ThreadFromGlobalPool thread;
 };
 
-ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor()
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode)
 {
+    if (mode == ReadOnlyAfterInitMode::Off)
+        return;
+
     page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
 
     /// The handler has to know the ranges before the first fault is possible.
@@ -307,8 +337,10 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor()
 
     try
     {
+        report_writes.store(mode == ReadOnlyAfterInitMode::Report);
         protect(PROT_READ);
-        impl = std::make_unique<Impl>();
+        if (mode == ReadOnlyAfterInitMode::Report)
+            impl = std::make_unique<Impl>();
     }
     catch (...)
     {
@@ -328,15 +360,17 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor()
 
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
 {
-    if (!impl)
+    if (!sealed_bytes)
         return;
 
     try
     {
         /// Stop the thread first: it would make the variables read-only again.
-        impl->stopThread();
+        if (impl)
+            impl->stopThread();
         protect(PROT_READ | PROT_WRITE);
-        impl->report();
+        if (impl)
+            impl->report();
     }
     catch (...)
     {
@@ -350,7 +384,10 @@ struct ReadOnlyAfterInitMonitor::Impl
 {
 };
 
-ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor() = default;
+ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode)
+{
+}
+
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor() = default;
 
 #if defined(OS_LINUX)
@@ -359,6 +396,11 @@ bool handleWriteToReadOnlyAfterInit(int, const siginfo_t &, const ucontext_t &)
     return false;
 }
 #endif
+
+String describeReadOnlyAfterInitVariable(const void *)
+{
+    return {};
+}
 
 #endif
 

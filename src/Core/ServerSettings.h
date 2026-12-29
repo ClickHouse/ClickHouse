@@ -30,6 +30,7 @@ struct ServerSettingsImpl;
     M(CLASS_NAME, Float) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, Int32) \
+    M(CLASS_NAME, ReadOnlyAfterInitMode) \
     M(CLASS_NAME, Seconds) \
     M(CLASS_NAME, String) \
     M(CLASS_NAME, UInt32) \

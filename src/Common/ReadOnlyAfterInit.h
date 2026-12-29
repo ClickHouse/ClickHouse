@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <memory>
 
+#include <Common/ReadOnlyAfterInitMode.h>
+#include <base/types.h>
+
 #if defined(OS_LINUX)
 #include <csignal>
 #include <ucontext.h>
@@ -17,23 +20,24 @@
 /// When the startup is finished, the server makes these pages read-only.
 ///
 /// The list of variables is found by observation, so it can contain a variable that some code writes later.
-/// That is why a write is not fatal: the signal handler records it, makes the page writable and restarts the
-/// instruction, and a background thread reports the variable with the stack trace of the writer and makes the
-/// pages read-only again.
+/// That is why there is a mode in which a write is not fatal (`ReadOnlyAfterInitMode::Report`): the signal
+/// handler records it, makes the page writable and restarts the instruction, and a background thread reports
+/// the variable with the stack trace of the writer and makes the pages read-only again.
+/// In `ReadOnlyAfterInitMode::Enforce`, a write is a segmentation fault.
 namespace DB
 {
 
 class ReadOnlyAfterInitMonitor
 {
 public:
-    /// Makes the variables read-only and starts the thread that reports writes to them.
-    /// Does nothing in a binary that is linked without the list of variables.
-    ReadOnlyAfterInitMonitor();
+    /// Makes the variables read-only, and in the `Report` mode starts the thread that reports writes to them.
+    /// Does nothing in the `Off` mode and in a binary that is linked without the list of variables.
+    explicit ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode);
 
     /// Stops the thread and makes the variables writable again: the shutdown is allowed to write to them.
     ~ReadOnlyAfterInitMonitor();
 
-    /// The size of the pages that were made read-only, zero in a binary that is linked without the list.
+    /// The size of the pages that were made read-only, zero if there are none.
     [[nodiscard]] size_t getSealedBytes() const { return sealed_bytes; }
 
 private:
@@ -44,8 +48,14 @@ private:
 
 #if defined(OS_LINUX)
 /// To be called from the handler of SIGSEGV; async-signal-safe. Returns true if the fault was a write to
-/// one of the variables while they are read-only: its page is writable now, and the instruction can be restarted.
+/// one of the variables while they are read-only in the `Report` mode: its page is writable now, and the
+/// instruction can be restarted.
 bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucontext_t & context);
 #endif
+
+/// For the message about a fault. If the address belongs to the variables that are read-only after startup,
+/// returns the name of the variable (or a description of the place, if it is not inside a variable),
+/// otherwise an empty string. Not async-signal-safe.
+String describeReadOnlyAfterInitVariable(const void * address);
 
 }

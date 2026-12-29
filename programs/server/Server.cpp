@@ -314,6 +314,7 @@ namespace ServerSetting
     extern const ServerSettingsBool enable_silk_runtime;
     extern const ServerSettingsBool enable_gpu;
     extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
+    extern const ServerSettingsReadOnlyAfterInitMode global_variables_read_only_after_startup;
     extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
     extern const ServerSettingsUInt64 http_connections_soft_limit;
     extern const ServerSettingsUInt64 http_connections_store_limit;
@@ -4377,9 +4378,15 @@ try
         }
 
         /// The startup is finished: the global variables that are written only during startup become read-only.
-        ReadOnlyAfterInitMonitor read_only_after_init_monitor;
+        const ReadOnlyAfterInitMode read_only_after_init_mode = server_settings[ServerSetting::global_variables_read_only_after_startup];
+        ReadOnlyAfterInitMonitor read_only_after_init_monitor(read_only_after_init_mode);
         if (size_t sealed_bytes = read_only_after_init_monitor.getSealedBytes())
-            LOG_INFO(log, "Made {} of global variables read-only after startup", ReadableSize(sealed_bytes));
+            LOG_INFO(log, "Made {} of global variables read-only after startup, a write to them {}",
+                ReadableSize(sealed_bytes),
+                read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce ? "terminates the server" : "is reported");
+        else if (read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce)
+            LOG_WARNING(log, "The server setting `global_variables_read_only_after_startup` is `enforce`, "
+                "but this build cannot make global variables read-only");
 
 #if defined(OS_LINUX)
         /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
